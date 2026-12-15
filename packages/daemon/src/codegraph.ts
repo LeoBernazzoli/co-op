@@ -1,0 +1,298 @@
+/**
+ * The checkout's code graph, as the daemon uses it: kept up to date in the
+ * background, asked which symbols a change touches and what is near them.
+ *
+ * The parser (tree-sitter, a few MB of WebAssembly) lives in its own bundle and
+ * is loaded here, by the daemon only: the hook client that runs at every tool
+ * call never pays for it. If it cannot be loaded, coop works at file level.
+ */
+import { readFileSync, statSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import type { Aliases, CodeGraph, Extractor, FileInfo } from '@coop/graph';
+import { TOP_LEVEL, nodeId, symbolsAt } from '@coop/graph/model';
+import { LIMITS } from '@coop/protocol';
+import { fileAt, knownFiles, type FileHunks } from './git.ts';
+import type { Repo } from './repo.ts';
+
+const MAX_FILES = 8000;
+const MAX_SOURCE_BYTES = 512 * 1024;
+const MAX_BASE_VERSIONS = 400;
+/** How long one slice of background indexing may keep the daemon busy. */
+const SLICE_MS = 25;
+const MAX_RELATED_SYMBOLS = 30;
+const MAX_PLAN_NAMES = 60;
+
+/** What one symbol being edited is connected to. */
+export interface Relations {
+  symbol: string;
+  uses: Set<string>;
+  usedBy: Set<string>;
+}
+
+/** JSON with comments and trailing commas, as tsconfig files are written. */
+function parseLooseJson(text: string): unknown {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i] as string;
+    if (inString) {
+      out += char;
+      if (char === '\\') out += text[++i] ?? '';
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+      out += char;
+    } else if (char === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      out += '\n';
+    } else if (char === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end < 0 ? text.length : end + 1;
+    } else out += char;
+  }
+  return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
+}
+
+/** `baseUrl` and `paths` of the root tsconfig or jsconfig. `extends` is not followed. */
+export function loadAliases(root: string): Aliases {
+  for (const name of ['tsconfig.json', 'jsconfig.json']) {
+    try {
+      const config = parseLooseJson(readFileSync(join(root, name), 'utf8')) as { compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
+      const options = config.compilerOptions ?? {};
+      const baseUrl = typeof options.baseUrl === 'string' ? posix.normalize(options.baseUrl.replace(/\\/g, '/')) : null;
+      const paths: Aliases['paths'] = [];
+      for (const [pattern, targets] of Object.entries((options.paths as Record<string, unknown> | undefined) ?? {})) {
+        if (!Array.isArray(targets)) continue;
+        const star = pattern.indexOf('*');
+        paths.push({
+          prefix: star < 0 ? pattern : pattern.slice(0, star),
+          suffix: star < 0 ? '' : pattern.slice(star + 1),
+          exact: star < 0,
+          targets: targets.filter((t): t is string => typeof t === 'string').map((t) => posix.join(baseUrl ?? '.', t.replace(/\\/g, '/'))),
+        });
+      }
+      return { baseUrl, paths };
+    } catch {
+      // No such file, or not readable as JSON: try the next one.
+    }
+  }
+  return { baseUrl: null, paths: [] };
+}
+
+export class LocalGraph {
+  private stats = new Map<string, string>();
+  private queue: string[] = [];
+  private pumping = false;
+  private total = 0;
+  private baseVersions = new Map<string, FileInfo | null>();
+  private readonly repo: Repo;
+  private readonly graph: CodeGraph;
+  private readonly extract: Extractor;
+  private readonly supported: (path: string) => boolean;
+  private readonly log: (line: string) => void;
+
+  private constructor(repo: Repo, graph: CodeGraph, extract: Extractor, supported: (path: string) => boolean, log: (line: string) => void) {
+    this.repo = repo;
+    this.graph = graph;
+    this.extract = extract;
+    this.supported = supported;
+    this.log = log;
+  }
+
+  /** Null when the graph is switched off (`COOP_GRAPH=off`) or its bundle cannot be loaded. */
+  static async load(repo: Repo, log: (line: string) => void): Promise<LocalGraph | null> {
+    if (/^(off|0|false|no)$/i.test(process.env.COOP_GRAPH?.trim() ?? '')) return null;
+    try {
+      // A sibling file of the bundle, resolved at run time so that it is not bundled into the hook client.
+      const location = new URL('./graph.mjs', import.meta.url).href;
+      const module = (await import(location)) as typeof import('@coop/graph');
+      // The first rescan after this fills it: see `sync`.
+      return new LocalGraph(repo, new module.CodeGraph(), await module.loadExtractor(), module.isSupported, log);
+    } catch (error) {
+      log(`code graph unavailable, working at file level: ${String(error)}`);
+      return null;
+    }
+  }
+
+  get progress(): { indexed: number; total: number; indexing: boolean } {
+    return { indexed: Math.max(0, this.total - this.queue.length), total: this.total, indexing: this.queue.length > 0 };
+  }
+
+  get code(): CodeGraph {
+    return this.graph;
+  }
+
+  isSupported(path: string): boolean {
+    return this.supported(path);
+  }
+
+  /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
+  async sync(): Promise<void> {
+    const files = (await knownFiles(this.repo.root)).filter(this.supported).slice(0, MAX_FILES);
+    this.graph.setUniverse(files);
+    this.graph.setAliases(loadAliases(this.repo.root));
+    const present = new Set(files);
+    for (const path of this.stats.keys()) if (!present.has(path)) this.stats.delete(path);
+    this.total = files.length;
+    this.queue = files;
+    this.pump();
+  }
+
+  private pump(): void {
+    if (this.pumping) return;
+    this.pumping = true;
+    const slice = () => {
+      const until = Date.now() + SLICE_MS;
+      while (this.queue.length > 0 && Date.now() < until) this.refresh(this.queue.pop() as string);
+      if (this.queue.length > 0) setImmediate(slice);
+      else this.pumping = false;
+    };
+    setImmediate(slice);
+  }
+
+  /** Re-read one file if it changed on disk since it was last parsed. */
+  refresh(path: string): void {
+    let signature: string;
+    try {
+      const stat = statSync(join(this.repo.root, path));
+      if (!stat.isFile() || stat.size > MAX_SOURCE_BYTES) throw new Error('not a source file');
+      signature = `${stat.mtimeMs}:${stat.size}`;
+    } catch {
+      this.stats.delete(path);
+      this.graph.delete(path);
+      return;
+    }
+    if (this.stats.get(path) === signature) return;
+    this.stats.set(path, signature);
+    let info: FileInfo | null = null;
+    try {
+      info = this.extract(path, readFileSync(join(this.repo.root, path), 'utf8'));
+    } catch (error) {
+      this.log(`could not parse ${path}: ${String(error)}`);
+    }
+    if (info) this.graph.set(path, info);
+    else this.graph.delete(path);
+  }
+
+  private async baseVersion(base: string, path: string): Promise<FileInfo | null> {
+    const key = `${base}:${path}`;
+    const known = this.baseVersions.get(key);
+    if (known !== undefined) return known;
+    const text = await fileAt(this.repo.root, base, path);
+    let info: FileInfo | null = null;
+    try {
+      if (text !== null && text.length <= MAX_SOURCE_BYTES) info = this.extract(path, text);
+    } catch {
+      // Unparseable at the base: only the current side is used.
+    }
+    if (this.baseVersions.size >= MAX_BASE_VERSIONS) this.baseVersions.delete(this.baseVersions.keys().next().value as string);
+    this.baseVersions.set(key, info);
+    return info;
+  }
+
+  /**
+   * The declarations a changed file's diff touches: on the current side, and on
+   * the base side, so that a function that was removed or renamed is still
+   * named. Undefined when nothing can be said and the whole file must be assumed.
+   */
+  async changedSymbols(path: string, base: string | null, hunks: FileHunks | undefined): Promise<string[] | undefined> {
+    if (!this.supported(path)) return undefined;
+    this.refresh(path);
+    const current = this.graph.file(path);
+    const names = new Set<string>();
+    if (!hunks) {
+      // New and untracked: everything it declares.
+      if (!current) return undefined;
+      for (const symbol of current.symbols) if (!symbol.name.includes('.')) names.add(symbol.name);
+      if (names.size === 0) names.add(TOP_LEVEL);
+    } else {
+      if (current) for (const name of symbolsAt(current, hunks.newRanges, LIMITS.maxSymbols)) names.add(name);
+      if (base && hunks.oldRanges.length > 0) {
+        const before = await this.baseVersion(base, path);
+        if (before) for (const name of symbolsAt(before, hunks.oldRanges, LIMITS.maxSymbols)) names.add(name);
+        else if (!current) return undefined;
+      }
+    }
+    if (names.size === 0) return undefined;
+    const ordered = [...names].filter((name) => name !== TOP_LEVEL);
+    if (names.has(TOP_LEVEL)) ordered.push(TOP_LEVEL);
+    return ordered.slice(0, LIMITS.maxSymbols);
+  }
+
+  /**
+   * Which declarations an Edit is about to touch, found by locating the text it
+   * replaces in the file as it is now. Null when that cannot be told (a whole-file
+   * Write, a notebook, text that is not there): the whole file is then assumed.
+   */
+  editTargets(tool: string, input: Record<string, unknown>, path: string): string[] | null {
+    if (!this.supported(path)) return null;
+    const edits: { old: unknown; all: unknown }[] =
+      tool === 'Edit'
+        ? [{ old: input.old_string, all: input.replace_all }]
+        : tool === 'MultiEdit' && Array.isArray(input.edits)
+          ? (input.edits as Record<string, unknown>[]).map((edit) => ({ old: edit?.old_string, all: edit?.replace_all }))
+          : [];
+    if (edits.length === 0) return null;
+    let text: string;
+    try {
+      text = readFileSync(join(this.repo.root, path), 'utf8');
+    } catch {
+      return null;
+    }
+    this.refresh(path);
+    const info = this.graph.file(path);
+    if (!info) return null;
+
+    const lineOf = (offset: number): number => {
+      let line = 1;
+      for (let i = text.indexOf('\n'); i >= 0 && i < offset; i = text.indexOf('\n', i + 1)) line++;
+      return line;
+    };
+    const ranges: [number, number][] = [];
+    for (const { old, all } of edits) {
+      if (typeof old !== 'string' || !old.trim()) return null;
+      const lead = old.length - old.trimStart().length;
+      const body = old.trim().length;
+      let at = text.indexOf(old);
+      if (at < 0) return null;
+      while (at >= 0) {
+        ranges.push([lineOf(at + lead), lineOf(at + lead + body - 1)]);
+        if (all !== true) break;
+        at = text.indexOf(old, at + old.length);
+      }
+    }
+    return symbolsAt(info, ranges, LIMITS.maxSymbols);
+  }
+
+  /** What the symbols being edited use and are used by. With no known targets: every top-level declaration of the file. */
+  relations(path: string, targets: string[] | null): Relations[] {
+    const info = this.graph.file(path);
+    if (!info) return [];
+    const names = (targets ?? info.symbols.filter((s) => !s.name.includes('.')).map((s) => s.name)).filter((name) => name !== TOP_LEVEL);
+    return names.slice(0, MAX_RELATED_SYMBOLS).map((symbol) => {
+      const id = nodeId(path, symbol);
+      return { symbol, uses: new Set(this.graph.uses(id)), usedBy: new Set(this.graph.usedBy(id)) };
+    });
+  }
+
+  /**
+   * Declarations a plan names in code spans (`Toolbar`, `Store.add`), by file.
+   * Only a name that identifies exactly one declaration of the repository counts.
+   */
+  namedIn(text: string): Map<string, string[]> {
+    const found = new Map<string, string[]>();
+    const tried = new Set<string>();
+    for (const match of text.matchAll(/`([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)(?:\(\))?`/g)) {
+      const name = match[1] as string;
+      if (name.length < 3 || tried.has(name)) continue;
+      if (tried.size >= MAX_PLAN_NAMES) break;
+      tried.add(name);
+      const ids = this.graph.find(name, 2);
+      const hash = ids[0]?.indexOf('#') ?? -1;
+      if (ids.length !== 1 || !ids[0] || hash < 0) continue;
+      const path = ids[0].slice(0, hash);
+      found.set(path, [...(found.get(path) ?? []), ids[0].slice(hash + 1)]);
+    }
+    return found;
+  }
+}

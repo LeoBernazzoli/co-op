@@ -1,0 +1,12 @@
+node_modules/
+*.log
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+
+# Built server bundle (rebuilt with `npm run build`).
+packages/server/dist/
+
+# NOTE: plugin/dist/ is committed on purpose. Claude Code installs a plugin by
+# copying its folder, with no build step, so the bundled CLI must be in the repo.

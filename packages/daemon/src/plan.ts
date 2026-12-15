@@ -1,0 +1,115 @@
+/** Reading an agent's plan: where plan files live, what the plan is called, which files it names, its task list. */
+import { resolve, sep } from 'node:path';
+import { LIMITS, type PlanTask } from '@coop/protocol';
+
+const status = (value: unknown): PlanTask['status'] => (value === 'completed' || value === 'in_progress' ? value : 'pending');
+
+/** A whole task list in one call, as the TodoWrite tool sends it. */
+export function tasksFromTodos(todos: unknown): PlanTask[] | null {
+  if (!Array.isArray(todos)) return null;
+  const tasks: PlanTask[] = [];
+  for (const item of todos) {
+    if (typeof item !== 'object' || item === null) continue;
+    const todo = item as Record<string, unknown>;
+    const text = typeof todo.content === 'string' ? todo.content : typeof todo.subject === 'string' ? todo.subject : '';
+    if (text) tasks.push({ text, status: status(todo.status) });
+  }
+  return tasks;
+}
+
+/** The id Claude Code gave a new task, wherever its answer carries it. */
+function createdTaskId(response: unknown): string | null {
+  if (typeof response === 'string') return /#(\d+)/.exec(response)?.[1] ?? null;
+  if (typeof response !== 'object' || response === null) return null;
+  const r = response as Record<string, unknown>;
+  const task = typeof r.task === 'object' && r.task !== null ? (r.task as Record<string, unknown>) : {};
+  for (const candidate of [task.id, r.taskId, r.id]) {
+    if (typeof candidate === 'string' && candidate) return candidate;
+    if (typeof candidate === 'number') return String(candidate);
+  }
+  return null;
+}
+
+/**
+ * The task tools that change one task per call (TaskCreate, TaskUpdate): the
+ * list is rebuilt here from the calls. Returns whether `tasks` changed.
+ *
+ * These tools exist only in interactive sessions, so the shapes below come
+ * from the tool definitions, not from a captured hook input: they are read
+ * tolerantly. A new task whose id cannot be found is numbered by position,
+ * which is how Claude Code numbers a list that starts in the session.
+ */
+export function applyTaskCall(tasks: Map<string, PlanTask>, tool: string, input: Record<string, unknown>, response: unknown): boolean {
+  const subject = typeof input.subject === 'string' ? input.subject.trim() : '';
+  if (tool === 'TaskCreate') {
+    if (!subject) return false;
+    tasks.set(createdTaskId(response) ?? String(tasks.size + 1), { text: subject, status: 'pending' });
+    return true;
+  }
+  if (tool !== 'TaskUpdate') return false;
+  const id = typeof input.taskId === 'string' ? input.taskId : typeof input.taskId === 'number' ? String(input.taskId) : '';
+  if (!id) return false;
+  if (input.status === 'deleted') return tasks.delete(id);
+  const known = tasks.get(id);
+  if (!known && !subject) return false;
+  tasks.set(id, { text: subject || known?.text || '', status: input.status === undefined ? (known?.status ?? 'pending') : status(input.status) });
+  return true;
+}
+
+/**
+ * Claude Code writes plans as Markdown under a `plans` directory in its config
+ * folder (`~/.claude/plans/` by default). COOP_PLANS_DIR adds one more place.
+ */
+export function isPlanFile(absolutePath: string): boolean {
+  if (!absolutePath.toLowerCase().endsWith('.md')) return false;
+  const path = resolve(absolutePath);
+  const extra = process.env.COOP_PLANS_DIR?.trim();
+  if (extra && path.startsWith(resolve(extra) + sep)) return true;
+  return path.split(sep).join('/').includes('/.claude/plans/');
+}
+
+/** The first Markdown heading, else the first line with text. */
+export function planTitle(text: string): string {
+  const lines = text.split('\n').map((line) => line.trim());
+  const heading = lines.find((line) => /^#{1,6}\s+\S/.test(line));
+  const title = (heading ?? lines.find(Boolean) ?? '').replace(/^#{1,6}\s+/, '').replace(/[*_`]/g, '');
+  return title.slice(0, LIMITS.maxPlanTitle);
+}
+
+/**
+ * Which of the repository's files a plan talks about. Pure string matching
+ * against the known file list: no model call, and nothing is invented. A bare
+ * file name or a partial path counts only when it identifies exactly one file.
+ */
+export function mentionedFiles(text: string, files: string[]): string[] {
+  const exact = new Set(files);
+  const bySuffix = new Map<string, string[]>();
+  for (const file of files) {
+    const parts = file.split('/');
+    // Every trailing sub-path: `src/ui/Toolbar.tsx` is findable as `ui/Toolbar.tsx` and `Toolbar.tsx`.
+    for (let i = 1; i < parts.length; i++) {
+      const suffix = parts.slice(i).join('/');
+      const list = bySuffix.get(suffix);
+      if (list) list.push(file);
+      else bySuffix.set(suffix, [file]);
+    }
+  }
+
+  const found = new Set<string>();
+  for (const raw of text.match(/[A-Za-z0-9_@.+\-/[\]()]+/g) ?? []) {
+    // Shed what prose and Markdown wrap around a path: `./x.ts`, `(x.ts)`, `x.ts:42`, `x.ts.`
+    const token = raw
+      .replace(/^[([]+/, '')
+      .replace(/^\.\//, '')
+      .replace(/:\d+(?::\d+)?$/, '')
+      .replace(/[.,:;)\]]+$/, '');
+    if (!token.includes('.') && !token.includes('/')) continue;
+    if (exact.has(token)) found.add(token);
+    else {
+      const candidates = bySuffix.get(token);
+      if (candidates?.length === 1 && candidates[0]) found.add(candidates[0]);
+    }
+    if (found.size >= LIMITS.maxPlanNodes) break;
+  }
+  return [...found].sort();
+}

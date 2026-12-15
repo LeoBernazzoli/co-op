@@ -1,0 +1,437 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { LIMITS } from '@coop/protocol';
+
+function git(root: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      ['-C', root, '-c', 'core.quotePath=false', ...args],
+      {
+        maxBuffer: 32 * 1024 * 1024,
+        timeout: 15_000,
+        // This runs in the background while the developer and the agent use git:
+        // never take the index lock out from under them.
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      },
+      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+    );
+  });
+}
+
+/** How a git command ended, whatever its exit status: for commands whose status is part of the answer. */
+export interface GitResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+/**
+ * Run git and report rather than throw. `input` goes to its stdin; `env` is
+ * added to the environment (an index of its own, a fixed identity).
+ */
+export function gitResult(root: string, args: string[], options: { input?: string; env?: Record<string, string>; timeoutMs?: number } = {}): Promise<GitResult> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      'git',
+      ['-C', root, '-c', 'core.quotePath=false', ...args],
+      { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 30_000, env: { ...process.env, ...options.env } },
+      (error, stdout, stderr) => resolve({ code: error ? (typeof error.code === 'number' ? error.code : -1) : 0, stdout, stderr }),
+    );
+    // git may exit before it reads what is sent (a command that fails at once, or one that never reads
+    // stdin): the write then fails with EPIPE. Its exit code already says what happened; unhandled, the
+    // error would end the daemon. On Linux this happens even with nothing to send.
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(options.input ?? '');
+  });
+}
+
+/** Like `git`, but null instead of throwing: most questions here have "no" as a normal answer. */
+const tryGit = (root: string, args: string[]): Promise<string | null> => git(root, args).then((out) => out, () => null);
+
+const splitNul = (out: string | null): string[] => (out ? out.split('\0').filter(Boolean) : []);
+
+export async function currentBranch(root: string): Promise<string> {
+  const name = (await tryGit(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']))?.trim();
+  if (name) return name;
+  const sha = (await tryGit(root, ['rev-parse', '--short', 'HEAD']))?.trim();
+  return sha ? `detached@${sha}` : 'no-commits';
+}
+
+export async function gitUserName(root: string): Promise<string | null> {
+  return (await tryGit(root, ['config', '--get', 'user.name']))?.trim() || null;
+}
+
+/**
+ * Reduce a remote URL to `host/path`, so that SSH and HTTPS clones of the same
+ * repository land in the same room. Local paths are kept as they are.
+ */
+export function normalizeRemote(url: string): string {
+  let rest = url.trim();
+  const scheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.exec(rest);
+  if (scheme) {
+    rest = rest.slice(scheme[0].length).replace(/^[^@/]+@/, '');
+  } else {
+    // scp-like syntax: [user@]host:path
+    const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/)(.+)$/.exec(rest);
+    if (scp) rest = `${scp[1]}/${scp[2]}`;
+  }
+  rest = rest.replace(/\/+$/, '').replace(/\.git$/i, '');
+  const slash = rest.indexOf('/');
+  if (slash <= 0) return rest;
+  const host = rest.slice(0, slash).toLowerCase().replace(/:\d+$/, '');
+  return host + rest.slice(slash);
+}
+
+/** What identifies "the same repository" across machines: the origin URL, else the root commit. */
+export async function repoKey(root: string): Promise<string | null> {
+  const origin = (await tryGit(root, ['config', '--get', 'remote.origin.url']))?.trim();
+  if (origin) return normalizeRemote(origin);
+  const first = (await tryGit(root, ['rev-list', '--max-parents=0', 'HEAD']))?.trim().split('\n')[0];
+  return first ? `root:${first}` : null;
+}
+
+export function roomFor(key: string): string {
+  return createHash('sha256').update(`coop:1:${key}`).digest('hex').slice(0, 32);
+}
+
+/**
+ * The commit this checkout's work is measured against: where it forked from the
+ * main branch. Null when there is no commit at all.
+ */
+export async function baseCommit(root: string): Promise<string | null> {
+  const head = (await tryGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD']))?.trim();
+  if (!head) return null;
+  const candidates: string[] = [];
+  const originHead = (await tryGit(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']))?.trim();
+  if (originHead) candidates.push(originHead);
+  candidates.push('refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master');
+  for (const ref of candidates) {
+    const base = (await tryGit(root, ['merge-base', 'HEAD', ref]))?.trim();
+    if (base) return base;
+  }
+  // No main branch to compare with: only uncommitted work counts.
+  return head;
+}
+
+/** Every path that differs from `base` in the working tree: committed, staged, unstaged or untracked. */
+export async function changedFiles(root: string, base: string | null): Promise<string[]> {
+  const names = new Set<string>();
+  if (base) {
+    for (const file of splitNul(await tryGit(root, ['diff', '--name-only', '--no-renames', '-z', base, '--']))) names.add(file);
+  }
+  for (const file of splitNul(await tryGit(root, ['ls-files', '--others', '--exclude-standard', '-z']))) names.add(file);
+  return [...names].sort();
+}
+
+/** Files in the working tree that git does not track yet (ignored files excluded). */
+export async function untrackedFiles(root: string): Promise<string[]> {
+  return splitNul(await tryGit(root, ['ls-files', '--others', '--exclude-standard', '-z']));
+}
+
+/** Every file git knows in the working tree, tracked or new (ignored files excluded). */
+export async function knownFiles(root: string): Promise<string[]> {
+  return splitNul(await tryGit(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']));
+}
+
+/**
+ * Lines git offers as "the enclosing declaration" that say nothing about where
+ * a change is: for a change near the top of a file the nearest line above it is
+ * usually an import.
+ */
+const NOT_AN_AREA = /^(import\b|export\s+(\*|\{[^}]*\})\s+from\b|from\s+\S+\s+import\b|#\s*include\b|using\s|package\s|use\s|require\()/;
+
+/** Source files, where the line git shows above a change is usually a declaration. */
+const CODE_FILE = /\.(c|h|cc|cpp|cxx|hh|hpp|hxx|m|mm|cs|java|kt|kts|scala|groovy|swift|go|rs|php|rb|py|pyi|js|jsx|mjs|cjs|ts|tsx|mts|cts|dart|lua|pl|pm|ex|exs|erl|hs|ml|mli|fs|fsx|clj|cljs|r|jl|vue|svelte|zig|nim|sol|sh|bash|zsh)$/i;
+/**
+ * Languages where a declaration may start without a keyword (`int main(`,
+ * `void Foo::bar() const {`, `async load(id) {`, `init(x: Int) {`, `name() {` in a
+ * shell script). Elsewhere (Python, Ruby, Go, Rust...) a declaration always
+ * starts with one, and a line without it is not taken for one.
+ */
+const SIGNATURE_FILE = /\.(c|h|cc|cpp|cxx|hh|hpp|hxx|m|mm|cs|java|kt|kts|groovy|swift|dart|js|jsx|mjs|cjs|ts|tsx|mts|cts|vue|svelte|sh|bash|zsh)$/i;
+/** Of those, the ones whose style may put the brace of a function on the next line. */
+const BRACE_BELOW_FILE = /\.(c|h|cc|cpp|cxx|hh|hpp|hxx|m|mm|cs|java|groovy|dart)$/i;
+const MODIFIER_WORDS = 'export|default|public|private|protected|internal|static|abstract|final|async|override|virtual|extern|inline|unsafe|open|sealed|data|partial|declare|local';
+const MODIFIERS = String.raw`(?:(?:${MODIFIER_WORDS}|pub(?:\([\w\s:]*\))?)\s+)*`;
+const NAME = String.raw`[A-Za-z_$][\w$]*(?:(?:\.|::)[A-Za-z_$~][\w$]*)*`;
+/** `export function alpha(`, `def handle(`, `func (s *Server) Handle(`, `impl<T> Foo for`, `class Foo`. */
+const DECLARED = new RegExp(
+  String.raw`^${MODIFIERS}(function\*?|class|interface|struct|enum(?:\s+(?:class|struct))?|trait|impl|module|namespace|type|def|fn|func|fun|sub|proc|object|record|protocol|extension|defmodule|defp|defmacro)(?![\w$])\s*(?:<[^>]*>\s*)?(?:\([^)]*\)\s*)?(${NAME})`,
+);
+/**
+ * What may follow a declared name: code (`(`, `{`, `<`, `:`, `=`, `extends`, `for`
+ * in `impl Foo for Bar`, `do`, one type as in Go's `type Id int`), not words:
+ * `type sk_live_... to unlock the admin panel` is a sentence.
+ */
+const DECLARED_REST = /^(?:\s*$|[(<[*;,]|\s*(?:[{:=<;]|->)|\s+(?:extends|implements|with|where|for|do|of|struct|interface|func|map\[|chan|inherits|final|sealed|derives|deriving)(?![\w$])|\s+[\w$.*[\]]+\s*[{;]?\s*$)/;
+/** `export const useTasks = (`, `let load = async function`. A constant with a value is not one. */
+const BOUND = new RegExp(String.raw`^${MODIFIERS}(const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=\s*(?:async\s*)?(?:function(?![\w$])|\(|[A-Za-z_$][\w$]*\s*=>)`);
+/** `public void handle(Request r) {`, `static int parse_args(int argc, char **argv)`, `Foo::bar() const {`. */
+const SIGNATURE = new RegExp(String.raw`^((?:[\w$<>\[\],.*&:?@]+\s+)*?)[*&]*(${NAME})\s*\(`);
+const NOT_A_NAME = /^(if|else|elif|for|foreach|while|do|switch|case|catch|try|finally|return|throw|new|await|yield|with|unless|until|loop|match|when|sizeof|typeof|delete|assert|print|echo)$/;
+/** Words before a name that only a modifier, an annotation or a built-in type can be: they do not count towards the two words a return type may take. */
+const TYPE_WORDS = new RegExp(
+  String.raw`^(?:@[\w.]+|${MODIFIER_WORDS}|const|constexpr|consteval|unsigned|signed|long|short|struct|enum|union|volatile|register|synchronized|native|transient|strictfp|explicit|friend|mutable|template|void|int|char|bool|boolean|float|double|byte|auto|get|set|required|convenience|mutating|operator|suspend|tailrec|fileprivate|readonly)$`,
+);
+/** One word of a return type: `int`, `Map<K, V>`, `std::string&`, `char*`, `int[]`, `Task<T>?`, `<T>`, `@Override`. */
+const TYPE_TOKEN = /^[*&]*[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$~][\w$]*)*(?:<.*>)?(?:\[\])*[*&?]*$|^<.*>$|^@[\w.]+$/;
+/** Words of a sentence: a return type is never one of these, and a parameter is never one followed by more words. */
+const PROSE_WORDS = /^(?:a|an|the|is|are|was|were|be|to|of|and|or|in|on|at|by|for|with|from|as|it|this|that|these|those|see|use|uses|set|sets|your|our|my|we|you|please|note|then|if|when|not|no)$/i;
+const PROSE_IN_PARAMETER = /^(?:a|an|the|is|are|was|were|be|to|of|and|or|for|with|see|use|uses|your|our|my|please|note)$/i;
+/** After a parameter list with the brace on the next line: nothing, or ` const`, ` throws IOException`. */
+const SIGNATURE_END = /^(?:\s*(?:const|noexcept|override|final|throws\s+[\w$.]+(?:\s*,\s*[\w$.]+)*))*\s*$/;
+
+/**
+ * Names that are not repeated even as a name: the shape of a key or a token
+ * (`sk_live_...`, `ghp_...`, `AKIA...`, a long hex string, or a long run of
+ * letters and digits with digits in several places and about as many capitals
+ * as small letters, which a name such as `Uint8ClampedArrayConstructor` is not).
+ */
+const CREDENTIAL = /^(?:(?:sk|pk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|glpat|xox[abprs]|AKIA[0-9A-Z]{8}|ASIA[0-9A-Z]{8}|AIza[\w-]{16}|eyJ[\w-]{8}|npm_[A-Za-z0-9]{16}|hf_[A-Za-z0-9]{16})/;
+function looksRandom(part: string): boolean {
+  if (part.length < 20 || !/\d/.test(part)) return false;
+  if (part.length >= 32 && /^[0-9a-f]+$/i.test(part)) return true;
+  const digitRuns = part.match(/\d+/g)?.length ?? 0;
+  if (!/[a-z]/.test(part)) return /^[A-Z0-9]+$/.test(part) && digitRuns >= 3;
+  const capitals = part.replace(/[^A-Z]/g, '').length / part.replace(/[^A-Za-z]/g, '').length;
+  return capitals >= 0.3 && capitals <= 0.8 && digitRuns >= 2;
+}
+export function credentialShaped(name: string): boolean {
+  return name.split(/\.|::/).some((part) => CREDENTIAL.test(part) || looksRandom(part));
+}
+
+/** Where the parenthesis that opens at `open` closes on this line, or -1. */
+function closingParen(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')' && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/**
+ * `int main(`, `Foo::bar() const {`: the name, when the line reads as a
+ * signature and not as a call (`setToken("x", {`, `describe('suite', () => {`)
+ * or a sentence (`Uses the sandbox key ... (rotate monthly):`).
+ */
+function signatureName(path: string, text: string): string | null {
+  if (!SIGNATURE_FILE.test(path)) return null;
+  const signature = SIGNATURE.exec(text);
+  if (!signature) return null;
+  const name = signature[2] ?? '';
+  const first = /^[A-Za-z_$][\w$]*/.exec(text)?.[0] ?? '';
+  if (!name || NOT_A_NAME.test(first) || NOT_A_NAME.test(name.split(/\.|::/).pop() ?? '')) return null;
+  // The words before the name: modifiers, then a return type of at most two words (`Map<K, V>` is one).
+  const words: string[] = [];
+  for (const word of (signature[1] ?? '').trim().split(/\s+/).filter(Boolean)) {
+    const last = words.length - 1;
+    const unclosed = last >= 0 ? (words[last]!.match(/</g)?.length ?? 0) - (words[last]!.match(/>/g)?.length ?? 0) : 0;
+    if (unclosed > 0) words[last] += ` ${word}`;
+    else words.push(word);
+  }
+  if (words.some((word) => !TYPE_TOKEN.test(word) || PROSE_WORDS.test(word))) return null;
+  if (words.filter((word) => !TYPE_WORDS.test(word)).length > 2) return null;
+  // The parameters: never a string, a callback or a statement, which is what a call carries; never a phrase.
+  const open = signature[0].length - 1;
+  const close = closingParen(text, open);
+  const params = close < 0 ? text.slice(open + 1) : text.slice(open + 1, close);
+  if (/["'`;]|=>|\bfunction\b/.test(params)) return null;
+  for (const param of params.split(',')) {
+    const parts = param.trim().split(/\s+/);
+    if (parts.slice(0, -1).some((part) => PROSE_IN_PARAMETER.test(part))) return null;
+  }
+  // A parameter list that goes on below (`public Response handle(`): only after a return type.
+  if (close < 0) return words.length > 0 && /[(,]$/.test(text) ? name : null;
+  // What follows is a return type, `const`, `throws`, an initializer list: not `.then(...)` or `=> {`.
+  const rest = text.slice(close + 1);
+  if (/["'`;]|=>|^\s*[.[]/.test(rest)) return null;
+  if (/\{$/.test(rest)) return name;
+  // The brace on the next line: only after a return type, in a language written that way.
+  return words.length > 0 && BRACE_BELOW_FILE.test(path) && SIGNATURE_END.test(rest) ? name : null;
+}
+
+/**
+ * What may be said about where in a file a change is: only the name of the
+ * declaration git shows above it (`function alpha`, `def handle`, `handle()`),
+ * never the rest of that line. git shows the nearest line above the change that
+ * starts with a letter: in a docstring, a comment or a multi-line string that is
+ * a sentence, which gives no name. In a file that is not source code the line can
+ * be anything, such as `DATABASE_URL=postgres://app:secret@db`: nothing is said.
+ * Nor is a name shaped like a key or a token.
+ */
+export function areaLabel(path: string, line: string): string | null {
+  const text = line.trim();
+  if (!text || !CODE_FILE.test(path) || NOT_AN_AREA.test(text)) return null;
+  let kind = '';
+  let name: string | null = null;
+  const declared = DECLARED.exec(text);
+  const bound = BOUND.exec(text);
+  if (declared && DECLARED_REST.test(text.slice(declared[0].length))) [kind, name] = [`${declared[1]} `, declared[2] ?? null];
+  else if (bound) [kind, name] = [`${bound[1]} `, bound[2] ?? null];
+  else name = signatureName(path, text);
+  if (!name || credentialShaped(name)) return null;
+  return kind ? `${kind}${name}` : `${name}()`;
+}
+
+/**
+ * Pull the "where in the file" hints out of a zero-context diff: git prints the
+ * enclosing declaration after each hunk header (`@@ -1 +1 @@ function foo() {`),
+ * and only its name is kept (see areaLabel).
+ */
+export function parseHunkAreas(diff: string, maxAreas: number, maxLength: number): Map<string, string[]> {
+  const areas = new Map<string, string[]>();
+  for (const [file, hunks] of parseHunks(diff, maxAreas, maxLength)) if (hunks.areas.length) areas.set(file, hunks.areas);
+  return areas;
+}
+
+/** Where a file differs from the base: the hints above, and the changed lines on each side (1-based, inclusive). */
+export interface FileHunks {
+  areas: string[];
+  /** Lines of the base version that were changed or removed. */
+  oldRanges: [number, number][];
+  /** Lines of the current version that are new or changed; for a pure deletion, the line it happened at. */
+  newRanges: [number, number][];
+}
+
+export function parseHunks(diff: string, maxAreas: number, maxLength: number): Map<string, FileHunks> {
+  const files = new Map<string, FileHunks>();
+  let file: string | null = null;
+  let inHeader = false;
+  const name = (raw: string) => raw.replace(/\t$/, '').replace(/^"(.*)"$/, '$1');
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      file = null;
+      inHeader = true;
+    } else if (inHeader && (line.startsWith('--- a/') || line.startsWith('+++ b/'))) {
+      file = name(line.slice(6));
+    } else if (line.startsWith('@@')) {
+      inHeader = false;
+      const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/.exec(line);
+      if (!file || !header) continue;
+      let hunks = files.get(file);
+      if (!hunks) files.set(file, (hunks = { areas: [], oldRanges: [], newRanges: [] }));
+      const [oldStart, oldCount, newStart, newCount] = [Number(header[1]), Number(header[2] ?? 1), Number(header[3]), Number(header[4] ?? 1)];
+      if (oldCount > 0) hunks.oldRanges.push([oldStart, oldStart + oldCount - 1]);
+      if (newCount > 0) hunks.newRanges.push([newStart, newStart + newCount - 1]);
+      else hunks.newRanges.push([Math.max(1, newStart), Math.max(1, newStart)]);
+      const area = areaLabel(file, header[5] ?? '')?.slice(0, maxLength);
+      if (area && hunks.areas.length < maxAreas && !hunks.areas.includes(area)) hunks.areas.push(area);
+    }
+  }
+  return files;
+}
+
+const MAX_FILES_FOR_AREAS = 200;
+
+/** The text of a file as it is in a commit; null when it does not exist there or is too large to matter. */
+export async function fileAt(root: string, commit: string, path: string): Promise<string | null> {
+  return tryGit(root, ['show', `${commit}:${path}`]);
+}
+
+export async function headCommit(root: string): Promise<string | null> {
+  return (await tryGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD']))?.trim() || null;
+}
+
+export async function fileHunks(root: string, base: string, files: string[]): Promise<Map<string, FileHunks>> {
+  if (files.length === 0) return new Map();
+  const diff = await tryGit(root, [
+    'diff',
+    '-U0',
+    '--no-color',
+    '--no-ext-diff',
+    '--no-renames',
+    '--src-prefix=a/',
+    '--dst-prefix=b/',
+    base,
+    '--',
+    ...files.slice(0, MAX_FILES_FOR_AREAS),
+  ]);
+  return diff ? parseHunks(diff, LIMITS.maxAreas, LIMITS.maxAreaLength) : new Map();
+}
+
+/** How many commits on this branch touched `path` after `commit`; null when that commit is not known here. */
+export async function commitsSince(root: string, commit: string, path: string): Promise<number | null> {
+  const count = (await tryGit(root, ['rev-list', '--count', `${commit}..HEAD`, '--', path]))?.trim();
+  return count && /^\d+$/.test(count) ? Number(count) : null;
+}
+
+/** One file's diff against a commit; null when git cannot tell. */
+export const fileDiff = (root: string, commit: string, path: string): Promise<string | null> => tryGit(root, ['diff', commit, '--', path]);
+
+/** The newest commit both `a` and `b` descend from, when both are known here. */
+export async function commonBase(root: string, a: string, b: string): Promise<string | null> {
+  if (a === b) return a;
+  return (await tryGit(root, ['merge-base', a, b]))?.trim() || null;
+}
+
+/** The commit a ref or expression names; null when it names none. */
+export async function resolveCommit(root: string, ref: string): Promise<string | null> {
+  return (await tryGit(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]))?.trim() || null;
+}
+
+/** The main branch as this checkout last saw it on the remote, else its local main. */
+export async function mainRef(root: string): Promise<string | null> {
+  const originHead = (await tryGit(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']))?.trim();
+  for (const ref of [originHead, 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']) {
+    if (ref && (await resolveCommit(root, ref))) return ref;
+  }
+  return null;
+}
+
+/** `[major, minor]` of the git in use; null when it cannot be told. */
+export async function gitVersion(root: string): Promise<[number, number] | null> {
+  const match = /(\d+)\.(\d+)/.exec((await tryGit(root, ['version'])) ?? '');
+  return match ? [Number(match[1]), Number(match[2])] : null;
+}
+
+/** True when nothing is staged or changed in tracked files: what a merge into the working tree needs. */
+export async function isClean(root: string): Promise<boolean> {
+  const status = await tryGit(root, ['status', '--porcelain', '--untracked-files=no']);
+  return status !== null && status.trim() === '';
+}
+
+/** Commits made by coop itself (bases, never work) carry a fixed identity: they must not depend on the developer's git setup. */
+const COOP_IDENTITY = {
+  GIT_AUTHOR_NAME: 'coop',
+  GIT_AUTHOR_EMAIL: 'coop@localhost',
+  GIT_COMMITTER_NAME: 'coop',
+  GIT_COMMITTER_EMAIL: 'coop@localhost',
+};
+
+/**
+ * A commit whose tree is `parent`'s with some files replaced, written without
+ * touching the working tree or the index. Null when git refuses.
+ */
+export async function commitWithFiles(root: string, parent: string, files: ReadonlyMap<string, string>, message: string, indexFile: string): Promise<string | null> {
+  const env = { GIT_INDEX_FILE: indexFile };
+  if ((await gitResult(root, ['read-tree', parent], { env })).code !== 0) return null;
+  for (const [path, text] of files) {
+    const blob = await gitResult(root, ['hash-object', '-w', '--stdin'], { input: text });
+    if (blob.code !== 0) return null;
+    // An executable stays one; anything else is a plain file.
+    const mode = /^(\d{6}) blob /.exec((await tryGit(root, ['ls-tree', parent, '--', path])) ?? '')?.[1] ?? '100644';
+    if ((await gitResult(root, ['update-index', '--add', '--cacheinfo', `${mode},${blob.stdout.trim()},${path}`], { env })).code !== 0) return null;
+  }
+  const tree = await gitResult(root, ['write-tree'], { env });
+  if (tree.code !== 0) return null;
+  // Fixed dates: the same parent and files always give the same commit.
+  const commit = await gitResult(root, ['commit-tree', tree.stdout.trim(), '-p', parent, '-m', message], {
+    env: { ...COOP_IDENTITY, GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z' },
+  });
+  return commit.code === 0 ? commit.stdout.trim() : null;
+}
+
+/** Point a ref at a commit, or remove it when `commit` is null. */
+export async function setRef(root: string, ref: string, commit: string | null): Promise<void> {
+  await gitResult(root, commit ? ['update-ref', ref, commit] : ['update-ref', '-d', ref]);
+}
+
+/** Where two files differ, for a file git does not track: `before` and `after` are paths on disk. */
+export async function hunksBetween(root: string, before: string, after: string): Promise<FileHunks | undefined> {
+  // --no-index exits 1 when the files differ: that is the answer, not a failure.
+  const diff = await gitResult(root, ['diff', '--no-index', '-U0', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--', before, after]);
+  if (diff.code !== 0 && diff.code !== 1) return undefined;
+  return [...parseHunks(diff.stdout, LIMITS.maxAreas, LIMITS.maxAreaLength).values()][0] ?? { areas: [], oldRanges: [], newRanges: [] };
+}

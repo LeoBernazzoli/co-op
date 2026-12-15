@@ -1,0 +1,320 @@
+diff --git a/src/components/Dropdown.tsx b/src/components/Dropdown.tsx
+new file mode 100644
+index 0000000..4eb0bf2
+--- /dev/null
++++ b/src/components/Dropdown.tsx
+@@ -0,0 +1,63 @@
++import { useCallback, useId, useRef, useState } from 'react';
++import { useClickOutside } from '../hooks/useClickOutside';
++import { Button } from './Button';
++
++export interface DropdownItem {
++  id: string;
++  label: string;
++}
++
++export interface DropdownProps {
++  label: string;
++  items: readonly DropdownItem[];
++  onSelect: (id: string) => void;
++  disabled?: boolean;
++}
++
++/** A button that opens a menu of actions and closes it once one is picked. */
++export function Dropdown({ label, items, onSelect, disabled = false }: DropdownProps) {
++  const [open, setOpen] = useState(false);
++  const root = useRef<HTMLDivElement>(null);
++  const menuId = useId();
++  const close = useCallback(() => setOpen(false), []);
++  useClickOutside(root, close);
++
++  return (
++    <div
++      ref={root}
++      className="dropdown"
++      onKeyDown={(event) => {
++        if (event.key === 'Escape') close();
++      }}
++    >
++      <Button
++        aria-haspopup="menu"
++        aria-expanded={open}
++        aria-controls={open ? menuId : undefined}
++        disabled={disabled}
++        onClick={() => setOpen((value) => !value)}
++      >
++        {label}
++      </Button>
++      {open ? (
++        <ul id={menuId} className="dropdown__menu" role="menu">
++          {items.map((item) => (
++            <li key={item.id} role="none">
++              <button
++                type="button"
++                role="menuitem"
++                className="dropdown__item"
++                onClick={() => {
++                  close();
++                  onSelect(item.id);
++                }}
++              >
++                {item.label}
++              </button>
++            </li>
++          ))}
++        </ul>
++      ) : null}
++    </div>
++  );
++}
+diff --git a/src/components/Toolbar.test.tsx b/src/components/Toolbar.test.tsx
+index a709cee..a749b3a 100644
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@ -7,10 +7,18 @@ import { Toolbar } from './Toolbar';
+ function renderToolbar(sort: SortOrder = { key: 'updatedAt', direction: 'desc' }) {
+   const onSortChange = vi.fn();
+   const onNewDocument = vi.fn();
++  const onExport = vi.fn();
+   render(
+-    <Toolbar title="Documents" count={3} sort={sort} onSortChange={onSortChange} onNewDocument={onNewDocument} />,
++    <Toolbar
++      title="Documents"
++      count={3}
++      sort={sort}
++      onSortChange={onSortChange}
++      onNewDocument={onNewDocument}
++      onExport={onExport}
++    />,
+   );
+-  return { onSortChange, onNewDocument };
++  return { onSortChange, onNewDocument, onExport };
+ }
+ 
+ describe('Toolbar', () => {
+@@ -37,4 +45,12 @@ describe('Toolbar', () => {
+     await userEvent.click(screen.getByRole('button', { name: 'Sort ascending' }));
+     expect(onSortChange).toHaveBeenCalledWith({ key: 'sizeBytes', direction: 'asc' });
+   });
++
++  it('exports in the format picked from the menu and closes it', async () => {
++    const { onExport } = renderToolbar();
++    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
++    await userEvent.click(screen.getByRole('menuitem', { name: 'JSON' }));
++    expect(onExport).toHaveBeenCalledWith('json');
++    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
++  });
+ });
+diff --git a/src/components/Toolbar.tsx b/src/components/Toolbar.tsx
+index b31e085..53534be 100644
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@ -1,7 +1,9 @@
++import { EXPORT_FORMATS, type ExportFormat } from '../lib/export';
+ import { pluralize } from '../lib/format';
+ import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+ import type { SortKey, SortOrder } from '../types';
+ import { Button } from './Button';
++import { Dropdown } from './Dropdown';
+ 
+ export interface ToolbarProps {
+   title: string;
+@@ -10,9 +12,10 @@ export interface ToolbarProps {
+   sort: SortOrder;
+   onSortChange: (sort: SortOrder) => void;
+   onNewDocument: () => void;
++  onExport: (format: ExportFormat) => void;
+ }
+ 
+-export function Toolbar({ title, count, sort, onSortChange, onNewDocument }: ToolbarProps) {
++export function Toolbar({ title, count, sort, onSortChange, onNewDocument, onExport }: ToolbarProps) {
+   const ascending = sort.direction === 'asc';
+ 
+   return (
+@@ -45,6 +48,12 @@ export function Toolbar({ title, count, sort, onSortChange, onNewDocument }: Too
+       >
+         {ascending ? '↑' : '↓'}
+       </Button>
++      <Dropdown
++        label="Export"
++        items={EXPORT_FORMATS}
++        disabled={count === 0}
++        onSelect={(id) => onExport(id as ExportFormat)}
++      />
+       <Button variant="primary" onClick={onNewDocument}>
+         New document
+       </Button>
+diff --git a/src/hooks/useClickOutside.ts b/src/hooks/useClickOutside.ts
+new file mode 100644
+index 0000000..9035b68
+--- /dev/null
++++ b/src/hooks/useClickOutside.ts
+@@ -0,0 +1,12 @@
++import { useEffect, type RefObject } from 'react';
++
++/** Calls `onOutside` when a mouse press lands outside the referenced element. */
++export function useClickOutside(ref: RefObject<HTMLElement | null>, onOutside: () => void): void {
++  useEffect(() => {
++    const onMouseDown = (event: MouseEvent) => {
++      if (ref.current && !ref.current.contains(event.target as Node)) onOutside();
++    };
++    document.addEventListener('mousedown', onMouseDown);
++    return () => document.removeEventListener('mousedown', onMouseDown);
++  }, [ref, onOutside]);
++}
+diff --git a/src/lib/export.test.ts b/src/lib/export.test.ts
+new file mode 100644
+index 0000000..5ccf358
+--- /dev/null
++++ b/src/lib/export.test.ts
+@@ -0,0 +1,38 @@
++import { describe, expect, it } from 'vitest';
++import type { DocumentItem } from '../types';
++import { toCsv, toJson } from './export';
++
++const documents: DocumentItem[] = [
++  {
++    id: 'doc-1',
++    title: 'Plan, "final"',
++    kind: 'note',
++    owner: 'Ada',
++    updatedAt: '2026-03-01T00:00:00.000Z',
++    sizeBytes: 12,
++    starred: true,
++  },
++];
++
++describe('toCsv', () => {
++  it('writes a header row and quotes values that need it', () => {
++    expect(toCsv(documents)).toBe(
++      'title,kind,owner,updatedAt,sizeBytes,starred\n"Plan, ""final""",note,Ada,2026-03-01T00:00:00.000Z,12,true',
++    );
++  });
++});
++
++describe('toJson', () => {
++  it('exports the listed fields only', () => {
++    expect(JSON.parse(toJson(documents))).toEqual([
++      {
++        title: 'Plan, "final"',
++        kind: 'note',
++        owner: 'Ada',
++        updatedAt: '2026-03-01T00:00:00.000Z',
++        sizeBytes: 12,
++        starred: true,
++      },
++    ]);
++  });
++});
+diff --git a/src/lib/export.ts b/src/lib/export.ts
+new file mode 100644
+index 0000000..d8c9245
+--- /dev/null
++++ b/src/lib/export.ts
+@@ -0,0 +1,40 @@
++import type { DocumentItem } from '../types';
++
++export type ExportFormat = 'csv' | 'json';
++
++export const EXPORT_FORMATS: ReadonlyArray<{ id: ExportFormat; label: string; mime: string }> = [
++  { id: 'csv', label: 'CSV', mime: 'text/csv' },
++  { id: 'json', label: 'JSON', mime: 'application/json' },
++];
++
++const COLUMNS = ['title', 'kind', 'owner', 'updatedAt', 'sizeBytes', 'starred'] as const;
++
++function csvCell(value: string | number | boolean): string {
++  const text = String(value);
++  return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
++}
++
++export function toCsv(documents: readonly DocumentItem[]): string {
++  const rows = documents.map((doc) => COLUMNS.map((column) => csvCell(doc[column])).join(','));
++  return [COLUMNS.join(','), ...rows].join('\n');
++}
++
++export function toJson(documents: readonly DocumentItem[]): string {
++  const rows = documents.map((doc) => Object.fromEntries(COLUMNS.map((column) => [column, doc[column]])));
++  return JSON.stringify(rows, null, 2);
++}
++
++export function serializeDocuments(documents: readonly DocumentItem[], format: ExportFormat): string {
++  return format === 'csv' ? toCsv(documents) : toJson(documents);
++}
++
++/** Serialises the documents and hands the result to the browser as a file download. */
++export function downloadDocuments(documents: readonly DocumentItem[], format: ExportFormat): void {
++  const mime = EXPORT_FORMATS.find((entry) => entry.id === format)?.mime ?? 'text/plain';
++  const url = URL.createObjectURL(new Blob([serializeDocuments(documents, format)], { type: mime }));
++  const link = document.createElement('a');
++  link.href = url;
++  link.download = `documents.${format}`;
++  link.click();
++  URL.revokeObjectURL(url);
++}
+diff --git a/src/pages/DocumentsPage.tsx b/src/pages/DocumentsPage.tsx
+index 3037671..18081c7 100644
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@ -4,6 +4,7 @@ import { Toolbar } from '../components/Toolbar';
+ import { SEED_DOCUMENTS } from '../data/documents';
+ import { useSettings } from '../hooks/useSettings';
+ import { createDocument, removeDocument, toggleStar } from '../lib/documents';
++import { downloadDocuments } from '../lib/export';
+ import { defaultDirection, sortDocuments } from '../lib/sort';
+ import type { DocumentItem, SortOrder } from '../types';
+ 
+@@ -32,6 +33,7 @@ export function DocumentsPage({ initialDocuments = SEED_DOCUMENTS }: DocumentsPa
+         onNewDocument={() =>
+           setDocuments((current) => [...current, createDocument(current, settings.displayName)])
+         }
++        onExport={(format) => downloadDocuments(visibleDocuments, format)}
+       />
+       <DocumentList
+         documents={visibleDocuments}
+diff --git a/src/styles/components.css b/src/styles/components.css
+index 099f3c4..c7906a6 100644
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@ -124,6 +124,41 @@
+   font-size: var(--font-size-sm);
+ }
+ 
++/* Dropdown menu */
++
++.dropdown {
++  position: relative;
++}
++
++.dropdown__menu {
++  position: absolute;
++  top: calc(100% + var(--space-1));
++  right: 0;
++  z-index: 10;
++  min-width: 140px;
++  margin: 0;
++  padding: var(--space-1);
++  list-style: none;
++  background: var(--color-surface);
++  border: 1px solid var(--color-border);
++  border-radius: var(--radius-md);
++  box-shadow: var(--shadow-popover);
++}
++
++.dropdown__item {
++  width: 100%;
++  padding: var(--space-2) var(--space-3);
++  border: none;
++  border-radius: var(--radius-sm);
++  background: none;
++  text-align: left;
++  cursor: pointer;
++}
++
++.dropdown__item:hover {
++  background: var(--color-bg);
++}
++
+ /* Document list */
+ 
+ .document-list {

@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-14T22:14:15.394Z",
+  "finishedAt": "2026-12-14T22:20:01.834Z",
+  "mode": "claude",
+  "withCoop": true,
+  "coop": {
+    "build": "0.1.0+c1ede8f8af",
+    "plugin": "plugin",
+    "shareCode": true
+  },
+  "fixtures": null,
+  "environment": {
+    "node": "v26.15.0",
+    "platform": "darwin-arm64",
+    "git": "2.54.0 (Apple Git-157)",
+    "claude": "2.1.332 (Claude Code)"
+  },
+  "sessionConfig": {
+    "permissionMode": "acceptEdits",
+    "allowedTools": [
+      "Bash(npm run build)",
+      "Bash(npm run build:*)",
+      "Bash(npm test)",
+      "Bash(npm test:*)",
+      "Bash(npm run test)",
+      "Bash(npm run test:*)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run typecheck:*)",
+      "Bash(npx tsc:*)",
+      "Bash(npx vitest:*)",
+      "Bash(coop:*)",
+      "Skill"
+    ],
+    "model": "default",
+    "timeoutMin": 45
+  },
+  "tasks": {
+    "feature-a": {
+      "file": "tasks/feature-a.md",
+      "sha256": "dc485d1de24cc7698af13a998d4c67fabdba7e247f21e53b2ff7999f284e2153"
+    },
+    "feature-b": {
+      "file": "tasks/feature-b.md",
+      "sha256": "fcbbc31206a3c738d90b6c7ab737790a8db9ff50f102b7496361d4778771c07d"
+    }
+  },
+  "artifacts": "results/2026-12-14T22-14-15Z/",
+  "summary": {
+    "runs": 1,
+    "validRuns": 0,
+    "outcomes": {
+      "clean": 0,
+      "textual-conflict": 0,
+      "semantic-conflict": 0,
+      "broken-branch": 0,
+      "invalid": 0
+    },
+    "failedRuns": 1,
+    "textualConflictRate": null,
+    "collisionRate": null,
+    "duplicatedWorkRate": null,
+    "conflictFiles": 0,
+    "conflictHunks": 0,
+    "duplicatedNames": 0,
+    "mergedBuildFailures": 0,
+    "mergedTestFailures": 0,
+    "sessionCostUsd": null,
+    "coop": {
+      "hookCalls": 0,
+      "denials": 0,
+      "denialsOverridden": 0,
+      "notes": 0,
+      "agentCommands": 0
+    }
+  },
+  "runs": [
+    {
+      "index": 1,
+      "error": "git clone --quiet $TMPDIR/coop-bench-pUblYV/origin.git $TMPDIR/coop-bench-pUblYV/integration failed with code 128:\nfatal: failed to copy file to '$TMPDIR/coop-bench-pUblYV/integration/.git/objects/6b/01b0420f0d2f1aa0960b29bb24731e5d41cd52': No such file or directory"
+    }
+  ]
+}

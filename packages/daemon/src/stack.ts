@@ -1,0 +1,390 @@
+/**
+ * Building on a teammate's unmerged work.
+ *
+ * Two changes that need the same lines cannot be placed so that they merge:
+ * one has to be made on top of the other. A checkout can therefore take a
+ * teammate's unmerged version of a file into its working tree and change that.
+ * What makes this merge later is remembering exactly which text was taken, the
+ * snapshot: it is the base the two branches really share for that file, where
+ * git only knows the commit both left main at.
+ *
+ * This module keeps that memory, per branch, in the checkout's git directory:
+ * what this branch took from whom, and what it gave to whom. It writes nothing
+ * to the branch itself.
+ */
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import type { Aliases } from '@coop/graph';
+import { LIMITS, isSnapshotHash } from '@coop/protocol';
+import { commitWithFiles, setRef } from './git.ts';
+import { stateDir, type Repo } from './repo.ts';
+
+/** The name of an exact text: what both sides quote to say "this version". */
+export const snapshotHash = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 32);
+
+/** A file of this branch that is a teammate's unmerged version, with this checkout's changes on top. */
+export interface Adopted {
+  path: string;
+  hash: string;
+  /** The checkout it was taken from. */
+  from: string;
+  user: string;
+  at: number;
+  /** The file was not on main when it was taken: it is theirs entirely. */
+  added: boolean;
+  /** The commit this branch had left main at when the file was taken. Empty when unknown. */
+  fork: string;
+}
+
+/** A version of a file of this branch that a teammate took to build on. */
+export interface Served {
+  path: string;
+  hash: string;
+  /** The checkout that took it. */
+  to: string;
+  user: string;
+  at: number;
+  /** When their own board said their branch is built on this very version; 0 until it does. */
+  confirmedAt: number;
+}
+
+interface BranchStack {
+  adopted: Adopted[];
+  served: Served[];
+}
+
+/** How many versions of one file given to one teammate are remembered. */
+const MAX_SERVED_VERSIONS = 4;
+const MAX_SERVED = 400;
+const SERVED_TTL_MS = 60 * 24 * 3_600_000;
+
+/** A branch name as part of a ref name: git refuses some characters there. */
+const refPart = (branch: string): string => branch.replace(/[^A-Za-z0-9._/-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^[-/.]+|[-/.]+$/g, '') || 'branch';
+
+export class Stack {
+  private branches = new Map<string, BranchStack>();
+  /** The base commit last written for each branch, and what it was made of. */
+  private bases = new Map<string, { key: string; commit: string }>();
+  private readonly cleared = new Set<string>();
+  private readonly repo: Repo;
+  private readonly log: (line: string) => void;
+  private readonly file: string;
+  private readonly snapshots: string;
+
+  constructor(repo: Repo, log: (line: string) => void) {
+    this.repo = repo;
+    this.log = log;
+    this.file = join(stateDir(repo), 'stack.json');
+    this.snapshots = join(stateDir(repo), 'snapshots');
+    this.load();
+  }
+
+  private load(): void {
+    try {
+      const saved = JSON.parse(readFileSync(this.file, 'utf8')) as { branches?: Record<string, { adopted?: unknown; served?: unknown }> };
+      for (const [branch, raw] of Object.entries(saved.branches ?? {})) {
+        const entry = (item: unknown): Record<string, unknown> | null => {
+          const r = typeof item === 'object' && item !== null ? (item as Record<string, unknown>) : null;
+          return r && typeof r.path === 'string' && r.path && isSnapshotHash(r.hash) && typeof r.user === 'string' ? r : null;
+        };
+        const adopted: Adopted[] = [];
+        for (const item of Array.isArray(raw.adopted) ? raw.adopted : []) {
+          const r = entry(item);
+          if (r && typeof r.from === 'string') adopted.push({ path: r.path as string, hash: r.hash as string, from: r.from, user: r.user as string, at: Number(r.at) || 0, added: r.added === true, fork: typeof r.fork === 'string' ? r.fork : '' });
+        }
+        const served: Served[] = [];
+        for (const item of Array.isArray(raw.served) ? raw.served : []) {
+          const r = entry(item);
+          if (r && typeof r.to === 'string') served.push({ path: r.path as string, hash: r.hash as string, to: r.to, user: r.user as string, at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0 });
+        }
+        if (adopted.length || served.length) this.branches.set(branch, { adopted, served });
+      }
+    } catch {
+      // Nothing saved, or not readable: this checkout builds on nobody.
+    }
+  }
+
+  private save(): void {
+    try {
+      const cutoff = Date.now() - SERVED_TTL_MS;
+      for (const [branch, entry] of this.branches) {
+        entry.served = entry.served.filter((served) => served.at >= cutoff).slice(-MAX_SERVED);
+        if (!entry.adopted.length && !entry.served.length) this.branches.delete(branch);
+      }
+      writeFileSync(this.file, JSON.stringify({ v: 1, branches: Object.fromEntries(this.branches) }), { mode: 0o600 });
+      // A snapshot nothing refers to any more is only someone's old code on this disk.
+      const used = new Set<string>();
+      for (const entry of this.branches.values()) for (const item of [...entry.adopted, ...entry.served]) used.add(item.hash);
+      for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync(join(this.snapshots, name));
+    } catch (error) {
+      this.log(`could not save what this branch builds on: ${String(error)}`);
+    }
+  }
+
+  private listSnapshots(): string[] {
+    try {
+      return readdirSync(this.snapshots).filter(isSnapshotHash);
+    } catch {
+      return [];
+    }
+  }
+
+  private branch(name: string): BranchStack {
+    let entry = this.branches.get(name);
+    if (!entry) this.branches.set(name, (entry = { adopted: [], served: [] }));
+    return entry;
+  }
+
+  // ---- the texts ------------------------------------------------------------------------------
+
+  /** Where a snapshot is kept on disk: a plain file, readable by this user only. */
+  snapshotPath(hash: string): string {
+    return join(this.snapshots, isSnapshotHash(hash) ? hash : 'none');
+  }
+
+  /** The exact text a hash names; null when this checkout does not hold it. */
+  snapshot(hash: string): string | null {
+    try {
+      const text = readFileSync(this.snapshotPath(hash), 'utf8');
+      return snapshotHash(text) === hash ? text : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private keep(text: string): string {
+    const hash = snapshotHash(text);
+    mkdirSync(this.snapshots, { recursive: true, mode: 0o700 });
+    writeFileSync(this.snapshotPath(hash), text, { mode: 0o600 });
+    return hash;
+  }
+
+  // ---- what this branch took -------------------------------------------------------------------
+
+  adopted(branch: string): readonly Adopted[] {
+    return this.branches.get(branch)?.adopted ?? [];
+  }
+
+  /** Take these versions as what the branch builds on: each replaces an earlier version of the same file. */
+  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string; added: boolean }[]): void {
+    const entry = this.branch(branch);
+    const paths = new Set(files.map((file) => file.path));
+    const at = Date.now();
+    entry.adopted = [...entry.adopted.filter((item) => !paths.has(item.path)), ...files.map((file) => ({ path: file.path, hash: this.keep(file.text), from, user, at, added: file.added, fork }))].sort((a, b) =>
+      a.path.localeCompare(b.path),
+    );
+    this.save();
+  }
+
+  /** Stop treating these files as someone else's: from here on they count as this branch's own changes. */
+  drop(branch: string, paths: readonly string[] | 'all'): string[] {
+    const entry = this.branches.get(branch);
+    if (!entry) return [];
+    const gone = entry.adopted.filter((item) => paths === 'all' || paths.includes(item.path)).map((item) => item.path);
+    if (gone.length === 0) return [];
+    entry.adopted = entry.adopted.filter((item) => !gone.includes(item.path));
+    this.save();
+    return gone;
+  }
+
+  // ---- what this branch gave -------------------------------------------------------------------
+
+  served(branch: string): readonly Served[] {
+    return this.branches.get(branch)?.served ?? [];
+  }
+
+  /** A teammate took this version of a file to build on. Returns its hash. */
+  serve(branch: string, to: string, user: string, path: string, text: string): string {
+    const entry = this.branch(branch);
+    const hash = this.keep(text);
+    const same = entry.served.find((item) => item.to === to && item.path === path && item.hash === hash);
+    if (same) same.at = Date.now();
+    else entry.served.push({ path, hash, to, user, at: Date.now(), confirmedAt: 0 });
+    // Only the latest few versions given to that teammate for that file are worth keeping.
+    const versions = entry.served.filter((item) => item.to === to && item.path === path).sort((a, b) => b.at - a.at);
+    for (const old of versions.slice(MAX_SERVED_VERSIONS)) entry.served.splice(entry.served.indexOf(old), 1);
+    this.save();
+    return hash;
+  }
+
+  /**
+   * Their board says their branch is built on these versions. Returns the files
+   * for which that is news; a version this checkout never gave is ignored.
+   */
+  confirm(branch: string, to: string, files: readonly { path: string; hash: string }[]): string[] {
+    const entry = this.branches.get(branch);
+    if (!entry) return [];
+    const news: string[] = [];
+    for (const file of files) {
+      const given = entry.served.find((item) => item.to === to && item.path === file.path && item.hash === file.hash);
+      if (!given) continue;
+      const latest = entry.served.filter((item) => item.to === to && item.path === file.path).sort((a, b) => b.confirmedAt - a.confirmedAt)[0];
+      if (latest === given && given.confirmedAt > 0) continue;
+      given.confirmedAt = Date.now();
+      news.push(file.path);
+    }
+    if (news.length) this.save();
+    return news;
+  }
+
+  /** For each file a teammate's branch is known to be built on: the version it was built on. */
+  builders(branch: string): Served[] {
+    const latest = new Map<string, Served>();
+    for (const item of this.served(branch)) {
+      if (item.confirmedAt === 0) continue;
+      const key = `${item.to}|${item.path}`;
+      if ((latest.get(key)?.confirmedAt ?? 0) < item.confirmedAt) latest.set(key, item);
+    }
+    return [...latest.values()];
+  }
+
+  /** Forget versions that are part of main now, on either side. */
+  settle(branch: string, done: readonly { path: string; hash: string }[]): void {
+    const entry = this.branches.get(branch);
+    if (!entry) return;
+    const is = (item: { path: string; hash: string }) => done.some((file) => file.path === item.path && file.hash === item.hash);
+    entry.adopted = entry.adopted.filter((item) => !is(item));
+    const paths = new Set(done.map((file) => file.path));
+    entry.served = entry.served.filter((item) => !paths.has(item.path));
+    this.save();
+  }
+
+  // ---- the base this branch's own changes are measured against ------------------------------------
+
+  /**
+   * `fork` with the files this branch took replaced by the versions taken: a
+   * commit of coop's own, outside every branch. Against it, "what this checkout
+   * changed" is its own work and not the teammate's. `fork` itself when the
+   * branch builds on nobody.
+   */
+  async effectiveBase(branch: string, fork: string): Promise<string> {
+    const taken = this.adopted(branch);
+    const ref = `refs/coop/base/${refPart(branch)}`;
+    if (taken.length === 0) {
+      // Also once per run of the daemon: the ref may be left from a run that ended before it could be removed.
+      if (this.bases.delete(branch) || !this.cleared.has(branch)) await setRef(this.repo.root, ref, null);
+      this.cleared.add(branch);
+      return fork;
+    }
+    const key = `${fork}|${taken.map((item) => `${item.path}:${item.hash}`).join('|')}`;
+    const cached = this.bases.get(branch);
+    if (cached?.key === key) return cached.commit;
+    const files = new Map<string, string>();
+    for (const item of taken) {
+      const text = this.snapshot(item.hash);
+      if (text !== null) files.set(item.path, text);
+      else this.log(`the version of ${item.path} taken from ${item.user} is gone from this checkout: it counts as your own change now`);
+    }
+    const commit = await commitWithFiles(this.repo.root, fork, files, `coop: what ${branch} is built on (main, with ${files.size} file(s) of a teammate's unmerged work)`, join(stateDir(this.repo), 'base.index'));
+    if (!commit) {
+      this.log(`could not write the base of ${branch}: its changes are measured against main`);
+      return fork;
+    }
+    // The ref keeps the commit from being collected; it is never pushed or fetched.
+    await setRef(this.repo.root, ref, commit);
+    this.bases.set(branch, { key, commit });
+    return commit;
+  }
+}
+
+// ---- has a snapshot become part of a commit? -----------------------------------------------------
+
+const lineCounts = (text: string | null): Map<string, number> => {
+  const counts = new Map<string, number>();
+  for (const raw of (text ?? '').split('\n')) {
+    const line = raw.trim();
+    // Lines that are everywhere say nothing about whose work is there.
+    if (line.length < 2) continue;
+    counts.set(line, (counts.get(line) ?? 0) + 1);
+  }
+  return counts;
+};
+
+/** What `to` has more of than `from`, line by line, wherever in the file. */
+const more = (from: Map<string, number>, to: Map<string, number>): Map<string, number> => {
+  const extra = new Map<string, number>();
+  for (const [line, count] of to) {
+    const added = count - (from.get(line) ?? 0);
+    if (added > 0) extra.set(line, added);
+  }
+  return extra;
+};
+
+const size = (counts: Map<string, number>): number => [...counts.values()].reduce((sum, count) => sum + count, 0);
+const shared = (a: Map<string, number>, b: Map<string, number>): number => [...a].reduce((sum, [line, count]) => sum + Math.min(count, b.get(line) ?? 0), 0);
+
+/**
+ * How much of what a snapshot changed in a file, against `fork`, is also in
+ * `target`: 0 when none of it is, 1 when all of it is. It looks at content and
+ * not at history, so it holds when their branch was squashed or rebased on its
+ * way to main. `null` stands for "the file does not exist there".
+ */
+export function landedScore(fork: string | null, snapshot: string, target: string | null): number {
+  if (target === null) return 0;
+  const [before, taken, now] = [lineCounts(fork), lineCounts(snapshot), lineCounts(target)];
+  const added = more(before, taken);
+  const removed = more(taken, before);
+  const total = size(added) + size(removed);
+  // The snapshot changed nothing that can be told apart: it is there if the file is.
+  if (total === 0) return 1;
+  return (shared(added, more(before, now)) + shared(removed, more(now, before))) / total;
+}
+
+/** From this share on, a snapshot counts as part of the commit. */
+export const LANDED = 0.6;
+
+// ---- what a file needs of the other files someone changed -----------------------------------------
+
+const EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mts', '.mjs', '.cts', '.cjs'];
+const COMPILED_FROM: Record<string, string[]> = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
+
+/**
+ * The module names a source text imports, by the look of it: `from '...'`,
+ * `import '...'`, `import('...')`, `require('...')`. Coarse on purpose: a name
+ * found in a comment costs nothing, because only files the teammate changed
+ * are ever looked for.
+ */
+export function importSpecifiers(text: string): string[] {
+  const found = new Set<string>();
+  const pattern = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|@import\s+(?:url\(\s*)?)(['"])([^'"\n]{1,300})\1/g;
+  for (const match of text.matchAll(pattern)) found.add(match[2] as string);
+  return [...found];
+}
+
+/** The file among `candidates` that `specifier`, written in `from`, names; null when it names none of them. */
+export function resolveAmong(from: string, specifier: string, candidates: ReadonlySet<string>, aliases: Aliases): string | null {
+  const bases: string[] = [];
+  if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
+    bases.push(posix.join(posix.dirname(from), specifier));
+  } else {
+    for (const alias of aliases.paths) {
+      if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
+      if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
+      const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
+      for (const target of alias.targets) bases.push(posix.normalize(target.replace('*', star)));
+    }
+    if (aliases.baseUrl !== null) bases.push(posix.join(aliases.baseUrl, specifier));
+  }
+  for (const base of bases) {
+    const clean = posix.normalize(base).replace(/^\.\//, '').replace(/\/$/, '');
+    if (!clean || clean === '.' || clean.startsWith('../')) continue;
+    if (candidates.has(clean)) return clean;
+    for (const extension of EXTENSIONS) if (candidates.has(clean + extension)) return clean + extension;
+    const extension = posix.extname(clean);
+    for (const source of COMPILED_FROM[extension] ?? []) {
+      const candidate = clean.slice(0, -extension.length) + source;
+      if (candidates.has(candidate)) return candidate;
+    }
+    for (const index of EXTENSIONS) if (candidates.has(`${clean}/index${index}`)) return `${clean}/index${index}`;
+  }
+  return null;
+}
+
+/** Files that go with `path` by name (`Toolbar.test.tsx`, `Toolbar.css` for `Toolbar.tsx`), among `candidates`. */
+export function siblingsOf(path: string, candidates: Iterable<string>): string[] {
+  const stem = posix.basename(path).split('.')[0] ?? '';
+  const dir = posix.dirname(path);
+  if (!stem) return [];
+  return [...candidates].filter((other) => other !== path && posix.basename(other).split('.')[0] === stem && (posix.dirname(other) === dir || posix.dirname(other).startsWith(`${dir}/`))).slice(0, LIMITS.maxAdopted);
+}

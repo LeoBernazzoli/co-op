@@ -1,0 +1,125 @@
+// Shared plumbing for the end-to-end tests: a relay, an origin repository and
+// clones of it, and a way to call the real hook binary as Claude Code would.
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+export const COOP = join(ROOT, 'plugin', 'dist', 'coop.mjs');
+export const SERVER = join(ROOT, 'packages', 'server', 'dist', 'coop-server.cjs');
+
+export function run(command, args, { cwd, env, input } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => (stdout += chunk));
+    child.stderr.on('data', (chunk) => (stderr += chunk));
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    child.stdin.on('error', () => {}); // a command that exits without reading its input: its exit code says so
+    child.stdin.end(input ?? '');
+  });
+}
+
+export async function git(cwd, ...args) {
+  const result = await run('git', args, { cwd });
+  if (result.code !== 0) throw new Error(`git ${args.join(' ')} failed in ${cwd}: ${result.stderr}`);
+  return result.stdout;
+}
+
+export async function waitFor(check, { timeoutMs = 8000, what = 'condition' } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/** Start the relay on a free port. */
+export async function startRelay(dir, token) {
+  const child = spawn(process.execPath, [SERVER, '--port', '0', '--token', token, '--db', join(dir, 'relay.db')], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  child.stderr.on('data', (chunk) => (output += chunk));
+  const port = await waitFor(() => /listening on ws:\/\/[^:]+:(\d+)/.exec(output)?.[1], { what: `relay to start: ${output}` });
+  return {
+    url: `ws://127.0.0.1:${port}`,
+    stop: () =>
+      new Promise((resolve) => {
+        if (child.exitCode !== null) return resolve();
+        child.once('exit', () => resolve());
+        child.kill('SIGTERM');
+      }),
+  };
+}
+
+/**
+ * An origin with one commit on main, and one clone per name, each on its own
+ * feature branch with its own git identity.
+ */
+export async function makeWorld(files, names) {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-test-'));
+  const origin = join(dir, 'origin.git');
+  await git(dir, 'init', '--quiet', '--bare', '--initial-branch=main', origin);
+
+  const seed = join(dir, 'seed');
+  await git(dir, 'clone', '--quiet', origin, seed);
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(seed, path)), { recursive: true });
+    writeFileSync(join(seed, path), content);
+  }
+  await git(seed, 'add', '-A');
+  await git(seed, '-c', 'user.name=Seed', '-c', 'user.email=seed@example.invalid', 'commit', '--quiet', '-m', 'initial');
+  await git(seed, 'push', '--quiet', 'origin', 'HEAD:main');
+
+  const clones = {};
+  for (const name of names) {
+    const clone = join(dir, name);
+    await git(dir, 'clone', '--quiet', origin, clone);
+    await git(clone, 'config', 'user.name', name);
+    await git(clone, 'config', 'user.email', `${name}@example.invalid`);
+    await git(clone, 'checkout', '--quiet', '-b', `feat/${name}`);
+    clones[name] = clone;
+  }
+  return { dir, clones, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+/** A developer's machine, as far as coop can tell: a clone plus the plugin's configuration. */
+export function developer(name, clone, relay, token, extraEnv = {}) {
+  const env = { COOP_SERVER: relay.url, COOP_TOKEN: token, COOP_USER: name, ...extraEnv };
+  const coop = (...args) => run(process.execPath, [COOP, ...args], { cwd: clone, env });
+  return {
+    name,
+    clone,
+    /** Call the hook binary the way Claude Code does. Returns the raw stdout and its parsed JSON. */
+    async hook(event, { session = `${name}-session`, tool, file, absoluteFile, toolInput, toolResponse, prompt, extra } = {}) {
+      const path = absoluteFile ?? (file ? join(clone, file) : null);
+      const input = {
+        session_id: session,
+        cwd: clone,
+        hook_event_name: event,
+        ...(tool ? { tool_name: tool, tool_input: { ...(path ? { file_path: path } : {}), ...toolInput } } : {}),
+        ...(toolResponse !== undefined ? { tool_response: toolResponse } : {}),
+        ...(prompt ? { prompt } : {}),
+        ...extra,
+      };
+      const result = await run(process.execPath, [COOP, 'hook', event], { cwd: clone, env, input: JSON.stringify(input) });
+      if (result.code !== 0) throw new Error(`hook exited ${result.code}: ${result.stderr}`);
+      return { stdout: result.stdout, json: result.stdout ? JSON.parse(result.stdout) : null };
+    },
+    async who() {
+      const result = await coop('who', '--json');
+      if (result.code !== 0) throw new Error(`who failed: ${result.stderr}`);
+      return JSON.parse(result.stdout);
+    },
+    coop,
+    stop: () => coop('stop'),
+  };
+}

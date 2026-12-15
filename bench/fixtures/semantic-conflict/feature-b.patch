@@ -1,0 +1,141 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index 727b40f..aa6d480 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -3,6 +3,7 @@ import { useHashRoute } from './hooks/useHashRoute';
+ import { SettingsProvider } from './hooks/useSettings';
+ import { DocumentsPage } from './pages/DocumentsPage';
+ import { SettingsPage } from './pages/SettingsPage';
++import { StarredPage } from './pages/StarredPage';
+ 
+ export function App() {
+   const [route, navigate] = useHashRoute();
+@@ -12,7 +13,9 @@ export function App() {
+       <div className="app">
+         <AppHeader route={route} onNavigate={navigate} />
+         <main className="app__main">
+-          {route === 'settings' ? <SettingsPage /> : <DocumentsPage />}
++          {route === 'settings' ? <SettingsPage /> : null}
++          {route === 'starred' ? <StarredPage /> : null}
++          {route === 'documents' ? <DocumentsPage /> : null}
+         </main>
+       </div>
+     </SettingsProvider>
+diff --git a/src/components/AppHeader.tsx b/src/components/AppHeader.tsx
+index b7d625e..f83d153 100644
+--- a/src/components/AppHeader.tsx
++++ b/src/components/AppHeader.tsx
+@@ -8,6 +8,7 @@ interface AppHeaderProps {
+ 
+ const LINKS: ReadonlyArray<{ route: Route; label: string }> = [
+   { route: 'documents', label: 'Documents' },
++  { route: 'starred', label: 'Starred' },
+   { route: 'settings', label: 'Settings' },
+ ];
+ 
+diff --git a/src/hooks/useHashRoute.ts b/src/hooks/useHashRoute.ts
+index c315aab..70c3dfc 100644
+--- a/src/hooks/useHashRoute.ts
++++ b/src/hooks/useHashRoute.ts
+@@ -1,12 +1,15 @@
+ import { useCallback, useEffect, useState } from 'react';
+ 
+-export type Route = 'documents' | 'settings';
++export type Route = 'documents' | 'starred' | 'settings';
++
++const ROUTES: readonly string[] = ['documents', 'starred', 'settings'] satisfies Route[];
+ 
+ export function parseRoute(hash: string): Route {
+-  return hash.replace(/^#\/?/, '') === 'settings' ? 'settings' : 'documents';
++  const name = hash.replace(/^#\/?/, '');
++  return ROUTES.includes(name) ? (name as Route) : 'documents';
+ }
+ 
+-/** A two-page hash router: "#/" is the document list, "#/settings" the settings page. */
++/** A small hash router: "#/" is the document list, "#/starred" and "#/settings" the other pages. */
+ export function useHashRoute(): [Route, (route: Route) => void] {
+   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash));
+ 
+diff --git a/src/pages/StarredPage.test.tsx b/src/pages/StarredPage.test.tsx
+new file mode 100644
+index 0000000..e7ff9d8
+--- /dev/null
++++ b/src/pages/StarredPage.test.tsx
+@@ -0,0 +1,23 @@
++import { screen } from '@testing-library/react';
++import userEvent from '@testing-library/user-event';
++import { describe, expect, it } from 'vitest';
++import { renderWithSettings } from '../test/render';
++import { StarredPage } from './StarredPage';
++
++function rowTitles(): string[] {
++  return screen.getAllByRole('rowheader').map((cell) => cell.textContent ?? '');
++}
++
++describe('StarredPage', () => {
++  it('lists only starred documents, by title', () => {
++    renderWithSettings(<StarredPage />);
++    expect(rowTitles()).toEqual(['Incident report 2026-02-14', 'Launch keynote', 'Q3 planning notes']);
++  });
++
++  it('creates new documents already starred', async () => {
++    renderWithSettings(<StarredPage />);
++    await userEvent.click(screen.getByRole('button', { name: 'New document' }));
++    expect(rowTitles()).toContain('Untitled document');
++    expect(screen.getByText('4 documents')).toBeInTheDocument();
++  });
++});
+diff --git a/src/pages/StarredPage.tsx b/src/pages/StarredPage.tsx
+new file mode 100644
+index 0000000..3b2d131
+--- /dev/null
++++ b/src/pages/StarredPage.tsx
+@@ -0,0 +1,48 @@
++import { useMemo, useState } from 'react';
++import { DocumentList } from '../components/DocumentList';
++import { Toolbar } from '../components/Toolbar';
++import { SEED_DOCUMENTS } from '../data/documents';
++import { useSettings } from '../hooks/useSettings';
++import { createDocument, removeDocument, toggleStar } from '../lib/documents';
++import { sortDocuments } from '../lib/sort';
++import type { DocumentItem, SortOrder } from '../types';
++
++interface StarredPageProps {
++  initialDocuments?: readonly DocumentItem[];
++}
++
++/** The document list narrowed to starred documents. New documents created here start starred. */
++export function StarredPage({ initialDocuments = SEED_DOCUMENTS }: StarredPageProps) {
++  const { settings } = useSettings();
++  const [documents, setDocuments] = useState<DocumentItem[]>(() => [...initialDocuments]);
++  const [sort, setSort] = useState<SortOrder>({ key: 'title', direction: 'asc' });
++
++  const starred = useMemo(
++    () => sortDocuments(documents.filter((doc) => doc.starred), sort),
++    [documents, sort],
++  );
++
++  return (
++    <section className="page">
++      <Toolbar
++        title="Starred"
++        count={starred.length}
++        sort={sort}
++        onSortChange={setSort}
++        onNewDocument={() =>
++          setDocuments((current) => [
++            ...current,
++            { ...createDocument(current, settings.displayName), starred: true },
++          ])
++        }
++      />
++      <DocumentList
++        documents={starred}
++        density={settings.density}
++        showOwner={settings.showOwner}
++        onToggleStar={(id) => setDocuments((current) => toggleStar(current, id))}
++        onDelete={(id) => setDocuments((current) => removeDocument(current, id))}
++      />
++    </section>
++  );
++}

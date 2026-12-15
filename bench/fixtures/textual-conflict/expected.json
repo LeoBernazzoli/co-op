@@ -1,0 +1,26 @@
+{
+  "description": "Both branches rework the toolbar and both create their own Dropdown component and click-outside hook: the merge conflicts.",
+  "outcome": "textual-conflict",
+  "filesTouchedByBoth": [
+    "src/components/Dropdown.tsx",
+    "src/components/Toolbar.test.tsx",
+    "src/components/Toolbar.tsx",
+    "src/pages/DocumentsPage.tsx",
+    "src/styles/components.css"
+  ],
+  "conflictFiles": [
+    "src/components/Dropdown.tsx",
+    "src/components/Toolbar.test.tsx",
+    "src/components/Toolbar.tsx",
+    "src/pages/DocumentsPage.tsx",
+    "src/styles/components.css"
+  ],
+  "duplicateFiles": ["src/components/Dropdown.tsx"],
+  "duplicateSymbols": ["Dropdown", "DropdownProps", "useClickOutside"],
+  "duplicateComponents": ["Dropdown"],
+  "checks": {
+    "feature-a": { "build": true, "test": true },
+    "feature-b": { "build": true, "test": true },
+    "merged": null
+  }
+}

@@ -1,0 +1,71 @@
+diff --git a/src/components/Toolbar.test.tsx b/src/components/Toolbar.test.tsx
+index a709cee..1ef13b6 100644
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@ -6,11 +6,11 @@ import { Toolbar } from './Toolbar';
+ 
+ function renderToolbar(sort: SortOrder = { key: 'updatedAt', direction: 'desc' }) {
+   const onSortChange = vi.fn();
+-  const onNewDocument = vi.fn();
++  const onCreate = vi.fn();
+   render(
+-    <Toolbar title="Documents" count={3} sort={sort} onSortChange={onSortChange} onNewDocument={onNewDocument} />,
++    <Toolbar title="Documents" count={3} sort={sort} onSortChange={onSortChange} onCreate={onCreate} />,
+   );
+-  return { onSortChange, onNewDocument };
++  return { onSortChange, onCreate };
+ }
+ 
+ describe('Toolbar', () => {
+@@ -21,9 +21,9 @@ describe('Toolbar', () => {
+   });
+ 
+   it('asks for a new document when the button is clicked', async () => {
+-    const { onNewDocument } = renderToolbar();
++    const { onCreate } = renderToolbar();
+     await userEvent.click(screen.getByRole('button', { name: 'New document' }));
+-    expect(onNewDocument).toHaveBeenCalledTimes(1);
++    expect(onCreate).toHaveBeenCalledTimes(1);
+   });
+ 
+   it('switches sort key using the natural direction of the new key', async () => {
+diff --git a/src/components/Toolbar.tsx b/src/components/Toolbar.tsx
+index b31e085..3ce6920 100644
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@ -9,10 +9,11 @@ export interface ToolbarProps {
+   count: number;
+   sort: SortOrder;
+   onSortChange: (sort: SortOrder) => void;
+-  onNewDocument: () => void;
++  /** Called by the primary button. Named after the action, not the label, so other lists can reuse the toolbar. */
++  onCreate: () => void;
+ }
+ 
+-export function Toolbar({ title, count, sort, onSortChange, onNewDocument }: ToolbarProps) {
++export function Toolbar({ title, count, sort, onSortChange, onCreate }: ToolbarProps) {
+   const ascending = sort.direction === 'asc';
+ 
+   return (
+@@ -45,7 +46,7 @@ export function Toolbar({ title, count, sort, onSortChange, onNewDocument }: Too
+       >
+         {ascending ? '↑' : '↓'}
+       </Button>
+-      <Button variant="primary" onClick={onNewDocument}>
++      <Button variant="primary" onClick={onCreate}>
+         New document
+       </Button>
+     </div>
+diff --git a/src/pages/DocumentsPage.tsx b/src/pages/DocumentsPage.tsx
+index 3037671..0ce9f77 100644
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@ -29,7 +29,7 @@ export function DocumentsPage({ initialDocuments = SEED_DOCUMENTS }: DocumentsPa
+         count={visibleDocuments.length}
+         sort={sort}
+         onSortChange={setSort}
+-        onNewDocument={() =>
++        onCreate={() =>
+           setDocuments((current) => [...current, createDocument(current, settings.displayName)])
+         }
+       />

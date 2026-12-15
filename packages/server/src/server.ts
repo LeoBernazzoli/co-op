@@ -1,0 +1,562 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
+import { WebSocketServer, type WebSocket } from 'ws';
+import {
+  LIMITS,
+  PROTOCOL_VERSION,
+  sanitizeCodeReply,
+  sanitizeCodeRequest,
+  sanitizeDecisionFields,
+  sanitizeNoteFields,
+  sanitizePlanUpdate,
+  sanitizePresenceUpdate,
+  sanitizeUser,
+  type ClientMessage,
+  type Decision,
+  type Note,
+  type PeerPlan,
+  type Presence,
+  type ServerMessage,
+} from '@coop/protocol';
+
+export interface ServerOptions {
+  port: number;
+  host: string;
+  /** Shared team secret. Empty means "accept anyone", which is only allowed on loopback. */
+  token: string;
+  /** SQLite file, or `:memory:`. */
+  dbPath: string;
+  /** How long the lights of a disconnected checkout are kept: its changes are still unmerged. */
+  offlineTtlMs: number;
+  log?: (line: string) => void;
+}
+
+export interface RunningServer {
+  port: number;
+  close(): Promise<void>;
+}
+
+const HELLO_TIMEOUT_MS = 5_000;
+const LIVENESS_MS = 30_000;
+const SWEEP_MS = 5 * 60_000;
+const HOUR_MS = 3_600_000;
+
+type Row = Record<string, unknown>;
+
+const presenceFromRow = (row: Row): Presence => ({
+  clientId: row.client_id as string,
+  user: row.user as string,
+  branch: row.branch as string,
+  what: row.what as string,
+  lights: JSON.parse(row.lights as string),
+  ...(row.code === 1 ? { code: true } : {}),
+  ...(typeof row.built_on === 'string' && row.built_on ? { builtOn: JSON.parse(row.built_on) } : {}),
+  version: row.version as number,
+  online: row.online === 1,
+  updatedAt: row.updated_at as number,
+});
+
+const planFromRow = (row: Row): PeerPlan => ({
+  clientId: row.client_id as string,
+  user: row.user as string,
+  title: row.title as string,
+  text: row.text as string,
+  tasks: JSON.parse(row.tasks as string),
+  nodes: JSON.parse(row.nodes as string),
+  version: row.version as number,
+  updatedAt: row.updated_at as number,
+});
+
+const noteFromRow = (row: Row): Note => ({
+  id: row.id as string,
+  from: row.from_user as string,
+  fromClientId: row.from_client as string,
+  to: row.to_user as string,
+  about: row.about as string,
+  text: row.text as string,
+  at: row.at as number,
+});
+
+const decisionFromRow = (row: Row): Decision => ({
+  id: row.id as string,
+  node: row.node as string,
+  text: row.text as string,
+  author: row.author as string,
+  authorClientId: row.author_client as string,
+  commit: row.commit_sha as string,
+  at: row.at as number,
+});
+
+/** The team's board, on disk: who is touching what, what they plan, what was decided, and the notes between them. */
+class Store {
+  private readonly db: DatabaseSync;
+
+  constructor(path: string) {
+    this.db = new DatabaseSync(path);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS presence (
+        room TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        user TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        what TEXT NOT NULL,
+        lights TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        online INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (room, client_id)
+      );
+      CREATE TABLE IF NOT EXISTS plan (
+        room TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        user TEXT NOT NULL,
+        title TEXT NOT NULL,
+        text TEXT NOT NULL,
+        tasks TEXT NOT NULL,
+        nodes TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (room, client_id)
+      );
+      CREATE TABLE IF NOT EXISTS note (
+        id TEXT PRIMARY KEY,
+        room TEXT NOT NULL,
+        from_user TEXT NOT NULL,
+        from_client TEXT NOT NULL,
+        to_user TEXT NOT NULL,
+        about TEXT NOT NULL,
+        text TEXT NOT NULL,
+        at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS delivery (
+        note_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        PRIMARY KEY (note_id, client_id)
+      );
+      CREATE TABLE IF NOT EXISTS decision (
+        id TEXT PRIMARY KEY,
+        room TEXT NOT NULL,
+        node TEXT NOT NULL,
+        text TEXT NOT NULL,
+        author TEXT NOT NULL,
+        author_client TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS decision_room ON decision (room, at);
+      -- Nobody is connected when the process starts.
+      UPDATE presence SET online = 0;
+    `);
+    // Added after the first databases were created.
+    if (!this.db.prepare('PRAGMA table_info(presence)').all().some((column) => column.name === 'code')) {
+      this.db.exec('ALTER TABLE presence ADD COLUMN code INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!this.db.prepare('PRAGMA table_info(presence)').all().some((column) => column.name === 'built_on')) {
+      this.db.exec("ALTER TABLE presence ADD COLUMN built_on TEXT NOT NULL DEFAULT ''");
+    }
+  }
+
+  getPresence(room: string, clientId: string): Presence | null {
+    const row = this.db.prepare('SELECT * FROM presence WHERE room = ? AND client_id = ?').get(room, clientId);
+    return row ? presenceFromRow(row) : null;
+  }
+
+  listPresence(room: string): Presence[] {
+    return this.db.prepare('SELECT * FROM presence WHERE room = ? ORDER BY user, client_id').all(room).map(presenceFromRow);
+  }
+
+  upsertPresence(room: string, p: Presence): void {
+    this.db
+      .prepare(
+        `INSERT INTO presence (room, client_id, user, branch, what, lights, version, online, updated_at, code, built_on)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (room, client_id) DO UPDATE SET
+           user = excluded.user, branch = excluded.branch, what = excluded.what, lights = excluded.lights,
+           version = excluded.version, online = excluded.online, updated_at = excluded.updated_at, code = excluded.code,
+           built_on = excluded.built_on`,
+      )
+      .run(room, p.clientId, p.user, p.branch, p.what, JSON.stringify(p.lights), p.version, p.online ? 1 : 0, p.updatedAt, p.code ? 1 : 0, p.builtOn ? JSON.stringify(p.builtOn) : '');
+  }
+
+  /** Drop offline checkouts not seen since `cutoff`, with their plans. Returns what was dropped. */
+  expirePresence(cutoff: number): { room: string; clientId: string }[] {
+    const rows = this.db.prepare('SELECT room, client_id FROM presence WHERE online = 0 AND updated_at < ?').all(cutoff);
+    for (const row of rows) {
+      this.db.prepare('DELETE FROM presence WHERE room = ? AND client_id = ?').run(row.room as string, row.client_id as string);
+      this.db.prepare('DELETE FROM plan WHERE room = ? AND client_id = ?').run(row.room as string, row.client_id as string);
+    }
+    return rows.map((row) => ({ room: row.room as string, clientId: row.client_id as string }));
+  }
+
+  listPlans(room: string): PeerPlan[] {
+    return this.db.prepare("SELECT * FROM plan WHERE room = ? AND (title != '' OR text != '') ORDER BY user").all(room).map(planFromRow);
+  }
+
+  upsertPlan(room: string, p: PeerPlan): void {
+    this.db
+      .prepare(
+        `INSERT INTO plan (room, client_id, user, title, text, tasks, nodes, version, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (room, client_id) DO UPDATE SET
+           user = excluded.user, title = excluded.title, text = excluded.text, tasks = excluded.tasks,
+           nodes = excluded.nodes, version = excluded.version, updated_at = excluded.updated_at`,
+      )
+      .run(room, p.clientId, p.user, p.title, p.text, JSON.stringify(p.tasks), JSON.stringify(p.nodes), p.version, p.updatedAt);
+  }
+
+  /** False when a note with this id already exists. */
+  addNote(room: string, n: Note): boolean {
+    const result = this.db
+      .prepare('INSERT OR IGNORE INTO note (id, room, from_user, from_client, to_user, about, text, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(n.id, room, n.from, n.fromClientId, n.to, n.about, n.text, n.at);
+    return Number(result.changes) > 0;
+  }
+
+  /** Notes addressed to `user` (or to everyone) that this checkout has not acknowledged yet. */
+  pendingNotes(room: string, user: string, clientId: string, since: number): Note[] {
+    return this.db
+      .prepare(
+        `SELECT n.* FROM note n
+         WHERE n.room = ? AND n.at >= ? AND n.from_client != ?
+           AND (n.to_user = '@all' OR lower(n.to_user) = lower(?))
+           AND NOT EXISTS (SELECT 1 FROM delivery d WHERE d.note_id = n.id AND d.client_id = ?)
+         ORDER BY n.at`,
+      )
+      .all(room, since, clientId, user, clientId)
+      .map(noteFromRow);
+  }
+
+  ack(room: string, clientId: string, ids: string[]): void {
+    const insert = this.db.prepare('INSERT OR IGNORE INTO delivery (note_id, client_id) SELECT id, ? FROM note WHERE id = ? AND room = ?');
+    for (const id of ids) insert.run(clientId, id, room);
+  }
+
+  expireNotes(cutoff: number): void {
+    this.db.prepare('DELETE FROM delivery WHERE note_id IN (SELECT id FROM note WHERE at < ?)').run(cutoff);
+    this.db.prepare('DELETE FROM note WHERE at < ?').run(cutoff);
+  }
+
+  listDecisions(room: string): Decision[] {
+    return this.db.prepare('SELECT * FROM decision WHERE room = ? ORDER BY at LIMIT ?').all(room, LIMITS.maxDecisionsPerRoom).map(decisionFromRow);
+  }
+
+  countDecisions(room: string): number {
+    return Number(this.db.prepare('SELECT count(*) AS n FROM decision WHERE room = ?').get(room)?.n ?? 0);
+  }
+
+  /** False when a decision with this id already exists. */
+  addDecision(room: string, d: Decision): boolean {
+    const result = this.db
+      .prepare('INSERT OR IGNORE INTO decision (id, room, node, text, author, author_client, commit_sha, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(d.id, room, d.node, d.text, d.author, d.authorClientId, d.commit, d.at);
+    return Number(result.changes) > 0;
+  }
+
+  removeDecision(room: string, id: string): boolean {
+    return Number(this.db.prepare('DELETE FROM decision WHERE room = ? AND id = ?').run(room, id).changes) > 0;
+  }
+
+  /** Returns the rooms and ids dropped, so that connected checkouts forget them too. */
+  expireDecisions(cutoff: number): { room: string; id: string }[] {
+    const rows = this.db.prepare('SELECT room, id FROM decision WHERE at < ?').all(cutoff);
+    this.db.prepare('DELETE FROM decision WHERE at < ?').run(cutoff);
+    return rows.map((row) => ({ room: row.room as string, id: row.id as string }));
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
+
+function sameSecret(a: string, b: string): boolean {
+  const digest = (s: string) => createHash('sha256').update(s).digest();
+  return timingSafeEqual(digest(a), digest(b));
+}
+
+interface Member {
+  room: string;
+  clientId: string;
+  user: string;
+}
+
+export async function startServer(options: ServerOptions): Promise<RunningServer> {
+  const log = options.log ?? (() => {});
+  const store = new Store(options.dbPath);
+  /** room -> clientId -> live connection */
+  const rooms = new Map<string, Map<string, { ws: WebSocket; user: string }>>();
+  const alive = new WeakSet<WebSocket>();
+  /** `room|clientId` -> when its recent notes were sent, for the hourly limit. */
+  const noteTimes = new Map<string, number[]>();
+  const decisionTimes = new Map<string, number[]>();
+  const codeTimes = new Map<string, number[]>();
+
+  const send = (ws: WebSocket, msg: ServerMessage) => {
+    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+  };
+  const broadcast = (room: string, msg: ServerMessage, exceptClientId?: string) => {
+    for (const [clientId, peer] of rooms.get(room) ?? []) if (clientId !== exceptClientId) send(peer.ws, msg);
+  };
+
+  const http = createServer((req, res) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
+    } else {
+      res.writeHead(426, { 'content-type': 'text/plain' }).end('coop-server speaks WebSocket');
+    }
+  });
+  const wss = new WebSocketServer({ server: http, maxPayload: LIMITS.maxMessageBytes });
+
+  wss.on('connection', (ws) => {
+    let member: Member | null = null;
+    alive.add(ws);
+    ws.on('pong', () => alive.add(ws));
+    const helloTimer = setTimeout(() => ws.close(4001, 'hello timeout'), HELLO_TIMEOUT_MS);
+
+    const fail = (code: string, message: string) => {
+      send(ws, { t: 'error', code, message });
+      ws.close(4000, code);
+    };
+
+    const onHello = (msg: Extract<ClientMessage, { t: 'hello' }>) => {
+      if (msg.v !== PROTOCOL_VERSION) return fail('version', `server speaks protocol ${PROTOCOL_VERSION}`);
+      if (options.token && !sameSecret(String(msg.token ?? ''), options.token)) return fail('auth', 'wrong team token');
+      const user = sanitizeUser(msg.user);
+      if (typeof msg.room !== 'string' || !/^[a-f0-9]{16,64}$/.test(msg.room)) return fail('room', 'bad room id');
+      if (typeof msg.clientId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(msg.clientId)) return fail('client', 'bad client id');
+      if (!user) return fail('user', 'missing user name');
+      clearTimeout(helloTimer);
+
+      member = { room: msg.room, clientId: msg.clientId, user };
+      let sockets = rooms.get(member.room);
+      if (!sockets) rooms.set(member.room, (sockets = new Map()));
+      sockets.get(member.clientId)?.ws.close(4002, 'replaced by a newer connection');
+      sockets.set(member.clientId, { ws, user });
+
+      const now = Date.now();
+      const previous = store.getPresence(member.room, member.clientId);
+      const presence: Presence = {
+        clientId: member.clientId,
+        user,
+        branch: previous?.branch ?? '',
+        what: previous?.what ?? '',
+        lights: previous?.lights ?? [],
+        ...(previous?.code ? { code: true } : {}),
+        version: previous?.version ?? 0,
+        online: true,
+        updatedAt: now,
+      };
+      store.upsertPresence(member.room, presence);
+      send(ws, {
+        t: 'welcome',
+        peers: store.listPresence(member.room).filter((p) => p.clientId !== presence.clientId),
+        plans: store.listPlans(member.room).filter((p) => p.clientId !== presence.clientId),
+        notes: store.pendingNotes(member.room, user, member.clientId, now - LIMITS.noteTtlMs),
+        decisions: store.listDecisions(member.room),
+        now,
+      });
+      broadcast(member.room, { t: 'presence', peer: presence }, member.clientId);
+      log(`join ${user} room=${member.room.slice(0, 8)} client=${member.clientId.slice(0, 8)}`);
+    };
+
+    const onNote = (me: Member, raw: unknown) => {
+      const fields = sanitizeNoteFields(raw);
+      const id = typeof (raw as { id?: unknown })?.id === 'string' ? (raw as { id: string }).id : '';
+      if (!fields) return send(ws, { t: 'sent', id, online: 0, error: 'the note needs a recipient and some text' });
+
+      const now = Date.now();
+      const limitKey = `${me.room}|${me.clientId}`;
+      const recent = (noteTimes.get(limitKey) ?? []).filter((at) => now - at < HOUR_MS);
+      if (recent.length >= LIMITS.maxNotesPerHour) {
+        noteTimes.set(limitKey, recent);
+        return send(ws, {
+          t: 'sent',
+          id: fields.id,
+          online: 0,
+          error: `limit reached: ${LIMITS.maxNotesPerHour} notes per hour per checkout. Read the board (coop who, coop plan) instead of asking.`,
+        });
+      }
+
+      const note: Note = { ...fields, from: me.user, fromClientId: me.clientId, at: now };
+      if (!store.addNote(me.room, note)) return send(ws, { t: 'sent', id: fields.id, online: 0, error: 'duplicate note id' });
+      noteTimes.set(limitKey, [...recent, now]);
+
+      let online = 0;
+      const everyone = note.to === '@all';
+      for (const [clientId, peer] of rooms.get(me.room) ?? []) {
+        if (clientId === me.clientId) continue;
+        if (!everyone && peer.user.toLowerCase() !== note.to.toLowerCase()) continue;
+        send(peer.ws, { t: 'note', note });
+        online++;
+      }
+      send(ws, { t: 'sent', id: note.id, online });
+    };
+
+    const onDecide = (me: Member, raw: unknown) => {
+      const fields = sanitizeDecisionFields(raw);
+      const id = typeof (raw as { id?: unknown })?.id === 'string' ? (raw as { id: string }).id : '';
+      if (!fields) return send(ws, { t: 'decided', id, error: 'a decision needs a node and some text' });
+
+      const now = Date.now();
+      const limitKey = `${me.room}|${me.clientId}`;
+      const recent = (decisionTimes.get(limitKey) ?? []).filter((at) => now - at < HOUR_MS);
+      if (recent.length >= LIMITS.maxDecisionsPerHour) {
+        return send(ws, { t: 'decided', id: fields.id, error: `limit reached: ${LIMITS.maxDecisionsPerHour} decisions per hour per checkout. Record choices that last, not progress.` });
+      }
+      if (store.countDecisions(me.room) >= LIMITS.maxDecisionsPerRoom) {
+        return send(ws, { t: 'decided', id: fields.id, error: 'this repository already holds the maximum number of decisions: forget the obsolete ones first' });
+      }
+      const decision: Decision = { ...fields, author: me.user, authorClientId: me.clientId, at: now };
+      if (!store.addDecision(me.room, decision)) return send(ws, { t: 'decided', id: fields.id, error: 'duplicate decision id' });
+      decisionTimes.set(limitKey, [...recent, now]);
+      broadcast(me.room, { t: 'decision', decision });
+      send(ws, { t: 'decided', id: decision.id });
+    };
+
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      let msg: ClientMessage;
+      try {
+        msg = JSON.parse(data.toString());
+      } catch {
+        return fail('json', 'malformed message');
+      }
+      if (typeof msg !== 'object' || msg === null) return fail('json', 'malformed message');
+
+      if (!member) {
+        if (msg.t === 'hello') onHello(msg);
+        else fail('hello', 'say hello first');
+        return;
+      }
+
+      switch (msg.t) {
+        case 'presence': {
+          const update = sanitizePresenceUpdate(msg);
+          if (!update) return;
+          const presence: Presence = { ...update, clientId: member.clientId, user: member.user, online: true, updatedAt: Date.now() };
+          store.upsertPresence(member.room, presence);
+          broadcast(member.room, { t: 'presence', peer: presence }, member.clientId);
+          break;
+        }
+        case 'overlap': {
+          const peer = rooms.get(member.room)?.get(String(msg.peerClientId));
+          const path = typeof msg.path === 'string' ? msg.path.slice(0, LIMITS.maxPathLength) : '';
+          if (peer && path) send(peer.ws, { t: 'overlap', path, user: member.user, clientId: member.clientId, at: Date.now() });
+          break;
+        }
+        case 'plan': {
+          const update = sanitizePlanUpdate(msg);
+          if (!update) return;
+          const plan: PeerPlan = { ...update, clientId: member.clientId, user: member.user, updatedAt: Date.now() };
+          store.upsertPlan(member.room, plan);
+          broadcast(member.room, { t: 'plan', plan }, member.clientId);
+          break;
+        }
+        case 'note':
+          onNote(member, msg);
+          break;
+        case 'decide':
+          onDecide(member, msg);
+          break;
+        case 'code-request': {
+          // Passed on to the one checkout it names, in the same room. Nothing of it is stored here.
+          const request = sanitizeCodeRequest(msg);
+          if (!request) break;
+          const refuse = (error: string) =>
+            send(ws, { t: 'code-reply', from: String(msg.to ?? ''), user: '', id: request.id, ok: false, error, path: request.path, symbol: request.symbol, status: 'modified', base: '', text: '', lines: null, truncated: false });
+          const now = Date.now();
+          const limitKey = `${member.room}|${member.clientId}`;
+          const recent = (codeTimes.get(limitKey) ?? []).filter((at) => now - at < HOUR_MS);
+          if (recent.length >= LIMITS.maxCodeRequestsPerHour) {
+            refuse(`limit reached: ${LIMITS.maxCodeRequestsPerHour} code requests per hour per checkout`);
+            break;
+          }
+          codeTimes.set(limitKey, [...recent, now]);
+          const peer = rooms.get(member.room)?.get(String(msg.to));
+          if (!peer || msg.to === member.clientId) refuse('that checkout is not connected right now');
+          else send(peer.ws, { t: 'code-request', from: member.clientId, user: member.user, ...request });
+          break;
+        }
+        case 'code-reply': {
+          const reply = sanitizeCodeReply(msg);
+          const peer = rooms.get(member.room)?.get(String(msg.to));
+          if (reply && peer) send(peer.ws, { t: 'code-reply', from: member.clientId, user: member.user, ...reply });
+          break;
+        }
+        case 'undecide': {
+          const id = typeof msg.id === 'string' ? msg.id : '';
+          // Anyone on the team may withdraw a decision: the room is the trust boundary.
+          if (id && store.removeDecision(member.room, id)) {
+            broadcast(member.room, { t: 'undecided', id });
+            send(ws, { t: 'decided', id });
+          } else send(ws, { t: 'decided', id, error: 'no such decision' });
+          break;
+        }
+        case 'ack':
+          if (Array.isArray(msg.ids)) {
+            store.ack(member.room, member.clientId, msg.ids.filter((id): id is string => typeof id === 'string').slice(0, 200));
+          }
+          break;
+      }
+    });
+
+    ws.on('close', () => {
+      clearTimeout(helloTimer);
+      if (!member) return;
+      const sockets = rooms.get(member.room);
+      // A newer connection of the same checkout may already have taken the slot.
+      if (sockets?.get(member.clientId)?.ws !== ws) return;
+      sockets.delete(member.clientId);
+      if (sockets.size === 0) rooms.delete(member.room);
+      const previous = store.getPresence(member.room, member.clientId);
+      if (previous) {
+        const offline: Presence = { ...previous, online: false, updatedAt: Date.now() };
+        store.upsertPresence(member.room, offline);
+        broadcast(member.room, { t: 'presence', peer: offline });
+      }
+      log(`leave ${member.user} room=${member.room.slice(0, 8)}`);
+    });
+
+    ws.on('error', () => ws.terminate());
+  });
+
+  const liveness = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (!alive.has(ws)) {
+        ws.terminate();
+        continue;
+      }
+      alive.delete(ws);
+      ws.ping();
+    }
+  }, LIVENESS_MS);
+
+  const sweep = setInterval(() => {
+    const now = Date.now();
+    for (const { room, clientId } of store.expirePresence(now - options.offlineTtlMs)) {
+      broadcast(room, { t: 'gone', clientId });
+    }
+    store.expireNotes(now - LIMITS.noteTtlMs);
+    for (const { room, id } of store.expireDecisions(now - LIMITS.decisionTtlMs)) broadcast(room, { t: 'undecided', id });
+    for (const times of [noteTimes, decisionTimes, codeTimes]) for (const [key, at] of times) if (at.every((t) => now - t >= HOUR_MS)) times.delete(key);
+  }, SWEEP_MS);
+
+  await new Promise<void>((resolve, reject) => {
+    http.once('error', reject);
+    http.listen(options.port, options.host, () => resolve());
+  });
+
+  return {
+    port: (http.address() as AddressInfo).port,
+    close: async () => {
+      clearInterval(liveness);
+      clearInterval(sweep);
+      for (const ws of wss.clients) ws.terminate();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      store.close();
+    },
+  };
+}

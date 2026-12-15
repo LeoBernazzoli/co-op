@@ -1,0 +1,15 @@
+# Dry runs only test the pipeline: their reports are not results worth keeping.
+results/*.dry-run.json
+results/*.dry-run/
+# Except the two that measured the recovered runs: README.md cites them.
+!results/2026-12-14T22-04-55Z.dry-run.json
+!results/2026-12-14T22-04-55Z.dry-run/
+!results/2026-12-14T22-21-02Z.dry-run.json
+!results/2026-12-14T22-21-02Z.dry-run/
+
+# The root .gitignore drops *.log, but the build and test logs of a real run
+# are part of its evidence.
+!results/**/*.log
+
+app/node_modules/
+app/dist/

@@ -1,0 +1,2226 @@
+/**
+ * The per-checkout daemon.
+ *
+ * One runs for each working tree while agents are active in it. It works out
+ * which files differ from the main branch ("lights"), captures the agent's
+ * plan, publishes both to the relay, keeps a cache of everyone else's, and
+ * answers the hook handlers and the CLI over a loopback HTTP port. Hooks
+ * therefore never touch the network themselves.
+ */
+import { createHash, randomBytes } from 'node:crypto';
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { basename, dirname, join } from 'node:path';
+import {
+  LIMITS,
+  PROTOCOL_VERSION,
+  sanitizeCodeReply,
+  sanitizeCodeRequest,
+  sanitizeDecisionFields,
+  sanitizePlanUpdate,
+  sanitizePresenceUpdate,
+  sanitizeUser,
+  type CodeReply,
+  type CodeRequest,
+  type Decision,
+  type Light,
+  type Note,
+  type PeerPlan,
+  type PlanTask,
+  type Presence,
+  type ServerMessage,
+} from '@coop/protocol';
+import { ping, readState, type Origin } from './client.ts';
+import { BUILD, resolveConfig, settingsDigest, type Config } from './config.ts';
+import { TOP_LEVEL, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap } from '@coop/graph/model';
+import { LocalGraph, loadAliases } from './codegraph.ts';
+import {
+  baseCommit,
+  changedFiles,
+  commitWithFiles,
+  commitsSince,
+  commonBase,
+  currentBranch,
+  fileAt,
+  fileDiff,
+  fileHunks,
+  gitResult,
+  gitVersion,
+  credentialShaped,
+  headCommit,
+  hunksBetween,
+  isClean,
+  knownFiles,
+  mainRef,
+  repoKey,
+  resolveCommit,
+  roomFor,
+  untrackedFiles,
+  type FileHunks,
+} from './git.ts';
+import { mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
+import { LANDED, Stack, importSpecifiers, landedScore, resolveAmong, siblingsOf, snapshotHash } from './stack.ts';
+import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
+import {
+  describeNote,
+  gateEdit,
+  gatePlan,
+  hitsOn,
+  newSessionState,
+  noteDecisions,
+  noteNear,
+  notePlan,
+  noteRead,
+  noteTrial,
+  shellName,
+  shellPath,
+  trialCount,
+  type DecisionHit,
+  type EditForecast,
+  type NearHit,
+  type PlanOverlap,
+  type SessionState,
+  type TrialReport,
+} from './policy.ts';
+import { Relay } from './relay.ts';
+import { buildViewGraph, type ViewGraph, type ViewPerson } from './view.ts';
+import { clientIdPath, lockPath, logPath, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
+
+const IDLE_EXIT_MS = 30 * 60_000;
+const RESCAN_MS = 20_000;
+const RESCAN_DEBOUNCE_MS = 200;
+const NOTICE_TTL_MS = 60 * 60_000;
+/** A plan lights its files only while the session that wrote it is still around. */
+const INTENT_TTL_MS = 2 * 60 * 60_000;
+/** A plan and a task survive a restart of the daemon (a plugin update, an idle exit) for this long. */
+const REMEMBER_MS = 24 * 60 * 60_000;
+const LOCK_GRACE_MS = 5_000;
+const MAX_LOG_BYTES = 1024 * 1024;
+const MAX_PLAN_FILE_BYTES = 256 * 1024;
+const SEND_TIMEOUT_MS = 4_000;
+const NOTE_HISTORY = 50;
+/** How often the whole repository is looked at again for the code graph, besides when HEAD moves. */
+const GRAPH_SYNC_MS = 5 * 60_000;
+const MAX_GRAPH_LIST = 40;
+/** A decision is no longer pushed to agents once its file has had this many commits: it is listed, flagged, instead. */
+const STALE_AFTER_COMMITS = 30;
+/** How many candidate decisions are checked against git at one tool call. */
+const MAX_DECISIONS_CHECKED = 6;
+
+/** How long a teammate's checkout has to answer a request for its code. */
+const CODE_TIMEOUT_MS = 5_000;
+/** How long a tool call waits for a trial merge. A slower answer is not lost: it is said at the next call. */
+const TRIAL_WAIT_MS = 1_200;
+/** A checkout that did not answer is not asked again for this long. */
+const QUIET_AFTER_TIMEOUT_MS = 30_000;
+const TRIAL_DEBOUNCE_MS = 400;
+/** What a stop said about an edit counts as said for the edit that follows it within this long. */
+const FOREWARNED_MS = 2 * 60_000;
+/** How long the end of a turn may wait for trial merges against teammates' versions as they are then. */
+const STOP_WAIT_MS = 3_500;
+const MAX_STOP_TRIALS = 12;
+/** A session is kept from finishing at most this many times: an agent can always end its turn. */
+const MAX_STOP_HOLDS = 3;
+const MAX_TRIAL_PEERS = 3;
+/** After a teammate took a file of this checkout to build on, this checkout does not build on theirs for this long, whatever their board says yet. */
+const GAVE_RECENTLY_MS = 60_000;
+const ADOPTED_CHECK_DEBOUNCE_MS = 600;
+/** Never written into a working tree from another machine: hidden files and directories, and files an agent reads as instructions. */
+const NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md)(\/|$)/i;
+const MAX_THEIR_VERSIONS = 40;
+/** Files whose names say they hold secrets are never sent, whatever the settings. */
+const SECRET_FILE = /(^|\/)(\.env[^/]*|\.npmrc|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential)[^/]*)$/i;
+
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+
+/** What Claude Code sends a hook on stdin (only the fields used here). */
+export interface HookInput {
+  hook_event_name?: string;
+  session_id?: string;
+  cwd?: string;
+  tool_name?: string;
+  tool_input?: { file_path?: unknown; notebook_path?: unknown; plan?: unknown; todos?: unknown } & Record<string, unknown>;
+  tool_response?: unknown;
+  prompt?: unknown;
+  /** On Stop: the agent is already going on because a Stop hook held it. */
+  stop_hook_active?: unknown;
+  /** On SessionStart: startup, resume, clear or compact. */
+  source?: unknown;
+}
+
+export interface DaemonState {
+  pid: number;
+  port: number;
+  secret: string;
+  build: string;
+}
+
+export interface OwnPlan {
+  title: string;
+  text: string;
+  tasks: PlanTask[];
+  nodes: string[];
+}
+
+/** Everything the CLI shows: this checkout's view of the shared board. */
+export interface BoardReport {
+  build: string;
+  /** This checkout's own id on the board: what a teammate's `builtOn` names when it means here. */
+  clientId: string;
+  user: string;
+  branch: string;
+  server: string | null;
+  connected: boolean;
+  /** Why the relay link is down, when known: "it refused the connection: wrong team token". */
+  relayProblem: string | null;
+  /** Server clock now, to turn timestamps into "N min ago". */
+  now: number;
+  own: Light[];
+  ownPlan: OwnPlan | null;
+  peers: Presence[];
+  plans: PeerPlan[];
+  /** Recently received notes, newest last. `shown` = already delivered to an agent here. */
+  notes: (Note & { shown: boolean })[];
+  graph: GraphState;
+  /** How many decisions the team has recorded for this repository. */
+  decisions: number;
+  /** Whether this checkout answers teammates' requests for its unmerged code. */
+  shareCode: boolean;
+}
+
+/** Everything the local web page shows. */
+export interface ViewState extends ViewGraph {
+  build: string;
+  /** The checkout's folder name. */
+  repo: string;
+  user: string;
+  branch: string;
+  server: string | null;
+  connected: boolean;
+  now: number;
+  graph: GraphState;
+  /** This checkout first. */
+  people: ViewPerson[];
+  decisions: ListedDecision[];
+  notes: BoardReport['notes'];
+}
+
+/** Where the code graph of this checkout stands. */
+export interface GraphState {
+  /** False while it is loading, and for good when it is switched off or could not be loaded. */
+  available: boolean;
+  loading: boolean;
+  indexed: number;
+  total: number;
+  indexing: boolean;
+}
+
+/** Someone's light on a node, as `coop graph` shows it. */
+export interface GraphActivity {
+  user: string;
+  branch: string;
+  kind: Light['kind'];
+  touchedAt: number;
+  online: boolean;
+  own: boolean;
+  symbols: string[];
+}
+
+export interface GraphNode {
+  id: string;
+  path: string;
+  /** Empty for a file. */
+  symbol: string;
+  kind: string;
+  lines: [number, number] | null;
+  exported: boolean;
+  /** A file's declarations. */
+  declares: { name: string; kind: string; lines: [number, number]; changing: GraphActivity[] }[];
+  uses: string[];
+  usedBy: string[];
+  changing: GraphActivity[];
+  /** Changes one step away: to something this uses, or to something that uses it. */
+  near: { id: string; relation: 'uses' | 'usedBy'; activity: GraphActivity }[];
+  /** Users whose plan names this file. */
+  plans: string[];
+  /** Decisions recorded about this node. */
+  decisions: ListedDecision[];
+}
+
+/** A decision as the CLI lists it, with what this checkout can tell about its age. */
+export interface ListedDecision extends Decision {
+  /** Commits to its file since it was recorded; null when unknown. */
+  changes: number | null;
+  /** The declaration it is about no longer exists in this checkout. */
+  gone: boolean;
+}
+
+export interface DecisionsReport {
+  now: number;
+  /** The node the question was narrowed to, when one was given. */
+  node: string | null;
+  error?: string;
+  decisions: ListedDecision[];
+}
+
+export interface DecideResult {
+  ok: boolean;
+  node?: string;
+  id?: string;
+  error?: string;
+}
+
+export interface GraphReport extends GraphState {
+  now: number;
+  query: string;
+  matches: string[];
+  node: GraphNode | null;
+}
+
+/** A teammate's unmerged code, as `coop show` prints it. */
+export interface ShowResult {
+  ok: boolean;
+  error?: string;
+  user: string;
+  branch: string;
+  path: string;
+  symbol: string;
+  /** The text is a diff against where their branch left main. */
+  diff: boolean;
+  status: CodeReply['status'];
+  text: string;
+  lines: [number, number] | null;
+  truncated: boolean;
+}
+
+export interface MergeCheckFile {
+  path: string;
+  user: string;
+  /** Why this file could not be tried. */
+  error?: string;
+  whole?: Trial['whole'];
+  /** Each conflict, with the declarations of this checkout's file it falls in. */
+  conflicts: (TrialConflict & { symbols: string[] })[];
+}
+
+/** What `coop merge-check` prints: a trial merge of this checkout's files with teammates' unmerged versions. */
+export interface MergeCheckReport {
+  /** Why nothing was tried, when nothing was. */
+  note?: string;
+  files: MergeCheckFile[];
+}
+
+export interface SendResult {
+  ok: boolean;
+  online: number;
+  error?: string;
+}
+
+/** What `coop adopt` did, or why it did nothing: it is all or nothing. */
+export interface AdoptResult {
+  ok: boolean;
+  error?: string;
+  user: string;
+  branch: string;
+  files: {
+    path: string;
+    /** `taken`: their version as it is. `merged`: with this checkout's changes. `same`: it was that already. `kept`: they have nothing newer. */
+    state: 'taken' | 'merged' | 'same' | 'kept';
+    /** Not on main: a file of theirs. */
+    added: boolean;
+    /** The file taken that imports it; empty for a file that was named. */
+    because: string;
+  }[];
+  /** Files of theirs that the files taken import and that could not be taken, with why. */
+  skipped: { path: string; why: string }[];
+  /** Why nothing was taken: this checkout's version of these does not merge with theirs. */
+  conflicts: { path: string; count: number }[];
+  /** Files they changed that go with the files taken by name, and were not taken. */
+  related: string[];
+}
+
+/** What `coop stack` prints: what this branch is built on, and who builds on it. */
+export interface StackReport {
+  branch: string;
+  /** Whether this checkout may build on a teammate's unmerged work at all. */
+  adopt: boolean;
+  builtOn: { clientId: string; user: string; branch: string; online: boolean; files: { path: string; hash: string; at: number; added: boolean; changed: boolean }[] } | null;
+  builders: { clientId: string; user: string; files: { path: string; hash: string }[] }[];
+}
+
+export interface RestackResult {
+  ok: boolean;
+  error?: string;
+  /** `done`: merged. `nothing`: no branch built on another here. `waiting`: none of it is on the target yet. `conflicts`: it does not merge even so. */
+  status: 'done' | 'nothing' | 'waiting' | 'conflicts' | 'refused';
+  /** The ref that was merged in, and the merge commit when one was made. */
+  onto: string;
+  commit?: string;
+  files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean }[];
+  conflicts: { path: string; count: number }[];
+}
+
+interface LocalSession extends SessionState {
+  prompt: string;
+  promptAt: number;
+  lastSeen: number;
+  /** The session's task list, by task id, when it is built one call at a time. */
+  tasks: Map<string, PlanTask>;
+  /** How many times this session was kept from finishing to hear something. */
+  holds: number;
+}
+
+interface Notice {
+  id: string;
+  text: string;
+  at: number;
+  /** Worth keeping an agent from finishing for: news it would otherwise end its work without. */
+  hold: boolean;
+}
+
+/**
+ * Only one daemon per checkout. The lock file settles races between hooks that
+ * start at the same moment; a lock older than the grace period with no daemon
+ * answering is a leftover from a crash and is taken over.
+ */
+function acquireLock(repo: Repo): boolean {
+  const path = lockPath(repo);
+  try {
+    writeFileSync(path, String(process.pid), { flag: 'wx' });
+    return true;
+  } catch {
+    try {
+      if (Date.now() - statSync(path).mtimeMs < LOCK_GRACE_MS) return false;
+    } catch {
+      // Vanished in between: fall through and take it.
+    }
+    writeFileSync(path, String(process.pid));
+    return true;
+  }
+}
+
+function loadClientId(repo: Repo): string {
+  const path = clientIdPath(repo);
+  try {
+    const existing = readFileSync(path, 'utf8').trim();
+    if (/^[A-Za-z0-9_-]{8,64}$/.test(existing)) return existing;
+  } catch {
+    // First run in this checkout.
+  }
+  const id = randomBytes(12).toString('hex');
+  writeFileSync(path, id);
+  return id;
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 8 * 1024 * 1024) {
+        reject(new Error('body too large'));
+        req.destroy();
+      } else chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+/**
+ * Claude Code also fires UserPromptSubmit for turns it starts itself, with a
+ * tagged block as the "prompt" (`<task-notification>` when a background command
+ * ends). Those are not the user's words and must not be shared as their task.
+ */
+const isSystemPrompt = (prompt: string): boolean => /^\s*<[a-z]+(-[a-z]+)+>/.test(prompt);
+
+export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
+  mkdirSync(stateDir(repo), { recursive: true });
+  // A healthy daemon already serves this checkout (its lock is old, so the lock alone cannot tell).
+  if (await ping(repo, 500)) return;
+  if (!acquireLock(repo)) return;
+
+  const log = (line: string) => {
+    try {
+      appendFileSync(logPath(repo), `${new Date().toISOString()} ${line}\n`);
+    } catch {
+      // Logging must never take the daemon down.
+    }
+  };
+  try {
+    if (statSync(logPath(repo)).size > MAX_LOG_BYTES) writeFileSync(logPath(repo), '');
+  } catch {
+    // No log yet.
+  }
+
+  const secret = randomBytes(24).toString('hex');
+  /** The settings this daemon runs with, as a digest once read: a session that starts with others replaces it. */
+  let settings: string | null = null;
+  /** Given to the web page: it opens the read-only routes and nothing else. */
+  const viewKey = randomBytes(18).toString('hex');
+  const clientId = loadClientId(repo);
+  const sessions = new Map<string, LocalSession>();
+  const peers = new Map<string, Presence>();
+  const plans = new Map<string, PeerPlan>();
+  const deletedAt = new Map<string, number>();
+  let notices: Notice[] = [];
+  const noticeIds = new Set<string>();
+  /** Notes received and not yet shown to an agent in this checkout. */
+  let inbox: Note[] = [];
+  const noteHistory: (Note & { shown: boolean })[] = [];
+  const awaitingSent = new Map<string, (result: SendResult) => void>();
+  /** The team's recorded decisions, by id. Kept while the relay is down: they do not go stale in minutes. */
+  const decisions = new Map<string, Decision>();
+  const awaitingDecided = new Map<string, (error?: string) => void>();
+  const changesSince = new Map<string, number | null>();
+  /** Requests for a teammate's code that are waiting for their answer. */
+  const awaitingCode = new Map<string, { from: string; done: (reply: CodeReply) => void }>();
+  /** Answers made up here because none came: never kept. */
+  const unanswered = new WeakSet<CodeReply>();
+  /** A teammate's version of a file, kept until their light on it says it changed. Key: `clientId|path`. */
+  const theirVersions = new Map<string, { touchedAt: number; reply: CodeReply }>();
+  const quietUntil = new Map<string, number>();
+  /** How many conflicts the agents here were last told about, by `clientId|path`. */
+  const toldTrial = new Map<string, number>();
+  /** What a stop said an edit would lead to, by `clientId|path`: not repeated when that edit lands. */
+  const forewarned = new Map<string, { count: number; at: number }>();
+  /** Both sides' state at the last trial, by `clientId|path`: the same state is not tried twice. */
+  const triedAt = new Map<string, string>();
+  const trialTimers = new Map<string, NodeJS.Timeout>();
+  const ownTouched = new Map<string, number>();
+  let trialQueue: Promise<void> = Promise.resolve();
+  let trialSeq = 0;
+  let head: string | null = null;
+  let config: Config | null = null;
+  let relay: Relay | null = null;
+  /** serverClock - localClock, learnt at each welcome. */
+  let clockOffset = 0;
+  let own: { branch: string; lights: Light[] } = { branch: '', lights: [] };
+  /** What this branch took from a teammate to build on, and what it gave. */
+  const stack = new Stack(repo, log);
+  /** The commit this checkout's own changes are measured against: where it left main, with what the branch builds on. */
+  let ownBase: string | null = null;
+  /** The teammate's checkout this one is taking files from at this moment. */
+  let adopting: string | null = null;
+  /** When a teammate last took a file of this checkout to build on, by their checkout. */
+  const gaveAt = new Map<string, number>();
+  const adoptedChecks = new Map<string, NodeJS.Timeout>();
+  let version = 0;
+  let lastPublished = '';
+  let ownPlan: (OwnPlan & { at: number; sessionId: string; symbols: Map<string, string[]> }) | null = null;
+  /** The code graph of this checkout; null until loaded, and for good when it cannot be. */
+  let code: LocalGraph | null = null;
+  let graphLoading = true;
+  let graphHead: string | null = null;
+  let graphSyncedAt = 0;
+  let planVersion = 0;
+  let lastPlanPublished = '';
+  let lastActivity = Date.now();
+
+  const serverNow = () => Date.now() + clockOffset;
+
+  // ---- what outlives this process ------------------------------------------------------------
+
+  /**
+   * The plan and each session's task are kept in the checkout's git directory, so
+   * that a daemon started again in the middle of someone's work does not publish
+   * "no plan" over a plan that still holds.
+   */
+  const memoryPath = join(stateDir(repo), 'memory.json');
+  const remember = (): void => {
+    try {
+      const saved = {
+        plan: ownPlan ? { ...ownPlan, symbols: [...ownPlan.symbols] } : null,
+        sessions: [...sessions].filter(([, s]) => s.prompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
+      };
+      writeFileSync(memoryPath, JSON.stringify(saved), { mode: 0o600 });
+    } catch (error) {
+      log(`could not save the plan: ${String(error)}`);
+    }
+  };
+  const recall = (): void => {
+    try {
+      if (Date.now() - statSync(memoryPath).mtimeMs > REMEMBER_MS) return;
+      const saved = JSON.parse(readFileSync(memoryPath, 'utf8')) as { plan?: Record<string, unknown> | null; sessions?: Record<string, unknown>[] };
+      for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
+        if (typeof item.id !== 'string' || typeof item.prompt !== 'string') continue;
+        sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, tasks: new Map(), holds: 0 });
+      }
+      const plan = saved.plan ? sanitizePlanUpdate(saved.plan) : null;
+      if (plan && saved.plan && (plan.title || plan.text || plan.tasks.length)) {
+        const symbols = new Map<string, string[]>();
+        for (const pair of Array.isArray(saved.plan.symbols) ? saved.plan.symbols : []) {
+          if (Array.isArray(pair) && typeof pair[0] === 'string' && Array.isArray(pair[1])) symbols.set(pair[0], pair[1].filter((name): name is string => typeof name === 'string'));
+        }
+        ownPlan = { title: plan.title, text: plan.text, tasks: plan.tasks, nodes: plan.nodes, symbols, at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? '') };
+      }
+    } catch {
+      // Nothing saved, or not readable: start empty.
+    }
+  };
+
+  const session = (id: string): LocalSession => {
+    let s = sessions.get(id);
+    if (!s) sessions.set(id, (s = { ...newSessionState(), prompt: '', promptAt: 0, lastSeen: 0, tasks: new Map(), holds: 0 }));
+    s.lastSeen = Date.now();
+    return s;
+  };
+
+  /** The most recent prompt of a session still in use: "what this checkout is working on". */
+  const currentWhat = (): string => {
+    if (!config?.sharePrompt) return '';
+    let latest: LocalSession | null = null;
+    for (const s of sessions.values()) {
+      if (!s.prompt || Date.now() - s.lastSeen > IDLE_EXIT_MS) continue;
+      if (!latest || s.promptAt > latest.promptAt) latest = s;
+    }
+    return latest?.prompt ?? '';
+  };
+
+  const publish = () => {
+    if (!relay?.connected) return;
+    const taken = stack.adopted(own.branch);
+    const builtOn = taken[0] ? { clientId: taken[0].from, user: taken[0].user, files: taken.map(({ path, hash }) => ({ path, hash })) } : null;
+    const update = { branch: own.branch, what: currentWhat(), lights: own.lights, ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}) };
+    const body = JSON.stringify(update);
+    if (body === lastPublished) return;
+    if (relay.send({ t: 'presence', ...update, version: ++version })) lastPublished = body;
+  };
+
+  const publishPlan = () => {
+    if (!relay?.connected || !config?.sharePlan) return;
+    const update: OwnPlan = ownPlan
+      ? { title: ownPlan.title || (ownPlan.tasks.length ? 'Task list' : ''), text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes }
+      : { title: '', text: '', tasks: [], nodes: [] };
+    const body = JSON.stringify(update);
+    if (body === lastPlanPublished) return;
+    if (relay.send({ t: 'plan', ...update, version: ++planVersion })) lastPlanPublished = body;
+  };
+
+  // ---- lights: what differs from main in this checkout, and what the plan says will -----------
+
+  /** The scan that is running, and the one that will start when it ends. */
+  let scan: Promise<void> | null = null;
+  let scanNext: Promise<void> | null = null;
+  let scanTimer: NodeJS.Timeout | null = null;
+
+  /** Files the plan names and that are not changed yet. They stop glowing when the planning session is gone. */
+  const intentLights = (edited: Set<string>): Light[] => {
+    if (!ownPlan || !config?.sharePlan) return [];
+    const author = sessions.get(ownPlan.sessionId);
+    if (!author || Date.now() - author.lastSeen > INTENT_TTL_MS) return [];
+    const at = Math.round(ownPlan.at + clockOffset);
+    const named = ownPlan.symbols;
+    return ownPlan.nodes
+      .filter((node) => !edited.has(node))
+      .map((node) => ({ nodeId: node, path: node, kind: 'intent', areas: [], ...(named.has(node) ? { symbols: named.get(node) } : {}), touchedAt: at }));
+  };
+
+  /**
+   * Look at the working tree again. Whoever asks while a scan is running is
+   * answered by a scan that starts after they asked: what they then read is
+   * never older than their question.
+   */
+  const rescan = (): Promise<void> => {
+    if (!scan) {
+      scan = scanOnce().finally(() => {
+        scan = null;
+      });
+      return scan;
+    }
+    scanNext ??= scan.then(() => {
+      scanNext = null;
+      return rescan();
+    });
+    return scanNext;
+  };
+
+  const scanOnce = async (): Promise<void> => {
+    try {
+      const [branch, fork] = await Promise.all([currentBranch(repo.root), baseCommit(repo.root)]);
+      if (fork) await settleLanded(branch, fork);
+      // What the branch builds on is not this checkout's change: it is measured from there.
+      const base = fork ? await stack.effectiveBase(branch, fork) : fork;
+      ownBase = base;
+      let files = (await changedFiles(repo.root, base)).slice(0, LIMITS.maxLights);
+      const hunks = base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>();
+      const taken = stack.adopted(branch);
+      if (taken.length > 0) {
+        // A file of theirs that git does not track here yet: git would call it deleted, so it is compared by hand.
+        const untracked = new Set(await untrackedFiles(repo.root));
+        for (const item of taken) {
+          if (!untracked.has(item.path)) continue;
+          const disk = readOwn(item.path);
+          if ('error' in disk || disk.text === null) continue;
+          hunks.delete(item.path);
+          if (snapshotHash(disk.text) === item.hash) files = files.filter((path) => path !== item.path);
+          else {
+            const changed = await hunksBetween(repo.root, stack.snapshotPath(item.hash), join(repo.root, item.path));
+            if (changed) hunks.set(item.path, changed);
+          }
+        }
+      }
+      const symbols = new Map<string, string[]>();
+      head = await headCommit(repo.root);
+      if (code) {
+        // A commit, a pull or a branch switch changes files that are not in the diff: look at everything again.
+        if (head !== graphHead || Date.now() - graphSyncedAt > GRAPH_SYNC_MS) {
+          graphHead = head;
+          graphSyncedAt = Date.now();
+          await code.sync();
+        }
+        for (const path of files) {
+          const names = await code.changedSymbols(path, base, hunks.get(path));
+          if (names) symbols.set(path, names);
+        }
+      }
+      const now = Date.now();
+      const lights: Light[] = files.map((path) => {
+        // The file's own mtime says when it was last worked on, whoever did it:
+        // an agent's Edit, a shell command, or the developer's editor.
+        let modified: number;
+        try {
+          modified = statSync(join(repo.root, path)).mtimeMs;
+          deletedAt.delete(path);
+        } catch {
+          modified = deletedAt.get(path) ?? now;
+          deletedAt.set(path, modified);
+        }
+        // What leaves the machine about a changed file: its path and, where the code graph reads it,
+        // the names of the declarations that changed (never one shaped like a key or a token). git's
+        // own hint above each change is never sent: it is the nearest line that starts with a letter,
+        // which can be a sentence in a comment or a string, and no filter on it is airtight. Of a file
+        // whose name says it holds secrets, only the path is told (the whole file is then assumed).
+        const secret = SECRET_FILE.test(path);
+        const named = secret ? undefined : symbols.get(path)?.filter((name) => !credentialShaped(name));
+        const names = named?.length ? named : undefined;
+        const areas: string[] = [];
+        return { nodeId: path, path, kind: 'edit', areas, ...(names ? { symbols: names } : {}), touchedAt: Math.round(modified + clockOffset) };
+      });
+      for (const path of deletedAt.keys()) if (!files.includes(path)) deletedAt.delete(path);
+      // A file changed here by any means (a shell command, the developer's editor) is tried against teammates' versions.
+      for (const light of lights) {
+        if (ownTouched.get(light.path) !== light.touchedAt && ownTouched.has(light.path)) queueTrial(light.path);
+        ownTouched.set(light.path, light.touchedAt);
+      }
+      for (const path of ownTouched.keys()) if (!files.includes(path)) ownTouched.delete(path);
+      lights.push(...intentLights(new Set(files)));
+      const moved = branch !== own.branch;
+      own = { branch, lights: lights.slice(0, LIMITS.maxLights) };
+      // What teammates' boards say about this branch could not be read before the branch was known.
+      if (moved) for (const peer of peers.values()) noteBuilder(peer);
+      publish();
+    } catch (error) {
+      log(`rescan failed: ${String(error)}`);
+    }
+  };
+
+  const scheduleRescan = () => {
+    if (scanTimer) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      void rescan();
+    }, RESCAN_DEBOUNCE_MS);
+  };
+
+  // ---- this checkout's plan ------------------------------------------------------------------
+
+  const setPlanText = async (sessionId: string, text: string): Promise<void> => {
+    const clean = text.slice(0, LIMITS.maxPlanText);
+    // Files the plan names, plus the files of the declarations it names in code spans.
+    const symbols = code?.namedIn(clean) ?? new Map<string, string[]>();
+    const nodes = [...new Set([...mentionedFiles(clean, await knownFiles(repo.root)), ...symbols.keys()])].sort().slice(0, LIMITS.maxPlanNodes);
+    ownPlan = { title: planTitle(clean), text: clean, tasks: ownPlan?.tasks ?? [], nodes, symbols, at: Date.now(), sessionId };
+    remember();
+    publishPlan();
+    await rescan();
+  };
+
+  const setPlanTasks = (sessionId: string, tasks: PlanTask[]): void => {
+    ownPlan = ownPlan ? { ...ownPlan, tasks } : { title: '', text: '', tasks, nodes: [], symbols: new Map(), at: Date.now(), sessionId };
+    remember();
+    publishPlan();
+  };
+
+  // ---- relay ---------------------------------------------------------------------------------
+
+  const addNotice = (id: string, text: string, hold = false) => {
+    if (noticeIds.has(id)) return;
+    noticeIds.add(id);
+    notices.push({ id, text, at: Date.now(), hold });
+  };
+
+  const acceptPeer = (raw: Presence): void => {
+    if (!raw || raw.clientId === clientId) return;
+    // Never trust what comes off the wire, even from our own server.
+    const update = sanitizePresenceUpdate(raw);
+    const user = sanitizeUser(raw.user);
+    if (!update || !user || typeof raw.clientId !== 'string') return;
+    const peer: Presence = { ...update, clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0 };
+    const previous = peers.get(peer.clientId);
+    peers.set(peer.clientId, peer);
+
+    // Their copy of a file this checkout changed too has moved: try the merge again, in the background.
+    const theirs = new Map(peer.lights.filter((l) => l.kind === 'edit').map((l) => [l.path, l.touchedAt]));
+    if (peer.online && peer.code) {
+      for (const light of own.lights) {
+        if (light.kind !== 'edit' || !theirs.has(light.path)) continue;
+        const before = previous?.lights.find((l) => l.kind === 'edit' && l.path === light.path)?.touchedAt;
+        if (before !== theirs.get(light.path) || !previous?.code) queueTrial(light.path);
+      }
+    }
+    // What was said about a file they no longer have changes in no longer holds.
+    for (const key of toldTrial.keys()) {
+      const [id, ...rest] = key.split('|');
+      if (id === peer.clientId && !theirs.has(rest.join('|'))) {
+        toldTrial.delete(key);
+        triedAt.delete(key);
+      }
+    }
+
+    // Someone now plans to change files this checkout already has unmerged work in: say so once.
+    const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
+    const planned = peer.lights.filter((l) => l.kind === 'intent' && mine.has(l.path)).map((l) => l.path);
+    if (planned.length > 0) {
+      const shown = planned.slice(0, 6).join(', ') + (planned.length > 6 ? ` and ${planned.length - 6} more` : '');
+      addNotice(
+        `intent|${peer.clientId}|${planned.join(',')}`,
+        `coop: ${peer.user} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
+      );
+    }
+
+    noteBuilder(peer);
+    // A file this branch is built on moved, or is no longer unmerged, on their side.
+    if (peer.online) {
+      for (const item of stack.adopted(own.branch)) {
+        if (item.from !== peer.clientId) continue;
+        const before = previous?.lights.find((l) => l.kind === 'edit' && l.path === item.path)?.touchedAt;
+        if (!previous || before !== theirs.get(item.path)) queueAdoptedCheck(peer.clientId, item.path);
+      }
+    }
+  };
+
+  /** Their board says their branch is built on files of this checkout: remember which versions, and say it here once. */
+  const noteBuilder = (peer: Presence): void => {
+    if (peer.builtOn?.clientId !== clientId || !own.branch) return;
+    const news = stack.confirm(own.branch, peer.clientId, peer.builtOn.files);
+    if (news.length === 0) return;
+    const shown = news.slice(0, 4).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
+    addNotice(
+      `builder|${peer.clientId}|${news.join(',')}`,
+      `coop: ${peer.user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. ` +
+        `Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. ` +
+        `Your branch is the one to merge first (then they run coop restack); say so in your final answer.`,
+    );
+  };
+
+  const acceptPlan = (raw: PeerPlan): void => {
+    if (!raw || raw.clientId === clientId || typeof raw.clientId !== 'string') return;
+    const update = sanitizePlanUpdate(raw);
+    const user = sanitizeUser(raw.user);
+    if (!update || !user) return;
+    if (!update.title && !update.text) plans.delete(raw.clientId);
+    else plans.set(raw.clientId, { ...update, clientId: raw.clientId, user, updatedAt: Number(raw.updatedAt) || 0 });
+  };
+
+  const acceptNote = (raw: Note): void => {
+    if (!raw || typeof raw.id !== 'string' || noteHistory.some((n) => n.id === raw.id)) return;
+    const note: Note = {
+      id: raw.id,
+      from: sanitizeUser(raw.from) || 'someone',
+      fromClientId: String(raw.fromClientId ?? ''),
+      to: sanitizeUser(raw.to) || '@all',
+      about: String(raw.about ?? '').slice(0, LIMITS.maxPathLength),
+      text: String(raw.text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, LIMITS.maxNoteLength),
+      at: Number(raw.at) || serverNow(),
+    };
+    inbox.push(note);
+    noteHistory.push({ ...note, shown: false });
+    if (noteHistory.length > NOTE_HISTORY) noteHistory.shift();
+  };
+
+  const acceptDecision = (raw: Decision): void => {
+    const fields = sanitizeDecisionFields(raw);
+    if (!fields) return;
+    decisions.set(fields.id, { ...fields, author: sanitizeUser(raw.author) || 'someone', authorClientId: String(raw.authorClientId ?? ''), at: Number(raw.at) || serverNow() });
+  };
+
+  const onRelayMessage = (message: ServerMessage): void => {
+    switch (message.t) {
+      case 'decision':
+        acceptDecision(message.decision);
+        break;
+      case 'undecided':
+        decisions.delete(String(message.id));
+        break;
+      case 'decided':
+        awaitingDecided.get(message.id)?.(message.error);
+        break;
+      case 'code-request': {
+        const request = sanitizeCodeRequest(message);
+        if (request && typeof message.from === 'string') {
+          void answerCode(message.from, sanitizeUser(message.user) || 'someone', request).catch((error) => log(`code request failed: ${String(error)}`));
+        }
+        break;
+      }
+      case 'code-reply': {
+        const answer = sanitizeCodeReply(message);
+        const waiting = answer ? awaitingCode.get(answer.id) : undefined;
+        // Only the checkout that was asked may answer.
+        if (answer && waiting && waiting.from === message.from) waiting.done(answer);
+        break;
+      }
+      case 'welcome':
+        decisions.clear();
+        for (const decision of message.decisions ?? []) acceptDecision(decision);
+        clockOffset = (Number(message.now) || Date.now()) - Date.now();
+        peers.clear();
+        plans.clear();
+        for (const peer of message.peers ?? []) acceptPeer(peer);
+        for (const plan of message.plans ?? []) acceptPlan(plan);
+        for (const note of message.notes ?? []) acceptNote(note);
+        lastPublished = '';
+        lastPlanPublished = '';
+        publishPlan();
+        void rescan();
+        break;
+      case 'presence':
+        acceptPeer(message.peer);
+        break;
+      case 'gone':
+        peers.delete(message.clientId);
+        plans.delete(message.clientId);
+        break;
+      case 'plan':
+        acceptPlan(message.plan);
+        break;
+      case 'note':
+        acceptNote(message.note);
+        break;
+      case 'sent':
+        awaitingSent.get(message.id)?.({ ok: !message.error, online: message.online, error: message.error });
+        break;
+      case 'overlap': {
+        const user = sanitizeUser(message.user) || 'another developer';
+        const path = String(message.path).slice(0, LIMITS.maxPathLength);
+        addNotice(
+          `overlap|${message.clientId}|${path}`,
+          `coop: ${user}'s agent was told you are changing ${path} and is editing it anyway. ` +
+            `Expect a merge conflict there; tell your user if it matters.`,
+          true,
+        );
+        break;
+      }
+      case 'error':
+        break;
+    }
+  };
+
+  // ---- decisions ----------------------------------------------------------------------------
+
+  /** Ask the relay for a change to the decisions and wait for its answer. */
+  const askRelay = (id: string, message: Parameters<Relay['send']>[0]): Promise<string | undefined> => {
+    if (!relay?.connected) return Promise.resolve('not connected to the relay');
+    return new Promise((resolve) => {
+      const done = (error?: string) => {
+        clearTimeout(timer);
+        awaitingDecided.delete(id);
+        resolve(error);
+      };
+      const timer = setTimeout(() => done('the relay did not answer'), SEND_TIMEOUT_MS);
+      awaitingDecided.set(id, done);
+      if (!relay?.send(message)) done('not connected to the relay');
+    });
+  };
+
+  /**
+   * Turn what was typed (a path, `path#Symbol`, a declaration's name) into a
+   * node id that exists in this checkout, so a typo is not recorded as memory.
+   */
+  const resolveNode = async (query: string): Promise<{ node?: string; error?: string }> => {
+    const q = query.trim().replace(/^\.\//, '');
+    if (!q) return { error: 'name a file or a declaration' };
+    const matches = code?.code.find(q, 6) ?? [];
+    if (matches.length === 1 && matches[0]) return { node: matches[0] };
+    if (matches.length > 1) return { error: `"${q}" names several declarations (${matches.join(', ')}): use path#Symbol` };
+    const files = await knownFiles(repo.root);
+    const { path, symbol } = splitNodeId(q);
+    const file = files.includes(path) ? path : files.filter((f) => f.endsWith(`/${path}`));
+    if (typeof file !== 'string' && file.length !== 1) {
+      return { error: file.length ? `"${path}" matches several files: give more of the path` : `no file or declaration called "${q}" in this repository` };
+    }
+    const resolved = typeof file === 'string' ? file : (file[0] as string);
+    // A declaration that the graph could have found but did not: refuse rather than attach memory to nothing.
+    if (symbol && code?.isSupported(resolved)) return { error: `${resolved} declares nothing called "${symbol}"` };
+    return { node: nodeId(resolved, symbol) };
+  };
+
+  const recordDecision = async (query: string, text: string): Promise<DecideResult> => {
+    const body = text.trim();
+    if (!body) return { ok: false, error: 'say what was decided' };
+    const { node, error } = await resolveNode(query);
+    if (!node) return { ok: false, error };
+    const id = randomBytes(9).toString('hex');
+    const failed = await askRelay(id, { t: 'decide', id, node, text: body, commit: (await headCommit(repo.root)) ?? '' });
+    if (failed) return { ok: false, error: failed };
+    // Whoever is working here took part in it: it is news only to later sessions and to others.
+    for (const s of sessions.values()) s.seen.add(`decision|${id}`);
+    return { ok: true, node, id };
+  };
+
+  const forgetDecision = async (prefix: string): Promise<DecideResult> => {
+    const matches = [...decisions.keys()].filter((id) => prefix.length >= 4 && id.startsWith(prefix));
+    if (matches.length !== 1 || !matches[0]) return { ok: false, error: matches.length ? 'that id matches several decisions: give more of it' : 'no decision with that id' };
+    const id = matches[0];
+    // Read it before asking: the relay's broadcast removes it from the cache before its answer arrives.
+    const node = decisions.get(id)?.node;
+    const failed = await askRelay(id, { t: 'undecide', id });
+    return failed ? { ok: false, error: failed } : { ok: true, id, node };
+  };
+
+  /** What this checkout can tell about a decision's age: commits to its file since, and whether its declaration is still there. */
+  const listed = async (decision: Decision): Promise<ListedDecision> => {
+    const { path, symbol } = splitNodeId(decision.node);
+    const key = `${decision.id}|${head ?? ''}`;
+    let changes = changesSince.get(key);
+    if (changes === undefined) {
+      changes = decision.commit ? await commitsSince(repo.root, decision.commit, path) : null;
+      if (changesSince.size > 2000) changesSince.clear();
+      changesSince.set(key, changes);
+    }
+    let gone = false;
+    if (symbol && code?.isSupported(path)) {
+      code.refresh(path);
+      gone = code.code.file(path) !== null && code.code.symbol(decision.node) === null;
+    }
+    return { ...decision, changes, gone };
+  };
+
+  /**
+   * Decisions that bear on `path` (on `targets` when they are known), and, when
+   * `withNeighbours`, on what those declarations use or are used by. Decisions
+   * this session has seen, and stale ones, are left out.
+   */
+  const decisionHits = async (s: LocalSession, path: string, targets: string[] | null, withNeighbours: boolean): Promise<DecisionHit[]> => {
+    if (decisions.size === 0) return [];
+    const relations = withNeighbours ? (code?.relations(path, targets) ?? []) : [];
+    const candidates: Omit<DecisionHit, 'changes'>[] = [];
+    for (const decision of decisions.values()) {
+      if (s.seen.has(`decision|${decision.id}`)) continue;
+      const at = splitNodeId(decision.node);
+      if (at.path === path) {
+        if (!at.symbol || !targets?.length || targets.some((target) => symbolsOverlap(target, at.symbol))) candidates.push({ decision, relation: 'same', mine: '' });
+      } else if (at.symbol) {
+        const root = nodeId(at.path, rootSymbol(at.symbol));
+        const uses = relations.find((r) => r.uses.has(decision.node) || r.uses.has(root));
+        const usedBy = uses ? undefined : relations.find((r) => r.usedBy.has(decision.node) || r.usedBy.has(root));
+        if (uses) candidates.push({ decision, relation: 'uses', mine: uses.symbol });
+        else if (usedBy) candidates.push({ decision, relation: 'usedBy', mine: usedBy.symbol });
+      }
+    }
+    if (candidates.length === 0) return [];
+    // A commit made a moment ago must count: do not wait for the next scan to learn where HEAD is.
+    head = await headCommit(repo.root);
+    // What is about this very code first, then the newest.
+    candidates.sort((a, b) => Number(b.relation === 'same') - Number(a.relation === 'same') || b.decision.at - a.decision.at);
+    const hits: DecisionHit[] = [];
+    for (const candidate of candidates.slice(0, MAX_DECISIONS_CHECKED)) {
+      const { changes, gone } = await listed(candidate.decision);
+      if (gone || (changes ?? 0) >= STALE_AFTER_COMMITS) continue;
+      hits.push({ ...candidate, changes });
+    }
+    return hits;
+  };
+
+  const decisionsReport = async (query: string): Promise<DecisionsReport> => {
+    const report: DecisionsReport = { now: serverNow(), node: null, decisions: [] };
+    head = await headCommit(repo.root);
+    let chosen = [...decisions.values()];
+    if (query.trim()) {
+      const { node, error } = await resolveNode(query);
+      if (!node) return { ...report, error };
+      report.node = node;
+      const { path, symbol } = splitNodeId(node);
+      chosen = chosen.filter((d) => {
+        const at = splitNodeId(d.node);
+        return at.path === path && (!symbol || !at.symbol || symbolsOverlap(symbol, at.symbol));
+      });
+    }
+    chosen.sort((a, b) => a.node.localeCompare(b.node) || b.at - a.at);
+    for (const decision of chosen.slice(0, 200)) report.decisions.push(await listed(decision));
+    return report;
+  };
+
+  const sendNote = (to: string, text: string, about: string): Promise<SendResult> => {
+    if (!relay?.connected) return Promise.resolve({ ok: false, online: 0, error: 'not connected to the relay' });
+    const id = randomBytes(9).toString('hex');
+    return new Promise((resolve) => {
+      const done = (result: SendResult) => {
+        clearTimeout(timer);
+        awaitingSent.delete(id);
+        resolve(result);
+      };
+      const timer = setTimeout(() => done({ ok: false, online: 0, error: 'the relay did not answer' }), SEND_TIMEOUT_MS);
+      awaitingSent.set(id, done);
+      if (!relay?.send({ t: 'note', id, to, about, text })) done({ ok: false, online: 0, error: 'not connected to the relay' });
+    });
+  };
+
+  // ---- hooks ---------------------------------------------------------------------------------
+
+  /**
+   * Everything waiting for an agent in this checkout: notices from other
+   * checkouts (once per session) and teammates' notes (once, then acknowledged
+   * so the relay stops redelivering them).
+   */
+  const takeMail = (s: LocalSession): string[] => {
+    const cutoff = Date.now() - NOTICE_TTL_MS;
+    notices = notices.filter((n) => n.at >= cutoff);
+    const fresh = notices.filter((n) => !s.seen.has(`notice|${n.id}`));
+    for (const n of fresh) s.seen.add(`notice|${n.id}`);
+    const lines = fresh.map((n) => n.text);
+
+    if (inbox.length > 0) {
+      const now = serverNow();
+      lines.push(...inbox.map((note) => describeNote(note, now)));
+      relay?.send({ t: 'ack', ids: inbox.map((note) => note.id) });
+      for (const note of inbox) {
+        const kept = noteHistory.find((n) => n.id === note.id);
+        if (kept) kept.shown = true;
+      }
+      inbox = [];
+    }
+    return lines;
+  };
+
+  const context = (event: 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit', lines: (string | undefined)[]): object | null => {
+    const text = lines.filter(Boolean).join('\n');
+    return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null;
+  };
+
+  /** Files this checkout's plan names that other checkouts are changing or plan to change. */
+  const planOverlaps = (now: number): PlanOverlap[] =>
+    (ownPlan?.nodes ?? []).map((node) => ({ path: node, hits: hitsOn(node, peers.values(), now) })).filter((o) => o.hits.length > 0);
+
+  /**
+   * Other checkouts' changes one step away, in this checkout's graph, from what
+   * is about to be edited: to code it uses, or to code that uses it.
+   */
+  const nearHits = (path: string, targets: string[] | null): NearHit[] => {
+    const relations = code?.relations(path, targets) ?? [];
+    if (relations.length === 0) return [];
+    const hits: NearHit[] = [];
+    // A file of theirs this branch is built on is not one step away: it is here, as it was taken,
+    // and when theirs moves the one who built on it is told.
+    const taken = new Set(stack.adopted(own.branch).map((item) => `${item.from}|${item.path}`));
+    for (const peer of peers.values()) {
+      for (const light of peer.lights) {
+        if (light.kind !== 'edit' || light.path === path || taken.has(`${peer.clientId}|${light.path}`)) continue;
+        const theirs = (light.symbols ?? []).filter((name) => name !== TOP_LEVEL);
+        for (const relation of relations) {
+          if (theirs.length === 0) {
+            // They could not name what they changed: any use of that file counts.
+            if ([...relation.uses].some((id) => splitNodeId(id).path === light.path)) hits.push({ peer, light, mine: relation.symbol, theirs: '', relation: 'uses' });
+            continue;
+          }
+          for (const name of theirs) {
+            const id = nodeId(light.path, name);
+            const root = nodeId(light.path, rootSymbol(name));
+            if (relation.uses.has(id) || relation.uses.has(root)) hits.push({ peer, light, mine: relation.symbol, theirs: name, relation: 'uses' });
+            else if (relation.usedBy.has(id) || relation.usedBy.has(root)) hits.push({ peer, light, mine: relation.symbol, theirs: name, relation: 'usedBy' });
+          }
+        }
+      }
+    }
+    return hits;
+  };
+
+  const deny = (reason: string): object => ({
+    hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+  });
+
+  /**
+   * Returns what the hook should print for Claude Code, or null for nothing.
+   * Never returns `permissionDecision: "allow"`: coop may stop a tool call, but
+   * it must not approve one on the user's behalf.
+   */
+  const handleHook = async (input: HookInput): Promise<object | null> => {
+    const sessionId = typeof input.session_id === 'string' ? input.session_id : 'unknown';
+    const s = session(sessionId);
+    const tool = input.tool_name ?? '';
+    const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
+    const path = typeof file === 'string' ? repoRelative(repo, file) : null;
+
+    switch (input.hook_event_name) {
+      case 'UserPromptSubmit': {
+        if (typeof input.prompt === 'string' && !isSystemPrompt(input.prompt)) {
+          s.prompt = input.prompt.replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxWhatLength);
+          s.promptAt = Date.now();
+          remember();
+          publish();
+        }
+        return context('UserPromptSubmit', takeMail(s));
+      }
+      case 'Stop': {
+        // The agent is about to end its turn. A teammate may have changed their side since its last
+        // tool call, which is the only other moment it can be told anything: look once more.
+        if (!relay?.connected || s.holds >= MAX_STOP_HOLDS) return null;
+        await rescan();
+        const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
+        if (shared.length > 0) await Promise.race([Promise.all(shared.map((light) => trialsFor(light.path))), sleep(STOP_WAIT_MS)]);
+        const cutoff = Date.now() - NOTICE_TTL_MS;
+        const news = inbox.length > 0 || notices.some((n) => n.hold && n.at >= cutoff && !s.seen.has(`notice|${n.id}`));
+        // Anything lesser waits for the next tool call or the next prompt, as it always did.
+        if (!news) return null;
+        s.holds += 1;
+        return {
+          decision: 'block',
+          reason:
+            `coop: before you finish, this arrived since your last step:\n${takeMail(s).join('\n')}\n` +
+            `If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`,
+        };
+      }
+      case 'SessionEnd': {
+        sessions.delete(sessionId);
+        remember();
+        publish();
+        scheduleRescan();
+        return null;
+      }
+      case 'PreToolUse': {
+        if (tool === 'ExitPlanMode') {
+          // Some versions pass the plan in the call; others only write it to the plan file (captured below).
+          if (typeof input.tool_input?.plan === 'string' && input.tool_input.plan.trim()) await setPlanText(sessionId, input.tool_input.plan);
+          if (!ownPlan || !relay?.connected) return null;
+          const now = serverNow();
+          const decision = gatePlan(s, planOverlaps(now), now);
+          return decision.deny ? deny(decision.deny) : null;
+        }
+        if (!path || !relay?.connected) return null;
+        const now = serverNow();
+        const hits = hitsOn(path, peers.values(), now);
+        if (tool === 'Read') {
+          const builtOn = new Set(stack.adopted(own.branch).filter((item) => item.path === path).map((item) => item.from));
+          return context('PreToolUse', [...takeMail(s), noteRead(s, path, hits, now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
+        }
+        if (!EDIT_TOOLS.has(tool)) return null;
+        const targets = code?.editTargets(tool, input.tool_input ?? {}, path) ?? null;
+        // With a teammate who shares their code, the edit is tried against their version before it is made.
+        const call = input.tool_input ?? {};
+        const forecasts = await Promise.race([forecastEdit(tool, call, path), sleep(TRIAL_WAIT_MS).then(() => new Map<string, EditForecast>())]);
+        const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
+        const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer)).map((hit) => hit.peer.clientId));
+        const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable });
+        if (decision.deny) {
+          // What the stop just said is not said again when the edit goes through as it is.
+          for (const [peerClientId, forecast] of forecasts) {
+            if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now() });
+          }
+          return deny(decision.deny);
+        }
+        for (const peerClientId of decision.overlapWith) relay.send({ t: 'overlap', path, peerClientId });
+        return context('PreToolUse', [
+          ...takeMail(s),
+          decision.note,
+          noteNear(s, nearHits(path, targets), now),
+          noteDecisions(s, await decisionHits(s, path, targets, true), now),
+        ]);
+      }
+      case 'PostToolUse': {
+        let planNote: string | undefined;
+        if (EDIT_TOOLS.has(tool) && typeof file === 'string' && isPlanFile(file)) {
+          try {
+            if (statSync(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(sessionId, readFileSync(file, 'utf8'));
+          } catch (error) {
+            log(`could not read plan file: ${String(error)}`);
+          }
+          // Said here, while the plan is still being written, so it is not needed again when the plan is presented.
+          if (ownPlan && relay?.connected) {
+            const now = serverNow();
+            planNote = notePlan(s, planOverlaps(now), now).note;
+          }
+        } else if (tool === 'TodoWrite') {
+          const tasks = tasksFromTodos(input.tool_input?.todos);
+          if (tasks) {
+            s.tasks.clear();
+            setPlanTasks(sessionId, tasks);
+          }
+        } else if (tool === 'TaskCreate' || tool === 'TaskUpdate') {
+          if (applyTaskCall(s.tasks, tool, input.tool_input ?? {}, input.tool_response)) setPlanTasks(sessionId, [...s.tasks.values()]);
+        }
+        scheduleRescan();
+        // The file just changed here: does it still merge with the teammates' versions of it?
+        if (path && EDIT_TOOLS.has(tool) && relay?.connected && sharingOn(path).length > 0) await Promise.race([trialsFor(path, true), sleep(TRIAL_WAIT_MS)]);
+        return context('PostToolUse', [...takeMail(s), planNote]);
+      }
+      default:
+        return null;
+    }
+  };
+
+  // ---- teammates' unmerged code: read on request, and tried against this checkout's -----------
+
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const digest = (text: string): string => createHash('sha1').update(text).digest('base64url');
+
+  /** This checkout's copy of a file: its text, null when it is not there, or why it cannot be used. */
+  const readOwn = (path: string): { text: string | null } | { error: string } => {
+    const full = join(repo.root, path);
+    try {
+      // Never through a link: it could lead out of the repository.
+      const stat = lstatSync(full);
+      if (!stat.isFile()) return { error: 'not a regular file' };
+      if (stat.size > LIMITS.maxCodeBytes) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
+      const text = readFileSync(full, 'utf8');
+      return text.includes('\0') ? { error: 'a binary file' } : { text };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ENOTDIR' ? { text: null } : { error: 'not readable' };
+    }
+  };
+
+  /**
+   * A teammate's checkout asks for this checkout's version of something. It is
+   * answered only when the developer here switched code sharing on, and only
+   * for files this checkout has changed against main: never the rest of the
+   * repository, never a file whose name says it holds secrets.
+   */
+  const answerCode = async (from: string, user: string, request: CodeRequest): Promise<void> => {
+    const blank: CodeReply = { id: request.id, ok: false, error: '', path: request.path, symbol: request.symbol, status: 'modified', base: '', text: '', lines: null, truncated: false };
+    const send = (answer: Partial<CodeReply>): void => {
+      relay?.send({ t: 'code-reply', to: from, ...blank, ...answer });
+      if (answer.ok) log(`code: sent ${request.path}${request.symbol ? `#${request.symbol}` : ''} (${request.want}) to ${user}`);
+    };
+    const me = config?.user ?? 'that developer';
+    if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
+    if (!own.lights.some((light) => light.kind === 'edit' && light.path === request.path)) return send({ error: `${me} has no unmerged change to ${request.path}` });
+    if (SECRET_FILE.test(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
+    const disk = readOwn(request.path);
+    if ('error' in disk) return send({ error: `${me}'s ${request.path} is ${disk.error}` });
+    const base = (await baseCommit(repo.root)) ?? '';
+    const before = base ? await fileAt(repo.root, base, request.path) : null;
+    const status: CodeReply['status'] = disk.text === null ? 'deleted' : before === null ? 'added' : 'modified';
+
+    if (request.want === 'adopt') {
+      // They are going to build on this version: one branch on top of one other, never a chain or a ring.
+      if (disk.text === null) return send({ error: `${me} deleted ${request.path}: there is nothing to build on` });
+      const taken = stack.adopted(own.branch)[0];
+      if (taken) return send({ error: `${me}'s branch is itself built on ${taken.user}'s unmerged work: coop does not stack on a stack` });
+      if (adopting !== null && (adopting !== from || clientId < from)) {
+        return send({ error: `${me}'s checkout is taking a teammate's version at this very moment: only one of two branches can be built on the other. Try again in a moment, or settle who goes first with coop msg send` });
+      }
+      gaveAt.set(from, Date.now());
+      stack.serve(own.branch, from, user, request.path, disk.text);
+      return send({ ok: true, status, base, text: disk.text });
+    }
+
+    if (request.want === 'symbol') {
+      if (disk.text === null) return send({ error: `${me} deleted ${request.path}` });
+      code?.refresh(request.path);
+      const info = code?.code.file(request.path);
+      const found = info?.symbols.find((symbol) => symbol.name === request.symbol);
+      if (!found) {
+        const names = (info?.symbols ?? []).filter((symbol) => !symbol.name.includes('.')).map((symbol) => symbol.name).slice(0, 12).join(', ');
+        return send({ error: `no declaration named ${request.symbol} in ${me}'s ${request.path}${names ? ` (it declares: ${names})` : ''}` });
+      }
+      const text = disk.text.split('\n').slice(found.startLine - 1, found.endLine).join('\n');
+      return send({ ok: true, status, base, text, lines: [found.startLine, found.endLine] });
+    }
+    if (request.want === 'diff' && status === 'modified') {
+      // Against what this branch is built on: a teammate's lines in this file are not this checkout's change.
+      const diff = (await fileDiff(repo.root, ownBase ?? base, request.path)) ?? '';
+      const cut = Buffer.byteLength(diff) > LIMITS.maxCodeBytes;
+      return send({ ok: true, status, base, text: cut ? diff.slice(0, LIMITS.maxCodeBytes / 4) : diff, truncated: cut });
+    }
+    send({ ok: true, status, base, text: disk.text ?? '' });
+  };
+
+  /** Ask a teammate's checkout for its unmerged code. Always resolves: a refusal or a silence is an answer with `ok: false`. */
+  const askCode = (peer: Presence, path: string, symbol: string, want: CodeRequest['want']): Promise<CodeReply> => {
+    const id = randomBytes(12).toString('base64url');
+    const failed = (error: string): CodeReply => {
+      const answer: CodeReply = { id, ok: false, error, path, symbol, status: 'modified', base: '', text: '', lines: null, truncated: false };
+      unanswered.add(answer);
+      return answer;
+    };
+    if (!peer.code) return Promise.resolve(failed(`${peer.user} has not switched on code sharing for their checkout`));
+    if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
+    if ((quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
+    if (!relay?.send({ t: 'code-request', to: peer.clientId, id, path, symbol, want })) return Promise.resolve(failed('not connected to the relay'));
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        awaitingCode.delete(id);
+        quietUntil.set(peer.clientId, Date.now() + QUIET_AFTER_TIMEOUT_MS);
+        resolve(failed(`${peer.user}'s checkout did not answer in time`));
+      }, CODE_TIMEOUT_MS);
+      awaitingCode.set(id, {
+        from: peer.clientId,
+        done: (answer) => {
+          clearTimeout(timer);
+          awaitingCode.delete(id);
+          resolve(answer);
+        },
+      });
+    });
+  };
+
+  /** Their whole file as it is now, asked for only when their light says it changed since the last time. */
+  const theirVersion = async (peer: Presence, light: Light): Promise<CodeReply> => {
+    const key = `${peer.clientId}|${light.path}`;
+    const kept = theirVersions.get(key);
+    if (kept?.touchedAt === light.touchedAt) return kept.reply;
+    const answer = await askCode(peer, light.path, '', 'text');
+    if (!unanswered.has(answer)) {
+      theirVersions.delete(key);
+      if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value as string);
+      theirVersions.set(key, { touchedAt: light.touchedAt, reply: answer });
+    }
+    return answer;
+  };
+
+  /** Teammates who are changing `path` and whose checkout can be asked for its version. */
+  const sharingOn = (path: string): { peer: Presence; light: Light }[] => {
+    const found: { peer: Presence; light: Light }[] = [];
+    for (const peer of peers.values()) {
+      if (!peer.online || !peer.code) continue;
+      const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
+      if (light) found.push({ peer, light });
+    }
+    return found.slice(0, MAX_TRIAL_PEERS);
+  };
+
+  /**
+   * The text both sides' versions of `path` come from, when one branch is built
+   * on the other's version of it: the version that was taken. Null when neither is.
+   */
+  const sharedSnapshot = (path: string, peer: Presence): string | null => {
+    const taken = stack.adopted(own.branch).find((item) => item.path === path && item.from === peer.clientId);
+    if (taken) return stack.snapshot(taken.hash);
+    const given = peer.builtOn?.clientId === clientId ? peer.builtOn.files.find((file) => file.path === path) : undefined;
+    return given ? stack.snapshot(given.hash) : null;
+  };
+
+  const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence): Promise<Trial> => {
+    const snapshot = sharedSnapshot(path, peer);
+    if (snapshot !== null) return trialMerge(mine, snapshot, theirs.status === 'deleted' ? null : theirs.text);
+    // The commit both sides' work started from. Their branch may have left main at a commit
+    // this checkout has not fetched: then this checkout's own base is the best guess.
+    const ours = await baseCommit(repo.root);
+    const base = ours && theirs.base && ours !== theirs.base ? ((await commonBase(repo.root, ours, theirs.base)) ?? ours) : ours;
+    return trialMerge(mine, base ? await fileAt(repo.root, base, path) : null, theirs.status === 'deleted' ? null : theirs.text);
+  };
+
+  const conflictCount = (trial: Trial): number => (trial.whole ? 1 : trial.conflicts.length);
+
+  /** Each conflict with the declarations of this checkout's file it falls in. */
+  const located = (path: string, conflicts: TrialConflict[]): MergeCheckFile['conflicts'] => {
+    code?.refresh(path);
+    const info = code?.code.file(path);
+    return conflicts.map((conflict) => ({ ...conflict, symbols: info && conflict.lines ? symbolsAt(info, [conflict.lines], 4) : [] }));
+  };
+
+  /**
+   * Try this checkout's copy of `path` against the version of every teammate
+   * who shares theirs, and queue for the agents here what they have not been
+   * told: that it stopped merging, that it conflicts in more places, that it
+   * merges again.
+   */
+  const runTrials = async (path: string, afterOwnEdit = false): Promise<void> => {
+    for (const { peer, light } of sharingOn(path)) {
+      const key = `${peer.clientId}|${path}`;
+      const mine = readOwn(path);
+      if ('error' in mine) continue;
+      const theirs = await theirVersion(peer, light);
+      if (!theirs.ok) continue;
+      const state = `${digest(mine.text ?? '\0')}|${theirs.status}|${digest(theirs.text)}|${digest(sharedSnapshot(path, peer) ?? '\0')}`;
+      if (triedAt.get(key) === state) continue;
+      const trial = await tryMerge(path, mine.text, theirs, peer);
+      triedAt.set(key, state);
+      const report: TrialReport = {
+        path,
+        user: peer.user,
+        conflicts: located(path, trial.conflicts).map(({ lines, symbols }) => ({ lines, symbols })),
+        ...(trial.whole ? { whole: trial.whole } : {}),
+      };
+      const count = trialCount(report);
+      let before = toldTrial.get(key);
+      if (afterOwnEdit) {
+        // The edit that just landed was stopped first, and the stop said what it would lead to.
+        const warned = forewarned.get(key);
+        forewarned.delete(key);
+        if (warned && Date.now() - warned.at < FOREWARNED_MS && count > 0 && count <= warned.count && (before ?? 0) < count) before = count;
+      }
+      const note = noteTrial(report, before);
+      if (count === 0) toldTrial.delete(key);
+      else toldTrial.set(key, count);
+      if (note) {
+        // Only the latest word about a file and a teammate is worth an agent's attention.
+        const prefix = `trial|${key}|`;
+        notices = notices.filter((n) => !n.id.startsWith(prefix));
+        // That a file stopped merging is worth holding an agent that is about to finish; that it merges again is not.
+        addNotice(`${prefix}${++trialSeq}`, note, count > 0);
+      }
+    }
+  };
+
+  /** One trial at a time, in the order they were asked for. */
+  const trialsFor = (path: string, afterOwnEdit = false): Promise<void> => {
+    const run = trialQueue.then(() => runTrials(path, afterOwnEdit)).catch((error) => log(`trial merge of ${path} failed: ${String(error)}`));
+    trialQueue = run;
+    return run;
+  };
+
+  /** A trial soon, in the background: its outcome reaches the agents at their next tool call. */
+  const queueTrial = (path: string): void => {
+    if (!relay?.connected || trialTimers.has(path) || sharingOn(path).length === 0) return;
+    trialTimers.set(
+      path,
+      setTimeout(() => {
+        trialTimers.delete(path);
+        void trialsFor(path);
+      }, TRIAL_DEBOUNCE_MS),
+    );
+  };
+
+  /** The file as it would be after the edit a tool call describes; undefined when that cannot be told. */
+  const afterEdit = (tool: string, input: Record<string, unknown>, current: string | null): string | undefined => {
+    if (tool === 'Write') return typeof input.content === 'string' ? input.content : undefined;
+    const edits = tool === 'Edit' ? [input] : tool === 'MultiEdit' && Array.isArray(input.edits) ? (input.edits as Record<string, unknown>[]) : [];
+    if (edits.length === 0 || current === null) return undefined;
+    let text = current;
+    for (const edit of edits) {
+      const from = edit?.old_string;
+      const to = edit?.new_string;
+      if (typeof from !== 'string' || typeof to !== 'string' || !from || !text.includes(from)) return undefined;
+      text = edit.replace_all === true ? text.split(from).join(to) : text.replace(from, () => to);
+    }
+    return text;
+  };
+
+  /**
+   * Before an edit is made: would the file still merge with each sharing
+   * teammate's version once it is? Empty when nobody shares, or the edit cannot
+   * be worked out ahead of time.
+   */
+  const forecastEdit = async (tool: string, input: Record<string, unknown>, path: string): Promise<Map<string, EditForecast>> => {
+    const forecasts = new Map<string, EditForecast>();
+    const sharing = sharingOn(path);
+    if (sharing.length === 0) return forecasts;
+    const mine = readOwn(path);
+    if ('error' in mine) return forecasts;
+    const next = afterEdit(tool, input, mine.text);
+    if (next === undefined || Buffer.byteLength(next) > LIMITS.maxCodeBytes) return forecasts;
+    await Promise.all(
+      sharing.map(async ({ peer, light }) => {
+        const theirs = await theirVersion(peer, light);
+        if (!theirs.ok) return;
+        const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer), tryMerge(path, next, theirs, peer)]);
+        // Their side of the conflicts that were not there before the edit.
+        const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join('\n')));
+        const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join('\n')));
+        forecasts.set(peer.clientId, {
+          before: conflictCount(before),
+          after: conflictCount(after),
+          theirs: added.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
+        });
+      }),
+    );
+    return forecasts;
+  };
+
+  /** `path#Symbol`, a path, or a declaration's name that this checkout's graph knows exactly once. */
+  const locate = (node: string): { path: string; symbol: string } => {
+    const clean = node.trim().replace(/^\.\//, '');
+    if (clean.includes('#')) return splitNodeId(clean);
+    const isChanged = [...peers.values()].some((peer) => peer.lights.some((light) => light.path === clean)) || own.lights.some((light) => light.path === clean);
+    if (isChanged || clean.includes('/')) return { path: clean, symbol: '' };
+    const ids = code?.code.find(clean, 2) ?? [];
+    return ids.length === 1 && ids[0] ? splitNodeId(ids[0]) : { path: clean, symbol: '' };
+  };
+
+  const showCode = async (node: string, from: string, diff: boolean): Promise<ShowResult> => {
+    const { path, symbol } = locate(node);
+    const blank: ShowResult = { ok: false, user: from, branch: '', path, symbol, diff: false, status: 'modified', text: '', lines: null, truncated: false };
+    if (!path) return { ...blank, error: 'say what to show: coop show <file> or <file#Declaration>' };
+    if (!relay?.connected) return { ...blank, error: 'not connected to the relay' };
+    const changing = [...peers.values()].filter((peer) => peer.lights.some((light) => light.kind === 'edit' && light.path === path));
+    const named = from ? [...peers.values()].filter((peer) => peer.user.toLowerCase() === from.toLowerCase()) : changing;
+    if (named.length === 0) {
+      return { ...blank, error: from ? `nobody called ${from} is on the board (coop who lists who is)` : `no teammate has unmerged changes to ${path}` };
+    }
+    // The same person may have several checkouts: the one that changed this file, and is there to answer.
+    const peer = [...named].sort((a, b) => Number(changing.includes(b)) - Number(changing.includes(a)) || Number(b.online) - Number(a.online))[0] as Presence;
+    if (!from && new Set(named.map((p) => p.user)).size > 1) {
+      return { ...blank, error: `several teammates are changing ${path}; say whose version: --from ${[...new Set(named.map((p) => shellName(p.user)))].join(' | ')}` };
+    }
+    const want: CodeRequest['want'] = symbol ? 'symbol' : diff ? 'diff' : 'text';
+    const answer = await askCode(peer, path, symbol, want);
+    return {
+      ok: answer.ok,
+      ...(answer.ok ? {} : { error: answer.error }),
+      user: peer.user,
+      branch: peer.branch,
+      path,
+      symbol,
+      diff: want === 'diff' && answer.status === 'modified',
+      status: answer.status,
+      text: answer.text,
+      lines: answer.lines,
+      truncated: answer.truncated,
+    };
+  };
+
+  const mergeCheck = async (only: string, from: string): Promise<MergeCheckReport> => {
+    if (!relay?.connected) return { note: 'not connected to the relay', files: [] };
+    await rescan();
+    const wanted = only.trim().replace(/^\.\//, '');
+    const paths = own.lights.filter((light) => light.kind === 'edit' && (!wanted || light.path === wanted)).map((light) => light.path);
+    const files: MergeCheckFile[] = [];
+    for (const path of paths) {
+      for (const { peer, light } of sharingOn(path)) {
+        if (from && peer.user.toLowerCase() !== from.toLowerCase()) continue;
+        if (files.length >= MAX_GRAPH_LIST) break;
+        const mine = readOwn(path);
+        const theirs = 'error' in mine ? null : await theirVersion(peer, light);
+        if ('error' in mine || !theirs?.ok) {
+          files.push({ path, user: peer.user, error: 'error' in mine ? `your ${path} is ${mine.error}` : (theirs?.error ?? 'no answer'), conflicts: [] });
+          continue;
+        }
+        const trial = await tryMerge(path, mine.text, theirs, peer);
+        files.push({ path, user: peer.user, ...(trial.whole ? { whole: trial.whole } : {}), conflicts: located(path, trial.conflicts) });
+      }
+    }
+    if (files.length > 0) return { files };
+    if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : 'you have no unmerged changes', files };
+    const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === 'edit' && paths.includes(light.path)));
+    return {
+      note: silent.length
+        ? `${[...new Set(silent.map((peer) => peer.user))].join(', ')} changed the same files but did not switch on code sharing, so no merge can be tried`
+        : 'no teammate who is online has unmerged changes to the same files',
+      files,
+    };
+  };
+
+  // ---- building on a teammate's unmerged work --------------------------------------------------
+
+  /** Why coop will not write `path` into this working tree from another machine; null when it may. */
+  const unsafeToWrite = (path: string): string | null => {
+    if (!path || path.startsWith('/') || path.includes('\\') || path.split('/').some((part) => part === '' || part === '.' || part === '..')) return 'is not a path inside this repository';
+    if (NEVER_ADOPTED.test(path)) return 'is a hidden file or one an agent reads as instructions: coop never writes those from another machine';
+    if (SECRET_FILE.test(path)) return 'looks like it holds secrets: coop never writes it';
+    // Through a linked directory the file would land somewhere else.
+    if (repoRelative(repo, join(repo.root, path)) !== path) return 'leads out of this repository through a link';
+    try {
+      if (!lstatSync(join(repo.root, path)).isFile()) return 'is not a regular file here';
+    } catch {
+      // Not there yet: it will be created.
+    }
+    return null;
+  };
+
+  /** Whether this checkout could build on that teammate's version of a file right now. */
+  const canAdoptFrom = (peer: Presence): boolean =>
+    config?.adopt === true &&
+    peer.online &&
+    peer.code === true &&
+    !peer.builtOn &&
+    ![...peers.values()].some((other) => other.builtOn?.clientId === clientId) &&
+    !stack.adopted(own.branch).some((item) => item.from !== peer.clientId);
+
+  /**
+   * Files this branch took that are part of main as this checkout now has it
+   * (their branch was merged, and main was merged in here by any means): from
+   * here on they are main's, and nothing of them needs remembering.
+   */
+  const settleLanded = async (branch: string, fork: string): Promise<void> => {
+    const done: { path: string; hash: string }[] = [];
+    for (const item of stack.adopted(branch)) {
+      if (!item.fork || item.fork === fork) continue;
+      const text = stack.snapshot(item.hash);
+      if (text === null) continue;
+      const share = landedScore(await fileAt(repo.root, item.fork, item.path), text, await fileAt(repo.root, fork, item.path));
+      if (share >= LANDED) done.push(item);
+    }
+    if (done.length === 0) return;
+    stack.settle(branch, done);
+    log(`stack: ${done.length} file(s) ${branch} was built on are on main now`);
+  };
+
+  const queueAdoptedCheck = (peerId: string, path: string): void => {
+    const key = `${peerId}|${path}`;
+    if (adoptedChecks.has(key)) return;
+    adoptedChecks.set(
+      key,
+      setTimeout(() => {
+        adoptedChecks.delete(key);
+        void checkAdopted(peerId, path).catch((error) => log(`could not compare ${path} with the version it was taken from: ${String(error)}`));
+      }, ADOPTED_CHECK_DEBOUNCE_MS),
+    );
+  };
+
+  /** A file this branch is built on: is their version still the one that was taken? Said once per version of theirs. */
+  const checkAdopted = async (peerId: string, path: string): Promise<void> => {
+    const peer = peers.get(peerId);
+    const item = stack.adopted(own.branch).find((entry) => entry.path === path && entry.from === peerId);
+    if (!peer?.online || !item) return;
+    const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
+    const prefix = `taken|${peerId}|${path}|`;
+    const say = (id: string, text: string) => {
+      if (noticeIds.has(prefix + id)) return;
+      notices = notices.filter((n) => !n.id.startsWith(prefix));
+      addNotice(prefix + id, text);
+    };
+    if (!light) {
+      return say(
+        `gone|${item.hash}`,
+        `coop: ${peer.user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, git fetch, then coop restack. ` +
+          `If they dropped that work, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`,
+      );
+    }
+    const theirs = await theirVersion(peer, light);
+    if (!theirs.ok) return;
+    if (theirs.status === 'deleted') return say('deleted', `coop: ${peer.user} deleted ${path}, which your branch is built on. Ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`);
+    const hash = snapshotHash(theirs.text);
+    if (hash === item.hash) return;
+    const mine = readOwn(path);
+    const trial = 'error' in mine ? null : await tryMerge(path, mine.text, theirs, peer);
+    const fits = trial === null ? '' : conflictCount(trial) === 0 ? ' It still merges with yours.' : ` It no longer merges with yours (coop merge-check ${shellPath(path)}).`;
+    say(
+      hash,
+      `coop: ${peer.user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(peer.user)}`,
+    );
+  };
+
+  /**
+   * Take a teammate's unmerged version of some files into this working tree, to
+   * build on it: the files named, and the files of theirs those import. Each is
+   * merged with what this checkout changed in it. All of them, or none.
+   */
+  const adopt = async (wanted: string[], from: string, deps: boolean): Promise<AdoptResult> => {
+    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], conflicts: [], related: [] };
+    const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error });
+    if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json)");
+    if (!relay?.connected) return fail('not connected to the relay');
+    const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, '')).filter(Boolean))];
+    const first = paths[0];
+    if (!first) return fail('say which file: coop adopt <file> --from <user>');
+    await rescan();
+    const branch = own.branch;
+    if (!branch || branch === 'no-commits' || branch.startsWith('detached@')) return fail('check out a branch first: what a branch is built on is remembered per branch');
+
+    const changing = [...peers.values()].filter((peer) => peer.lights.some((light) => light.kind === 'edit' && light.path === first));
+    const named = from ? [...peers.values()].filter((peer) => peer.user.toLowerCase() === from.toLowerCase()) : changing;
+    if (named.length === 0) return fail(from ? `nobody called ${from} is on the board (coop who lists who is)` : `no teammate has unmerged changes to ${first}`);
+    if (!from && new Set(named.map((p) => p.user)).size > 1) {
+      return fail(`several teammates are changing ${first}; say whose version: --from ${[...new Set(named.map((p) => shellName(p.user)))].join(' | ')}`);
+    }
+    const peer = [...named].sort((a, b) => Number(changing.includes(b)) - Number(changing.includes(a)) || Number(b.online) - Number(a.online))[0] as Presence;
+    const who = { user: peer.user, branch: peer.branch };
+    if (!peer.code) return fail(`${peer.user} has not switched on code sharing for their checkout`, who);
+    if (!peer.online) return fail(`${peer.user}'s checkout is offline`, who);
+    // One branch on top of one other: never a ring, never a chain.
+    const builder = [...peers.values()].find((p) => p.builtOn?.clientId === clientId) ?? [...peers.values()].find((p) => Date.now() - (gaveAt.get(p.clientId) ?? 0) < GAVE_RECENTLY_MS);
+    if (builder) return fail(`${builder.user}'s branch is built on your unmerged work, so yours goes first: it cannot be built on a teammate's at the same time`, who);
+    if (peer.builtOn) return fail(`${peer.user}'s branch is itself built on ${peer.builtOn.user}'s unmerged work: coop does not stack on a stack`, who);
+    const other = stack.adopted(branch).find((item) => item.from !== peer.clientId);
+    if (other) return fail(`this branch is already built on ${other.user}'s unmerged work: one teammate at a time (coop stack shows it)`, who);
+    if (adopting !== null) return fail('another coop adopt is running in this checkout', who);
+
+    adopting = peer.clientId;
+    try {
+      const theirs = new Set(peer.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
+      const aliases = loadAliases(repo.root);
+      const got = new Map<string, { reply: CodeReply; because: string }>();
+      const skipped: AdoptResult['skipped'] = [];
+      const queue = paths.map((path) => ({ path, because: '' }));
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        const { path, because } = next;
+        if (got.has(path) || skipped.some((item) => item.path === path)) continue;
+        if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who);
+        // A file git ignores here would be written where no diff and no commit ever shows it.
+        const ignored = (await gitResult(repo.root, ['check-ignore', '-q', '--', path])).code === 0;
+        const problem = unsafeToWrite(path) ?? (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null);
+        if (problem && !because) return fail(`${path} ${problem}`, who);
+        if (problem) {
+          skipped.push({ path, why: problem });
+          continue;
+        }
+        if (got.size >= LIMITS.maxAdopted) return fail(`with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
+        const reply = await askCode(peer, path, '', 'adopt');
+        if (!reply.ok && !because) return fail(`${path}: ${reply.error}`, who);
+        if (!reply.ok) {
+          skipped.push({ path, why: reply.error });
+          continue;
+        }
+        got.set(path, { reply, because });
+        if (!deps) continue;
+        for (const specifier of importSpecifiers(reply.text)) {
+          const needs = resolveAmong(path, specifier, theirs, aliases);
+          if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path });
+        }
+      }
+
+      const fork = (await baseCommit(repo.root)) ?? '';
+      const writes: { path: string; text: string | null; snapshot: string; added: boolean; state: AdoptResult['files'][number]['state']; because: string }[] = [];
+      const conflicts: AdoptResult['conflicts'] = [];
+      for (const [path, { reply, because }] of got) {
+        const mine = readOwn(path);
+        if ('error' in mine) return fail(`your ${path} is ${mine.error}`, who);
+        const atFork = fork ? await fileAt(repo.root, fork, path) : null;
+        const before = stack.adopted(branch).find((item) => item.path === path);
+        // What this checkout's copy is a change of: the version taken last time, else main's.
+        const base = before ? (stack.snapshot(before.hash) ?? atFork) : atFork;
+        const entry = { path, snapshot: reply.text, added: atFork === null, because };
+        if (mine.text === reply.text) writes.push({ ...entry, text: null, state: 'same' });
+        else if (mine.text === base) writes.push({ ...entry, text: reply.text, state: 'taken' });
+        else if (mine.text === null) conflicts.push({ path, count: 1 });
+        else if (base === reply.text) writes.push({ ...entry, text: null, state: 'kept' });
+        else {
+          const merged = await mergeFile(mine.text, base ?? '', reply.text);
+          if (merged.conflicts > 0) conflicts.push({ path, count: merged.conflicts });
+          else writes.push({ ...entry, text: merged.merged, state: 'merged' });
+        }
+      }
+      if (conflicts.length > 0) {
+        return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(', ')} does not merge with ${peer.user}'s`, { ...who, conflicts, skipped });
+      }
+
+      for (const write of writes) {
+        if (write.text === null) continue;
+        const full = join(repo.root, write.path);
+        mkdirSync(dirname(full), { recursive: true });
+        writeFileSync(full, write.text);
+      }
+      stack.adopt(branch, peer.clientId, peer.user, fork, writes.map((write) => ({ path: write.path, text: write.snapshot, added: write.added })));
+      log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(', ')}`);
+      lastPublished = '';
+      await rescan();
+      const taken = new Set(stack.adopted(branch).map((item) => item.path));
+      const related = [...new Set(writes.flatMap((write) => siblingsOf(write.path, theirs)))].filter((path) => !taken.has(path) && !unsafeToWrite(path)).slice(0, 8);
+      return { ok: true, ...who, files: writes.map(({ path, state, added, because }) => ({ path, state, added, because })), skipped, conflicts: [], related };
+    } finally {
+      adopting = null;
+    }
+  };
+
+  /** Stop treating files as a teammate's: from here on they count as this branch's own changes. */
+  const dropAdopted = async (paths: string[], all: boolean): Promise<{ dropped: string[] }> => {
+    await rescan();
+    const dropped = stack.drop(own.branch, all ? 'all' : paths.map((path) => path.trim().replace(/^\.\//, '')));
+    if (dropped.length > 0) {
+      log(`stack: ${own.branch} no longer builds on a teammate's version of ${dropped.join(', ')}`);
+      lastPublished = '';
+      await rescan();
+    }
+    return { dropped };
+  };
+
+  const stackReport = async (): Promise<StackReport> => {
+    await rescan();
+    const taken = stack.adopted(own.branch);
+    const first = taken[0];
+    const peer = first ? peers.get(first.from) : undefined;
+    const changed = new Set(own.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
+    const builders = new Map<string, StackReport['builders'][number]>();
+    for (const item of stack.builders(own.branch)) {
+      let entry = builders.get(item.to);
+      if (!entry) builders.set(item.to, (entry = { clientId: item.to, user: item.user, files: [] }));
+      entry.files.push({ path: item.path, hash: item.hash });
+    }
+    return {
+      branch: own.branch,
+      adopt: config?.adopt ?? false,
+      builtOn: first
+        ? {
+            clientId: first.from,
+            user: first.user,
+            branch: peer?.branch ?? '',
+            online: peer?.online ?? false,
+            files: taken.map((item) => ({ path: item.path, hash: item.hash, at: item.at, added: item.added, changed: changed.has(item.path) })),
+          }
+        : null,
+      builders: [...builders.values()],
+    };
+  };
+
+  /**
+   * Merge main into this branch, taking as the base of each file one branch
+   * built on the other the version that was taken, wherever that version is
+   * part of main by now. With that base git sees each side's own change and
+   * nothing else, which is what makes it merge. Nothing is touched unless the
+   * whole merge is clean.
+   */
+  const restack = async (onto: string, force: boolean): Promise<RestackResult> => {
+    const blank: RestackResult = { ok: false, status: 'refused', onto, files: [], conflicts: [] };
+    const refuse = (error: string, more: Partial<RestackResult> = {}): RestackResult => ({ ...blank, ...more, ok: false, error });
+    await rescan();
+    const branch = own.branch;
+    const version = await gitVersion(repo.root);
+    if (!version || version[0] < 2 || (version[0] === 2 && version[1] < 40)) return refuse('coop restack needs git 2.40 or later (git merge-tree --merge-base)');
+    if (!branch || branch === 'no-commits' || branch.startsWith('detached@')) return refuse('check out the branch to restack first');
+    const known = [
+      ...stack.adopted(branch).map((item) => ({ path: item.path, hash: item.hash, user: item.user, role: 'taken' as const })),
+      ...stack.builders(branch).map((item) => ({ path: item.path, hash: item.hash, user: item.user, role: 'given' as const })),
+    ];
+    if (known.length === 0) {
+      return refuse('this branch is not built on a teammate\'s unmerged work, and no teammate\'s branch is built on it: a plain git merge is all it needs', { status: 'nothing' });
+    }
+    // A name git could take for an option is not a ref.
+    if (onto.startsWith('-')) return refuse(`${onto} is not a ref`);
+    const target = onto || (await mainRef(repo.root)) || '';
+    const theirs = target ? await resolveCommit(repo.root, target) : null;
+    const head = await headCommit(repo.root);
+    if (!theirs || !head) return refuse(target ? `${target} is not a commit this checkout knows (git fetch first?)` : 'no main branch found: say what to merge in with --onto <ref>');
+    const name = target.replace(/^refs\/(remotes|heads)\//, '');
+    const result = (more: Partial<RestackResult>): RestackResult => ({ ...blank, onto: name, ...more });
+    const fork = await commonBase(repo.root, head, theirs);
+    if (!fork) return refuse(`this branch and ${name} have no commit in common`, { onto: name });
+    if (fork === theirs) return refuse(`this branch already contains ${name} as this checkout knows it: git fetch first if main has moved`, { onto: name, status: 'waiting' });
+    const untracked = new Set(await untrackedFiles(repo.root));
+    const loose = stack.adopted(branch).filter((item) => untracked.has(item.path)).map((item) => item.path);
+    if (loose.length > 0) return refuse(`commit your work first: ${loose.join(', ')} ${loose.length === 1 ? 'is' : 'are'} not committed (git add, git commit)`, { onto: name });
+    if (!(await isClean(repo.root))) return refuse('commit your work first: restack makes a merge commit on top of it', { onto: name });
+
+    // Which of the versions taken or given are part of the target by now.
+    const files: RestackResult['files'] = [];
+    const bases = new Map<string, string>();
+    const landed: { path: string; hash: string }[] = [];
+    for (const item of known) {
+      const text = stack.snapshot(item.hash);
+      if (text === null || bases.has(item.path)) continue;
+      const share = landedScore(await fileAt(repo.root, fork, item.path), text, await fileAt(repo.root, theirs, item.path));
+      const there = force || share >= LANDED;
+      files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
+      if (there) {
+        bases.set(item.path, text);
+        landed.push(item);
+      }
+    }
+    if (bases.size === 0) {
+      return result({ status: 'waiting', files, error: `none of the work this branch shares with ${[...new Set(known.map((item) => item.user))].join(', ')} is on ${name} yet` });
+    }
+    const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join(stateDir(repo), 'restack.index'));
+    if (!base) return refuse('could not write the merge base (see the daemon log)', { onto: name, files });
+    const merged = await gitResult(repo.root, ['merge-tree', '--write-tree', `--merge-base=${base}`, head, theirs], { timeoutMs: 60_000 });
+    const tree = merged.stdout.split('\n')[0]?.trim() ?? '';
+    if (merged.code === 1 && /^[0-9a-f]{40,64}$/.test(tree)) {
+      // After the tree: one line per side of every file that did not merge, then a blank line.
+      const lines = merged.stdout.split('\n').slice(1);
+      const conflicted = [...new Set(lines.slice(0, lines.indexOf('')).map((line) => line.split('\t')[1]).filter((path): path is string => Boolean(path)))];
+      const conflicts: RestackResult['conflicts'] = [];
+      for (const path of conflicted) {
+        const text = (await gitResult(repo.root, ['show', `${tree}:${path}`])).stdout;
+        conflicts.push({ path, count: Math.max(1, (text.match(/^<<<<<<< /gm) ?? []).length) });
+      }
+      return result({ status: 'conflicts', files, conflicts, error: `${name} does not merge into ${branch} even on top of the shared versions` });
+    }
+    if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split('\n')[0] ?? 'no output'}`, { onto: name, files });
+
+    const users = [...new Set(files.filter((file) => file.landed).map((file) => file.user))].join(', ');
+    const message =
+      `Merge ${name} into ${branch}\n\n` +
+      `coop restack: ${bases.size} file(s) of this branch and of ${users}'s were built one on the other before either was merged. ` +
+      `They are merged against the version that was shared, not against the commit both branches left main at.\n`;
+    const commit = await gitResult(repo.root, ['commit-tree', tree, '-p', head, '-p', theirs, '-m', message]);
+    if (commit.code !== 0) return refuse(`could not write the merge commit: ${commit.stderr.trim().split('\n')[0] ?? ''}`, { onto: name, files });
+    const moved = await gitResult(repo.root, ['merge', '--ff-only', '--quiet', commit.stdout.trim()], { timeoutMs: 60_000 });
+    if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().split('\n')[0] ?? ''}`, { onto: name, files });
+    stack.settle(branch, landed);
+    log(`stack: ${branch} restacked on ${name} (${commit.stdout.trim().slice(0, 10)}), ${bases.size} shared file(s)`);
+    lastPublished = '';
+    await rescan();
+    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files });
+  };
+
+  // ---- loopback API for the hook handlers and the CLI -----------------------------------------
+
+  const board = (): BoardReport => ({
+    build: BUILD,
+    clientId,
+    user: config?.user ?? '',
+    branch: own.branch,
+    server: config?.server ?? null,
+    connected: relay?.connected ?? false,
+    relayProblem: relay?.connected ? null : (relay?.problem ?? null),
+    now: serverNow(),
+    own: own.lights,
+    ownPlan: ownPlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
+    peers: [...peers.values()],
+    plans: [...plans.values()],
+    notes: noteHistory,
+    graph: graphState(),
+    decisions: decisions.size,
+    shareCode: config?.shareCode ?? false,
+  });
+
+  /** Lights on `path`, own and others', that fall on `symbol` (any of them when it is empty). */
+  const activityOn = (path: string, symbol: string): GraphActivity[] => {
+    const found: GraphActivity[] = [];
+    const add = (light: Light, who: { user: string; branch: string; online: boolean; own: boolean }) => {
+      if (light.path !== path) return;
+      if (symbol && light.symbols?.length && !light.symbols.some((name) => symbolsOverlap(name, symbol))) return;
+      found.push({ ...who, kind: light.kind, touchedAt: light.touchedAt, symbols: light.symbols ?? [] });
+    };
+    for (const light of own.lights) add(light, { user: config?.user ?? 'you', branch: own.branch, online: true, own: true });
+    for (const peer of peers.values()) for (const light of peer.lights) add(light, { user: peer.user, branch: peer.branch, online: peer.online, own: false });
+    return found;
+  };
+
+  const graphState = (): GraphState =>
+    code ? { available: true, loading: false, ...code.progress } : { available: false, loading: graphLoading, indexed: 0, total: 0, indexing: false };
+
+  const graphReport = async (query: string): Promise<GraphReport> => {
+    const report: GraphReport = { ...graphState(), now: serverNow(), query, matches: [], node: null };
+    if (!code) return report;
+    report.matches = code.code.find(query, MAX_GRAPH_LIST);
+    const id = report.matches.length === 1 ? report.matches[0] : undefined;
+    if (!id) return report;
+
+    const { path, symbol } = splitNodeId(id);
+    code.refresh(path);
+    const info = code.code.file(path);
+    const found = symbol ? code.code.symbol(id) : null;
+    const uses = code.code.uses(id);
+    const usedBy = code.code.usedBy(id);
+    const near: GraphNode['near'] = [];
+    for (const [relation, ids] of [['uses', uses], ['usedBy', usedBy]] as const) {
+      for (const other of ids) {
+        const target = splitNodeId(other);
+        if (target.path === path) continue;
+        for (const activity of activityOn(target.path, target.symbol)) if (activity.kind === 'edit') near.push({ id: other, relation, activity });
+      }
+    }
+    report.node = {
+      id,
+      path,
+      symbol,
+      kind: found?.kind ?? 'file',
+      lines: found ? [found.startLine, found.endLine] : null,
+      exported: found?.exported ?? false,
+      declares: symbol
+        ? []
+        : (info?.symbols ?? []).slice(0, MAX_GRAPH_LIST).map((s) => ({ name: s.name, kind: s.kind, lines: [s.startLine, s.endLine], changing: activityOn(path, s.name).filter((a) => a.symbols.length > 0) })),
+      uses: uses.slice(0, MAX_GRAPH_LIST),
+      usedBy: usedBy.slice(0, MAX_GRAPH_LIST),
+      changing: activityOn(path, symbol),
+      near: near.slice(0, MAX_GRAPH_LIST),
+      plans: [...plans.values()].filter((plan) => plan.nodes.includes(path)).map((plan) => plan.user),
+      decisions: (await decisionsReport(id)).decisions,
+    };
+    return report;
+  };
+
+  const viewState = async (focus: string[]): Promise<ViewState> => {
+    const now = serverNow();
+    const b = board();
+    const people: ViewPerson[] = [
+      { id: 'me', user: b.user || 'you', own: true, online: true, branch: b.branch, what: currentWhat(), updatedAt: now, plan: b.ownPlan, lights: b.own },
+      ...b.peers
+        .filter((peer) => peer.online || peer.lights.length > 0)
+        .sort((x, y) => x.user.localeCompare(y.user) || x.clientId.localeCompare(y.clientId))
+        .map((peer): ViewPerson => {
+          const plan = plans.get(peer.clientId);
+          return {
+            id: peer.clientId,
+            user: peer.user,
+            own: false,
+            online: peer.online,
+            branch: peer.branch,
+            what: peer.what,
+            updatedAt: peer.updatedAt,
+            plan: plan && (plan.title || plan.text || plan.tasks.length) ? { title: plan.title, text: plan.text, tasks: plan.tasks, nodes: plan.nodes } : null,
+            lights: peer.lights,
+          };
+        }),
+    ];
+    const listedDecisions = (await decisionsReport('')).decisions;
+    // Only nodes this checkout knows are worth a place in the picture on request.
+    const known = focus.flatMap((id) => (code?.code.find(id, 2).length === 1 ? code.code.find(id, 2) : [])).slice(0, 8);
+    return {
+      build: BUILD,
+      repo: basename(repo.root),
+      user: b.user,
+      branch: b.branch,
+      server: b.server,
+      connected: b.connected,
+      now,
+      graph: b.graph,
+      people,
+      decisions: listedDecisions,
+      notes: b.notes.slice(-30),
+      ...buildViewGraph({ now, people, decisions: listedDecisions.filter((d) => !d.gone), focus: known, graph: code?.code ?? null }),
+    };
+  };
+
+  let viewPage: { html: string; mtime: number } | null = null;
+  /** The page is one self-contained file next to this module. */
+  const readViewPage = (): string => {
+    const file = new URL('./view.html', import.meta.url);
+    const mtime = statSync(file).mtimeMs;
+    if (viewPage?.mtime !== mtime) viewPage = { html: readFileSync(file, 'utf8'), mtime };
+    return viewPage.html;
+  };
+
+  /** What the page may ask for with its own key: reads only. */
+  const VIEW_ROUTES = new Set(['GET /view/state', 'GET /graph', 'GET /decisions']);
+
+  const reply = (res: ServerResponse, body: unknown) => {
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+  };
+
+  const http = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const route = `${req.method} ${url.pathname}`;
+    // A page on another site that resolves its own name to this machine would send that name here.
+    const port = (http.address() as AddressInfo | null)?.port;
+    if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) {
+      res.writeHead(403).end();
+      return;
+    }
+    if (route === 'GET /view') {
+      // The page itself holds nothing: it asks for the data with the key it was opened with.
+      try {
+        res
+          .writeHead(200, {
+            'content-type': 'text/html; charset=utf-8',
+            'cache-control': 'no-store',
+            'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            'x-content-type-options': 'nosniff',
+            'referrer-policy': 'no-referrer',
+          })
+          .end(readViewPage());
+      } catch (error) {
+        log(`could not read the view page: ${String(error)}`);
+        res.writeHead(500).end();
+      }
+      return;
+    }
+    const key = req.headers['x-coop-secret'];
+    if (key !== secret && !(key === viewKey && VIEW_ROUTES.has(route))) {
+      res.writeHead(403).end();
+      return;
+    }
+    lastActivity = Date.now();
+    void (async () => {
+      try {
+        if (route === 'GET /ping') reply(res, { ok: true, build: BUILD, settings, origin });
+        else if (route === 'POST /hook') reply(res, { output: await handleHook(JSON.parse(await readBody(req)) as HookInput) });
+        else if (route === 'GET /board') reply(res, board());
+        else if (route === 'GET /view/key') reply(res, { key: viewKey });
+        else if (route === 'GET /view/state') reply(res, await viewState((url.searchParams.get('focus') ?? '').split(',').filter(Boolean)));
+        else if (route === 'GET /graph') reply(res, await graphReport(url.searchParams.get('q') ?? ''));
+        else if (route === 'GET /decisions') reply(res, await decisionsReport(url.searchParams.get('q') ?? ''));
+        else if (route === 'POST /decide') {
+          const body = JSON.parse(await readBody(req)) as { node?: unknown; text?: unknown };
+          reply(res, await recordDecision(String(body.node ?? ''), String(body.text ?? '')));
+        } else if (route === 'POST /undecide') {
+          const body = JSON.parse(await readBody(req)) as { id?: unknown };
+          reply(res, await forgetDecision(String(body.id ?? '')));
+        }
+        else if (route === 'POST /show') {
+          const body = JSON.parse(await readBody(req)) as { node?: unknown; from?: unknown; diff?: unknown };
+          reply(res, await showCode(String(body.node ?? ''), sanitizeUser(body.from), body.diff === true));
+        } else if (route === 'POST /merge-check') {
+          const body = JSON.parse(await readBody(req)) as { path?: unknown; from?: unknown };
+          reply(res, await mergeCheck(String(body.path ?? ''), sanitizeUser(body.from)));
+        } else if (route === 'POST /adopt') {
+          const body = JSON.parse(await readBody(req)) as { paths?: unknown; from?: unknown; deps?: unknown; drop?: unknown; all?: unknown };
+          const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path): path is string => typeof path === 'string').slice(0, LIMITS.maxAdopted);
+          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt(paths, sanitizeUser(body.from), body.deps !== false));
+        } else if (route === 'POST /restack') {
+          const body = JSON.parse(await readBody(req)) as { onto?: unknown; landed?: unknown };
+          reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true));
+        } else if (route === 'GET /stack') {
+          reply(res, await stackReport());
+        } else if (route === 'POST /rescan') {
+          await rescan();
+          reply(res, board());
+        } else if (route === 'POST /note') {
+          const body = JSON.parse(await readBody(req)) as { to?: unknown; text?: unknown; about?: unknown };
+          reply(res, await sendNote(String(body.to ?? ''), String(body.text ?? ''), String(body.about ?? '')));
+        } else if (route === 'POST /stop') {
+          reply(res, { ok: true });
+          shutdown();
+        } else res.writeHead(404).end();
+      } catch (error) {
+        log(`${route} failed: ${String(error)}`);
+        if (!res.headersSent) res.writeHead(500).end();
+      }
+    })();
+  });
+
+  let stopping = false;
+  /** `keepFiles`: another daemon has taken this checkout over, so its state files are not ours to remove. */
+  const shutdown = (keepFiles = false) => {
+    if (stopping) return;
+    stopping = true;
+    relay?.stop();
+    if (!keepFiles) {
+      for (const path of [statePath(repo), lockPath(repo)]) {
+        try {
+          unlinkSync(path);
+        } catch {
+          // Already removed.
+        }
+      }
+    }
+    http.close();
+    // Give the last HTTP reply a moment to flush.
+    setTimeout(() => process.exit(0), 50);
+  };
+  process.on('SIGTERM', () => shutdown());
+  process.on('SIGINT', () => shutdown());
+  process.on('uncaughtException', (error) => {
+    log(`fatal: ${error.stack ?? String(error)}`);
+    shutdown();
+  });
+
+  // Listen first, so the hook that started us gets its answer; everything slower follows.
+  await new Promise<void>((resolve, reject) => {
+    http.once('error', reject);
+    http.listen(0, '127.0.0.1', () => resolve());
+  });
+  const state: DaemonState = { pid: process.pid, port: (http.address() as AddressInfo).port, secret, build: BUILD };
+  writeFileSync(statePath(repo), JSON.stringify(state), { mode: 0o600 });
+  log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === 'start' ? 'a session starting' : `a ${origin}`})`);
+
+  recall();
+  config = await resolveConfig(repo);
+  settings = settingsDigest(config);
+  const key = await repoKey(repo.root);
+  if (config.server && key) {
+    relay = new Relay(
+      config.server,
+      { t: 'hello', v: PROTOCOL_VERSION, room: roomFor(key), token: config.token, clientId, user: config.user },
+      {
+        onMessage: onRelayMessage,
+        onDown: () => {
+          // Without the relay we know nothing current about anyone: stay silent rather than act on stale lights.
+          peers.clear();
+          plans.clear();
+        },
+        log,
+      },
+    );
+    relay.start();
+  } else {
+    log(config.server ? 'no origin remote and no commits: cannot join a room' : 'no relay configured: running local only');
+  }
+
+  void rescan();
+  setInterval(() => void rescan(), RESCAN_MS);
+  // The code graph loads after everything else is serving: until then, and if it cannot load, lights are per file.
+  void LocalGraph.load(repo, log).then((loaded) => {
+    code = loaded;
+    graphLoading = false;
+    if (loaded) void rescan();
+  });
+  setInterval(() => {
+    const owner = readState(repo);
+    if (owner && owner.pid !== process.pid) shutdown(true);
+    else if (Date.now() - lastActivity > IDLE_EXIT_MS) shutdown();
+  }, 60_000);
+}

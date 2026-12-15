@@ -1,0 +1,267 @@
+// The code graph, from source: extraction with tree-sitter, edges, and the rules that use symbols.
+import assert from 'node:assert/strict';
+import { before, test } from 'node:test';
+import { parseHunks } from '../packages/daemon/src/git.ts';
+import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
+import { CodeGraph, TOP_LEVEL, loadExtractor, symbolsAt } from '../packages/graph/src/index.ts';
+import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
+
+const NOW = 1_800_000_000_000;
+
+const FILES = {
+  'src/Button.tsx': 'export function Button({ label }: { label: string }) {\n  return <button>{label}</button>;\n}\n',
+  'src/Toolbar.tsx': [
+    "import { Button } from './Button';",
+    "import * as format from './lib/format';",
+    "import Store, { helper as h } from '@/store';",
+    '',
+    'export function Toolbar({ onNew }: { onNew: () => void }) {',
+    "  return <Button label={format.title('New')} />;",
+    '}',
+    '',
+    'export const count = () => new Store().size + h(1);',
+    '',
+  ].join('\n'),
+  'src/lib/format.ts': 'export function title(s: string): string {\n  return s.toUpperCase();\n}\nexport const lower = (s: string) => s.toLowerCase();\n',
+  'src/store/index.ts': "export { default } from './Store';\nexport * from './helpers';\n",
+  'src/store/Store.ts': [
+    "import { helper } from './helpers';",
+    'export default class Store {',
+    '  count = 0;',
+    '  get size() {',
+    '    return this.count;',
+    '  }',
+    '  add(n: number) {',
+    '    this.count += helper(n);',
+    '  }',
+    '}',
+    '',
+  ].join('\n'),
+  'src/store/helpers.ts': 'const secret = 1;\nfunction helper(n: number) {\n  return n + secret;\n}\nexport { helper };\n',
+  'src/App.tsx': "import { Toolbar } from './Toolbar.js';\nexport default function App() {\n  return <Toolbar onNew={() => {}} />;\n}\n",
+};
+
+let extract;
+let graph;
+
+before(async () => {
+  extract = await loadExtractor();
+  graph = new CodeGraph();
+  graph.setUniverse(Object.keys(FILES));
+  graph.setAliases({ baseUrl: null, paths: [{ prefix: '@/', suffix: '', targets: ['src/*'] }] });
+  for (const [path, source] of Object.entries(FILES)) graph.set(path, extract(path, source));
+});
+
+const names = (path) => graph.file(path).symbols.map((s) => `${s.kind} ${s.name} ${s.startLine}-${s.endLine}${s.exported ? ' exported' : ''}`);
+
+test('declarations are read with their kind, lines and members', () => {
+  assert.deepEqual(names('src/Toolbar.tsx'), ['function Toolbar 5-7 exported', 'function count 9-9 exported']);
+  assert.deepEqual(names('src/store/Store.ts'), [
+    'class Store 2-10 exported',
+    'field Store.count 3-3 exported',
+    'method Store.size 4-6 exported',
+    'method Store.add 7-9 exported',
+  ]);
+  assert.deepEqual(names('src/store/helpers.ts'), ['variable secret 1-1', 'function helper 2-4 exported'], '`export { helper }` marks the declaration');
+  assert.equal(graph.file('src/store/Store.ts').defaultExport, 'Store');
+  assert.equal(extract('notes.md', '# hello'), null, 'an unsupported language is not guessed at');
+});
+
+test('a change is named after the innermost declaration on its lines', () => {
+  const store = graph.file('src/store/Store.ts');
+  assert.deepEqual(symbolsAt(store, [[8, 8]]), ['Store.add']);
+  assert.deepEqual(symbolsAt(store, [[4, 8]]), ['Store.size', 'Store.add']);
+  assert.deepEqual(symbolsAt(store, [[2, 2]]), ['Store'], 'the class line itself is the class');
+  assert.deepEqual(symbolsAt(store, [[1, 3]]), ['Store', 'Store.count', TOP_LEVEL], 'imports are top-level code, listed last');
+});
+
+test('uses follow imports: relative, aliased, default, namespace and through a barrel', () => {
+  assert.deepEqual(graph.uses('src/Toolbar.tsx#Toolbar'), ['src/Button.tsx#Button', 'src/lib/format.ts#title']);
+  assert.deepEqual(graph.uses('src/Toolbar.tsx#count'), ['src/store/Store.ts#Store', 'src/store/helpers.ts#helper']);
+  assert.deepEqual(graph.uses('src/App.tsx#App'), ['src/Toolbar.tsx#Toolbar'], 'a .js specifier finds the .tsx source');
+  assert.deepEqual(graph.uses('src/store/helpers.ts#helper'), ['src/store/helpers.ts#secret']);
+});
+
+test('used-by is the reverse, and a class member answers for its class', () => {
+  assert.deepEqual(graph.usedBy('src/Button.tsx#Button'), ['src/Toolbar.tsx#Toolbar']);
+  assert.deepEqual(graph.usedBy('src/store/helpers.ts#helper'), ['src/Toolbar.tsx#count', 'src/store/Store.ts#Store', 'src/store/Store.ts#Store.add']);
+  assert.deepEqual(graph.usedBy('src/store/Store.ts#Store'), ['src/Toolbar.tsx#count'], 'found through the barrel and the default export');
+  assert.deepEqual(graph.usedBy('src/store/Store.ts#Store.add'), ['src/Toolbar.tsx#count']);
+  assert.deepEqual(graph.usedBy('src/Toolbar.tsx'), ['src/App.tsx#App']);
+});
+
+test('a name finds its node', () => {
+  assert.deepEqual(graph.find('helper'), ['src/store/helpers.ts#helper']);
+  assert.deepEqual(graph.find('add'), ['src/store/Store.ts#Store.add']);
+  assert.deepEqual(graph.find('Store.ts'), ['src/store/Store.ts']);
+  assert.deepEqual(graph.find('src/Button.tsx#Button'), ['src/Button.tsx#Button']);
+  assert.deepEqual(graph.find('nothing'), []);
+});
+
+test('re-reading one file updates its edges without touching the others', () => {
+  const local = new CodeGraph();
+  local.setUniverse(Object.keys(FILES));
+  for (const [path, source] of Object.entries(FILES)) local.set(path, extract(path, source));
+  local.set('src/Button.tsx', extract('src/Button.tsx', 'export function Btn() {\n  return null;\n}\n'));
+  assert.deepEqual(local.uses('src/Toolbar.tsx#Toolbar'), ['src/Button.tsx', 'src/lib/format.ts#title'], 'the import now points at a name that is gone: the file is all that is known');
+  assert.deepEqual(local.usedBy('src/Button.tsx#Btn'), []);
+  local.set('src/Button.tsx', extract('src/Button.tsx', FILES['src/Button.tsx']));
+  assert.deepEqual(local.usedBy('src/Button.tsx#Button'), ['src/Toolbar.tsx#Toolbar']);
+});
+
+test('hunk headers give the changed lines on both sides', () => {
+  const diff = ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -3,2 +3 @@ function a() {', '@@ -10,0 +10,4 @@', '@@ -20,3 +23,0 @@ function c() {'].join('\n');
+  const hunks = parseHunks(diff, 6, 80).get('a.ts');
+  assert.deepEqual(hunks.oldRanges, [[3, 4], [20, 22]]);
+  assert.deepEqual(hunks.newRanges, [[3, 3], [10, 13], [23, 23]], 'a pure deletion is placed at the line it happened at');
+  assert.deepEqual(hunks.areas, ['function a', 'function c']);
+});
+
+// ---- the rules, with symbols ---------------------------------------------------------------
+
+function peer(symbols, overrides = {}) {
+  return {
+    clientId: 'client-alice',
+    user: 'alice',
+    branch: 'feat/export',
+    what: '',
+    online: true,
+    updatedAt: NOW,
+    version: 1,
+    lights: [{ nodeId: 'a.ts', path: 'a.ts', kind: 'edit', areas: [], ...(symbols ? { symbols } : {}), touchedAt: NOW - 60_000 }],
+    ...overrides,
+  };
+}
+const hits = (p) => hitsOn('a.ts', [p], NOW);
+
+test('the same spot means the same declaration, or a class and its member; unknown means yes', () => {
+  const light = (symbols) => peer(symbols).lights[0];
+  assert.equal(sameSpot(['Toolbar'], light(['Toolbar'])), true);
+  assert.equal(sameSpot(['Store.add'], light(['Store'])), true);
+  assert.equal(sameSpot(['Store'], light(['Store.add'])), true);
+  assert.equal(sameSpot(['Toolbar'], light(['exportAll'])), false);
+  assert.equal(sameSpot(['Storefront'], light(['Store'])), false, 'a shared prefix is not a member');
+  assert.equal(sameSpot(null, light(['Toolbar'])), true);
+  assert.equal(sameSpot(['Toolbar'], light(undefined)), true);
+  assert.equal(sameSpot([TOP_LEVEL], light([TOP_LEVEL])), true, 'two edits to the imports collide');
+});
+
+test('someone active on another declaration of the file is a note, not a stop', () => {
+  const s = newSessionState();
+  const first = gateEdit(s, 'a.ts', hits(peer(['exportAll'])), NOW, ['Toolbar']);
+  assert.equal(first.deny, undefined);
+  assert.match(first.note, /changing: `exportAll`/);
+  assert.match(first.note, /You are editing `Toolbar`, a different part/);
+  assert.deepEqual(gateEdit(s, 'a.ts', hits(peer(['exportAll'])), NOW, ['Toolbar']), { note: undefined, overlapWith: [] }, 'said once');
+
+  // Moving onto their declaration is still a stop, once.
+  const collide = gateEdit(s, 'a.ts', hits(peer(['exportAll'])), NOW, ['exportAll']);
+  assert.match(collide.deny, /changing the same code right now/);
+  assert.deepEqual(gateEdit(s, 'a.ts', hits(peer(['exportAll'])), NOW, ['exportAll']).overlapWith, ['client-alice']);
+});
+
+test('without symbols on either side the whole file is one spot', () => {
+  assert.match(gateEdit(newSessionState(), 'a.ts', hits(peer(undefined)), NOW, ['Toolbar']).deny, /stop before editing a\.ts/);
+  assert.match(gateEdit(newSessionState(), 'a.ts', hits(peer(['exportAll'])), NOW, null).deny, /changing this file right now/);
+  const old = peer(['Toolbar'], { lights: [{ ...peer(['Toolbar']).lights[0], touchedAt: NOW - ACTIVE_WINDOW_MS - 1 }] });
+  assert.equal(gateEdit(newSessionState(), 'a.ts', hits(old), NOW, ['Toolbar']).deny, undefined, 'old work on the same declaration is still only a note');
+});
+
+test('a related change is one line, once per changed declaration', () => {
+  const alice = peer(['Button']);
+  const near = [
+    { peer: alice, light: { ...alice.lights[0], path: 'src/Button.tsx' }, mine: 'Toolbar', theirs: 'Button', relation: 'uses' },
+    { peer: alice, light: { ...alice.lights[0], path: 'src/App.tsx' }, mine: 'Toolbar', theirs: 'App', relation: 'usedBy' },
+  ];
+  const s = newSessionState();
+  const note = noteNear(s, near, NOW);
+  assert.match(note, /`Toolbar`, which you are editing, uses `Button` in src\/Button\.tsx, which alice \(branch feat\/export, edited 1 min ago\) is changing/);
+  assert.match(note, /`Toolbar`, which you are editing, is used by `App` in src\/App\.tsx/);
+  assert.equal(note.split('\n').length, 2);
+  assert.equal(noteNear(s, near, NOW), undefined);
+  assert.equal(noteNear(newSessionState(), [], NOW), undefined);
+});
+
+test('symbols survive the wire, clamped like every other text from a peer', () => {
+  const clean = sanitizePresenceUpdate({
+    branch: 'b',
+    what: '',
+    version: 1,
+    lights: [
+      { path: 'a.ts', kind: 'edit', areas: [], symbols: ['Toolbar', 'x'.repeat(500), 7, ''], touchedAt: 1 },
+      { path: 'b.ts', kind: 'edit', areas: [], touchedAt: 1 },
+    ],
+  });
+  assert.deepEqual(clean.lights[0].symbols, ['Toolbar', 'x'.repeat(120)]);
+  assert.equal('symbols' in clean.lights[1], false, 'no symbols stays "unknown", not "none"');
+});
+
+test('decisions are told once each, a few at a time, with one framing line', () => {
+  const decision = (id, node, text) => ({ id, node, text, author: 'alice', authorClientId: 'c', commit: '', at: NOW - 3 * 24 * 3_600_000 });
+  const hits = [
+    { decision: decision('d1', 'src/a.ts#run', 'Runs are idempotent.'), relation: 'same', mine: '', changes: 0 },
+    { decision: decision('d2', 'src/a.ts', 'No default exports here.'), relation: 'same', mine: '', changes: 4 },
+    { decision: decision('d3', 'src/b.ts#Queue', 'FIFO only.'), relation: 'uses', mine: 'run', changes: null },
+    { decision: decision('d4', 'src/c.ts#main', 'Calls run once.'), relation: 'usedBy', mine: 'run', changes: 1 },
+  ];
+  const s = newSessionState();
+  const first = noteDecisions(s, hits, NOW).split('\n');
+  assert.equal(first.length, 5, 'three decisions, a pointer to the rest, the framing');
+  assert.equal(first[0], 'coop: decision about `run` in src/a.ts (by alice, 3 days ago): "Runs are idempotent."');
+  assert.equal(first[1], 'coop: decision about src/a.ts (by alice, 3 days ago, 4 commits to that file since): "No default exports here."');
+  assert.equal(first[2], 'coop: decision about `Queue` in src/b.ts, which `run` uses (by alice, 3 days ago): "FIFO only."');
+  assert.match(first[3], /more decisions apply here; list them with: coop decisions src\/c\.ts/);
+  assert.match(first[4], /^A decision records a choice a teammate or their agent already made/);
+
+  const second = noteDecisions(s, hits, NOW).split('\n');
+  assert.equal(second[0], 'coop: decision about `main` in src/c.ts, which uses `run` (by alice, 3 days ago, 1 commit to that file since): "Calls run once."');
+  assert.equal(second.length, 2);
+  assert.equal(noteDecisions(s, hits, NOW), undefined);
+});
+
+test('the picture holds what is lit or decided, and what is one step away from it', async () => {
+  const { buildViewGraph, MAX_VIEW_NODES } = await import('../packages/daemon/src/view.ts');
+  const uses = { 'src/App.tsx#App': ['src/Toolbar.tsx#Toolbar'], 'src/Toolbar.tsx#Toolbar': ['src/Button.tsx#Button', 'src/util.ts#cx'], 'docs/guide.md': [] };
+  const graph = {
+    file: (path) => (path.endsWith('.md') ? null : {}),
+    symbol: (id) => (id.endsWith('#Ghost') ? null : { kind: 'function', startLine: 3, endLine: 9 }),
+    uses: (id) => uses[id] ?? [],
+    usedBy: (id) => Object.keys(uses).filter((from) => uses[from].includes(id)),
+  };
+  const light = (path, kind, symbols, touchedAt = NOW - 60_000) => ({ nodeId: path, path, kind, areas: [], ...(symbols ? { symbols } : {}), touchedAt });
+  const person = (id, online, lights) => ({ id, user: id, own: id === 'me', online, branch: 'b', what: '', updatedAt: NOW, plan: null, lights });
+  const people = [
+    person('me', true, [light('src/Toolbar.tsx', 'edit', ['Toolbar'])]),
+    person('alice', true, [light('src/Button.tsx', 'intent', ['Button']), light('src/Button.tsx', 'edit', ['Button', 'Ghost']), light('docs/guide.md', 'edit')]),
+    person('carol', false, [light('src/Button.tsx', 'edit', ['Button'])]),
+  ];
+  const decision = { id: 'd1', node: 'src/App.tsx#App', text: 'x', author: 'alice', authorClientId: 'c', commit: '', at: NOW };
+  const view = buildViewGraph({ now: NOW, people, decisions: [decision], focus: [], graph });
+  const byId = new Map(view.nodes.map((n) => [n.id, n]));
+
+  assert.deepEqual([...byId.keys()].sort(), ['docs/guide.md', 'src/App.tsx#App', 'src/Button.tsx#Button', 'src/Button.tsx#Ghost', 'src/Toolbar.tsx#Toolbar', 'src/util.ts#cx']);
+  const button = byId.get('src/Button.tsx#Button');
+  assert.deepEqual(button.lights.map((l) => [people[l.person].id, l.kind, l.active]), [['alice', 'edit', true], ['carol', 'edit', false]], 'an edit wins over an intent; offline is not active');
+  assert.deepEqual([button.kind, button.lines, button.missing, button.context], ['function', [3, 9], false, false]);
+  assert.equal(byId.get('src/Button.tsx#Ghost').missing, true, 'named by a light, not declared here');
+  assert.equal(byId.get('src/util.ts#cx').context, true, 'only a neighbour');
+  assert.equal(byId.get('src/App.tsx#App').decisions, 1);
+  assert.equal(byId.get('src/App.tsx#App').context, false, 'a decision is a reason to be in the picture');
+  assert.equal(byId.get('docs/guide.md').kind, 'file');
+
+  const edges = view.edges.map(([a, b]) => `${view.nodes[a].id} > ${view.nodes[b].id}`).sort();
+  assert.deepEqual(edges, ['src/App.tsx#App > src/Toolbar.tsx#Toolbar', 'src/Toolbar.tsx#Toolbar > src/Button.tsx#Button', 'src/Toolbar.tsx#Toolbar > src/util.ts#cx']);
+  assert.equal(view.hidden, 0);
+
+  // Without a graph: the same lights, per file or per named declaration, and no links.
+  const flat = buildViewGraph({ now: NOW, people, decisions: [], focus: [], graph: null });
+  assert.equal(flat.edges.length, 0);
+  assert.ok(flat.nodes.every((n) => !n.context && !n.missing));
+
+  // A full picture says how much it left out, and keeps what is being changed now.
+  const crowd = person('dave', true, Array.from({ length: MAX_VIEW_NODES + 10 }, (_, i) => light(`old/f${i}.txt`, 'edit', null, NOW - 3 * 3_600_000)));
+  const full = buildViewGraph({ now: NOW, people: [people[0], crowd], decisions: [], focus: [], graph: null });
+  assert.equal(full.nodes.length, MAX_VIEW_NODES);
+  assert.equal(full.hidden, 11);
+  assert.ok(full.nodes.some((n) => n.id === 'src/Toolbar.tsx#Toolbar'));
+});

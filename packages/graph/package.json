@@ -1,0 +1,11 @@
+{
+  "name": "@coop/graph",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The local code graph: symbols and references read with tree-sitter, built per checkout and never synced.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./model": "./src/model.ts"
+  }
+}

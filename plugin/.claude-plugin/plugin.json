@@ -1,0 +1,50 @@
+{
+  "name": "coop",
+  "version": "0.1.0",
+  "description": "A shared board between the coding agents of different developers on the same repository: each agent is told, inside the tool call, when someone else's agent is working on the same code.",
+  "author": {
+    "name": "The co-op contributors"
+  },
+  "homepage": "https://github.com/LeoBernazzoli/co-op",
+  "repository": "https://github.com/LeoBernazzoli/co-op",
+  "license": "MIT",
+  "keywords": [
+    "collaboration",
+    "multiplayer",
+    "merge-conflicts",
+    "coordination"
+  ],
+  "userConfig": {
+    "server_url": {
+      "type": "string",
+      "title": "Relay server URL",
+      "description": "WebSocket URL of your team's coop-server, for example ws://192.168.1.20:7667. Leave empty to read it from .coop.json in the repository.",
+      "required": false
+    },
+    "team_token": {
+      "type": "string",
+      "title": "Team token",
+      "description": "The secret your team's coop-server was started with.",
+      "sensitive": true,
+      "required": false
+    },
+    "display_name": {
+      "type": "string",
+      "title": "Your name",
+      "description": "How teammates' agents will refer to you. Defaults to your git user.name.",
+      "required": false
+    },
+    "share_code": {
+      "type": "boolean",
+      "title": "Share your unmerged code",
+      "description": "Let teammates' agents read your version of the files you have changed, so they can build on it and test the merge before it happens. Off by default: with it off, your files stay on this machine; teammates see their paths and the names of the functions you changed, not what is in them.",
+      "required": false
+    },
+    "adopt": {
+      "type": "boolean",
+      "title": "Let your agent build on a teammate's unmerged code",
+      "description": "When your agent's change and a teammate's need the same lines, let it put the teammate's unmerged version of those files in your working tree and build on it (coop adopt). Your branch then depends on theirs. On by default; needs the teammate to share their code. Nothing is committed for you.",
+      "required": false
+    }
+  }
+}

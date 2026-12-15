@@ -1,0 +1,94 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { userInfo } from 'node:os';
+import { join } from 'node:path';
+import { sanitizeUser } from '@coop/protocol';
+import { gitUserName } from './git.ts';
+import type { Repo } from './repo.ts';
+
+declare const __COOP_BUILD__: string | undefined;
+/** Identifies the code a daemon is running, so a hook from a newer plugin replaces an older daemon. */
+export const BUILD: string = typeof __COOP_BUILD__ === 'string' ? __COOP_BUILD__ : 'dev';
+
+export interface Config {
+  /** WebSocket URL of the team's relay, or null when none is configured (the daemon then stays local). */
+  server: string | null;
+  /** Team token. Only ever read from the environment: it is never written to disk by coop. */
+  token: string;
+  /** How teammates' agents see this developer. */
+  user: string;
+  /** Whether the current prompt is shared as "what I am working on". */
+  sharePrompt: boolean;
+  /** Whether the agent's plan and task list are shared. */
+  sharePlan: boolean;
+  /**
+   * Whether teammates' agents may read this checkout's unmerged version of the
+   * files it changed. Off unless asked for: it is the one thing that sends code.
+   */
+  shareCode: boolean;
+  /**
+   * Whether this checkout may take a teammate's unmerged version of a file into
+   * its working tree to build on it (`coop adopt`). On unless switched off.
+   */
+  adopt: boolean;
+}
+
+/** First non-empty value among the given environment variables. */
+function env(...names: string[]): string | undefined {
+  for (const name of names) {
+    const value = process.env[name]?.trim();
+    if (value) return value;
+  }
+  return undefined;
+}
+
+/** Plugin options arrive as CLAUDE_PLUGIN_OPTION_<KEY>; accept both spellings of the key. */
+const option = (key: string): string | undefined =>
+  env(`CLAUDE_PLUGIN_OPTION_${key.toUpperCase()}`, `CLAUDE_PLUGIN_OPTION_${key}`);
+
+function sharedFile(repo: Repo): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(repo.root, '.coop.json'), 'utf8'));
+    return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Precedence: COOP_* environment, then the plugin's options, then `.coop.json`
+ * committed at the repo root (the server URL, `shareCode` and `adopt`, so a team shares them by cloning).
+ */
+export async function resolveConfig(repo: Repo): Promise<Config> {
+  const shared = sharedFile(repo);
+  const server = env('COOP_SERVER') ?? option('server_url') ?? (typeof shared.server === 'string' ? shared.server.trim() : '');
+  const user =
+    sanitizeUser(env('COOP_USER') ?? option('display_name') ?? (await gitUserName(repo.root)) ?? '') ||
+    sanitizeUser(userInfo().username) ||
+    'someone';
+  const enabled = (value: string | undefined) => !['false', '0', 'no', 'off'].includes((value ?? 'true').toLowerCase());
+  const asked = (value: string | undefined) => ['true', '1', 'yes', 'on'].includes((value ?? '').toLowerCase());
+  const own = env('COOP_SHARE_CODE') ?? option('share_code');
+  return {
+    server: server || null,
+    token: env('COOP_TOKEN') ?? option('team_token') ?? '',
+    user,
+    sharePrompt: enabled(env('COOP_SHARE_PROMPT') ?? option('share_prompt')),
+    sharePlan: enabled(env('COOP_SHARE_PLAN') ?? option('share_plan')),
+    // A team can switch it on for a repository in `.coop.json`; each developer's own setting wins.
+    shareCode: own === undefined ? shared.shareCode === true : asked(own),
+    adopt: shared.adopt !== false && enabled(env('COOP_ADOPT') ?? option('adopt')),
+  };
+}
+
+/**
+ * A digest of resolved settings (never the values themselves: one of them is
+ * the team token). A daemon keeps the settings it started with, so a session
+ * that starts with other ones replaces it instead of inheriting a stale server,
+ * token or name.
+ */
+export function settingsDigest(config: Config): string {
+  // COOP_GRAPH is read by the daemon as it starts (codegraph.ts): it is one of these settings too.
+  const graph = process.env.COOP_GRAPH?.trim() ?? '';
+  return createHash('sha256').update(JSON.stringify({ ...config, graph })).digest('hex').slice(0, 24);
+}

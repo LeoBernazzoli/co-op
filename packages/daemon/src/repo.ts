@@ -1,0 +1,63 @@
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+
+export interface Repo {
+  /** Real path of the working tree root. */
+  root: string;
+  /** Real path of this checkout's git directory (worktrees have their own). */
+  gitDir: string;
+}
+
+/** Real path of `path`, even when it does not exist yet (a file about to be created). */
+export function realPath(path: string): string {
+  const absolute = resolve(path);
+  const missing: string[] = [];
+  let current = absolute;
+  for (;;) {
+    try {
+      return join(realpathSync(current), ...missing.reverse());
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return absolute;
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+/** Find the git checkout containing `start` (a file or a directory) without spawning git. */
+export function findRepo(start: string): Repo | null {
+  let dir = realPath(start);
+  for (;;) {
+    const dotGit = join(dir, '.git');
+    try {
+      const stat = statSync(dotGit);
+      if (stat.isDirectory()) return { root: dir, gitDir: dotGit };
+      if (stat.isFile()) {
+        // Worktrees and submodules: `.git` is a file pointing at the real git directory.
+        const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'));
+        if (match?.[1]) return { root: dir, gitDir: resolve(dir, match[1]) };
+      }
+    } catch {
+      // Not here: keep climbing.
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/** Repo-relative POSIX path of `file`, or null when it is outside the working tree or inside `.git`. */
+export function repoRelative(repo: Repo, file: string): string | null {
+  const rel = relative(repo.root, realPath(file));
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+  const posix = sep === '/' ? rel : rel.split(sep).join('/');
+  if (posix === '.git' || posix.startsWith('.git/')) return null;
+  return posix;
+}
+
+export const stateDir = (repo: Repo): string => join(repo.gitDir, 'coop');
+export const statePath = (repo: Repo): string => join(stateDir(repo), 'daemon.json');
+export const lockPath = (repo: Repo): string => join(stateDir(repo), 'daemon.lock');
+export const logPath = (repo: Repo): string => join(stateDir(repo), 'daemon.log');
+export const clientIdPath = (repo: Repo): string => join(stateDir(repo), 'client-id');

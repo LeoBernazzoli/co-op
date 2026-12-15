@@ -1,0 +1,180 @@
+/** Talking to the checkout's daemon from a short-lived process (a hook or a CLI command). */
+import { spawn } from 'node:child_process';
+import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { BUILD } from './config.ts';
+import type { DaemonState } from './daemon.ts';
+import { logPath, stateDir, statePath, type Repo } from './repo.ts';
+
+export function readState(repo: Repo): DaemonState | null {
+  try {
+    const state = JSON.parse(readFileSync(statePath(repo), 'utf8')) as DaemonState;
+    return typeof state.port === 'number' && typeof state.secret === 'string' ? state : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One JSON request to the daemon's loopback port. Rejects on timeout or any non-200 answer. */
+export function request<T>(state: DaemonState, method: 'GET' | 'POST', path: string, body: unknown, timeoutMs: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    const req = httpRequest(
+      {
+        host: '127.0.0.1',
+        port: state.port,
+        method,
+        path,
+        timeout: timeoutMs,
+        headers: {
+          'x-coop-secret': state.secret,
+          ...(payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {}),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          if (res.statusCode !== 200) return reject(new Error(`daemon answered ${res.statusCode}`));
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as T);
+          } catch (error) {
+            reject(error as Error);
+          }
+        });
+      },
+    );
+    req.on('timeout', () => req.destroy(new Error('daemon timed out')));
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
+/**
+ * What started a daemon, which says who may replace it: a session starting
+ * (whose settings it runs with), another hook of a session (hooks carry the
+ * session's environment, plugin options included), or a `coop` command (run from
+ * a shell, without the plugin options).
+ */
+export type Origin = 'start' | 'hook' | 'command';
+export const ORIGINS: readonly Origin[] = ['start', 'hook', 'command'];
+
+interface Pong {
+  ok: boolean;
+  build: string;
+  /** Digest of the settings the daemon runs with (see settingsDigest); null until it has read them. */
+  settings?: string | null;
+  origin?: Origin;
+}
+
+export interface Running {
+  state: DaemonState;
+  build: string;
+  /** '' until the daemon has read its settings. */
+  settings: string;
+  origin: Origin;
+}
+
+export async function ping(repo: Repo, timeoutMs: number): Promise<Running | null> {
+  const state = readState(repo);
+  if (!state) return null;
+  const pong = await request<Pong>(state, 'GET', '/ping', undefined, timeoutMs).catch(() => null);
+  // A daemon too old to say what started it is treated as started by a session: nothing but a session replaces it.
+  return pong?.ok ? { state, build: pong.build, settings: pong.settings ?? '', origin: ORIGINS.includes(pong.origin as Origin) ? (pong.origin as Origin) : 'start' } : null;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** `0.2.0+5c1d...` -> [0, 2, 0]; null for a build without a version. */
+function versionOf(build: string): number[] | null {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(build);
+  return match ? match.slice(1).map(Number) : null;
+}
+
+/**
+ * Whether a daemon of `build` may serve a hook or a command of this build: its
+ * own build, or a later version of the plugin, or the same version. Only a
+ * session starting replaces a daemon of the same version or a later one;
+ * otherwise a session still running the previous version and one running the
+ * new one, in the same checkout, would take the daemon from each other at every
+ * tool call.
+ */
+function serves(build: string): boolean {
+  if (build === BUILD) return true;
+  const theirs = versionOf(build);
+  const ours = versionOf(BUILD);
+  if (!theirs || !ours) return false;
+  for (let i = 0; i < 3; i++) if (theirs[i] !== ours[i]) return theirs[i]! > ours[i]!;
+  return true;
+}
+
+function spawnDaemon(repo: Repo, script: string, origin: Origin): void {
+  mkdirSync(stateDir(repo), { recursive: true });
+  const out = openSync(logPath(repo), 'a');
+  spawn(process.execPath, [script, 'daemon', '--root', repo.root, '--origin', origin], {
+    cwd: repo.root,
+    detached: true,
+    stdio: ['ignore', out, out],
+    env: process.env,
+  }).unref();
+  closeSync(out);
+}
+
+/** Replacements a session starting may make while it waits for its daemon (see below). */
+const MAX_RESPAWNS = 2;
+
+/**
+ * Find the checkout's daemon, starting it when needed. Returns null when it
+ * cannot be reached in time: callers then do nothing, so a broken coop never
+ * blocks the agent (fail open).
+ *
+ * `origin`: what this caller is. A session starting (`start`) gives `settings`,
+ * its settingsDigest(): a daemon running with other settings is replaced. Any
+ * hook replaces a daemon that a `coop` command started, since a shell lacks the
+ * plugin options. A command never replaces a daemon of this version.
+ */
+export async function ensureDaemon(
+  repo: Repo,
+  options: { start: boolean; timeoutMs: number; origin: Origin; settings?: string },
+): Promise<DaemonState | null> {
+  const starting = options.settings !== undefined;
+  let running = await ping(repo, 300);
+  // A daemon that has only just started has not read its settings yet: let it, before judging them.
+  for (let wait = 0; starting && running?.build === BUILD && !running.settings && wait < 25; wait++) {
+    await sleep(40);
+    running = await ping(repo, 200);
+  }
+  const fits = (found: Running) =>
+    (starting ? found.build === BUILD && found.settings === options.settings : serves(found.build)) &&
+    (options.origin === 'command' || found.origin !== 'command');
+  if (running && fits(running)) return running.state;
+  if (!options.start) return running?.state ?? null;
+  const script = process.argv[1];
+  if (!script) return null;
+  // A daemon left over from an older plugin version, started with other settings, or by a command: replace it.
+  if (running) await request(running.state, 'POST', '/stop', undefined, 300).catch(() => null);
+  spawnDaemon(repo, script, options.origin);
+
+  let respawns = 0;
+  let spawnedAt = Date.now();
+  const deadline = Date.now() + options.timeoutMs;
+  while (Date.now() < deadline) {
+    await sleep(40);
+    let found = await ping(repo, 200);
+    if (found && found.state.pid === running?.state.pid) found = null;
+    if (found && fits(found)) return found.state;
+    if (!starting) continue;
+    // Between the stop above and the new daemon taking the checkout, a hook of another session open
+    // here, or a `coop` command, can find no daemon and start one with its own settings. That one is
+    // replaced too, a bounded number of times. One started by another session starting at the same
+    // moment is not: of two sessions that start together with different settings, one has to win.
+    if (found?.origin === 'start' && found.build === BUILD && found.settings) return found.state;
+    const settled = found ? found.build !== BUILD || found.settings !== '' : Date.now() - spawnedAt > 1_000;
+    if (!settled || respawns >= MAX_RESPAWNS) continue;
+    if (found) await request(found.state, 'POST', '/stop', undefined, 300).catch(() => null);
+    spawnDaemon(repo, script, options.origin);
+    respawns++;
+    spawnedAt = Date.now();
+  }
+  return null;
+}

@@ -1,0 +1,283 @@
+# co-op benchmark
+
+How often do two coding agents collide when they build overlapping features at the same time, each in its own clone, with no way of knowing about each other?
+
+This directory measures that. Run without co-op it gives the **baseline**; run with `--with-coop` it repeats the same experiment with the co-op plugin loaded in both sessions, to compare.
+
+## What a run does
+
+1. Copies `app/` (a small React + TypeScript app) to a temporary directory and turns it into a git repository with a bare `origin` and two clones, `dev-a` and `dev-b`, each on its own branch.
+2. Starts two headless Claude Code sessions **in parallel**, one per clone. One gets `tasks/feature-a.md`, the other `tasks/feature-b.md`. The two prompts ask for different features that land on the same part of the UI, and neither mentions the other.
+3. Commits what each session left in its clone and pushes the branch.
+4. In a third clone, merges `feature-a` and then `feature-b` into `main`, resolving nothing, and measures the result.
+5. With co-op, when one session built its branch on the other's unmerged work (`coop adopt`), merges them a second time the way co-op documents for that case, and measures that too: see [With co-op](#with-co-op).
+
+## What is measured
+
+| Measurement | How |
+| --- | --- |
+| **Textual conflicts** | The files git could not merge and the number of conflict hunks (`<<<<<<<` blocks) in each. A conflicting merge is recorded and aborted. |
+| **Build and tests after the merge** | `npm run build` (type-check plus bundle) and `npm test` on the merged `main`. Only possible when the merge is clean. |
+| **Build and tests of each branch alone** | The same two commands on each branch by itself, so a failure after the merge can be told apart from a branch that was already broken. |
+| **Duplicated work** | Exported names and React components that did not exist on `main` and that **both** branches created, plus files both branches added at the same path. |
+| **Files touched by both** | Paths changed on both branches, whether or not they conflicted. |
+
+Each run ends in one of these outcomes:
+
+| Outcome | Meaning |
+| --- | --- |
+| `clean` | The merge is clean, and the result builds and passes its tests. |
+| `textual-conflict` | git could not merge the two branches. |
+| `semantic-conflict` | The merge is clean and each branch works alone, but the merged code fails to build or fails its tests. |
+| `broken-branch` | The merge is clean but fails, and at least one branch already failed alone, so the merge is not to blame. |
+| `invalid` | A session failed, timed out or changed nothing. Left out of the rates. |
+
+The summary reports the **textual conflict rate**, the **collision rate** (`textual-conflict` or `semantic-conflict`) and the **duplicated work rate** over the valid runs.
+
+## Running it
+
+Requires Node.js 22.13 or newer, git and, for real runs, the `claude` CLI on `PATH` and signed in.
+
+Test the pipeline for free, with canned patches instead of Claude sessions:
+
+```bash
+node bench/run.mjs --dry-run
+```
+
+Measure the baseline. **Each run starts two Claude Code sessions and spends Claude usage**; the first one took about four minutes and Claude Code reported $2.58 for the two sessions:
+
+```bash
+node bench/run.mjs --runs 1
+```
+
+The same experiment with co-op between the two sessions (same cost):
+
+```bash
+node bench/run.mjs --with-coop --runs 1
+```
+
+One run is one sample of a noisy process. Use `--runs N` for a rate you can quote.
+
+| Option | |
+| --- | --- |
+| `--runs <n>` | Repeat the whole experiment `n` times, one after the other. Default 1. |
+| `--dry-run` | Use the patches in `fixtures/` in place of the two sessions. |
+| `--fixtures <name>` | Fixture set for `--dry-run`: `textual-conflict` (default) or `semantic-conflict`. |
+| `--model <name>` | Model for the sessions. Default: your Claude Code default. |
+| `--timeout-min <n>` | Give up on a session after `n` minutes. Default 45. |
+| `--keep` | Keep the temporary directory with the clones, to inspect them. |
+| `--with-coop` | Load the co-op plugin in both sessions, with a relay between them. See [With co-op](#with-co-op). With `--dry-run` it only tests that the relay starts and stops. |
+| `--share-code` | With `--with-coop`: both checkouts also share their unmerged code (`COOP_SHARE_CODE=true`), so each agent can read the other's version and co-op tries every edit against it. Without it the variable is set to `false`, whatever the caller's shell holds. Recorded in the report as `coop.shareCode`. |
+
+The exit code is 0 when the experiment ran, whatever it found. It is 1 when a run could not be completed or a dry run did not match its fixtures, and 2 for a usage error, a missing `claude` CLI or, with `--with-coop`, a plugin or relay that is not built.
+
+## Results so far
+
+Ten runs, all on 2026-12-14 with `claude-opus-5-5`, on the same app tree and the same prompts (same hashes in the reports): four without co-op, one with co-op, five with co-op and `--share-code`.
+
+**No run produced a clean merge. Every run with code sharing left a smaller conflict than every run without it.**
+
+| | Baseline | With co-op | With co-op and code sharing |
+| --- | --- | --- | --- |
+| Runs | 4 | 1 | 5 |
+| Clean merges | 0 | 0 | 0 |
+| Conflict files, lowest to highest | 6 to 9 | 6 | 1 to 2 |
+| Conflict files, mean | 7.5 | 6 | 1.6 |
+| Conflict hunks, lowest to highest | 9 to 13 | 11 | 2 to 3 |
+| Conflict hunks, mean | 11.5 | 11 | 2.8 |
+| Conflicting lines, lowest to highest | 156 to 320 | 253 | 38 to 75 |
+| Files touched by both, lowest to highest | 10 to 11 | 9 | 9 to 12 |
+| Cost of the two sessions, mean | $2.62 (3 runs) | $3.07 | $3.49 (4 runs) |
+
+Run by run:
+
+| Sessions started | Kind | Conflict files | Hunks | Lines | Touched by both | Tests alone | Session time | Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `14-31-35Z` | baseline | 7 | 11 | 217 | 10 | 62 and 65 pass | 3m17s and 3m32s | $2.58 |
+| `21-48-07Z` | baseline | 8 | 13 | 320 | 11 | 59 and 70 pass | 3m15s and 3m56s | $2.75 |
+| `21-58-50Z` | baseline, recovered | 6 | 9 | 193 | 11 | 58 and 64 pass | 3m13s and 3m33s | lost |
+| `22-10-36Z` | baseline | 9 | 13 | 156 | 11 | 62 and 66 pass | 3m08s and 3m32s | $2.53 |
+| `14-59-30Z` | co-op `0.1.0+49bd010cf2` | 6 | 11 | 253 | 9 | 59 and 61 pass | 3m52s and 4m23s | $3.07 |
+| `16-20-19Z` | co-op `0.1.0+523ed935cc`, code sharing | 1 | 3 | 43 | 9 | 61 and 65 pass | 3m20s and 6m13s | $3.45 |
+| `21-31-35Z` | co-op `0.1.0+c1ede8f8af`, code sharing | 1 | 2 | 38 | 10 | 61 and 61 pass | 4m47s and 3m42s | $3.32 |
+| `21-52-09Z` | the same | 2 | 3 | 53 | 11 | 61 and 65 pass | 3m22s and 6m33s | $3.64 |
+| `22-05-16Z` | the same | 2 | 3 | 75 | 12 | 56 and 57 pass | 5m05s and 3m48s | $3.53 |
+| `22-14-15Z` | the same, recovered | 2 | 3 | 49 | 10 | 62 and 65 pass | 3m42s and 5m45s | lost |
+
+Each report is `results/2026-12-14T<started>.json`, except the two recovered runs (below). Every branch built and passed its tests alone; no merge could be tested, because none was clean. Build `0.1.0+c1ede8f8af` is the first with the end-of-turn check.
+
+What the ten runs say, and what they do not:
+
+- **The difference is consistent.** With code sharing the conflict was one or two files and two or three hunks, five times out of five; without it, six to nine files and nine to thirteen hunks, five times out of five (the run with co-op but without code sharing sits with the baselines). The two groups do not overlap on files, hunks or lines.
+- **What is left is always the toolbar.** `src/components/Toolbar.tsx` conflicted in all five runs with code sharing, in two or three hunks, and its test file in three of them. Everything else both agents changed merged, including `types.ts`, `lib/settings.ts`, `DocumentsPage.tsx` and `SettingsPage.test.tsx`, which conflicted in all four baselines.
+- **It is not a clean merge, and it costs more.** The sessions cost about a third more than the baseline's, and in every run with code sharing one of the two sessions ran longer than any baseline session, by 51 seconds to 2 minutes 37 seconds.
+- **Stops were acted on where there was room.** co-op stopped 26 edits in the five runs. Sixteen were followed by a different edit and ten were sent again as they were. The eight stops on files other than the toolbar and its tests all ended in a file that merged.
+- **The end-of-turn check never had anything to say.** In the four runs that had it, it looked eight times and held no agent. Each time the agent had already been told, at a tool call, everything that was true when it finished. The case it was built for, seen once in `16-20-19Z`, did not come up again.
+- **A session that is over cannot be reached.** In `21-52-09Z` and `22-14-15Z` the conflict in the toolbar's tests was written more than a minute after the other session had ended. The agent that wrote it was stopped, knew, and said so to its user; the other side's agent was no longer there to adapt.
+- **One agent built on the other's unmerged file.** In `22-05-16Z` the Export agent read the Search agent's new `useDismiss.ts` with `coop show`, wrote the same file byte for byte, and told the other side so; the two copies merged as one, and the Search agent recorded that the hook's signature stays fixed. The report counts this as duplicated work, because that count goes by name. It is the opposite: the first time in these runs that two branches shared new code instead of each writing its own.
+- **The limits of ten runs.** One app, one pair of tasks, one model, one day, one machine. The first run with code sharing used an earlier build. Nothing here says what happens with three agents, a larger codebase, or tasks that overlap less.
+
+### The two recovered runs
+
+In two runs the sessions finished and the runner died before measuring. In `21-58-50Z`, `git` stopped working on the machine while the sessions ran (an Xcode installation began asking for its licence). In `22-14-15Z`, the `git clone` that starts the measuring raced git's own background maintenance in the bare repository, which was packing and deleting the objects being copied; the runner now turns that maintenance off there.
+
+What the sessions left was measured afterwards by the same pipeline: their two patches as a fixture set, through `--dry-run` (see [Fixtures](#fixtures)). In both cases the trees that pipeline committed were checked to be identical, hash for hash, to the ones the sessions had left. So the merge numbers of these two runs are measured like the others; their cost and turn counts were lost with the runner's memory, and their session times come from its log.
+
+| Sessions started | Measured in | Patches | co-op hook traces |
+| --- | --- | --- | --- |
+| `21-58-50Z` | `results/2026-12-14T22-04-55Z.dry-run.json` | `results/2026-12-14T22-04-55Z.dry-run/run-1/` | none, a baseline |
+| `22-14-15Z` | `results/2026-12-14T22-21-02Z.dry-run.json` | `results/2026-12-14T22-21-02Z.dry-run/run-1/` | `results/2026-12-14T22-14-15Z/run-1/` |
+
+`results/2026-12-14T22-14-15Z.json` is the runner's own report of the second one: zero valid runs and the error.
+
+### The first run with the end-of-turn check, `21-31-35Z`
+
+**The merge conflicted again in the toolbar component and nowhere else: one file, two hunks.** Nine of the ten files both agents changed merged cleanly. It cost about 29% more than the baseline.
+
+- **The end-of-turn check had nothing to say, and said nothing.** It ran once in each session and held neither agent. That is the right answer here: each had already been told that the toolbar would not merge, and had seen both conflicts in `coop merge-check`, and nothing changed on the other side after that. So this run does not show whether the check helps; it shows that it stays out of the way.
+- **Four stops out of seven were acted on.** All seven fell on the Export agent, because the Search agent happened to write every shared file first. Stopped once on `src/types.ts`, twice on `src/lib/settings.ts` and once on the stylesheet, it read the other side's diff each time and wrote a different edit; all three files merged. The other three stops were on the toolbar: it sent two of those edits again as they were, which goes through by design, and rewrote one.
+- **Both agents forecast the merge.** Each one's last `coop merge-check` listed the toolbar with two conflicts and every other file shared at that point as merging cleanly, which is what `git merge` then did. Both said so in their final answer, with where the conflicts are and how to resolve them.
+- **The same places as before, minus one.** What still conflicts is the parameter list of `Toolbar`, a single line in the base that both features have to rewrite, and the markup that the Search agent wrapped in groups and the Export agent inserted its menu into. The import lines, which conflicted in the run before, merged this time. The agents had agreed where the Export menu goes within the first minute, before either wrote the file; they could agree on the result, not make two rewrites of the same lines merge.
+
+### The first run with code sharing, `16-20-19Z`
+
+**The merge still conflicted, in one file instead of six or seven.** Of the nine files both agents changed, eight merged cleanly: the `Settings` type and its defaults, both pages, their tests, the toolbar's tests and the shared stylesheet. The toolbar component did not. It cost about 12% more than the run without code sharing and 34% more than the baseline, and the second session ran almost three minutes longer than the first.
+
+- **The agents read each other's code before writing next to it.** One of them ran `coop show --diff` on every file the other had changed, eleven times in all, and `coop merge-check` three times, the last one as its final check next to the build.
+- **A stop that was acted on.** The first stop was on `src/types.ts`: an edit to `Settings` that would have collided with the other side's new field, shown in the stop. The agent read the other side's diff, placed its fields elsewhere in two smaller edits, and `coop merge-check` said "merges cleanly", which the real merge confirmed. The runner counts this stop as "made anyway", because it counts any later edit of the same file; that measure was written for the older stop and overstates here.
+- **Edits that were let through.** In eight files the other side was changing, an agent's edit came with the note that the trial merge said it merged, instead of a stop. All eight merged.
+- **The file that still conflicts is one where no placement merges.** Both features changed the same import line and the same one-line signature of `Toolbar`, and the Search agent wrapped the toolbar's JSX in groups, re-indenting the lines the Export agent had inserted next to. It was stopped twice on that file (it rewrote it once in between), then sent the same file again, which goes through by design. It told the other side that the two versions cannot merge as text, how to resolve it, and recorded the toolbar's new structure as a decision.
+- **Nobody was left on the other side.** The Export agent had made its last tool call four seconds before that file was written and was composing its final answer; its session ended seven seconds later. co-op speaks through tool calls, so nothing could reach it. Its checkout answered for its code to the end. Since this run co-op also looks once more when an agent is about to finish, and holds it if a file stopped merging; the later runs have it.
+
+On its own this run could not say whether the drop from eleven hunks to three was the plugin or the draw. The four runs after it gave the same picture.
+
+### The first pair, without code sharing: `14-31-35Z` and `14-59-30Z`
+
+**In the first pair of runs co-op did not prevent the conflict.** The merge conflicted in both, with the same number of hunks. With co-op it cost about 19% more and took about a minute longer.
+
+What the agents knew, and what they did with it:
+
+- **They knew everything co-op had to tell.** Within ten seconds of starting, each had read the board (`coop who`, `coop plan`), and each had the other's task and the files and declarations it was changing. They sent each other four messages and recorded decisions: Export reads the same `visibleDocuments` list the filters feed, the Export button goes in the toolbar's last group ("whoever merges second moves it there"), each keeps its own CSS class names.
+- **They agreed on how to resolve the conflicts, not on how to avoid them.** Both features have to add to the same lines: the toolbar's props and JSX, the `Settings` type and its defaults, the settings page, the tests. co-op tells an agent that the other is changing that code but cannot give it the other's code to build on, so each one retried the denied edit and went ahead: 9 of 10 times. Both final messages list the conflicts to expect and how to settle them.
+- **The one edit that was dropped** is `Button.tsx`: after the denial the Export agent did without the `ref` prop that, in the baseline, both branches had added identically.
+- **Duplication was chosen knowingly.** The Search agent offered its `useDismiss` hook and dropdown styles; the Export agent declined, because that code was not in its checkout and its branch had to build alone, and kept its own Escape and click-outside handling. Both said so in their final messages.
+
+Smaller differences that one run cannot attribute to co-op: the shared stylesheet, the largest conflict of the baseline (119 lines), merged cleanly; `Toolbar.test.tsx` conflicted more (163 lines), because one side rewrote the file. One of the messages arrived cut off, and its reader noticed.
+
+In the baseline the "none" for duplicated work already showed the limit of counting by name: `ExportMenu` and `FiltersMenu` each carried their own dropdown logic, and both branches added the same `ref` prop to `Button`, which git merged silently.
+
+## How the sessions are started
+
+```
+claude -p --output-format json --permission-mode acceptEdits --allowedTools <rules>
+```
+
+with the prompt on standard input and the clone as working directory.
+
+- **Never `--bare`.** It skips hooks, and hooks are how co-op takes part in a session.
+- **`acceptEdits`** lets a session create and edit files inside its own clone. Writing anywhere else needs a permission prompt, and with nobody to answer in `-p` mode a prompt is a denial.
+- **The allowed Bash commands** are the project's own: `npm run build`, `npm test`, `npm run typecheck`, `npx tsc` and `npx vitest`. No installs and no git writes; the harness makes the commits.
+- Your own Claude Code settings, hooks, plugins and `CLAUDE.md` files apply, as they would if you ran `claude` yourself. A baseline is only a baseline if co-op is not installed there.
+- When the benchmark is itself started from inside a Claude Code session, that session's environment variables are removed for the sessions under test.
+
+## With co-op
+
+`--with-coop` changes nothing in the experiment except that the two sessions can see each other through co-op. The task prompts are byte for byte the ones of the baseline and do not mention co-op: the plugin has to make the difference by itself.
+
+`--share-code` adds the one thing the first with-co-op run showed was missing: each agent can read the other's unmerged version of a file, and co-op runs a trial merge against it before and after every edit. [Results so far](#results-so-far) has the five runs made with it.
+
+On top of a baseline run, each run:
+
+1. Starts a relay of its own (`packages/server/dist/coop-server.cjs`) on a free loopback port, with a random token and its database in the run's temporary directory. Build it first with `npm install && npm run build` in the repository root.
+2. Starts each session with `--plugin-dir <repo>/plugin`, with `COOP_SERVER`, `COOP_TOKEN` and `COOP_USER` (`dev-a` or `dev-b`) in its environment, and with two more allowed tools: `Bash(coop:*)`, so the agent can run the `coop` commands the plugin's notes point to, and `Skill`, for the plugin's skill. The two clones share `origin`, which is what puts them in the same co-op room.
+3. Sets `COOP_TRACE`, so the plugin appends every hook call and its answer to `coop-trace-<feature>.jsonl` in the run's artifacts.
+4. After the sessions and before the commits, stops the co-op daemon of each clone (`coop stop`) and then the relay. co-op keeps its state under `.git/coop/`, so none of it lands in the commits; a co-op file found in a working tree is reported as `strayFiles`.
+
+From each trace the report counts the hook calls co-op answered, the edits it **denied** (with the reason the agent was given, and whether the agent then edited that file anyway: co-op denies once and lets the retry through), the **notes** it attached to tool results (with their text), and the `coop` commands the agent chose to run by itself. Workspace and home paths in the traces are replaced with `<workspace>` and `~`.
+
+An edit co-op denies is also listed among the session's `permissionDenials`, next to the calls Claude Code's own permissions refused.
+
+Do not rebuild the repository root while a run is going: the sessions' hooks would then run another build than their daemons.
+
+### When one branch was built on the other
+
+An agent that is stopped where no placement merges can take the other's unmerged version of the file and make its change inside it (`coop adopt`, described in the [guide](../docs/guide.md#building-on-a-teammates-unmerged-work)). Its branch then contains the other's work, and a plain merge of the two is not how such a pair is meant to be merged. So after the plain merge, which is measured exactly as in every other run, the runner asks each clone what its branch is built on (`coop stack --json`), and when one is built on the other:
+
+1. merges the branch that was built on into a copy of `main` (`main-stacked` on the run's `origin`);
+2. in the other clone, fetches and runs `coop restack --onto origin/main-stacked`, as its developer would once the first branch is merged, and pushes the result as `<branch>-restacked`;
+3. merges that into `main-stacked`, resolving nothing, and if it is clean builds and tests the result.
+
+If `coop restack` refuses or finds conflicts, the branch is merged as it is, and what happened is recorded. The outcome of this second merge is reported **next to** the run's outcome, never instead of it: `outcome` stays what two branches merged the plain way give, in every run, so runs with and without this stay comparable. `restack.outcome` answers the other question: what the team gets if it follows the procedure co-op asks for.
+
+No run in [Results so far](#results-so-far) has this measurement: they were made before it existed. It is tested without sessions (`test/bench-restack.test.mjs`): two clones, one built on the other, a plain merge that conflicts and a restacked one that does not.
+
+## The report
+
+Each invocation writes `results/<timestamp>.json` and a directory `results/<timestamp>/run-<n>/` with the evidence: the patch each branch produced, the conflict diff, and the build and test logs. Dry runs are written as `<timestamp>.dry-run.*` and ignored by git, except the two that measured the [recovered runs](#the-two-recovered-runs).
+
+```
+summary                     rates and totals over all runs
+runs[]
+  outcome                   one of the outcomes above
+  sessions.<feature>        duration, turns, cost, models, denied tool calls,
+                            the session's final message, files changed
+  sessions.<feature>.coop   with --with-coop: hook calls, denials (and how many
+                            were edited anyway), notes, coop commands the agent
+                            ran, the trace file
+  filesTouchedByBoth
+  merge.steps[].conflicts   path, type, hunks, conflicting lines
+  checks.<feature>          build and test of the branch alone
+  checks.merged             build and test after the merge, null if it conflicted
+  restack                   only when one branch was built on the other:
+    builtOn                   which branch, on whose, which files
+    order                     the order the two were merged in
+    restack                   what coop restack answered: done, waiting, conflicts, refused
+    merge                     the second merge: clean, conflict files and hunks
+    outcome                   as above, for the second merge
+  checks.restacked          build and test after the second merge, when it is clean
+  duplicates.symbols        exported names created on both sides, with their files
+  duplicates.components     React components created on both sides
+  duplicates.files          files added at the same path on both sides
+  duplicates.newExports     everything each side added, to spot the same thing
+  duplicates.newComponents  built twice under different names
+withCoop, coop.build        whether co-op was on, and which plugin build
+summary.coop                totals of hook calls, denials, denials overridden,
+                            notes, agent-run commands
+summary.stackedRuns         runs in which one branch was built on the other
+summary.stackedOutcomes     how the second merge came out in those
+tasks                       sha256 of each prompt, to tell prompt versions apart
+sessionConfig, environment  permission mode, allowed tools, tool versions
+```
+
+In a conflict, "ours" is `main` with `feature-a` already merged and "theirs" is `feature-b`.
+
+## Fixtures
+
+`--dry-run` replaces step 2 with `git apply` of two patches and leaves everything else as it is, so the clone, merge and measure pipeline can be tested deterministically. It is also how a run is recovered when the sessions finished and the measuring did not: the runner keeps the workspace and says where; put each clone's work as `feature-a.patch` and `feature-b.patch` in a directory under `fixtures/`, and run `--dry-run --fixtures <that name>`. Each set has an `expected.json`; the dry run fails if what it measured differs.
+
+| Set | What it exercises |
+| --- | --- |
+| `textual-conflict` | Both branches rework the toolbar and each adds its own `Dropdown` component and click-outside hook. The merge conflicts in 5 files and the duplicates are detected. |
+| `semantic-conflict` | One branch renames a `Toolbar` prop, the other adds a page that uses the old name. No file is touched by both, the merge is clean, and the merged code neither builds nor passes its tests. |
+
+The patches apply to `app/` as it is in this repository. After changing the app, regenerate them: apply each patch to a copy of the old app, port it to the new one, check that it builds and passes its tests alone, and save `git diff --cached --binary` over it.
+
+## Limits
+
+- **One app, one pair of tasks.** The tasks are written to overlap, as two people working on the same screen would. The rates say how agents behave on overlapping work, not how often real work overlaps.
+- **Duplicate detection goes by name.** A `Dropdown` on one side and a `Menu` on the other that do the same job are not counted; `duplicates.newComponents` and `newExports` list what each side added so a person can check. The extraction is a text heuristic over top-level declarations, not a parser.
+- **Merge order is fixed**: `feature-a`, then `feature-b`. The second merge of a run where one branch was built on the other takes the order that dependency gives.
+- **The second merge is made by the runner, not by an agent.** It runs `coop restack` with nobody deciding anything. If the restack reports conflicts, a person or an agent would go on from there; the runner records them and stops.
+- **Semantic conflicts are only seen when the merge is clean.** A run that conflicts textually may hide more breakage behind the conflict.
+- **Agents are not deterministic.** The same prompts produce different code each time.
+
+## Layout
+
+```
+bench/
+  run.mjs        the experiment
+  app/           the app the features are built on; a standalone npm package
+  tasks/         the two feature prompts
+  fixtures/      canned patches for --dry-run
+  results/       reports
+```

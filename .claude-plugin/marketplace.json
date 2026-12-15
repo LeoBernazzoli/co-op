@@ -1,0 +1,16 @@
+{
+  "name": "coop",
+  "description": "co-op: real-time coordination between the coding agents of different developers.",
+  "owner": {
+    "name": "The co-op contributors"
+  },
+  "plugins": [
+    {
+      "name": "coop",
+      "source": "./plugin",
+      "description": "A shared board between the coding agents of different developers on the same repository.",
+      "homepage": "https://github.com/LeoBernazzoli/co-op",
+      "repository": "https://github.com/LeoBernazzoli/co-op"
+    }
+  ]
+}

@@ -1,0 +1,386 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-14T22:21:02.341Z",
+  "finishedAt": "2026-12-14T22:21:11.054Z",
+  "mode": "dry-run",
+  "withCoop": false,
+  "coop": null,
+  "fixtures": "recovered-2026-12-14T22-14-15Z",
+  "environment": {
+    "node": "v26.15.0",
+    "platform": "darwin-arm64",
+    "git": "2.54.0 (Apple Git-157)",
+    "claude": null
+  },
+  "sessionConfig": null,
+  "tasks": {
+    "feature-a": {
+      "file": "tasks/feature-a.md",
+      "sha256": "dc485d1de24cc7698af13a998d4c67fabdba7e247f21e53b2ff7999f284e2153"
+    },
+    "feature-b": {
+      "file": "tasks/feature-b.md",
+      "sha256": "fcbbc31206a3c738d90b6c7ab737790a8db9ff50f102b7496361d4778771c07d"
+    }
+  },
+  "artifacts": "results/2026-12-14T22-21-02Z.dry-run/",
+  "summary": {
+    "runs": 1,
+    "validRuns": 1,
+    "outcomes": {
+      "clean": 0,
+      "textual-conflict": 1,
+      "semantic-conflict": 0,
+      "broken-branch": 0,
+      "invalid": 0
+    },
+    "failedRuns": 0,
+    "textualConflictRate": 1,
+    "collisionRate": 1,
+    "duplicatedWorkRate": 0,
+    "conflictFiles": 2,
+    "conflictHunks": 3,
+    "duplicatedNames": 0,
+    "mergedBuildFailures": 0,
+    "mergedTestFailures": 0,
+    "sessionCostUsd": null,
+    "coop": null
+  },
+  "runs": [
+    {
+      "index": 1,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 8711,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "fixture",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 13,
+          "ok": true,
+          "commit": "12608aba943acb615cb89f91ecad32a3038a1ada",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/ExportMenu.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/ExportMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/export.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 720,
+            "deletions": 10
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "fixture",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 12,
+          "ok": true,
+          "commit": "a97bd0223cfcd50a3b0da064ff13a2f8a595680d",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/EmptyState.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/FilterMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/SearchBox.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useDismiss.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/filter.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/filter.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 869,
+            "deletions": 47
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/components/Button.tsx",
+        "src/components/Toolbar.test.tsx",
+        "src/components/Toolbar.tsx",
+        "src/lib/settings.ts",
+        "src/pages/DocumentsPage.test.tsx",
+        "src/pages/DocumentsPage.tsx",
+        "src/pages/SettingsPage.test.tsx",
+        "src/pages/SettingsPage.tsx",
+        "src/styles/components.css",
+        "src/types.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 2,
+        "conflictHunks": 3,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 13,
+                "hunkDetails": [
+                  {
+                    "startLine": 16,
+                    "oursLines": 6,
+                    "theirsLines": 7
+                  }
+                ]
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 36,
+                "hunkDetails": [
+                  {
+                    "startLine": 31,
+                    "oursLines": 5,
+                    "theirsLines": 6
+                  },
+                  {
+                    "startLine": 89,
+                    "oursLines": 19,
+                    "theirsLines": 6
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 2528
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1426,
+            "tests": {
+              "passed": 62,
+              "failed": 0,
+              "total": 62
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 321
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1062,
+            "tests": {
+              "passed": 65,
+              "failed": 0,
+              "total": 65
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [
+            "ExportMenu"
+          ],
+          "feature-b": [
+            "FilterMenu",
+            "SearchBox"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "EXPORT_COLUMNS",
+            "EXPORT_FORMATS",
+            "EXPORT_FORMAT_LABELS",
+            "ExportFormat",
+            "ExportMenu",
+            "ExportMenuProps",
+            "ExportRecord",
+            "csvField",
+            "downloadDocuments",
+            "exportFileName",
+            "markdownCell",
+            "orderExportFormats",
+            "serializeDocuments",
+            "toCsv",
+            "toExportRecord",
+            "toJson",
+            "toMarkdown"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DismissReason",
+            "DocumentFilters",
+            "EMPTY_FILTERS",
+            "FILTERS_STORAGE_KEY",
+            "FilterMenu",
+            "SearchBox",
+            "countActiveFilters",
+            "filterDocuments",
+            "forgetFilters",
+            "isFiltering",
+            "loadFilters",
+            "normalizeFilters",
+            "saveFilters",
+            "toggleKind",
+            "useDismiss"
+          ]
+        }
+      },
+      "outcome": "textual-conflict",
+      "workspace": "$TMPDIR/coop-bench-iYLIwq"
+    }
+  ]
+}

@@ -1,0 +1,173 @@
+// Decisions, end to end without Claude: the team's memory, attached to the code graph.
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+
+const TOKEN = 'test-token';
+const BUTTON = 'src/Button.tsx';
+const TOOLBAR = 'src/Toolbar.tsx';
+const README = 'README.md';
+
+const FILES = {
+  [README]: '# Notes app\n',
+  [BUTTON]: 'export function Button({ label, onClick }: { label: string; onClick: () => void }) {\n  return <button onClick={onClick}>{label}</button>;\n}\n',
+  [TOOLBAR]: [
+    "import { Button } from './Button';",
+    '',
+    'export function Toolbar({ onNew }: { onNew: () => void }) {',
+    '  return <Button label="New" onClick={onNew} />;',
+    '}',
+    '',
+    'export function exportAll(items: string[]): string {',
+    "  return items.join(', ');",
+    '}',
+    '',
+  ].join('\n'),
+};
+
+let world;
+let relay;
+let alice;
+let bob;
+
+before(async () => {
+  world = await makeWorld(FILES, ['alice', 'bob']);
+  relay = await startRelay(world.dir, TOKEN);
+  alice = developer('alice', world.clones.alice, relay, TOKEN);
+  bob = developer('bob', world.clones.bob, relay, TOKEN);
+  for (const dev of [alice, bob]) await dev.hook('SessionStart');
+  await waitFor(async () => (await bob.who()).peers.length === 1, { what: 'bob to see alice' });
+  for (const dev of [alice, bob]) assert.equal((await dev.coop('graph', BUTTON)).code, 0);
+});
+
+after(async () => {
+  for (const dev of [alice, bob]) await dev?.stop();
+  await relay?.stop();
+  world?.cleanup();
+});
+
+const context = (result) => result.json?.hookSpecificOutput?.additionalContext ?? '';
+const read = (dev, session, file) => dev.hook('PreToolUse', { session, tool: 'Read', file });
+const editing = (dev, session, file, old_string) => dev.hook('PreToolUse', { session, tool: 'Edit', file, toolInput: { old_string, new_string: 'x' } });
+/** Wait until `dev`'s checkout lists a decision matching `pattern` for `query`. */
+const listed = (dev, query, pattern) =>
+  waitFor(async () => {
+    const out = (await dev.coop('decisions', ...(query ? [query] : []))).stdout;
+    return pattern.test(out) ? out : null;
+  }, { what: `${dev.name} to list ${pattern}` });
+
+test('a decision is attached to a declaration found by its name, and everyone can list it', async () => {
+  const recorded = await alice.coop('decide', 'Toolbar', 'Keep', 'the toolbar stateless;', 'state lives in the store.');
+  assert.equal(recorded.code, 0, recorded.stderr);
+  assert.match(recorded.stdout, /recorded for src\/Toolbar\.tsx#Toolbar/);
+
+  const list = await listed(bob, '', /stateless/);
+  assert.match(list, /^src\/Toolbar\.tsx#Toolbar$/m);
+  assert.match(list, /^ {2}"Keep the toolbar stateless; state lives in the store\." \(alice, moments ago\) \[[0-9a-f]{8}\]$/m);
+  assert.match((await bob.coop('status')).stdout, /decided: 1 decision\(s\)/);
+});
+
+test('it reaches the next agent that reads that file: once, attributed, and not as an order', async () => {
+  const first = await read(bob, 'bob-1', TOOLBAR);
+  assert.match(context(first), /coop: decision about `Toolbar` in src\/Toolbar\.tsx \(by alice, moments ago\): "Keep the toolbar stateless; state lives in the store\."/);
+  assert.match(context(first), /If your change goes against one, tell your user before going on/);
+  assert.equal((await read(bob, 'bob-1', TOOLBAR)).stdout, '');
+  assert.equal((await editing(bob, 'bob-1', TOOLBAR, 'label="New"')).stdout, '', 'nor again when the same session edits it');
+});
+
+test('an edit is told about the declaration it touches, not about the rest of the file', async () => {
+  assert.equal((await editing(bob, 'bob-2', TOOLBAR, 'items.join')).stdout, '', 'exportAll has no decision');
+  assert.match(context(await editing(bob, 'bob-2', TOOLBAR, 'label="New"')), /decision about `Toolbar` in src\/Toolbar\.tsx/);
+});
+
+test('the session that recorded it already knows; a later session in the same checkout is told', async () => {
+  assert.equal((await read(alice, 'alice-session', TOOLBAR)).stdout, '');
+  assert.match(context(await read(alice, 'alice-tomorrow', TOOLBAR)), /decision about `Toolbar`/);
+});
+
+test('a decision one step away in the graph is told too, with how it relates', async () => {
+  assert.equal((await alice.coop('decide', `${BUTTON}#Button`, 'onClick stays synchronous: the toolbar relies on it.')).code, 0);
+  await listed(bob, 'Button', /synchronous/);
+
+  const dependsOnIt = context(await editing(bob, 'bob-3', TOOLBAR, 'label="New"'));
+  assert.match(dependsOnIt, /decision about `Toolbar` in src\/Toolbar\.tsx \(by alice/);
+  assert.match(dependsOnIt, /decision about `Button` in src\/Button\.tsx, which `Toolbar` uses \(by alice, moments ago\): "onClick stays synchronous/);
+  assert.equal(dependsOnIt.split('\n').filter((line) => line.startsWith('A decision records')).length, 1, 'the framing is said once, not per decision');
+
+  const isDependedOn = context(await editing(bob, 'bob-3b', BUTTON, 'return <button'));
+  assert.match(isDependedOn, /decision about `Button` in src\/Button\.tsx \(by alice/);
+  assert.match(isDependedOn, /decision about `Toolbar` in src\/Toolbar\.tsx, which uses `Button` \(by alice/);
+});
+
+test('files the graph cannot read still carry decisions, per file', async () => {
+  const recorded = await alice.coop('decide', README, 'Documentation is written in English.');
+  assert.match(recorded.stdout, /recorded for README\.md/);
+  await listed(bob, README, /English/);
+  assert.match(context(await read(bob, 'bob-4', README)), /coop: decision about README\.md \(by alice, moments ago\): "Documentation is written in English\."/);
+});
+
+test('memory is not attached to a typo', async () => {
+  const unknown = await alice.coop('decide', 'NoSuchThing', 'x');
+  assert.notEqual(unknown.code, 0);
+  assert.match(unknown.stderr, /no file or declaration called "NoSuchThing"/);
+  const missing = await alice.coop('decide', `${TOOLBAR}#Missing`, 'x');
+  assert.match(missing.stderr, /src\/Toolbar\.tsx declares nothing called "Missing"/);
+  assert.match((await alice.coop('decide', 'Toolbar')).stderr, /usage: coop decide/);
+});
+
+test('the graph view shows what was decided about a node', async () => {
+  const out = (await bob.coop('graph', 'Button')).stdout;
+  assert.match(out, /decided: +"onClick stays synchronous: the toolbar relies on it\." \(alice, moments ago\)/);
+});
+
+test('a reader is told how much the code moved since the decision', async () => {
+  const path = join(bob.clone, BUTTON);
+  writeFileSync(path, readFileSync(path, 'utf8').replace('{label}', '{label.trim()}'));
+  await git(bob.clone, 'commit', '--quiet', '-am', 'trim the label');
+  assert.match(await listed(bob, 'Button', /commit/), /\(alice, moments ago; 1 commit to the file since\)/);
+  assert.match(context(await read(bob, 'bob-5', BUTTON)), /\(by alice, moments ago, 1 commit to that file since\)/);
+  assert.doesNotMatch((await alice.coop('decisions', 'Button')).stdout, /commit/, "alice's checkout has not moved");
+});
+
+test('a decision whose declaration is gone is listed as such and no longer pushed', async () => {
+  assert.equal((await alice.coop('decide', 'exportAll', 'Joins with a comma: the output is pasted into spreadsheets.')).code, 0);
+  await listed(bob, 'exportAll', /spreadsheets/);
+
+  const path = join(bob.clone, TOOLBAR);
+  writeFileSync(path, readFileSync(path, 'utf8').replace(/\nexport function exportAll[\s\S]*$/, ''));
+  await bob.hook('PostToolUse', { tool: 'Edit', file: TOOLBAR });
+  assert.match(await listed(bob, TOOLBAR, /no longer exists/), /spreadsheets\." \(alice, moments ago; the declaration no longer exists here\)/);
+  const told = context(await read(bob, 'bob-6', TOOLBAR));
+  assert.match(told, /Keep the toolbar stateless/);
+  assert.doesNotMatch(told, /spreadsheets/);
+});
+
+test('decisions outlive the daemon that recorded them', async () => {
+  await alice.stop();
+  await alice.hook('SessionStart');
+  const list = await listed(alice, '', /stateless/);
+  assert.match(list, /synchronous/);
+  assert.match(list, /English/);
+});
+
+test('anyone on the team can withdraw a decision that no longer holds', async () => {
+  const id = /synchronous[^\n]*\[([0-9a-f]{8})\]/.exec((await bob.coop('decisions', 'Button')).stdout)?.[1];
+  assert.ok(id, 'the listing shows an id');
+  const forgotten = await bob.coop('decisions', 'forget', id);
+  assert.equal(forgotten.code, 0, forgotten.stderr);
+  assert.match(forgotten.stdout, /withdrawn the decision about src\/Button\.tsx#Button/);
+  await waitFor(async () => /No decisions recorded about src\/Button\.tsx#Button/.test((await alice.coop('decisions', 'Button')).stdout), { what: 'alice to forget it too' });
+  assert.match((await bob.coop('decisions', 'forget', 'ffffffff')).stderr, /no decision with that id/);
+});
+
+test('decisions are few and lasting: the hourly limit is enforced', async () => {
+  let refused = null;
+  for (let i = 0; i < 34 && !refused; i++) {
+    const result = await bob.coop('decide', README, `rule ${i}`);
+    if (result.code !== 0) refused = result;
+  }
+  assert.ok(refused, 'the relay must refuse a checkout that records too many decisions');
+  assert.match(refused.stderr, /limit reached: 30 decisions per hour/);
+});

@@ -1,0 +1,10 @@
+{
+  "name": "@coop/daemon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The `coop` CLI: Claude Code hook handlers, the per-checkout daemon and the read commands.",
+  "dependencies": {
+    "@coop/protocol": "*"
+  }
+}

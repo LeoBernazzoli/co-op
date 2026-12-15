@@ -1,0 +1,471 @@
+diff --git a/src/components/Dropdown.tsx b/src/components/Dropdown.tsx
+new file mode 100644
+index 0000000..26eb1ca
+--- /dev/null
++++ b/src/components/Dropdown.tsx
+@@ -0,0 +1,36 @@
++import { useCallback, useRef, useState, type ReactNode } from 'react';
++import { useClickOutside } from '../lib/useClickOutside';
++import { Button } from './Button';
++
++export interface DropdownProps {
++  /** Text of the button that opens the panel. */
++  label: string;
++  children: ReactNode;
++}
++
++/** A button that opens a floating panel holding arbitrary content, such as a group of checkboxes. */
++export function Dropdown({ label, children }: DropdownProps) {
++  const [open, setOpen] = useState(false);
++  const root = useRef<HTMLDivElement>(null);
++  const close = useCallback(() => setOpen(false), []);
++  useClickOutside(root, open, close);
++
++  return (
++    <div
++      ref={root}
++      className="dropdown"
++      onKeyDown={(event) => {
++        if (event.key === 'Escape') close();
++      }}
++    >
++      <Button aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
++        {label}
++      </Button>
++      {open ? (
++        <div className="dropdown__panel" role="dialog" aria-label={label}>
++          {children}
++        </div>
++      ) : null}
++    </div>
++  );
++}
+diff --git a/src/components/Toolbar.test.tsx b/src/components/Toolbar.test.tsx
+index a709cee..6f5656c 100644
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@ -1,16 +1,30 @@
+ import { render, screen } from '@testing-library/react';
+ import userEvent from '@testing-library/user-event';
+ import { describe, expect, it, vi } from 'vitest';
++import { EMPTY_FILTERS, type DocumentFilters } from '../lib/filter';
+ import type { SortOrder } from '../types';
+ import { Toolbar } from './Toolbar';
+ 
+-function renderToolbar(sort: SortOrder = { key: 'updatedAt', direction: 'desc' }) {
++function renderToolbar(
++  sort: SortOrder = { key: 'updatedAt', direction: 'desc' },
++  filters: DocumentFilters = EMPTY_FILTERS,
++) {
+   const onSortChange = vi.fn();
++  const onFiltersChange = vi.fn();
+   const onNewDocument = vi.fn();
+   render(
+-    <Toolbar title="Documents" count={3} sort={sort} onSortChange={onSortChange} onNewDocument={onNewDocument} />,
++    <Toolbar
++      title="Documents"
++      count={3}
++      total={10}
++      sort={sort}
++      onSortChange={onSortChange}
++      filters={filters}
++      onFiltersChange={onFiltersChange}
++      onNewDocument={onNewDocument}
++    />,
+   );
+-  return { onSortChange, onNewDocument };
++  return { onSortChange, onFiltersChange, onNewDocument };
+ }
+ 
+ describe('Toolbar', () => {
+@@ -20,6 +34,11 @@ describe('Toolbar', () => {
+     expect(screen.getByText('3 documents')).toBeInTheDocument();
+   });
+ 
++  it('shows the count out of the total while filtering', () => {
++    renderToolbar(undefined, { ...EMPTY_FILTERS, query: 'plan' });
++    expect(screen.getByText('3 of 10 documents')).toBeInTheDocument();
++  });
++
+   it('asks for a new document when the button is clicked', async () => {
+     const { onNewDocument } = renderToolbar();
+     await userEvent.click(screen.getByRole('button', { name: 'New document' }));
+@@ -37,4 +56,17 @@ describe('Toolbar', () => {
+     await userEvent.click(screen.getByRole('button', { name: 'Sort ascending' }));
+     expect(onSortChange).toHaveBeenCalledWith({ key: 'sizeBytes', direction: 'asc' });
+   });
++
++  it('reports the search text as it is typed', async () => {
++    const { onFiltersChange } = renderToolbar();
++    await userEvent.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'b');
++    expect(onFiltersChange).toHaveBeenCalledWith({ ...EMPTY_FILTERS, query: 'b' });
++  });
++
++  it('toggles a kind filter from the Filters dropdown and shows the active count', async () => {
++    const { onFiltersChange } = renderToolbar(undefined, { ...EMPTY_FILTERS, starredOnly: true });
++    await userEvent.click(screen.getByRole('button', { name: 'Filters (1)' }));
++    await userEvent.click(screen.getByLabelText('PDF'));
++    expect(onFiltersChange).toHaveBeenCalledWith({ query: '', kinds: ['pdf'], starredOnly: true });
++  });
+ });
+diff --git a/src/components/Toolbar.tsx b/src/components/Toolbar.tsx
+index b31e085..237840b 100644
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@ -1,53 +1,109 @@
+-import { pluralize } from '../lib/format';
++import { DOCUMENT_KINDS, countActiveFilters, isFiltering, type DocumentFilters } from '../lib/filter';
++import { kindLabel, pluralize } from '../lib/format';
+ import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+-import type { SortKey, SortOrder } from '../types';
++import type { DocumentKind, SortKey, SortOrder } from '../types';
+ import { Button } from './Button';
++import { Dropdown } from './Dropdown';
+ 
+ export interface ToolbarProps {
+   title: string;
+   /** Number of documents currently listed. */
+   count: number;
++  /** Number of documents before search and filters are applied. */
++  total: number;
+   sort: SortOrder;
+   onSortChange: (sort: SortOrder) => void;
++  filters: DocumentFilters;
++  onFiltersChange: (filters: DocumentFilters) => void;
+   onNewDocument: () => void;
+ }
+ 
+-export function Toolbar({ title, count, sort, onSortChange, onNewDocument }: ToolbarProps) {
++export function Toolbar({
++  title,
++  count,
++  total,
++  sort,
++  onSortChange,
++  filters,
++  onFiltersChange,
++  onNewDocument,
++}: ToolbarProps) {
+   const ascending = sort.direction === 'asc';
++  const activeFilters = countActiveFilters(filters);
++
++  const toggleKind = (kind: DocumentKind) => {
++    const kinds = filters.kinds.includes(kind)
++      ? filters.kinds.filter((value) => value !== kind)
++      : [...filters.kinds, kind];
++    onFiltersChange({ ...filters, kinds });
++  };
+ 
+   return (
+     <div className="toolbar" role="toolbar" aria-label="Document actions">
+-      <h1 className="toolbar__title">{title}</h1>
+-      <span className="toolbar__count">{pluralize(count, 'document')}</span>
+-      <span className="toolbar__spacer" />
+-      <label className="toolbar__field">
+-        <span className="toolbar__label">Sort by</span>
+-        <select
+-          className="select"
+-          value={sort.key}
+-          onChange={(event) => {
+-            const key = event.target.value as SortKey;
+-            onSortChange({ key, direction: defaultDirection(key) });
+-          }}
+-        >
+-          {SORT_KEYS.map((key) => (
+-            <option key={key} value={key}>
+-              {SORT_LABELS[key]}
+-            </option>
++      <div className="toolbar__group">
++        <h1 className="toolbar__title">{title}</h1>
++        <span className="toolbar__count">
++          {isFiltering(filters) ? `${count} of ${pluralize(total, 'document')}` : pluralize(count, 'document')}
++        </span>
++      </div>
++
++      <div className="toolbar__group toolbar__group--grow">
++        <input
++          className="input toolbar__search"
++          type="search"
++          placeholder="Search documents"
++          aria-label="Search documents"
++          value={filters.query}
++          onChange={(event) => onFiltersChange({ ...filters, query: event.target.value })}
++        />
++        <Dropdown label={activeFilters > 0 ? `Filters (${activeFilters})` : 'Filters'}>
++          {DOCUMENT_KINDS.map((kind) => (
++            <label key={kind} className="form__choice">
++              <input type="checkbox" checked={filters.kinds.includes(kind)} onChange={() => toggleKind(kind)} />
++              {kindLabel(kind)}
++            </label>
+           ))}
+-        </select>
+-      </label>
+-      <Button
+-        variant="ghost"
+-        aria-label={ascending ? 'Sort descending' : 'Sort ascending'}
+-        title={ascending ? 'Ascending' : 'Descending'}
+-        onClick={() => onSortChange({ key: sort.key, direction: ascending ? 'desc' : 'asc' })}
+-      >
+-        {ascending ? '↑' : '↓'}
+-      </Button>
+-      <Button variant="primary" onClick={onNewDocument}>
+-        New document
+-      </Button>
++          <label className="form__choice">
++            <input
++              type="checkbox"
++              checked={filters.starredOnly}
++              onChange={(event) => onFiltersChange({ ...filters, starredOnly: event.target.checked })}
++            />
++            Starred only
++          </label>
++        </Dropdown>
++      </div>
++
++      <div className="toolbar__group">
++        <label className="toolbar__field">
++          <span className="toolbar__label">Sort by</span>
++          <select
++            className="select"
++            value={sort.key}
++            onChange={(event) => {
++              const key = event.target.value as SortKey;
++              onSortChange({ key, direction: defaultDirection(key) });
++            }}
++          >
++            {SORT_KEYS.map((key) => (
++              <option key={key} value={key}>
++                {SORT_LABELS[key]}
++              </option>
++            ))}
++          </select>
++        </label>
++        <Button
++          variant="ghost"
++          aria-label={ascending ? 'Sort descending' : 'Sort ascending'}
++          title={ascending ? 'Ascending' : 'Descending'}
++          onClick={() => onSortChange({ key: sort.key, direction: ascending ? 'desc' : 'asc' })}
++        >
++          {ascending ? '↑' : '↓'}
++        </Button>
++        <Button variant="primary" onClick={onNewDocument}>
++          New document
++        </Button>
++      </div>
+     </div>
+   );
+ }
+diff --git a/src/lib/filter.test.ts b/src/lib/filter.test.ts
+new file mode 100644
+index 0000000..71a0949
+--- /dev/null
++++ b/src/lib/filter.test.ts
+@@ -0,0 +1,30 @@
++import { describe, expect, it } from 'vitest';
++import { SEED_DOCUMENTS } from '../data/documents';
++import { EMPTY_FILTERS, countActiveFilters, filterDocuments, isFiltering } from './filter';
++
++const titles = (filters: Partial<typeof EMPTY_FILTERS>) =>
++  filterDocuments(SEED_DOCUMENTS, { ...EMPTY_FILTERS, ...filters }).map((doc) => doc.title);
++
++describe('filterDocuments', () => {
++  it('returns everything when no filter is set', () => {
++    expect(filterDocuments(SEED_DOCUMENTS, EMPTY_FILTERS)).toHaveLength(SEED_DOCUMENTS.length);
++  });
++
++  it('matches the query anywhere in the title, ignoring case', () => {
++    expect(titles({ query: 'REVIEW' })).toEqual(['Architecture review']);
++  });
++
++  it('combines kind and starred filters', () => {
++    expect(titles({ kinds: ['pdf', 'note'], starredOnly: true })).toEqual([
++      'Q3 planning notes',
++      'Incident report 2026-02-14',
++    ]);
++  });
++});
++
++describe('countActiveFilters', () => {
++  it('counts kinds and the starred toggle, not the search text', () => {
++    expect(countActiveFilters({ query: 'x', kinds: ['pdf'], starredOnly: true })).toBe(2);
++    expect(isFiltering({ ...EMPTY_FILTERS, query: ' ' })).toBe(false);
++  });
++});
+diff --git a/src/lib/filter.ts b/src/lib/filter.ts
+new file mode 100644
+index 0000000..bb972e8
+--- /dev/null
++++ b/src/lib/filter.ts
+@@ -0,0 +1,31 @@
++import type { DocumentItem, DocumentKind } from '../types';
++
++export interface DocumentFilters {
++  query: string;
++  /** Kinds to show. Empty means every kind. */
++  kinds: readonly DocumentKind[];
++  starredOnly: boolean;
++}
++
++export const EMPTY_FILTERS: DocumentFilters = { query: '', kinds: [], starredOnly: false };
++
++export const DOCUMENT_KINDS: readonly DocumentKind[] = ['note', 'spreadsheet', 'presentation', 'pdf'];
++
++/** How many filters besides the search text are on. */
++export function countActiveFilters(filters: DocumentFilters): number {
++  return filters.kinds.length + (filters.starredOnly ? 1 : 0);
++}
++
++export function isFiltering(filters: DocumentFilters): boolean {
++  return filters.query.trim() !== '' || countActiveFilters(filters) > 0;
++}
++
++export function filterDocuments(documents: readonly DocumentItem[], filters: DocumentFilters): DocumentItem[] {
++  const query = filters.query.trim().toLowerCase();
++  return documents.filter(
++    (doc) =>
++      (query === '' || doc.title.toLowerCase().includes(query)) &&
++      (filters.kinds.length === 0 || filters.kinds.includes(doc.kind)) &&
++      (!filters.starredOnly || doc.starred),
++  );
++}
+diff --git a/src/lib/useClickOutside.ts b/src/lib/useClickOutside.ts
+new file mode 100644
+index 0000000..497d814
+--- /dev/null
++++ b/src/lib/useClickOutside.ts
+@@ -0,0 +1,18 @@
++import { useEffect, type RefObject } from 'react';
++
++/** While `active`, calls `handler` for any pointer press outside the referenced element. */
++export function useClickOutside(
++  ref: RefObject<HTMLElement | null>,
++  active: boolean,
++  handler: () => void,
++): void {
++  useEffect(() => {
++    if (!active) return;
++    const onPointerDown = (event: PointerEvent) => {
++      const target = event.target;
++      if (target instanceof Node && !ref.current?.contains(target)) handler();
++    };
++    document.addEventListener('pointerdown', onPointerDown);
++    return () => document.removeEventListener('pointerdown', onPointerDown);
++  }, [ref, active, handler]);
++}
+diff --git a/src/pages/DocumentsPage.tsx b/src/pages/DocumentsPage.tsx
+index 3037671..5daff08 100644
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@ -4,6 +4,7 @@ import { Toolbar } from '../components/Toolbar';
+ import { SEED_DOCUMENTS } from '../data/documents';
+ import { useSettings } from '../hooks/useSettings';
+ import { createDocument, removeDocument, toggleStar } from '../lib/documents';
++import { EMPTY_FILTERS, filterDocuments, type DocumentFilters } from '../lib/filter';
+ import { defaultDirection, sortDocuments } from '../lib/sort';
+ import type { DocumentItem, SortOrder } from '../types';
+ 
+@@ -20,15 +21,23 @@ export function DocumentsPage({ initialDocuments = SEED_DOCUMENTS }: DocumentsPa
+     direction: defaultDirection(settings.defaultSort),
+   }));
+ 
+-  const visibleDocuments = useMemo(() => sortDocuments(documents, sort), [documents, sort]);
++  const [filters, setFilters] = useState<DocumentFilters>(EMPTY_FILTERS);
++
++  const visibleDocuments = useMemo(
++    () => sortDocuments(filterDocuments(documents, filters), sort),
++    [documents, filters, sort],
++  );
+ 
+   return (
+     <section className="page">
+       <Toolbar
+         title="Documents"
+         count={visibleDocuments.length}
++        total={documents.length}
+         sort={sort}
+         onSortChange={setSort}
++        filters={filters}
++        onFiltersChange={setFilters}
+         onNewDocument={() =>
+           setDocuments((current) => [...current, createDocument(current, settings.displayName)])
+         }
+diff --git a/src/styles/components.css b/src/styles/components.css
+index 099f3c4..6a08967 100644
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@ -92,14 +92,25 @@
+ 
+ .toolbar {
+   display: flex;
++  flex-wrap: wrap;
+   align-items: center;
+-  gap: var(--space-3);
++  gap: var(--space-3) var(--space-6);
+   padding: var(--space-3) var(--space-4);
+   background: var(--color-surface);
+   border: 1px solid var(--color-border);
+   border-radius: var(--radius-md);
+ }
+ 
++.toolbar__group {
++  display: flex;
++  align-items: center;
++  gap: var(--space-3);
++}
++
++.toolbar__group--grow {
++  flex: 1;
++}
++
+ .toolbar__title {
+   font-size: var(--font-size-lg);
+ }
+@@ -107,10 +118,12 @@
+ .toolbar__count {
+   color: var(--color-text-muted);
+   font-size: var(--font-size-sm);
++  white-space: nowrap;
+ }
+ 
+-.toolbar__spacer {
++.toolbar__search {
+   flex: 1;
++  min-width: 160px;
+ }
+ 
+ .toolbar__field {
+@@ -124,6 +137,34 @@
+   font-size: var(--font-size-sm);
+ }
+ 
++@media (max-width: 720px) {
++  .toolbar__group {
++    flex-basis: 100%;
++  }
++}
++
++/* Dropdown panel */
++
++.dropdown {
++  position: relative;
++}
++
++.dropdown__panel {
++  position: absolute;
++  top: calc(100% + var(--space-2));
++  left: 0;
++  z-index: 20;
++  display: flex;
++  flex-direction: column;
++  gap: var(--space-2);
++  min-width: 200px;
++  padding: var(--space-3);
++  background: var(--color-surface);
++  border: 1px solid var(--color-border);
++  border-radius: var(--radius-md);
++  box-shadow: var(--shadow-popover);
++}
++
+ /* Document list */
+ 
+ .document-list {

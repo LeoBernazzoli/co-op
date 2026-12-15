@@ -1,0 +1,73 @@
+// Bundles the two runnable artifacts:
+//   plugin/dist/coop.mjs               the CLI + hook handlers + daemon (no runtime dependencies)
+//   plugin/dist/graph.mjs              the code graph and its parser, loaded by the daemon only
+//   plugin/dist/view.html              the live page served by `coop view`
+//   packages/server/dist/coop-server.cjs   the relay server
+import { build } from 'esbuild';
+import { createHash } from 'node:crypto';
+import { chmodSync, copyFileSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+
+/** Every source file, so the build id changes exactly when the code does. */
+function sources(dir, out = []) {
+  for (const name of readdirSync(dir).sort()) {
+    const full = join(dir, name);
+    if (name === 'node_modules' || name === 'dist') continue;
+    if (statSync(full).isDirectory()) sources(full, out);
+    else if (name.endsWith('.ts') || name.endsWith('.html')) out.push(full);
+  }
+  return out;
+}
+const hash = createHash('sha1');
+for (const file of sources(join(root, 'packages'))) hash.update(readFileSync(file));
+const buildId = `${version}+${hash.digest('hex').slice(0, 10)}`;
+
+const common = {
+  bundle: true,
+  platform: 'node',
+  target: 'node22',
+  absWorkingDir: root,
+  logLevel: 'info',
+  define: { __COOP_BUILD__: JSON.stringify(buildId) },
+};
+
+await build({
+  ...common,
+  format: 'esm',
+  entryPoints: ['packages/daemon/src/cli.ts'],
+  outfile: 'plugin/dist/coop.mjs',
+});
+
+// The parser is a separate file so that the hook client, started at every tool
+// call, stays small. Its WebAssembly modules are looked up next to it.
+await build({
+  ...common,
+  format: 'esm',
+  entryPoints: ['packages/graph/src/index.ts'],
+  outfile: 'plugin/dist/graph.mjs',
+});
+for (const [pkg, file] of [
+  ['web-tree-sitter', 'web-tree-sitter.wasm'],
+  ['tree-sitter-typescript', 'tree-sitter-typescript.wasm'],
+  ['tree-sitter-typescript', 'tree-sitter-tsx.wasm'],
+]) {
+  copyFileSync(join(root, 'node_modules', pkg, file), join(root, 'plugin', 'dist', file));
+  // Copied with its mode, which some packages ship as executable: it is data.
+  chmodSync(join(root, 'plugin', 'dist', file), 0o644);
+}
+
+// The page `coop view` serves: one self-contained file, read by the daemon from next to its bundle.
+copyFileSync(join(root, 'packages', 'daemon', 'src', 'view.html'), join(root, 'plugin', 'dist', 'view.html'));
+
+await build({
+  ...common,
+  format: 'cjs',
+  entryPoints: ['packages/server/src/main.ts'],
+  outfile: 'packages/server/dist/coop-server.cjs',
+});
+
+console.log(`built ${buildId}`);

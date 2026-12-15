@@ -1,0 +1,10 @@
+{
+  "name": "@coop/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Relay server for co-op: keeps the shared board (lights, and later plans, decisions and messages) for a team.",
+  "dependencies": {
+    "@coop/protocol": "*"
+  }
+}

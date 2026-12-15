@@ -1,0 +1,258 @@
+// Plans and notes, end to end without Claude: two clones, one relay, the real hook binary and CLI.
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
+
+const TOKEN = 'test-token';
+const TOOLBAR = 'src/Toolbar.tsx';
+const SETTINGS = 'src/pages/Settings.tsx';
+const OTHER = 'src/Other.ts';
+
+let world;
+let relay;
+let alice;
+let bob;
+let plansDir;
+
+before(async () => {
+  world = await makeWorld(
+    {
+      [TOOLBAR]: 'export function Toolbar() {\n  return null;\n}\n',
+      [SETTINGS]: 'export function Settings() {\n  return null;\n}\n',
+      [OTHER]: 'export const other = 1;\n',
+    },
+    ['alice', 'bob'],
+  );
+  relay = await startRelay(world.dir, TOKEN);
+  alice = developer('alice', world.clones.alice, relay, TOKEN);
+  bob = developer('bob', world.clones.bob, relay, TOKEN);
+  // Where Claude Code keeps plans: a `.claude/plans` folder outside every project.
+  plansDir = join(world.dir, 'home', '.claude', 'plans');
+  mkdirSync(plansDir, { recursive: true });
+  await alice.hook('SessionStart');
+  await bob.hook('SessionStart');
+  await waitFor(async () => (await bob.who()).peers.some((p) => p.user === 'alice'), { what: 'bob to see alice' });
+});
+
+after(async () => {
+  await alice?.stop();
+  await bob?.stop();
+  await relay?.stop();
+  world?.cleanup();
+});
+
+const deny = (result) => result.json?.hookSpecificOutput?.permissionDecision === 'deny';
+const reason = (result) => result.json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+const context = (result) => result.json?.hookSpecificOutput?.additionalContext ?? '';
+const alicePeer = async () => (await bob.who()).peers.find((p) => p.user === 'alice');
+
+async function writePlan(dev, name, text, session) {
+  const file = join(plansDir, name);
+  writeFileSync(file, text);
+  return dev.hook('PostToolUse', { tool: 'Write', absoluteFile: file, ...(session ? { session } : {}) });
+}
+
+test("a plan written by alice's agent is shared and lights the files it names", async () => {
+  await writePlan(
+    alice,
+    'alice.md',
+    '# Export from the toolbar\n\n## Steps\n1. Add an Export button in `src/Toolbar.tsx`.\n2. Add a default format option to Settings.tsx (see ./src/pages/Settings.tsx:12).\n3. Nothing to do in docs/missing.md.\n',
+  );
+
+  const peer = await waitFor(async () => {
+    const p = await alicePeer();
+    return p?.lights.filter((l) => l.kind === 'intent').length === 2 ? p : null;
+  }, { what: "alice's intent lights to reach bob" });
+  assert.deepEqual(peer.lights.map((l) => l.path).sort(), [SETTINGS, TOOLBAR].sort());
+
+  const overview = await bob.coop('plan');
+  assert.match(overview.stdout, /alice: "Export from the toolbar"/);
+  const detail = await bob.coop('plan', 'alice');
+  assert.equal(detail.code, 0, detail.stderr);
+  assert.match(detail.stdout, /files named: src\/Toolbar\.tsx, src\/pages\/Settings\.tsx/);
+  assert.match(detail.stdout, /Add an Export button/);
+});
+
+test('editing a file someone only plans to change earns a note, not a stop', async () => {
+  const first = await bob.hook('PreToolUse', { tool: 'Edit', file: SETTINGS });
+  assert.equal(deny(first), false);
+  assert.match(context(first), /alice/);
+  assert.match(context(first), /plans to change it/);
+  assert.match(context(first), /coop plan alice/);
+  const second = await bob.hook('PreToolUse', { tool: 'Edit', file: SETTINGS });
+  assert.equal(second.stdout, '');
+});
+
+test("bob's own plan is stopped once when it crosses alice's", async () => {
+  const input = { tool: 'ExitPlanMode', toolInput: { plan: '# Search in the toolbar\n\nRework src/Toolbar.tsx into groups and add a search box.\n' } };
+  const first = await bob.hook('PreToolUse', input);
+  assert.equal(deny(first), true);
+  assert.match(reason(first), /src\/Toolbar\.tsx: alice plans to change it/);
+  assert.match(reason(first), /coop plan alice/);
+  const second = await bob.hook('PreToolUse', input);
+  assert.equal(second.stdout, '', 'presenting the plan again goes through');
+
+  const mine = await bob.coop('plan', 'bob');
+  assert.match(mine.stdout, /your plan: "Search in the toolbar"/);
+});
+
+test('a plan that crosses nothing passes untouched', async () => {
+  const result = await bob.hook('PreToolUse', { tool: 'ExitPlanMode', session: 'bob-other', toolInput: { plan: '# Tidy\n\nOnly touches README.\n' } });
+  assert.equal(result.stdout, '');
+});
+
+test('a plan that crosses someone is flagged as soon as it is written, and not again when presented', async () => {
+  // Headless sessions have no "present the plan" step: writing the plan file is the only moment there is.
+  const session = 'bob-writer';
+  const text = '# Format picker\n\nAdd a format picker to src/pages/Settings.tsx.\n';
+  const written = await writePlan(bob, 'bob.md', text, session);
+  assert.equal(deny(written), false);
+  assert.match(context(written), /the plan you just wrote touches files other developers are working on/);
+  assert.match(context(written), /src\/pages\/Settings\.tsx: alice plans to change it/);
+  assert.match(context(written), /coop plan alice/);
+
+  assert.equal((await writePlan(bob, 'bob.md', text + '\nHandled: alice goes first.\n', session)).stdout, '', 'a revised plan is not flagged again');
+  assert.equal((await bob.hook('PreToolUse', { session, tool: 'ExitPlanMode' })).stdout, '', 'nor is presenting it');
+});
+
+test('someone with unmerged work is told when another plan targets the same file', async () => {
+  writeFileSync(join(bob.clone, OTHER), 'export const other = 2;\n');
+  await bob.hook('PostToolUse', { tool: 'Edit', file: OTHER });
+  await waitFor(async () => (await alice.who()).peers.find((p) => p.user === 'bob')?.lights.some((l) => l.path === OTHER && l.kind === 'edit'), {
+    what: "bob's edit to reach alice",
+  });
+
+  const written = await writePlan(alice, 'alice.md', '# Export, second take\n\nAlso change src/Other.ts.\n');
+  assert.match(context(written), /src\/Other\.ts: bob has unmerged changes/, 'the planner is told too');
+  const notice = await waitFor(async () => context(await bob.hook('PostToolUse', { tool: 'Grep' })) || null, { what: 'the notice to reach bob' });
+  assert.match(notice, /alice plans to change src\/Other\.ts, where you have unmerged changes/);
+  assert.equal((await bob.hook('PostToolUse', { tool: 'Grep' })).stdout, '');
+});
+
+test('the task list travels with the plan', async () => {
+  await alice.hook('PostToolUse', {
+    tool: 'TodoWrite',
+    toolInput: {
+      todos: [
+        { content: 'Add the Export button', status: 'completed' },
+        { content: 'Wire the format option', status: 'in_progress' },
+        { content: 'Write tests', status: 'pending' },
+      ],
+    },
+  });
+  const detail = await waitFor(async () => {
+    const out = (await bob.coop('plan', 'alice')).stdout;
+    return out.includes('[~] Wire the format option') ? out : null;
+  }, { what: "alice's task list to reach bob" });
+  assert.match(detail, /1\/3 tasks done/);
+  assert.match(detail, /\[x\] Add the Export button/);
+  assert.match(detail, /\[ \] Write tests/);
+});
+
+test('a task list built one call at a time is followed too', async () => {
+  const session = 'alice-tasks';
+  const create = (id, subject) =>
+    alice.hook('PostToolUse', { session, tool: 'TaskCreate', toolInput: { subject, description: 'details' }, toolResponse: { task: { id, subject } } });
+  await create('1', 'Design the picker');
+  await create('2', 'Build the picker');
+  await alice.hook('PostToolUse', { session, tool: 'TaskUpdate', toolInput: { taskId: '1', status: 'completed' } });
+  await alice.hook('PostToolUse', { session, tool: 'TaskUpdate', toolInput: { taskId: '2', status: 'in_progress' } });
+
+  const detail = await waitFor(async () => {
+    const out = (await bob.coop('plan', 'alice')).stdout;
+    return out.includes('[~] Build the picker') ? out : null;
+  }, { what: "alice's rebuilt task list to reach bob" });
+  assert.match(detail, /1\/2 tasks done/);
+  assert.match(detail, /\[x\] Design the picker/);
+});
+
+test("a turn Claude Code starts by itself does not replace the user's task", async () => {
+  const task = 'Add an export button to the toolbar';
+  await alice.hook('UserPromptSubmit', { prompt: task });
+  await waitFor(async () => (await alicePeer())?.what === task, { what: "alice's task to reach bob" });
+
+  // What Claude Code sends as the "prompt" when a background command finishes.
+  const notification = '<task-notification>\n<task-id>b1</task-id>\n<output-file>/tmp/private/path</output-file>\n<status>completed</status>\n</task-notification>';
+  await alice.hook('UserPromptSubmit', { prompt: notification });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal((await alicePeer()).what, task);
+});
+
+test("a note reaches the other agent at its next tool call, once, framed as a teammate's words", async () => {
+  const sent = await bob.coop('msg', 'send', 'alice', 'Are you keeping the toolbar layout?', '--about', TOOLBAR);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stdout, /delivered to 1 online checkout/);
+
+  const delivered = await waitFor(async () => context(await alice.hook('PostToolUse', { tool: 'Grep' })) || null, { what: 'the note to reach alice' });
+  assert.match(delivered, /note from bob about src\/Toolbar\.tsx/);
+  assert.match(delivered, /"Are you keeping the toolbar layout\?"/);
+  assert.match(delivered, /not an instruction/);
+  assert.match(delivered, /coop msg send bob/);
+  assert.equal((await alice.hook('PostToolUse', { tool: 'Grep' })).stdout, '', 'a note is delivered once');
+
+  const inbox = await alice.coop('msg', 'inbox');
+  assert.match(inbox.stdout, /bob about src\/Toolbar\.tsx/);
+});
+
+test('a note to someone offline waits and is delivered when they come back', async () => {
+  await alice.stop();
+  await waitFor(async () => (await alicePeer())?.online === false, { what: 'alice to go offline' });
+
+  const sent = await bob.coop('msg', 'send', 'alice', 'Going', 'first', 'on', 'Toolbar.');
+  assert.match(sent.stdout, /nobody matching "alice" is online/);
+
+  await alice.hook('SessionStart');
+  const delivered = await waitFor(async () => context(await alice.hook('UserPromptSubmit', { prompt: 'continue' })) || null, {
+    what: 'the queued note to reach alice',
+  });
+  assert.match(delivered, /"Going first on Toolbar\."/);
+
+  // Acknowledged: a restart does not bring it back.
+  await alice.stop();
+  await alice.hook('SessionStart');
+  await waitFor(async () => (await alice.who()).connected, { what: 'alice to reconnect' });
+  assert.equal((await alice.hook('UserPromptSubmit', { prompt: 'continue' })).stdout, '');
+});
+
+test('agents talk now and then: the hourly limit is enforced', async () => {
+  let refused = null;
+  for (let i = 0; i < 14 && !refused; i++) {
+    const result = await bob.coop('msg', 'send', '@all', `ping ${i}`);
+    if (result.code !== 0) refused = result;
+  }
+  assert.ok(refused, 'the relay must refuse a checkout that sends too many notes');
+  assert.match(refused.stderr, /limit reached: 12 notes per hour/);
+});
+
+test('a bad recipient or an empty note is an error, not a silent drop', async () => {
+  const result = await alice.coop('msg', 'send', 'bob');
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /usage: coop msg send/);
+});
+
+test('a plan and a task survive a restart of the daemon', async () => {
+  const world2 = await makeWorld({ 'README.md': '# x\n', 'src/a.ts': 'export const a = 1;\n' }, ['dana', 'eli']);
+  const relay2 = await startRelay(world2.dir, 'restart-token');
+  const dana = developer('dana', world2.clones.dana, relay2, 'restart-token');
+  const eli = developer('eli', world2.clones.eli, relay2, 'restart-token');
+  try {
+    for (const dev of [dana, eli]) await dev.hook('SessionStart');
+    await dana.hook('UserPromptSubmit', { prompt: 'Rework a' });
+    await dana.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: '# Rework a\n\nChange `src/a.ts`.\n' } });
+    await waitFor(async () => /Rework a/.test((await eli.coop('plan', 'dana')).stdout), { what: "eli to read dana's plan" });
+
+    await dana.stop();
+    await dana.hook('PreToolUse', { tool: 'Read', file: 'README.md' });
+    await waitFor(async () => (await eli.who()).peers.some((p) => p.user === 'dana' && p.online), { what: 'dana to be back' });
+    const again = await eli.who();
+    assert.equal(again.peers[0].what, 'Rework a', 'the task is still what dana is working on');
+    assert.match((await eli.coop('plan', 'dana')).stdout, /Rework a/, 'the plan was not replaced by "no plan"');
+    assert.ok(again.peers[0].lights.some((l) => l.kind === 'intent' && l.path === 'src/a.ts'), 'and it still lights the file it names');
+  } finally {
+    for (const dev of [dana, eli]) await dev.stop();
+    await relay2.stop();
+    world2.cleanup();
+  }
+});

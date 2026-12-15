@@ -1,0 +1,367 @@
+/**
+ * Wire protocol shared by the relay server and the per-checkout daemon.
+ * Everything that crosses the network is declared here.
+ */
+
+export const PROTOCOL_VERSION = 1;
+export const DEFAULT_PORT = 7667;
+
+export const LIMITS = {
+  maxLights: 500,
+  maxAreas: 6,
+  maxAreaLength: 80,
+  maxSymbols: 24,
+  maxSymbolLength: 120,
+  maxWhatLength: 200,
+  maxUserLength: 60,
+  maxBranchLength: 120,
+  maxPathLength: 400,
+  /** Room for one file of `maxCodeBytes`, escaped as JSON. */
+  maxMessageBytes: 1024 * 1024,
+  /** The most source text one answer to a code request carries. */
+  maxCodeBytes: 200 * 1024,
+  /** Reading a teammate's unmerged code is on request: a checkout may ask this many times per rolling hour. */
+  maxCodeRequestsPerHour: 600,
+  /** The most files of a teammate's unmerged work one checkout builds on at a time. */
+  maxAdopted: 40,
+  maxPlanText: 20_000,
+  maxPlanTitle: 160,
+  maxPlanTasks: 60,
+  maxPlanNodes: 100,
+  maxTaskLength: 200,
+  maxNoteLength: 600,
+  /** Agents talk "now and then": a checkout may send this many notes per rolling hour. */
+  maxNotesPerHour: 12,
+  noteTtlMs: 7 * 24 * 3_600_000,
+  maxDecisionLength: 600,
+  maxDecisionsPerRoom: 2000,
+  /** Decisions are meant to be few and to last: a checkout may record this many per rolling hour. */
+  maxDecisionsPerHour: 30,
+  decisionTtlMs: 180 * 24 * 3_600_000,
+} as const;
+
+/**
+ * A "light": one node of the code graph that differs from the main branch in
+ * someone's checkout, or that someone's plan says is about to.
+ */
+export interface Light {
+  /** Stable node id. For now the repo-relative POSIX path; later `path#Symbol`. */
+  nodeId: string;
+  path: string;
+  /** `edit`: the node already differs from main. `intent`: a plan says it will. */
+  kind: 'intent' | 'edit';
+  /** Hints about what is changing inside the file: enclosing declarations from diff hunk headers. */
+  areas: string[];
+  /**
+   * The declarations being changed, as the code graph names them (`Name`,
+   * `Class.member`). Absent when the checkout could not tell: the whole file is then assumed.
+   */
+  symbols?: string[];
+  /** When the node was last modified, epoch ms on the *server* clock. 0 when unknown. */
+  touchedAt: number;
+}
+
+/** What one checkout (one daemon) publishes about itself. */
+export interface PresenceUpdate {
+  branch: string;
+  /** What the developer asked their agent to do, truncated. Empty when sharing is off. */
+  what: string;
+  lights: Light[];
+  /**
+   * This checkout answers requests for its unmerged version of the files it
+   * changed. Off unless its developer switched it on.
+   */
+  code?: boolean;
+  /** Whose unmerged work this checkout's branch is built on, when it is. */
+  builtOn?: BuiltOn;
+  /** Bumped by the client whenever the content changes. */
+  version: number;
+}
+
+/**
+ * A branch that builds on a teammate's unmerged version of some files: it
+ * contains that version, and its own changes are made on top of it. `hash`
+ * names the exact text that was taken, so that both sides merge against it.
+ */
+export interface BuiltOn {
+  /** The checkout the files were taken from. */
+  clientId: string;
+  user: string;
+  files: { path: string; hash: string }[];
+}
+
+export interface Presence extends PresenceUpdate {
+  clientId: string;
+  user: string;
+  online: boolean;
+  /** Server clock, epoch ms. */
+  updatedAt: number;
+}
+
+export interface PlanTask {
+  text: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
+/** What an agent intends to do: its plan, its task list and the nodes the plan names. */
+export interface PlanUpdate {
+  title: string;
+  /** The plan as written. Empty title and text mean "no plan". */
+  text: string;
+  tasks: PlanTask[];
+  /** Node ids the plan mentions, as resolved in the author's checkout. */
+  nodes: string[];
+  version: number;
+}
+
+export interface PeerPlan extends PlanUpdate {
+  clientId: string;
+  user: string;
+  updatedAt: number;
+}
+
+/** A short note from one checkout's agent (or developer) to another's. */
+export interface Note {
+  id: string;
+  from: string;
+  fromClientId: string;
+  /** A user name, or `@all`. */
+  to: string;
+  /** The node the note is about, when there is one. */
+  about: string;
+  text: string;
+  at: number;
+}
+
+/**
+ * A choice already made about a piece of code, kept for whoever works on it
+ * next: the team's memory, attached to the node it is about.
+ */
+export interface Decision {
+  id: string;
+  /** The node it is about: a repo-relative path, or `path#Symbol`. */
+  node: string;
+  text: string;
+  author: string;
+  authorClientId: string;
+  /** The author's HEAD when it was recorded, so a reader can tell how much changed since. Empty when unknown. */
+  commit: string;
+  at: number;
+}
+
+/**
+ * What one checkout asks another for: its current, unmerged version of
+ * something it changed. `text`: the whole file. `diff`: the file's diff against
+ * where its branch left main. `symbol`: one declaration. `adopt`: the whole
+ * file, to build on: the asker's branch is going to contain it.
+ */
+export interface CodeRequest {
+  id: string;
+  path: string;
+  /** Empty for the whole file. */
+  symbol: string;
+  want: 'text' | 'diff' | 'symbol' | 'adopt';
+}
+
+/** The answer. The relay passes it on and keeps nothing of it. */
+export interface CodeReply {
+  id: string;
+  ok: boolean;
+  /** Why not, in words an agent can pass on. */
+  error: string;
+  path: string;
+  symbol: string;
+  /** How the file stands there against main. */
+  status: 'modified' | 'added' | 'deleted';
+  /** The commit the sender's branch left main at. Empty when unknown. */
+  base: string;
+  /** Exactly as it is on the sender's disk: it is merged against, so nothing is cleaned out of it. */
+  text: string;
+  /** For a declaration: its lines in the sender's file. */
+  lines: [number, number] | null;
+  truncated: boolean;
+}
+
+export type ClientMessage =
+  | { t: 'hello'; v: number; room: string; token: string; clientId: string; user: string }
+  | ({ t: 'presence' } & PresenceUpdate)
+  /** "I was told `peerClientId` is working on `path` and I am editing it anyway." */
+  | { t: 'overlap'; path: string; peerClientId: string }
+  | ({ t: 'plan' } & PlanUpdate)
+  | { t: 'note'; id: string; to: string; about: string; text: string }
+  /** These notes reached an agent or a person here: stop redelivering them to this checkout. */
+  | { t: 'ack'; ids: string[] }
+  | { t: 'decide'; id: string; node: string; text: string; commit: string }
+  | { t: 'undecide'; id: string }
+  /** Ask the checkout `to` for its unmerged code. */
+  | ({ t: 'code-request'; to: string } & CodeRequest)
+  /** Answer the checkout `to`, which asked. */
+  | ({ t: 'code-reply'; to: string } & CodeReply);
+
+export type ServerMessage =
+  /** `now` is the server clock, so clients can translate timestamps between machines. */
+  | { t: 'welcome'; peers: Presence[]; plans: PeerPlan[]; notes: Note[]; decisions: Decision[]; now: number }
+  | { t: 'presence'; peer: Presence }
+  /** A peer's lights expired and were dropped. */
+  | { t: 'gone'; clientId: string }
+  | { t: 'overlap'; path: string; user: string; clientId: string; at: number }
+  | { t: 'plan'; plan: PeerPlan }
+  | { t: 'note'; note: Note }
+  /** Answer to a `note`: how many recipients are online right now, or why it was refused. */
+  | { t: 'sent'; id: string; online: number; error?: string }
+  | { t: 'decision'; decision: Decision }
+  /** A decision was withdrawn. */
+  | { t: 'undecided'; id: string }
+  /** Answer to `decide` and `undecide`. */
+  | { t: 'decided'; id: string; error?: string }
+  | ({ t: 'code-request'; from: string; user: string } & CodeRequest)
+  | ({ t: 'code-reply'; from: string; user: string } & CodeReply)
+  | { t: 'error'; code: string; message: string };
+
+function text(value: unknown, max: number): string {
+  // Control characters are stripped: this text ends up inside another agent's context.
+  return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max) : '';
+}
+
+/** Clamp an untrusted presence update to the protocol limits. Returns null when it is malformed. */
+export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.lights)) return null;
+  const lights: Light[] = [];
+  for (const item of r.lights.slice(0, LIMITS.maxLights)) {
+    if (typeof item !== 'object' || item === null) continue;
+    const l = item as Record<string, unknown>;
+    const path = text(l.path, LIMITS.maxPathLength);
+    if (!path) continue;
+    const symbols = (Array.isArray(l.symbols) ? l.symbols : [])
+      .slice(0, LIMITS.maxSymbols)
+      .map((s) => text(s, LIMITS.maxSymbolLength))
+      .filter(Boolean);
+    lights.push({
+      nodeId: text(l.nodeId, LIMITS.maxPathLength) || path,
+      path,
+      kind: l.kind === 'intent' ? 'intent' : 'edit',
+      areas: (Array.isArray(l.areas) ? l.areas : [])
+        .slice(0, LIMITS.maxAreas)
+        .map((a) => text(a, LIMITS.maxAreaLength))
+        .filter(Boolean),
+      ...(symbols.length ? { symbols } : {}),
+      touchedAt: typeof l.touchedAt === 'number' && Number.isFinite(l.touchedAt) ? Math.max(0, l.touchedAt) : 0,
+    });
+  }
+  const builtOn = sanitizeBuiltOn(r.builtOn);
+  return {
+    branch: text(r.branch, LIMITS.maxBranchLength),
+    what: text(r.what, LIMITS.maxWhatLength),
+    lights,
+    ...(r.code === true ? { code: true } : {}),
+    ...(builtOn ? { builtOn } : {}),
+    version: typeof r.version === 'number' && Number.isFinite(r.version) ? r.version : 0,
+  };
+}
+
+/** The name of a snapshot: lowercase hex, as `snapshotHash` in the daemon makes it. */
+export const isSnapshotHash = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{16,64}$/.test(value);
+
+function sanitizeBuiltOn(raw: unknown): BuiltOn | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const clientId = typeof r.clientId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(r.clientId) ? r.clientId : '';
+  const files: BuiltOn['files'] = [];
+  for (const item of (Array.isArray(r.files) ? r.files : []).slice(0, LIMITS.maxAdopted)) {
+    if (typeof item !== 'object' || item === null) continue;
+    const f = item as Record<string, unknown>;
+    const path = text(f.path, LIMITS.maxPathLength);
+    if (path && isSnapshotHash(f.hash)) files.push({ path, hash: f.hash });
+  }
+  return clientId && files.length ? { clientId, user: text(r.user, LIMITS.maxUserLength), files } : null;
+}
+
+export function sanitizeUser(raw: unknown): string {
+  return text(raw, LIMITS.maxUserLength);
+}
+
+/** Like `text`, but keeps line breaks: plans are documents. */
+function document(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, ' ').slice(0, max) : '';
+}
+
+export function sanitizePlanUpdate(raw: unknown): PlanUpdate | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const tasks: PlanTask[] = [];
+  for (const item of (Array.isArray(r.tasks) ? r.tasks : []).slice(0, LIMITS.maxPlanTasks)) {
+    if (typeof item !== 'object' || item === null) continue;
+    const t = item as Record<string, unknown>;
+    const label = text(t.text, LIMITS.maxTaskLength);
+    if (!label) continue;
+    tasks.push({ text: label, status: t.status === 'completed' || t.status === 'in_progress' ? t.status : 'pending' });
+  }
+  return {
+    title: text(r.title, LIMITS.maxPlanTitle),
+    text: document(r.text, LIMITS.maxPlanText),
+    tasks,
+    nodes: (Array.isArray(r.nodes) ? r.nodes : [])
+      .slice(0, LIMITS.maxPlanNodes)
+      .map((n) => text(n, LIMITS.maxPathLength))
+      .filter(Boolean),
+    version: typeof r.version === 'number' && Number.isFinite(r.version) ? r.version : 0,
+  };
+}
+
+/** The user-written parts of a note, clamped. `to` keeps its case; matching is case-insensitive. */
+export function sanitizeNoteFields(raw: unknown): { id: string; to: string; about: string; text: string } | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(r.id) ? r.id : '';
+  const to = text(r.to, LIMITS.maxUserLength);
+  const body = text(r.text, LIMITS.maxNoteLength);
+  if (!id || !to || !body) return null;
+  return { id, to, about: text(r.about, LIMITS.maxPathLength), text: body };
+}
+
+/** The user-written parts of a decision, clamped. */
+export function sanitizeDecisionFields(raw: unknown): { id: string; node: string; text: string; commit: string } | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(r.id) ? r.id : '';
+  const node = text(r.node, LIMITS.maxPathLength + LIMITS.maxSymbolLength + 1);
+  const body = text(r.text, LIMITS.maxDecisionLength);
+  if (!id || !node || !body) return null;
+  return { id, node, text: body, commit: typeof r.commit === 'string' && /^[0-9a-f]{7,40}$/.test(r.commit) ? r.commit : '' };
+}
+
+const requestId = (value: unknown): string => (typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : '');
+
+export function sanitizeCodeRequest(raw: unknown): CodeRequest | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const id = requestId(r.id);
+  const path = text(r.path, LIMITS.maxPathLength);
+  if (!id || !path) return null;
+  return { id, path, symbol: text(r.symbol, LIMITS.maxSymbolLength), want: r.want === 'diff' || r.want === 'symbol' || r.want === 'adopt' ? r.want : 'text' };
+}
+
+export function sanitizeCodeReply(raw: unknown): CodeReply | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const id = requestId(r.id);
+  if (!id) return null;
+  const lines = Array.isArray(r.lines) && r.lines.length === 2 && r.lines.every((n) => Number.isInteger(n) && (n as number) > 0) ? (r.lines as [number, number]) : null;
+  // Source text is kept byte for byte, only capped: whoever shows it to an agent cleans it for display.
+  const body = typeof r.text === 'string' ? r.text : '';
+  const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes;
+  return {
+    id,
+    ok: r.ok === true && fits,
+    error: fits ? text(r.error, 200) : 'the answer was too large',
+    path: text(r.path, LIMITS.maxPathLength),
+    symbol: text(r.symbol, LIMITS.maxSymbolLength),
+    status: r.status === 'added' || r.status === 'deleted' ? r.status : 'modified',
+    base: typeof r.base === 'string' && /^[0-9a-f]{7,40}$/.test(r.base) ? r.base : '',
+    text: fits ? body : '',
+    lines,
+    truncated: r.truncated === true,
+  };
+}

@@ -1,0 +1,200 @@
+// Symbols and the code graph, end to end without Claude: three clones, one relay,
+// the real hook binary with its parser bundle.
+import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
+
+const TOKEN = 'test-token';
+const BUTTON = 'src/Button.tsx';
+const TOOLBAR = 'src/Toolbar.tsx';
+const APP = 'src/App.tsx';
+const UTIL = 'src/util.ts';
+
+const FILES = {
+  [BUTTON]: 'export function Button({ label, onClick }: { label: string; onClick: () => void }) {\n  return <button onClick={onClick}>{label}</button>;\n}\n',
+  [TOOLBAR]: [
+    "import { Button } from './Button';",
+    '',
+    'export function Toolbar({ onNew }: { onNew: () => void }) {',
+    '  return (',
+    '    <div className="toolbar">',
+    '      <Button label="New" onClick={onNew} />',
+    '    </div>',
+    '  );',
+    '}',
+    '',
+    'export function exportAll(items: string[]): string {',
+    "  return items.join(', ');",
+    '}',
+    '',
+  ].join('\n'),
+  [APP]: "import { Toolbar } from './Toolbar';\n\nexport function App() {\n  return <Toolbar onNew={() => {}} />;\n}\n",
+  [UTIL]: 'export function formatDate(d: Date): string {\n  return d.toISOString();\n}\n\nexport function other(n: number): number {\n  return n + 1;\n}\n',
+};
+
+let world;
+let relay;
+let alice;
+let bob;
+let carol;
+
+before(async () => {
+  world = await makeWorld(FILES, ['alice', 'bob', 'carol']);
+  relay = await startRelay(world.dir, TOKEN);
+  alice = developer('alice', world.clones.alice, relay, TOKEN);
+  bob = developer('bob', world.clones.bob, relay, TOKEN);
+  // Carol's machine cannot load the parser: she works at file level, next to the others.
+  carol = developer('carol', world.clones.carol, relay, TOKEN, { COOP_GRAPH: 'off' });
+  for (const dev of [alice, bob, carol]) await dev.hook('SessionStart');
+  await waitFor(async () => (await bob.who()).peers.length === 2, { what: 'bob to see alice and carol' });
+  // `coop graph` waits for the parser to load and the repository to be read.
+  for (const dev of [alice, bob]) assert.equal((await dev.coop('graph', APP)).code, 0);
+});
+
+after(async () => {
+  for (const dev of [alice, bob, carol]) await dev?.stop();
+  await relay?.stop();
+  world?.cleanup();
+});
+
+const deny = (result) => result.json?.hookSpecificOutput?.permissionDecision === 'deny';
+const reason = (result) => result.json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+const context = (result) => result.json?.hookSpecificOutput?.additionalContext ?? '';
+
+/** Change a file the way an agent's Edit would, then let coop know the tool ran. */
+async function edit(dev, file, from, to) {
+  const path = join(dev.clone, file);
+  const text = readFileSync(path, 'utf8');
+  assert.ok(text.includes(from), `${file} contains ${from}`);
+  writeFileSync(path, text.replace(from, to));
+  await dev.hook('PostToolUse', { tool: 'Edit', file });
+}
+
+/** What `viewer` sees of `user`'s light on `file`, once `test` accepts it. */
+const lightOf = (viewer, user, file, accept) =>
+  waitFor(
+    async () => {
+      const light = (await viewer.who()).peers.find((p) => p.user === user)?.lights.find((l) => l.path === file);
+      return light && accept(light) ? light : null;
+    },
+    { what: `${user}'s light on ${file} to reach ${viewer.name}` },
+  );
+
+const about = (session, file, old_string) => ({ session, tool: 'Edit', file, toolInput: { old_string, new_string: 'x' } });
+
+test('a change is published by declaration, not only by file', async () => {
+  await edit(alice, BUTTON, '{label}</button>', '{label.trim()}</button>');
+  const light = await lightOf(bob, 'alice', BUTTON, (l) => l.symbols?.length > 0);
+  assert.deepEqual(light.symbols, ['Button']);
+  assert.match((await bob.coop('who')).stdout, /src\/Button\.tsx {2}edited \S+( min)? ago {2}Button/);
+});
+
+test('editing code that uses a declaration someone is changing earns one line, once', async () => {
+  const first = await bob.hook('PreToolUse', about('bob-1', TOOLBAR, '<Button label="New"'));
+  assert.equal(deny(first), false);
+  assert.match(context(first), /`Toolbar`, which you are editing, uses `Button` in src\/Button\.tsx, which alice \(branch feat\/alice, edited \S+( min)? ago\) is changing/);
+  assert.equal((await bob.hook('PreToolUse', about('bob-1', TOOLBAR, '<Button label="New"'))).stdout, '');
+});
+
+test('code that does not touch the changed declaration costs nothing', async () => {
+  // App uses Toolbar, which uses Button: two steps away.
+  assert.equal((await bob.hook('PreToolUse', about('bob-1', APP, '<Toolbar onNew'))).stdout, '');
+  // exportAll is in the file that uses Button, but does not use it itself.
+  assert.equal((await bob.hook('PreToolUse', about('bob-1', TOOLBAR, 'items.join'))).stdout, '');
+});
+
+test('the other direction: the declaration being edited is used by code someone is changing', async () => {
+  await edit(bob, TOOLBAR, 'label="New"', 'label="Create"');
+  await lightOf(alice, 'bob', TOOLBAR, (l) => l.symbols?.includes('Toolbar'));
+  const result = await alice.hook('PreToolUse', about('alice-1', BUTTON, 'return <button'));
+  assert.equal(deny(result), false);
+  assert.match(context(result), /`Button`, which you are editing, is used by `Toolbar` in src\/Toolbar\.tsx, which bob \(branch feat\/bob/);
+  assert.match(context(result), /keep how `Button` is used compatible/);
+});
+
+test('same file, another declaration: a note. The same declaration: a stop', async () => {
+  await edit(alice, TOOLBAR, "items.join(', ')", "items.join('; ')");
+  const light = await lightOf(bob, 'alice', TOOLBAR, (l) => l.symbols?.length > 0);
+  assert.deepEqual(light.symbols, ['exportAll']);
+
+  const elsewhere = await bob.hook('PreToolUse', about('bob-2', TOOLBAR, 'label="Create"'));
+  assert.equal(deny(elsewhere), false, 'alice is on exportAll, bob on Toolbar');
+  assert.match(context(elsewhere), /about src\/Toolbar\.tsx: alice .*changing: `exportAll`/);
+  assert.match(context(elsewhere), /You are editing `Toolbar`, a different part/);
+
+  const same = await bob.hook('PreToolUse', about('bob-2', TOOLBAR, 'items.join'));
+  assert.equal(deny(same), true);
+  assert.match(reason(same), /changing the same code right now/);
+  assert.match(reason(same), /changing: `exportAll`/);
+  assert.equal(deny(await bob.hook('PreToolUse', about('bob-2', TOOLBAR, 'items.join'))), false, 'the retry goes through');
+});
+
+test('an edit that cannot be placed treats the file as one spot', async () => {
+  const write = await bob.hook('PreToolUse', { session: 'bob-3', tool: 'Write', file: TOOLBAR, toolInput: { content: 'export {};\n' } });
+  assert.equal(deny(write), true);
+  assert.match(reason(write), /changing this file right now/);
+  const missing = await bob.hook('PreToolUse', about('bob-4', TOOLBAR, 'text that is not in the file'));
+  assert.equal(deny(missing), true);
+});
+
+test('a renamed function is named as it was and as it is', async () => {
+  await edit(alice, UTIL, 'function formatDate(', 'function formatDay(');
+  const light = await lightOf(bob, 'alice', UTIL, (l) => l.symbols?.length > 0);
+  assert.deepEqual([...light.symbols].sort(), ['formatDate', 'formatDay']);
+});
+
+test('a checkout without the parser works at file level, and the others cope with it', async () => {
+  // With symbols this would be "a different part" (alice changed formatDate, this is `other`).
+  const result = await carol.hook('PreToolUse', about('carol-1', UTIL, 'return n + 1'));
+  assert.equal(deny(result), true);
+  assert.match(reason(result), /changing this file right now/);
+  assert.equal(deny(await bob.hook('PreToolUse', about('bob-5', UTIL, 'return n + 1'))), false, 'bob, with the graph, is let through');
+
+  await edit(carol, APP, '() => {}', '() => undefined');
+  const light = await lightOf(bob, 'carol', APP, () => true);
+  assert.equal('symbols' in light, false);
+  // Bob cannot know which part of App.tsx carol changed: any overlap in that file is a stop.
+  assert.equal(deny(await bob.hook('PreToolUse', about('bob-5', APP, 'import { Toolbar }'))), true);
+});
+
+test('coop graph shows a declaration, its neighbours and who is on them', async () => {
+  const button = (await bob.coop('graph', 'Button')).stdout;
+  assert.match(button, /^src\/Button\.tsx#Button {2}function, lines 1-3, exported$/m);
+  assert.match(button, /uses: +nothing in this repository/);
+  assert.match(button, /used by: +src\/Toolbar\.tsx#Toolbar/);
+  assert.match(button, /changing: +alice \(feat\/alice, edited \S+( min)? ago\)/);
+
+  const toolbar = (await bob.coop('graph', `${TOOLBAR}#Toolbar`)).stdout;
+  assert.match(toolbar, /uses: +src\/Button\.tsx#Button/);
+  assert.match(toolbar, /used by: +src\/App\.tsx#App/);
+  assert.match(toolbar, /changing: +you \(feat\/bob/);
+  assert.match(toolbar, /nearby: +alice \(feat\/alice, edited \S+( min)? ago\) is changing src\/Button\.tsx#Button, which this uses/);
+  assert.match(toolbar, /nearby: +carol \(.*\) is changing src\/App\.tsx#App, which uses this/);
+
+  const file = (await bob.coop('graph', TOOLBAR)).stdout;
+  assert.match(file, /^src\/Toolbar\.tsx {2}file, 2 declaration\(s\)$/m);
+  assert.match(file, /Toolbar +function +lines 3-9 {2}<- you \(feat\/bob/);
+  assert.match(file, /exportAll +function +lines 11-13 {2}<- alice \(feat\/alice/);
+
+  assert.match((await bob.coop('graph', 'nothingHere')).stdout, /nothing called "nothingHere" in the code graph/);
+  assert.notEqual((await bob.coop('graph')).code, 0);
+});
+
+test('a plan that names a declaration lights its file, with the name', async () => {
+  const plans = join(world.dir, 'home', '.claude', 'plans');
+  mkdirSync(plans, { recursive: true });
+  const file = join(plans, 'alice.md');
+  writeFileSync(file, '# Faster start\n\nMake `formatDay` cheaper and load `other()` lazily. `Nope` is not a thing.\n');
+  await alice.hook('PostToolUse', { tool: 'Write', absoluteFile: file });
+  // util.ts is already changed in alice's checkout, so the plan adds nothing there: an edit says more than an intent.
+  const peer = (await bob.who()).peers.find((p) => p.user === 'alice');
+  assert.equal(peer.lights.some((l) => l.kind === 'intent'), false);
+
+  writeFileSync(file, '# Faster start\n\nMake `App` lazy.\n');
+  await alice.hook('PostToolUse', { tool: 'Write', absoluteFile: file });
+  const light = await lightOf(bob, 'alice', APP, (l) => l.kind === 'intent');
+  assert.deepEqual(light.symbols, ['App']);
+  assert.match((await bob.coop('plan', 'alice')).stdout, /files named: src\/App\.tsx/);
+});

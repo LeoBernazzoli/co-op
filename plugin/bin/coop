@@ -1,0 +1,3 @@
+#!/bin/sh
+# `coop` for people and agents: the same bundle the hooks run.
+exec node "$(dirname "$0")/../dist/coop.mjs" "$@"

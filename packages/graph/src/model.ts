@@ -1,0 +1,84 @@
+/** What is read out of one source file. Plain data: no parser types leak past the extractor. */
+
+export type SymbolKind = 'function' | 'class' | 'method' | 'field' | 'variable' | 'interface' | 'type' | 'enum' | 'namespace';
+
+export interface SymbolInfo {
+  /** `Name` for a top-level declaration, `Class.member` for a class member. */
+  name: string;
+  kind: SymbolKind;
+  /** 1-based, inclusive. */
+  startLine: number;
+  endLine: number;
+  exported: boolean;
+  /** Identifiers used inside the symbol, other than its own name. */
+  refs: string[];
+  /** `object.property` accesses on plain identifiers: how a namespace import is used. */
+  memberRefs: string[];
+}
+
+export interface ImportInfo {
+  /** The name it has in this file. */
+  local: string;
+  /** The name it has where it comes from; `default`, or `*` for a namespace import. */
+  imported: string;
+  from: string;
+}
+
+export interface ReExportInfo {
+  /** The name this file gives it; `*` for `export * from`. */
+  exported: string;
+  /** The name it has in the source file; `*` for a whole namespace. */
+  imported: string;
+  from: string;
+}
+
+export interface FileInfo {
+  symbols: SymbolInfo[];
+  imports: ImportInfo[];
+  reexports: ReExportInfo[];
+  /** The local symbol that is the default export, if it is one. */
+  defaultExport: string | null;
+  /** exported name -> local symbol, for `export { a as b }`. */
+  exportAliases: Record<string, string>;
+}
+
+/** Where a change falls when it is outside every declaration: imports, top-level statements. */
+export const TOP_LEVEL = '(top level)';
+
+/** `path#Symbol`, the id a symbol has on every machine. A bare path is the file itself. */
+export const nodeId = (path: string, symbol?: string): string => (symbol ? `${path}#${symbol}` : path);
+
+export function splitNodeId(id: string): { path: string; symbol: string } {
+  const hash = id.indexOf('#');
+  return hash < 0 ? { path: id, symbol: '' } : { path: id.slice(0, hash), symbol: id.slice(hash + 1) };
+}
+
+/** `Class.member` -> `Class`. */
+export const rootSymbol = (symbol: string): string => symbol.split('.', 1)[0] ?? symbol;
+
+/** Two symbol names denote overlapping code: the same one, or a class and one of its members. */
+export const symbolsOverlap = (a: string, b: string): boolean => a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+
+const MAX_LINES_PER_RANGE = 5000;
+
+/**
+ * The innermost symbol on each line of the given ranges (1-based, inclusive).
+ * A change inside a method names the method, not its class.
+ */
+export function symbolsAt(info: FileInfo, ranges: readonly (readonly [number, number])[], limit = 24): string[] {
+  const found = new Set<string>();
+  for (const [start, end] of ranges) {
+    const last = Math.min(end, start + MAX_LINES_PER_RANGE);
+    for (let line = start; line <= last; line++) {
+      let best: SymbolInfo | null = null;
+      for (const symbol of info.symbols) {
+        if (symbol.startLine > line || line > symbol.endLine) continue;
+        if (!best || symbol.endLine - symbol.startLine < best.endLine - best.startLine) best = symbol;
+      }
+      found.add(best ? best.name : TOP_LEVEL);
+    }
+  }
+  const names = [...found].filter((name) => name !== TOP_LEVEL);
+  if (found.has(TOP_LEVEL)) names.push(TOP_LEVEL);
+  return names.slice(0, limit);
+}
