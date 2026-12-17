@@ -545,7 +545,9 @@ async function adopt(args: string[]): Promise<void> {
   if (!r.ok) {
     const lines = [`${r.error ?? 'no answer'}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`];
     for (const conflict of r.conflicts) lines.push(`  ${conflict.path}: ${count(conflict.count, 'conflict')}`);
-    if (r.conflicts.length) {
+    if (r.conflicts.some((conflict) => conflict.upstream)) {
+      lines.push(`Their version conflicts with changes already on main. Ask ${r.user} to update their branch from main and resolve the conflict before you try again.`);
+    } else if (r.conflicts.length) {
       lines.push(
         `Both sides of each: coop merge-check ${shellPath(r.conflicts[0]?.path ?? '')}. Make your version merge first (move your change off their lines, or undo it and make it again once you have theirs), then run this again.` +
           (r.conflicts.some((conflict) => !rest.includes(conflict.path)) ? ' To take only the files you name, without what they import: --no-deps.' : ''),

@@ -26,7 +26,10 @@ export const snapshotHash = (text: string): string => createHash('sha256').updat
 /** A file of this branch that is a teammate's unmerged version, with this checkout's changes on top. */
 export interface Adopted {
   path: string;
+  /** Exactly what the peer sent. Both checkouts identify the snapshot by this hash. */
   hash: string;
+  /** The same changes on our fork of main, before any of our own edits. */
+  baseHash: string;
   /** The checkout it was taken from. */
   from: string;
   user: string;
@@ -91,7 +94,18 @@ export class Stack {
         const adopted: Adopted[] = [];
         for (const item of Array.isArray(raw.adopted) ? raw.adopted : []) {
           const r = entry(item);
-          if (r && typeof r.from === 'string') adopted.push({ path: r.path as string, hash: r.hash as string, from: r.from, user: r.user as string, at: Number(r.at) || 0, added: r.added === true, fork: typeof r.fork === 'string' ? r.fork : '' });
+          if (!r || typeof r.from !== 'string') continue;
+          const hash = r.hash as string;
+          adopted.push({
+            path: r.path as string,
+            hash,
+            baseHash: isSnapshotHash(r.baseHash) ? r.baseHash : hash,
+            from: r.from,
+            user: r.user as string,
+            at: Number(r.at) || 0,
+            added: r.added === true,
+            fork: typeof r.fork === 'string' ? r.fork : '',
+          });
         }
         const served: Served[] = [];
         for (const item of Array.isArray(raw.served) ? raw.served : []) {
@@ -115,7 +129,13 @@ export class Stack {
       writeFileSync(this.file, JSON.stringify({ v: 1, branches: Object.fromEntries(this.branches) }), { mode: 0o600 });
       // A snapshot nothing refers to any more is only someone's old code on this disk.
       const used = new Set<string>();
-      for (const entry of this.branches.values()) for (const item of [...entry.adopted, ...entry.served]) used.add(item.hash);
+      for (const entry of this.branches.values()) {
+        for (const item of entry.adopted) {
+          used.add(item.hash);
+          used.add(item.baseHash);
+        }
+        for (const item of entry.served) used.add(item.hash);
+      }
       for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync(join(this.snapshots, name));
     } catch (error) {
       this.log(`could not save what this branch builds on: ${String(error)}`);
@@ -167,13 +187,16 @@ export class Stack {
   }
 
   /** Take these versions as what the branch builds on: each replaces an earlier version of the same file. */
-  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string; added: boolean }[]): void {
+  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; snapshot: string; onFork: string; added: boolean }[]): void {
     const entry = this.branch(branch);
     const paths = new Set(files.map((file) => file.path));
     const at = Date.now();
-    entry.adopted = [...entry.adopted.filter((item) => !paths.has(item.path)), ...files.map((file) => ({ path: file.path, hash: this.keep(file.text), from, user, at, added: file.added, fork }))].sort((a, b) =>
-      a.path.localeCompare(b.path),
-    );
+    const taken = files.map(({ path, snapshot, onFork, added }) => {
+      const hash = this.keep(snapshot);
+      const baseHash = onFork === snapshot ? hash : this.keep(onFork);
+      return { path, hash, baseHash, from, user, at, added, fork };
+    });
+    entry.adopted = [...entry.adopted.filter((item) => !paths.has(item.path)), ...taken].sort((a, b) => a.path.localeCompare(b.path));
     this.save();
   }
 
@@ -267,12 +290,12 @@ export class Stack {
       this.cleared.add(branch);
       return fork;
     }
-    const key = `${fork}|${taken.map((item) => `${item.path}:${item.hash}`).join('|')}`;
+    const key = `${fork}|${taken.map((item) => `${item.path}:${item.baseHash}`).join('|')}`;
     const cached = this.bases.get(branch);
     if (cached?.key === key) return cached.commit;
     const files = new Map<string, string>();
     for (const item of taken) {
-      const text = this.snapshot(item.hash);
+      const text = this.snapshot(item.baseHash);
       if (text !== null) files.set(item.path, text);
       else this.log(`the version of ${item.path} taken from ${item.user} is gone from this checkout: it counts as your own change now`);
     }

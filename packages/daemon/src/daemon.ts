@@ -336,7 +336,7 @@ export interface AdoptResult {
   /** Files of theirs that the files taken import and that could not be taken, with why. */
   skipped: { path: string; why: string }[];
   /** Why nothing was taken: this checkout's version of these does not merge with theirs. */
-  conflicts: { path: string; count: number }[];
+  conflicts: { path: string; count: number; upstream?: boolean }[];
   /** Files they changed that go with the files taken by name, and were not taken. */
   related: string[];
 }
@@ -656,9 +656,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const disk = readOwn(item.path);
           if ('error' in disk || disk.text === null) continue;
           hunks.delete(item.path);
-          if (snapshotHash(disk.text) === item.hash) files = files.filter((path) => path !== item.path);
+          if (snapshotHash(disk.text) === item.baseHash) files = files.filter((path) => path !== item.path);
           else {
-            const changed = await hunksBetween(repo.root, stack.snapshotPath(item.hash), join(repo.root, item.path));
+            const changed = await hunksBetween(repo.root, stack.snapshotPath(item.baseHash), join(repo.root, item.path));
             if (changed) hunks.set(item.path, changed);
           }
         }
@@ -1639,7 +1639,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const done: { path: string; hash: string }[] = [];
     for (const item of stack.adopted(branch)) {
       if (!item.fork || item.fork === fork) continue;
-      const text = stack.snapshot(item.hash);
+      const text = stack.snapshot(item.baseHash);
       if (text === null) continue;
       const share = landedScore(await fileAt(repo.root, item.fork, item.path), text, await fileAt(repo.root, fork, item.path));
       if (share >= LANDED) done.push(item);
@@ -1692,6 +1692,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       hash,
       `coop: ${peer.user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(peer.user)}`,
     );
+  };
+
+  /** null means absent. A missing object or a failed read must never look like a new file. */
+  const adoptionFile = async (commit: string, path: string): Promise<string | null | undefined> => {
+    const blob = await gitResult(repo.root, ['cat-file', 'blob', `${commit}:${path}`]);
+    if (blob.code === 0) return blob.stdout;
+    const entry = await gitResult(repo.root, ['--literal-pathspecs', 'ls-tree', '-z', commit, '--', path]);
+    return entry.code === 0 && !entry.stdout ? null : undefined;
   };
 
   /**
@@ -1763,23 +1771,50 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
       }
 
-      const fork = (await baseCommit(repo.root)) ?? '';
-      const writes: { path: string; text: string | null; snapshot: string; added: boolean; state: AdoptResult['files'][number]['state']; because: string }[] = [];
+      const fork = await baseCommit(repo.root);
+      const peerFork = got.get(first)?.reply.base;
+      if (!fork || !peerFork) return fail('cannot determine where both branches started: nothing was taken', who);
+      if ([...got.values()].some(({ reply }) => reply.base !== peerFork)) return fail(`${peer.user}'s base changed during adoption: try again`, who);
+      const common = await commonBase(repo.root, fork, peerFork);
+      if (!common) return fail(`cannot find a common base with ${peer.user}: git fetch and try again`, who);
+
+      const writes: (AdoptResult['files'][number] & { text: string | null; snapshot: string; onFork: string })[] = [];
       const conflicts: AdoptResult['conflicts'] = [];
       for (const [path, { reply, because }] of got) {
         const mine = readOwn(path);
         if ('error' in mine) return fail(`your ${path} is ${mine.error}`, who);
-        const atFork = fork ? await fileAt(repo.root, fork, path) : null;
+        const atFork = await adoptionFile(fork, path);
+        const ancestor = common === fork ? atFork : await adoptionFile(common, path);
+        if (atFork === undefined || ancestor === undefined) return fail(`cannot read the base of ${path}: git fetch and try again`, who);
+
+        // First put their work on our fork, preserving changes already on main.
+        // The board should attribute only the edits made on top of that result.
+        let onFork = reply.text;
+        if (atFork !== ancestor && atFork !== reply.text) {
+          if (atFork === null || ancestor === null) {
+            conflicts.push({ path, count: 1, upstream: true });
+            continue;
+          }
+          const aligned = await mergeFile(atFork, ancestor, reply.text);
+          if (aligned.conflicts) {
+            conflicts.push({ path, count: aligned.conflicts, upstream: true });
+            continue;
+          }
+          onFork = aligned.merged;
+        }
+
+        // Now replay only this checkout's edits, relative to the previous
+        // adoption if there was one. Keep the original text for the peer.
         const before = stack.adopted(branch).find((item) => item.path === path);
-        // What this checkout's copy is a change of: the version taken last time, else main's.
-        const base = before ? (stack.snapshot(before.hash) ?? atFork) : atFork;
-        const entry = { path, snapshot: reply.text, added: atFork === null, because };
-        if (mine.text === reply.text) writes.push({ ...entry, text: null, state: 'same' });
-        else if (mine.text === base) writes.push({ ...entry, text: reply.text, state: 'taken' });
+        const base = before ? stack.snapshot(before.baseHash) : atFork;
+        if (before && base === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who);
+        const entry = { path, snapshot: reply.text, onFork, added: atFork === null, because };
+        if (mine.text === onFork) writes.push({ ...entry, text: null, state: 'same' });
+        else if (mine.text === base) writes.push({ ...entry, text: onFork, state: onFork === reply.text ? 'taken' : 'merged' });
         else if (mine.text === null) conflicts.push({ path, count: 1 });
-        else if (base === reply.text) writes.push({ ...entry, text: null, state: 'kept' });
+        else if (base === onFork) writes.push({ ...entry, text: null, state: 'kept' });
         else {
-          const merged = await mergeFile(mine.text, base ?? '', reply.text);
+          const merged = await mergeFile(mine.text, base ?? '', onFork);
           if (merged.conflicts > 0) conflicts.push({ path, count: merged.conflicts });
           else writes.push({ ...entry, text: merged.merged, state: 'merged' });
         }
@@ -1794,7 +1829,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         mkdirSync(dirname(full), { recursive: true });
         writeFileSync(full, write.text);
       }
-      stack.adopt(branch, peer.clientId, peer.user, fork, writes.map((write) => ({ path: write.path, text: write.snapshot, added: write.added })));
+      stack.adopt(branch, peer.clientId, peer.user, fork, writes);
       log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(', ')}`);
       lastPublished = '';
       await rescan();
@@ -1862,8 +1897,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!version || version[0] < 2 || (version[0] === 2 && version[1] < 40)) return refuse('coop restack needs git 2.40 or later (git merge-tree --merge-base)');
     if (!branch || branch === 'no-commits' || branch.startsWith('detached@')) return refuse('check out the branch to restack first');
     const known = [
-      ...stack.adopted(branch).map((item) => ({ path: item.path, hash: item.hash, user: item.user, role: 'taken' as const })),
-      ...stack.builders(branch).map((item) => ({ path: item.path, hash: item.hash, user: item.user, role: 'given' as const })),
+      ...stack.adopted(branch).map(({ path, hash, baseHash, user }) => ({ path, hash, baseHash, user, role: 'taken' as const })),
+      ...stack.builders(branch).map(({ path, hash, user }) => ({ path, hash, baseHash: hash, user, role: 'given' as const })),
     ];
     if (known.length === 0) {
       return refuse('this branch is not built on a teammate\'s unmerged work, and no teammate\'s branch is built on it: a plain git merge is all it needs', { status: 'nothing' });
@@ -1889,7 +1924,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const bases = new Map<string, string>();
     const landed: { path: string; hash: string }[] = [];
     for (const item of known) {
-      const text = stack.snapshot(item.hash);
+      const text = stack.snapshot(item.baseHash);
       if (text === null || bases.has(item.path)) continue;
       const share = landedScore(await fileAt(repo.root, fork, item.path), text, await fileAt(repo.root, theirs, item.path));
       const there = force || share >= LANDED;

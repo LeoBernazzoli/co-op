@@ -448,7 +448,7 @@ async function hunksBetween(root, before, after) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+ba4613f643" : "dev";
+var BUILD = true ? "0.1.0+c421f9271f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1029,7 +1029,18 @@ var Stack = class {
         const adopted = [];
         for (const item of Array.isArray(raw.adopted) ? raw.adopted : []) {
           const r = entry(item);
-          if (r && typeof r.from === "string") adopted.push({ path: r.path, hash: r.hash, from: r.from, user: r.user, at: Number(r.at) || 0, added: r.added === true, fork: typeof r.fork === "string" ? r.fork : "" });
+          if (!r || typeof r.from !== "string") continue;
+          const hash = r.hash;
+          adopted.push({
+            path: r.path,
+            hash,
+            baseHash: isSnapshotHash(r.baseHash) ? r.baseHash : hash,
+            from: r.from,
+            user: r.user,
+            at: Number(r.at) || 0,
+            added: r.added === true,
+            fork: typeof r.fork === "string" ? r.fork : ""
+          });
         }
         const served = [];
         for (const item of Array.isArray(raw.served) ? raw.served : []) {
@@ -1050,7 +1061,13 @@ var Stack = class {
       }
       writeFileSync2(this.file, JSON.stringify({ v: 1, branches: Object.fromEntries(this.branches) }), { mode: 384 });
       const used = /* @__PURE__ */ new Set();
-      for (const entry of this.branches.values()) for (const item of [...entry.adopted, ...entry.served]) used.add(item.hash);
+      for (const entry of this.branches.values()) {
+        for (const item of entry.adopted) {
+          used.add(item.hash);
+          used.add(item.baseHash);
+        }
+        for (const item of entry.served) used.add(item.hash);
+      }
       for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync(join5(this.snapshots, name));
     } catch (error) {
       this.log(`could not save what this branch builds on: ${String(error)}`);
@@ -1097,9 +1114,12 @@ var Stack = class {
     const entry = this.branch(branch);
     const paths = new Set(files.map((file) => file.path));
     const at = Date.now();
-    entry.adopted = [...entry.adopted.filter((item) => !paths.has(item.path)), ...files.map((file) => ({ path: file.path, hash: this.keep(file.text), from, user, at, added: file.added, fork }))].sort(
-      (a, b) => a.path.localeCompare(b.path)
-    );
+    const taken = files.map(({ path, snapshot, onFork, added }) => {
+      const hash = this.keep(snapshot);
+      const baseHash = onFork === snapshot ? hash : this.keep(onFork);
+      return { path, hash, baseHash, from, user, at, added, fork };
+    });
+    entry.adopted = [...entry.adopted.filter((item) => !paths.has(item.path)), ...taken].sort((a, b) => a.path.localeCompare(b.path));
     this.save();
   }
   /** Stop treating these files as someone else's: from here on they count as this branch's own changes. */
@@ -1182,12 +1202,12 @@ var Stack = class {
       this.cleared.add(branch);
       return fork;
     }
-    const key2 = `${fork}|${taken.map((item) => `${item.path}:${item.hash}`).join("|")}`;
+    const key2 = `${fork}|${taken.map((item) => `${item.path}:${item.baseHash}`).join("|")}`;
     const cached = this.bases.get(branch);
     if (cached?.key === key2) return cached.commit;
     const files = /* @__PURE__ */ new Map();
     for (const item of taken) {
-      const text2 = this.snapshot(item.hash);
+      const text2 = this.snapshot(item.baseHash);
       if (text2 !== null) files.set(item.path, text2);
       else this.log(`the version of ${item.path} taken from ${item.user} is gone from this checkout: it counts as your own change now`);
     }
@@ -2029,9 +2049,9 @@ async function runDaemon(repo, origin) {
           const disk = readOwn(item.path);
           if ("error" in disk || disk.text === null) continue;
           hunks.delete(item.path);
-          if (snapshotHash(disk.text) === item.hash) files = files.filter((path) => path !== item.path);
+          if (snapshotHash(disk.text) === item.baseHash) files = files.filter((path) => path !== item.path);
           else {
-            const changed = await hunksBetween(repo.root, stack.snapshotPath(item.hash), join6(repo.root, item.path));
+            const changed = await hunksBetween(repo.root, stack.snapshotPath(item.baseHash), join6(repo.root, item.path));
             if (changed) hunks.set(item.path, changed);
           }
         }
@@ -2827,7 +2847,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const done = [];
     for (const item of stack.adopted(branch)) {
       if (!item.fork || item.fork === fork) continue;
-      const text2 = stack.snapshot(item.hash);
+      const text2 = stack.snapshot(item.baseHash);
       if (text2 === null) continue;
       const share = landedScore(await fileAt(repo.root, item.fork, item.path), text2, await fileAt(repo.root, fork, item.path));
       if (share >= LANDED) done.push(item);
@@ -2876,6 +2896,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
       hash,
       `coop: ${peer.user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(peer.user)}`
     );
+  };
+  const adoptionFile = async (commit, path) => {
+    const blob = await gitResult(repo.root, ["cat-file", "blob", `${commit}:${path}`]);
+    if (blob.code === 0) return blob.stdout;
+    const entry = await gitResult(repo.root, ["--literal-pathspecs", "ls-tree", "-z", commit, "--", path]);
+    return entry.code === 0 && !entry.stdout ? null : void 0;
   };
   const adopt2 = async (wanted, from, deps) => {
     const blank = { ok: false, user: from, branch: "", files: [], skipped: [], conflicts: [], related: [] };
@@ -2936,22 +2962,43 @@ If it changes what you are about to hand over, deal with it now or say so in you
           if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path });
         }
       }
-      const fork = await baseCommit(repo.root) ?? "";
+      const fork = await baseCommit(repo.root);
+      const peerFork = got.get(first)?.reply.base;
+      if (!fork || !peerFork) return fail("cannot determine where both branches started: nothing was taken", who3);
+      if ([...got.values()].some(({ reply: reply2 }) => reply2.base !== peerFork)) return fail(`${peer.user}'s base changed during adoption: try again`, who3);
+      const common = await commonBase(repo.root, fork, peerFork);
+      if (!common) return fail(`cannot find a common base with ${peer.user}: git fetch and try again`, who3);
       const writes = [];
       const conflicts = [];
       for (const [path, { reply: reply2, because }] of got) {
         const mine = readOwn(path);
         if ("error" in mine) return fail(`your ${path} is ${mine.error}`, who3);
-        const atFork = fork ? await fileAt(repo.root, fork, path) : null;
+        const atFork = await adoptionFile(fork, path);
+        const ancestor = common === fork ? atFork : await adoptionFile(common, path);
+        if (atFork === void 0 || ancestor === void 0) return fail(`cannot read the base of ${path}: git fetch and try again`, who3);
+        let onFork = reply2.text;
+        if (atFork !== ancestor && atFork !== reply2.text) {
+          if (atFork === null || ancestor === null) {
+            conflicts.push({ path, count: 1, upstream: true });
+            continue;
+          }
+          const aligned = await mergeFile(atFork, ancestor, reply2.text);
+          if (aligned.conflicts) {
+            conflicts.push({ path, count: aligned.conflicts, upstream: true });
+            continue;
+          }
+          onFork = aligned.merged;
+        }
         const before = stack.adopted(branch).find((item) => item.path === path);
-        const base = before ? stack.snapshot(before.hash) ?? atFork : atFork;
-        const entry = { path, snapshot: reply2.text, added: atFork === null, because };
-        if (mine.text === reply2.text) writes.push({ ...entry, text: null, state: "same" });
-        else if (mine.text === base) writes.push({ ...entry, text: reply2.text, state: "taken" });
+        const base = before ? stack.snapshot(before.baseHash) : atFork;
+        if (before && base === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who3);
+        const entry = { path, snapshot: reply2.text, onFork, added: atFork === null, because };
+        if (mine.text === onFork) writes.push({ ...entry, text: null, state: "same" });
+        else if (mine.text === base) writes.push({ ...entry, text: onFork, state: onFork === reply2.text ? "taken" : "merged" });
         else if (mine.text === null) conflicts.push({ path, count: 1 });
-        else if (base === reply2.text) writes.push({ ...entry, text: null, state: "kept" });
+        else if (base === onFork) writes.push({ ...entry, text: null, state: "kept" });
         else {
-          const merged = await mergeFile(mine.text, base ?? "", reply2.text);
+          const merged = await mergeFile(mine.text, base ?? "", onFork);
           if (merged.conflicts > 0) conflicts.push({ path, count: merged.conflicts });
           else writes.push({ ...entry, text: merged.merged, state: "merged" });
         }
@@ -2965,7 +3012,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         mkdirSync3(dirname2(full), { recursive: true });
         writeFileSync3(full, write.text);
       }
-      stack.adopt(branch, peer.clientId, peer.user, fork, writes.map((write) => ({ path: write.path, text: write.snapshot, added: write.added })));
+      stack.adopt(branch, peer.clientId, peer.user, fork, writes);
       log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(", ")}`);
       lastPublished = "";
       await rescan();
@@ -3020,8 +3067,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!version2 || version2[0] < 2 || version2[0] === 2 && version2[1] < 40) return refuse("coop restack needs git 2.40 or later (git merge-tree --merge-base)");
     if (!branch || branch === "no-commits" || branch.startsWith("detached@")) return refuse("check out the branch to restack first");
     const known = [
-      ...stack.adopted(branch).map((item) => ({ path: item.path, hash: item.hash, user: item.user, role: "taken" })),
-      ...stack.builders(branch).map((item) => ({ path: item.path, hash: item.hash, user: item.user, role: "given" }))
+      ...stack.adopted(branch).map(({ path, hash, baseHash, user }) => ({ path, hash, baseHash, user, role: "taken" })),
+      ...stack.builders(branch).map(({ path, hash, user }) => ({ path, hash, baseHash: hash, user, role: "given" }))
     ];
     if (known.length === 0) {
       return refuse("this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge is all it needs", { status: "nothing" });
@@ -3044,7 +3091,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const bases = /* @__PURE__ */ new Map();
     const landed = [];
     for (const item of known) {
-      const text2 = stack.snapshot(item.hash);
+      const text2 = stack.snapshot(item.baseHash);
       if (text2 === null || bases.has(item.path)) continue;
       const share = landedScore(await fileAt(repo.root, fork, item.path), text2, await fileAt(repo.root, theirs, item.path));
       const there = force || share >= LANDED;
@@ -3783,7 +3830,9 @@ async function adopt(args) {
   if (!r.ok) {
     const lines2 = [`${r.error ?? "no answer"}${/code sharing/.test(r.error ?? "") ? `. ${HOW_TO_SHARE}` : ""}`];
     for (const conflict of r.conflicts) lines2.push(`  ${conflict.path}: ${count(conflict.count, "conflict")}`);
-    if (r.conflicts.length) {
+    if (r.conflicts.some((conflict) => conflict.upstream)) {
+      lines2.push(`Their version conflicts with changes already on main. Ask ${r.user} to update their branch from main and resolve the conflict before you try again.`);
+    } else if (r.conflicts.length) {
       lines2.push(
         `Both sides of each: coop merge-check ${shellPath(r.conflicts[0]?.path ?? "")}. Make your version merge first (move your change off their lines, or undo it and make it again once you have theirs), then run this again.` + (r.conflicts.some((conflict) => !rest.includes(conflict.path)) ? " To take only the files you name, without what they import: --no-deps." : "")
       );
