@@ -1,0 +1,23 @@
+name: Problem
+description: Something co-op does wrong, or cannot do yet.
+labels: [bug]
+assignees: [LeoBernazzoli]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What was done, what co-op did, and what it should have done.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Commands and their output, hook messages, a benchmark run, logs (`.git/coop/daemon.log`, a `COOP_TRACE` file).
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: co-op version
+      description: The output of `coop --version`.

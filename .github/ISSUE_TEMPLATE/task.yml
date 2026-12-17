@@ -1,0 +1,17 @@
+name: Task
+description: A step toward 1.0, such as a feature, an optimization, a benchmark or tooling.
+labels: [enhancement]
+assignees: [LeoBernazzoli]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What is true once this is done, and how we will know (a test, a benchmark number).
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: Approach
+      description: How to get there, if it is already known.

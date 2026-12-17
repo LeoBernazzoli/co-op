@@ -1,20 +1,32 @@
 name: ci
 
+# Pull requests run on Linux only, so their checks answer in a minute or two.
+# macOS runners often wait in a queue for many minutes: they run after a merge
+# to main and every Monday, and never block a pull request.
+
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest"]') }}
         node: [22, 24]
     steps:
       - uses: actions/checkout@v4

@@ -10,3 +10,13 @@ packages/server/dist/
 
 # NOTE: plugin/dist/ is committed on purpose. Claude Code installs a plugin by
 # copying its folder, with no build step, so the bundled CLI must be in the repo.
+
+# Kept on each developer's machine, never published: the working notes for
+# Claude Code sessions in this checkout.
+/CLAUDE.md
+
+# Secrets never belong in the repository (tokens live in GitHub's encrypted
+# secrets): local environment files stay out.
+.env
+.env.*
+!.env.example
