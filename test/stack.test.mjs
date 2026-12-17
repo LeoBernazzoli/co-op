@@ -63,6 +63,24 @@ test('a version that was taken is not part of a commit that has none of it', () 
   assert.ok(share > 0 && share < LANDED, `a part (${share}) is below the line`);
 });
 
+test('a reorder needs evidence even when main changed elsewhere in the same file', () => {
+  const fork = text('prepare()', 'validate()', 'finish()');
+  const reordered = text('validate()', 'prepare()', 'finish()');
+  assert.equal(landedScore(fork, reordered, fork), 0);
+  assert.equal(landedScore(fork, reordered, fork + 'logResult()\n'), 0);
+  assert.equal(landedScore(fork, reordered, reordered), 1);
+});
+
+test('indentation and short lines can change code without changing the counted lines', () => {
+  const fork = text('if ready:', '    prepare()', 'run()');
+  const indented = text('if ready:', '    prepare()', '    run()');
+  assert.equal(landedScore(fork, indented, fork), 0);
+  assert.equal(landedScore(fork, indented, fork.replace('ready', 'enabled')), 0);
+  assert.equal(landedScore(fork, indented, indented), 1);
+  assert.equal(landedScore(null, 'x\n', 'y\n'), 0);
+  assert.equal(landedScore(null, 'x\n', 'x\n'), 1);
+});
+
 test('a file of theirs that was not on main is there when its lines are', () => {
   const menu = text('export function FilterMenu() {', '  return <menu />;', '}');
   assert.equal(landedScore(null, menu, menu), 1);

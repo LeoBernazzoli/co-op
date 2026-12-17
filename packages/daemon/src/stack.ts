@@ -321,13 +321,15 @@ const shared = (a: Map<string, number>, b: Map<string, number>): number => [...a
  * way to main. `null` stands for "the file does not exist there".
  */
 export function landedScore(fork: string | null, snapshot: string, target: string | null): number {
-  if (target === null) return 0;
+  if (target === snapshot) return 1;
+  if (target === null || target === fork) return 0;
   const [before, taken, now] = [lineCounts(fork), lineCounts(snapshot), lineCounts(target)];
   const added = more(before, taken);
   const removed = more(taken, before);
   const total = size(added) + size(removed);
-  // The snapshot changed nothing that can be told apart: it is there if the file is.
-  if (total === 0) return 1;
+  // Counts miss reorders, indentation and short lines. For those changes
+  // only the exact match above establishes that the snapshot landed.
+  if (total === 0) return 0;
   return (shared(added, more(before, now)) + shared(removed, more(now, before))) / total;
 }
 
