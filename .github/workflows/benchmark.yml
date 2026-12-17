@@ -26,7 +26,8 @@ permissions:
 
 concurrency:
   group: benchmark-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # On main, a later merge must not cancel the promotion of an earlier one.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   # Pinned, so that two benchmarks differ by the change under test, not by the tools.
@@ -144,7 +145,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for id in $(gh run list --workflow benchmark.yml --branch main --event push --status success --limit 20 --json databaseId --jq '.[].databaseId'); do
+          # Newest first: the runs on main that kept a summary, however many merges ago.
+          for id in $(gh api "repos/${{ github.repository }}/actions/artifacts?name=bench-summary&per_page=100" --jq '.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "main") | .workflow_run.id'); do
             if gh run download "$id" --name bench-summary --dir reference 2>/dev/null; then
               echo "Reference: run $id"; break
             fi
