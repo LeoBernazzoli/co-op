@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { run } from './helpers.mjs';
-import { effectiveOutcome, loadBaseline, measureRun, renderMarkdown, summarize } from '../bench/summarize.mjs';
+import { effectiveOutcome, loadBaseline, loadReference, measureRun, renderMarkdown, summarize } from '../bench/summarize.mjs';
 
 const RESULTS = join(dirname(fileURLToPath(import.meta.url)), '..', 'bench', 'results');
 const report = (stamp) => JSON.parse(readFileSync(join(RESULTS, `${stamp}.json`), 'utf8'));
@@ -103,6 +103,23 @@ test('the command line writes both files, even started through a symbolic link, 
     const bad = await run(process.execPath, [link, join(dir, 'invalid.json')]);
     assert.equal(bad.code, 1);
     assert.match(bad.stdout, /1 of 1 run invalid/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('main\'s reference is a summary or a committed report, and a missing one is no reference', () => {
+  const fromReport = loadReference(join(RESULTS, `${SHARING[3]}.json`));
+  assert.equal(fromReport.validRuns, 1);
+  assert.equal(fromReport.perRun[0].conflictingLines, 75);
+
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-reference-'));
+  try {
+    writeFileSync(join(dir, 'summary.json'), JSON.stringify(fromReport));
+    assert.deepEqual(loadReference(join(dir, 'summary.json')), fromReport);
+    writeFileSync(join(dir, 'other.json'), '{"hello":1}');
+    assert.equal(loadReference(join(dir, 'other.json')), null);
+    assert.equal(loadReference(join(dir, 'missing.json')), null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -6,7 +6,8 @@
 //        [--history <dir>] [--json <out.json>] [--markdown <out.md>] [--title <text>]
 //
 // <report.json>       reports written by `node bench/run.mjs` (any number of runs each)
-// --reference         a summary written earlier with --json, usually main's
+// --reference         main's numbers: a summary written earlier with --json, or
+//                     a report (the newest committed one of the same kind)
 // --history           directory of committed reports; its real runs without
 //                     co-op are the baseline (default: bench/results)
 //
@@ -97,6 +98,25 @@ export function loadBaseline(dir) {
     .map((name) => JSON.parse(readFileSync(path.join(dir, name), 'utf8')))
     .filter((report) => report.mode === 'claude' && !report.withCoop);
   return reports.length > 0 ? summarize(reports) : null;
+}
+
+/**
+ * main's numbers, from a summary written with --json (the benchmark workflow
+ * keeps those) or from a report of bench/run.mjs (a local run committed to
+ * bench/results). Null, with a warning, when the file cannot be used.
+ */
+export function loadReference(file) {
+  let data;
+  try {
+    data = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    console.error(`summarize: no reference: ${error.message}`);
+    return null;
+  }
+  if (Array.isArray(data.runs)) return summarize([data]);
+  if (Array.isArray(data.perRun)) return data;
+  console.error(`summarize: no reference: ${file} is neither a summary nor a report`);
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -201,14 +221,7 @@ function parseArgs(argv) {
 function main() {
   const options = parseArgs(process.argv.slice(2));
   const current = summarize(options.files.map((file) => JSON.parse(readFileSync(file, 'utf8'))));
-  let reference = null;
-  if (options.reference) {
-    try {
-      reference = JSON.parse(readFileSync(options.reference, 'utf8'));
-    } catch {
-      reference = null;
-    }
-  }
+  const reference = options.reference ? loadReference(options.reference) : null;
   const baseline = loadBaseline(options.history);
   const markdown = renderMarkdown({ current, reference, baseline, title: options.title });
   if (options.json) writeFileSync(options.json, `${JSON.stringify(current, null, 2)}\n`);
