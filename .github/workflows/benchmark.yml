@@ -1,0 +1,219 @@
+name: benchmark
+
+# Real runs of bench/run.mjs with co-op and code sharing: two Claude Code
+# sessions build overlapping features, then their branches are merged.
+#
+# - On a pull request that is ready for review (not a draft) and changes what
+#   co-op does or how it is measured: three runs in parallel, then one comment
+#   on the pull request comparing them with main and with the baseline.
+#   About $3.50 of Claude usage and 5 to 7 minutes per run.
+# - On a push to main: no run. The summary of the merged pull request's
+#   benchmark becomes main's reference.
+# - By hand: `gh workflow run benchmark.yml --ref <branch>`.
+#
+# Needs the repository secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`).
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned, so that two benchmarks differ by the change under test, not by the tools.
+  # Raise them on purpose, in a pull request of their own.
+  BENCH_MODEL: claude-opus-5-5
+  CLAUDE_CODE_VERSION: 2.1.352
+
+jobs:
+  scope:
+    name: benchmark scope
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$DRAFT" = "true" ]; then
+            echo "Draft: the benchmark runs once the pull request is ready for review." >> "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # What agents do or are told, the bench itself, and what builds them. Not the READMEs.
+          changed=$(git diff --name-only "$BASE...$HEAD" \
+            | grep -E '^(packages/|plugin/|bench/(run|summarize)\.mjs$|bench/app/|bench/tasks/|scripts/build\.mjs$|package(-lock)?\.json$|\.github/workflows/benchmark\.yml$)' \
+            | grep -vE '(^|/)README\.md$' || true)
+          if [ -n "$changed" ]; then
+            printf 'Benchmarked because of:\n\n```\n%s\n```\n' "$changed" >> "$GITHUB_STEP_SUMMARY"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nothing that changes what agents do: no benchmark." >> "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  run:
+    name: benchmark run ${{ matrix.run }}
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Claude Code ${{ env.CLAUDE_CODE_VERSION }}
+        run: npm install --global --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+      - name: Two sessions, then the merge
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "::error::The repository secret CLAUDE_CODE_OAUTH_TOKEN is not set: run claude setup-token, then gh secret set CLAUDE_CODE_OAUTH_TOKEN."
+            exit 1
+          fi
+          node bench/run.mjs --with-coop --share-code --runs 1 --model "$BENCH_MODEL" --timeout-min 20
+      - name: Collect the report
+        if: always()
+        run: |
+          mkdir -p out
+          git ls-files --others --exclude-standard -- bench/results | while read -r file; do
+            mkdir -p "out/$(dirname "$file")" && cp "$file" "out/$file"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-run-${{ matrix.run }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+
+  report:
+    name: benchmark
+    needs: [scope, run]
+    if: always() && needs.scope.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bench-run-*
+          path: runs
+      - name: main's reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh run list --workflow benchmark.yml --branch main --event push --status success --limit 20 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$id" --name bench-summary --dir reference 2>/dev/null; then
+              echo "Reference: run $id"; break
+            fi
+          done
+      - name: Summary
+        run: |
+          # runs/bench-run-<n>/bench/results/<stamp>.json, one report per run
+          reports=()
+          while IFS= read -r file; do reports+=("$file"); done < <(find runs -maxdepth 4 -type f -path '*/bench/results/*.json' 2>/dev/null | sort)
+          reference=()
+          if [ -f reference/summary.json ]; then reference=(--reference reference/summary.json); fi
+          status=0
+          if [ ${#reports[@]} -eq 0 ]; then
+            printf '## Benchmark\n\n> **No run produced a report.** See the logs of the benchmark runs.\n' > summary.md
+            status=1
+          else
+            node bench/summarize.mjs "${reports[@]}" "${reference[@]}" \
+              --json summary.json --markdown summary.md \
+              --title "Benchmark: co-op + code sharing, ${#reports[@]} of 3 runs reported" || status=$?
+          fi
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('summary.json') != ''
+        with:
+          name: bench-summary
+          path: summary.json
+          retention-days: 90
+      - name: Comment on the pull request
+        if: always() && github.event_name == 'pull_request' && hashFiles('summary.md') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          marker='<!-- coop-benchmark -->'
+          body=$(printf '%s\n%s\n\n_Commit %s._\n' "$marker" "$(cat summary.md)" "$SHA")
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n 1)
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
+          else
+            gh api "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null
+          fi
+
+  promote:
+    name: benchmark reference
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          branch=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[0].head.ref // empty')
+          if [ -z "$branch" ]; then
+            echo "No pull request for $SHA: main keeps its reference." >> "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          for id in $(gh run list -R "$REPO" --workflow benchmark.yml --branch "$branch" --event pull_request --status success --limit 10 --json databaseId --jq '.[].databaseId'); do
+            if gh run download -R "$REPO" "$id" --name bench-summary --dir reference 2>/dev/null; then
+              echo "The benchmark of $branch (run $id) is main's reference from now on." >> "$GITHUB_STEP_SUMMARY"
+              echo "found=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          done
+          echo "$branch was not benchmarked: main keeps its reference." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: steps.find.outputs.found == 'true'
+        with:
+          name: bench-summary
+          path: reference/summary.json
+          retention-days: 90

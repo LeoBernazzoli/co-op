@@ -1,0 +1,46 @@
+name: release
+
+# A tag vX.Y.Z on main publishes a GitHub release: the relay bundle as an
+# asset, and notes generated from the merged pull requests. The plugin itself
+# needs no upload: `claude plugin install` copies plugin/ from the repository.
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: The tag is on main and matches the versions
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+          tag="${GITHUB_REF_NAME#v}"
+          for file in package.json plugin/.claude-plugin/plugin.json; do
+            version=$(node -p "require('./$file').version")
+            [ "$version" = "$tag" ] || { echo "::error file=$file::version $version, tag $GITHUB_REF_NAME"; exit 1; }
+          done
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+      - name: plugin/dist is up to date
+        run: git diff --exit-code -- plugin/dist/coop.mjs plugin/dist/graph.mjs plugin/dist/view.html
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          case "$GITHUB_REF_NAME" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" packages/server/dist/coop-server.cjs \
+            --verify-tag --generate-notes --title "co-op $GITHUB_REF_NAME" "${prerelease[@]}"

@@ -1,0 +1,109 @@
+// The numbers a pull request is judged on: bench/summarize.mjs over the
+// committed reports, and over runs shaped like the ones co-op can now produce.
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { run } from './helpers.mjs';
+import { effectiveOutcome, loadBaseline, measureRun, renderMarkdown, summarize } from '../bench/summarize.mjs';
+
+const RESULTS = join(dirname(fileURLToPath(import.meta.url)), '..', 'bench', 'results');
+const report = (stamp) => JSON.parse(readFileSync(join(RESULTS, `${stamp}.json`), 'utf8'));
+const SHARING = ['2026-12-14T16-20-19Z', '2026-12-14T21-31-35Z', '2026-12-14T21-52-09Z', '2026-12-14T22-05-16Z'];
+
+const session = (costUsd, durationMs) => ({ ok: true, hasChanges: true, costUsd, durationMs, models: ['m'] });
+const conflict = (path, hunks, conflictingLines) => ({ path, hunks, conflictingLines });
+
+test('the merge after coop restack is the one that counts when one branch was built on the other', () => {
+  const run = {
+    outcome: 'textual-conflict',
+    sessions: { 'feature-a': session(1.5, 200_000), 'feature-b': session(2, 260_000) },
+    merge: { conflictFiles: 1, conflictHunks: 2, steps: [{ conflicts: [conflict('src/Toolbar.tsx', 2, 40)] }] },
+    restack: { outcome: 'clean', merge: { clean: true, conflictFiles: 0, conflictHunks: 0, conflicts: [] } },
+  };
+  assert.equal(effectiveOutcome(run), 'clean');
+  assert.deepEqual(measureRun(run), {
+    outcome: 'textual-conflict',
+    effectiveOutcome: 'clean',
+    builtOnOther: true,
+    conflictFiles: 0,
+    conflictHunks: 0,
+    conflictingLines: 0,
+    costUsd: 3.5,
+    slowestSessionMs: 260_000,
+  });
+});
+
+test('without a restack, the plain merge is measured', () => {
+  const run = {
+    outcome: 'textual-conflict',
+    sessions: { 'feature-a': session(1, 1000), 'feature-b': session(null, 3000) },
+    merge: { conflictFiles: 2, conflictHunks: 3, steps: [{ conflicts: [] }, { conflicts: [conflict('a', 1, 10), conflict('b', 2, 5)] }] },
+  };
+  const measured = measureRun(run);
+  assert.equal(measured.effectiveOutcome, 'textual-conflict');
+  assert.equal(measured.builtOnOther, false);
+  assert.equal(measured.conflictingLines, 15);
+  assert.equal(measured.costUsd, null, 'a cost that was lost is unknown, not zero');
+  assert.equal(measured.slowestSessionMs, 3000);
+});
+
+test('the committed runs with code sharing give the numbers bench/README.md reports', () => {
+  const summary = summarize(SHARING.map(report));
+  assert.equal(summary.kind, 'co-op + code sharing');
+  assert.equal(summary.validRuns, 4);
+  assert.equal(summary.clean, 0);
+  assert.deepEqual(summary.perRun.map((run) => run.conflictingLines), [43, 38, 53, 75]);
+  assert.equal(summary.costUsd.toFixed(2), '3.49');
+});
+
+test('the baseline is the committed real runs without co-op', () => {
+  const baseline = loadBaseline(RESULTS);
+  assert.equal(baseline.kind, 'baseline');
+  assert.equal(baseline.validRuns, 3);
+  assert.equal(baseline.costUsd.toFixed(2), '2.62');
+  assert.equal(loadBaseline(join(RESULTS, 'no-such-dir')), null);
+});
+
+test('an invalid run is counted apart and announced', () => {
+  const ok = { outcome: 'clean', sessions: { a: session(1, 1000) }, merge: { conflictFiles: 0, conflictHunks: 0, steps: [] } };
+  const broken = { outcome: 'invalid', sessions: { a: { ok: false } }, merge: {} };
+  const current = summarize([{ withCoop: true, coop: { shareCode: true }, runs: [ok, broken] }]);
+  assert.equal(current.validRuns, 1);
+  assert.equal(current.invalidRuns, 1);
+  assert.equal(current.clean, 1);
+  const markdown = renderMarkdown({ current, reference: null, baseline: null });
+  assert.match(markdown, /1 of 2 runs invalid/);
+  assert.match(markdown, /No reference from main yet/);
+});
+
+test('the table compares the change with main', () => {
+  const current = summarize(SHARING.slice(0, 2).map(report));
+  const reference = summarize(SHARING.slice(2).map(report));
+  const markdown = renderMarkdown({ current, reference, baseline: loadBaseline(RESULTS) });
+  assert.match(markdown, /\| \*\*Clean merges\*\* \| 0\/3 \| 0\/2 \| 0\/2 \| = \|/);
+  assert.match(markdown, /Conflict files, mean \| 8 \| 2 \| 1 \| −1 \|/);
+});
+
+test('the command line writes both files, even started through a symbolic link, and fails on an invalid run', async () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-summary-'));
+  try {
+    const link = join(dir, 'summarize.mjs');
+    symlinkSync(join(RESULTS, '..', 'summarize.mjs'), link);
+    const good = await run(process.execPath, [link, join(RESULTS, `${SHARING[0]}.json`), '--json', join(dir, 's.json'), '--markdown', join(dir, 's.md')]);
+    assert.equal(good.code, 0, good.stderr);
+    assert.equal(JSON.parse(readFileSync(join(dir, 's.json'), 'utf8')).validRuns, 1);
+    assert.match(readFileSync(join(dir, 's.md'), 'utf8'), /^## Benchmark: co-op \+ code sharing/);
+
+    const invalid = report(SHARING[1]);
+    invalid.runs[0].outcome = 'invalid';
+    writeFileSync(join(dir, 'invalid.json'), JSON.stringify(invalid));
+    const bad = await run(process.execPath, [link, join(dir, 'invalid.json')]);
+    assert.equal(bad.code, 1);
+    assert.match(bad.stdout, /1 of 1 run invalid/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
