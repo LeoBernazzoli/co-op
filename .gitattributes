@@ -1,0 +1,3 @@
+# LF everywhere, whatever git is set to do on the machine: plugin/bin/coop is a
+# shell script that breaks with CRLF, and the benchmark's reports hash its files.
+* text=auto eol=lf

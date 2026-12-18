@@ -66,6 +66,13 @@ export async function startRelay(dir, token, { tls } = {}) {
 }
 
 /**
+ * `git clone` with LF line ends whatever the machine's git says: git on Windows
+ * checks files out with CRLF by default, and the tests compare texts. What co-op
+ * does with CRLF checkouts has a test of its own.
+ */
+export const CLONE = ['clone', '--quiet', '-c', 'core.autocrlf=false'];
+
+/**
  * An origin with one commit on main, and one clone per name, each on its own
  * feature branch with its own git identity.
  */
@@ -75,7 +82,7 @@ export async function makeWorld(files, names) {
   await git(dir, 'init', '--quiet', '--bare', '--initial-branch=main', origin);
 
   const seed = join(dir, 'seed');
-  await git(dir, 'clone', '--quiet', origin, seed);
+  await git(dir, ...CLONE, origin, seed);
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(seed, path)), { recursive: true });
     writeFileSync(join(seed, path), content);
@@ -87,13 +94,14 @@ export async function makeWorld(files, names) {
   const clones = {};
   for (const name of names) {
     const clone = join(dir, name);
-    await git(dir, 'clone', '--quiet', origin, clone);
+    await git(dir, ...CLONE, origin, clone);
     await git(clone, 'config', 'user.name', name);
     await git(clone, 'config', 'user.email', `${name}@example.invalid`);
     await git(clone, 'checkout', '--quiet', '-b', `feat/${name}`);
     clones[name] = clone;
   }
-  return { dir, clones, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  // On Windows a folder cannot be removed while a process works in it: a daemon told to stop takes a moment to go.
+  return { dir, clones, cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 }) };
 }
 
 /** A developer's machine, as far as coop can tell: a clone plus the plugin's configuration. */

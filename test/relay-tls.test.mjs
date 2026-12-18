@@ -126,7 +126,7 @@ test('status says why a wss:// relay cannot be reached, in fixed words', { skip:
   await waitFor(async () => (await relayLine(bob)) === `connected to ${relay.url}`, { what: 'bob to connect again' });
 });
 
-test('on SIGHUP the relay reads a renewed certificate; a pair that does not load leaves the old one', { skip: !hasOpenssl && 'needs openssl' }, async () => {
+test('on SIGHUP the relay reads a renewed certificate; a pair that does not load leaves the old one', { skip: (!hasOpenssl && 'needs openssl') || (process.platform === 'win32' && 'Windows has no SIGHUP to send: the relay is restarted there') }, async () => {
   assert.equal(await presented(relay.port), 'relay');
   copyFileSync(pki.renewed.cert, pki.live.cert);
   copyFileSync(pki.relay.key, pki.live.key); // the new certificate with the old key: not a pair

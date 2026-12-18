@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
-import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { CLONE, developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'test-token';
 const TOOLBAR = 'src/Toolbar.tsx';
@@ -252,7 +252,7 @@ test('copying their lines exactly, or moving off them, makes it merge again, and
     await git(dev.clone, 'commit', '--quiet', '-m', `work of ${dev.name}`);
     await git(dev.clone, 'push', '--quiet', 'origin', `HEAD:refs/heads/feat/${dev.name}`);
   }
-  await git(world.dir, 'clone', '--quiet', join(world.dir, 'origin.git'), merged);
+  await git(world.dir, ...CLONE, join(world.dir, 'origin.git'), merged);
   await git(merged, '-c', 'user.name=m', '-c', 'user.email=m@example.invalid', 'merge', '--quiet', '--no-edit', 'origin/feat/alice');
   await git(merged, '-c', 'user.name=m', '-c', 'user.email=m@example.invalid', 'merge', '--quiet', '--no-edit', 'origin/feat/bob');
   const result = readFileSync(join(merged, TOOLBAR), 'utf8');

@@ -114,6 +114,8 @@ function spawnDaemon(repo: Repo, script: string, origin: Origin): void {
   spawn(process.execPath, [script, 'daemon', '--root', repo.root, '--origin', origin], {
     cwd: repo.root,
     detached: true,
+    // On Windows a detached process gets a console window of its own unless told otherwise.
+    windowsHide: true,
     stdio: ['ignore', out, out],
     env: process.env,
   }).unref();

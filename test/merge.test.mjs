@@ -1,7 +1,7 @@
 // Unit tests for the trial merge and for the rules that speak about it.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
+import { mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
 import { MAX_MEASURED_STOPS, codeLines, gateEdit, hitsOn, newSessionState, noteRead, noteTrial, shellPath } from '../packages/daemon/src/policy.ts';
 import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -36,6 +36,28 @@ test('a trial merge says what git would: identical or one unchanged line apart m
   assert.equal(await count(text('a', 'B', 'c', 'd', 'e'), text('a', 'b', 'C', 'd', 'e')), 1, 'edits to adjacent lines');
   assert.equal(await count(text('x', 'y', 'z'), text('x', 'y'), null), 1, 'a file both sides added, differently');
   assert.equal(await count(text('x', 'y'), text('x', 'y'), null), 0, 'a file both sides added, the same');
+});
+
+test('a checkout with CRLF line ends (git on Windows) merges with LF ones, and keeps its own', async () => {
+  const crlf = (t) => t.replace(/\n/g, '\r\n');
+  const count = async (mine, theirs, base = BASE) => (await trialMerge(mine, base, theirs)).conflicts.length;
+  // Here CRLF, as git checks files out on Windows; git's own copy and the teammate's checkout LF.
+  assert.equal(await count(crlf(text('a', 'B', 'c', 'd', 'e')), text('a', 'b', 'c', 'D', 'e')), 0, 'edits one unchanged line apart');
+  assert.equal(await count(crlf(BASE), text('a', 'b', 'c', 'D', 'e')), 0, 'unchanged here');
+  assert.equal(await count(text('a', 'B', 'c', 'd', 'e'), crlf(text('a', 'b', 'c', 'D', 'e'))), 0, 'CRLF on their side');
+  assert.equal(await count(crlf(text('a', 'B', 'c', 'd', 'e')), crlf(text('a', 'b', 'c', 'D', 'e')), BASE), 0, 'CRLF on both sides, LF in git');
+  assert.equal(await count(crlf(text('a', 'B', 'c', 'd', 'e')), text('a', 'b', 'C', 'd', 'e')), 1, 'a real conflict is still one');
+  const [conflict] = (await trialMerge(crlf(text('a', 'B', 'c', 'd', 'e')), BASE, text('a', 'b', 'C', 'd', 'e'))).conflicts;
+  assert.deepEqual(conflict, { lines: [2, 3], ours: ['B', 'c'], theirs: ['b', 'C'] }, 'placed on the lines here, without stray CRs');
+
+  const merged = await mergeFile(crlf(text('a', 'B', 'c', 'd', 'e')), BASE, text('a', 'b', 'c', 'D', 'e'));
+  assert.deepEqual(merged, { conflicts: 0, merged: crlf(text('a', 'B', 'c', 'D', 'e')) }, 'the result ends its lines as this checkout does');
+  const lf = await mergeFile(text('a', 'B', 'c', 'd', 'e'), crlf(BASE), crlf(text('a', 'b', 'c', 'D', 'e')));
+  assert.deepEqual(lf, { conflicts: 0, merged: text('a', 'B', 'c', 'D', 'e') });
+
+  // A file that mixes both is merged as it is: its CRs may be the point.
+  const mixed = 'a\r\nB\nc\nd\ne\n';
+  assert.equal(await count(mixed, crlf(text('a', 'b', 'c', 'D', 'e'))) > 0, true);
 });
 
 test('a side that did not change the file never conflicts; a deletion against a change does', async () => {

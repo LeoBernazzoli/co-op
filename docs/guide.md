@@ -91,7 +91,7 @@ COOP_TOKEN=<team-secret> node packages/server/dist/coop-server.cjs --host 0.0.0.
 
 - Both files are PEM: the certificate chain and its private key (`COOP_TLS_CERT`, `COOP_TLS_KEY`). The relay does not start if only one is given, if one cannot be read, or if they are not a pair.
 - Each plugin's address then starts with `wss://` and names a host the certificate is for: `wss://relay.example.com:7667`.
-- After a renewal, `kill -HUP <relay pid>`: it reads both files again, for new connections. If the new pair does not load, it keeps the old one and logs why.
+- After a renewal, `kill -HUP <relay pid>`: it reads both files again, for new connections. If the new pair does not load, it keeps the old one and logs why. Windows has no such signal: restart the relay there.
 - A certificate from a private authority, or a self-signed one, is trusted by setting `NODE_EXTRA_CA_CERTS` to its file in the environment Claude Code starts with, then starting a new session.
 - A TLS-terminating proxy in front of a plain relay works too.
 
