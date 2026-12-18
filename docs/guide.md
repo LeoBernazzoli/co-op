@@ -32,6 +32,7 @@ What an agent is told, and when:
 | It edits a declaration someone else edited in the last 15 minutes | the edit is denied once; the retry passes and the other side is told | short |
 | The same, when that teammate shares their code | the edit is tried against their version first, and denied only if it would add a merge conflict, with their lines; the same edit sent again passes and they are told | short |
 | Its file stops merging with a sharing teammate's version, by its change or theirs | one line: how many conflicts and in which declarations; one more when it merges again | minimal |
+| It writes or edits code that imports a name, or reads a field of an imported type, that a sharing teammate's unmerged version of the file no longer has | which names, in which file of theirs, that the merge will not build, and the way out (`coop adopt --all`); once per name and teammate. If their change came after the code was written, it is told at its next edit or before it finishes | short |
 | It edits another declaration of a file someone is changing | one line, once | minimal |
 | It edits code that uses, or is used by, a declaration someone is changing | one line, once | minimal |
 | It edits a file with older unmerged work, or that someone plans to change | one line, once | minimal |
@@ -127,7 +128,8 @@ coop decisions [file|file#Symbol|Symbol]   choices already made about that code
 coop show <file|file#Symbol> [--from user] [--diff]   a teammate's unmerged version, if they share it
 coop merge-check [file] [--from user]  a trial merge of your changed files with theirs: each conflict, both sides
 coop adopt <file>... --from <user> build on their unmerged version of those files (and the files of theirs they import)
-coop adopt --drop <file>... | --all    stop treating a file as theirs
+coop adopt --all --from <user>     build on their unmerged version of every file they changed
+coop adopt --drop <file>... | --drop --all   stop treating a file as theirs
 coop stack [--json]                what this branch is built on, and whose branch is built on it
 coop restack [--onto <ref>] [--landed] once the other branch is on main: merge main in, on top of what was shared
 coop decide <file|file#Symbol|Symbol> <text>   record one, for whoever works on that code next
@@ -189,7 +191,7 @@ Two changes to a file merge only when they are identical or at least one unchang
 Limits worth knowing:
 
 - When both changes need the same line (two new parameters in a one-line signature), no placement merges. co-op says so before the merge instead of after, and names the way out: [build one change on top of the other](#building-on-a-teammates-unmerged-work).
-- It is a textual merge, the one git does. Two changes that merge and still break each other (one renames what the other calls) are not caught by it. The graph's "uses" notes are the only warning, and the benchmark shows they are not enough yet ([#33](https://github.com/LeoBernazzoli/co-op/issues/33)).
+- It is a textual merge, the one git does. Two changes that merge and still break each other are caught in one case only: [a name one side removes or renames and the other side's code uses](#a-merge-that-is-clean-and-does-not-build).
 - The trial is between working trees, including what is not committed yet. If her branch left `main` at a commit your clone has not fetched, your own base is used, and a conflict may be reported that a fetch would dissolve.
 - Whole files travel, at most when her copy changes, and a checkout may ask 600 times an hour.
 
@@ -210,6 +212,27 @@ co-op remembers the exact text it took. From then on:
 - **When his version moves**, the one who built on it is told whether it still merges, and `coop adopt` again takes the new version, merged with what was changed since.
 
 An agent is offered this only where it applies: the stop that says an edit would not merge names the command when the teammate's version can be taken. It is a shell command like the others: your permission settings decide whether the agent may run it, and `COOP_ADOPT=off` takes the option away altogether.
+
+### A merge that is clean and does not build
+
+One branch renames a field, a type or a function everywhere; the other adds new files that use the old name. No file is changed by both, git merges them without a word, and the result does not compile. No placement avoids it, and neither agent can fix it alone: the new files are not in the checkout that renames, and the new names do not exist in the other.
+
+With a teammate who shares their code, co-op looks for this at every Write and Edit. It reads the text as it would be after the edit, and the files this checkout changed recently, for:
+
+- names imported from a file the teammate changed (`import { kindLabel } from './format'`), and
+- fields read on a value whose type is such an import (`doc.kind` where `doc: DocumentItem`, also as the element of a `DocumentItem[]` in a `for...of` or a `map`/`filter` callback),
+
+and compares them with what that file declares here and in the teammate's version. A name that is declared here and gone there is reported, once per name and teammate, with the file it is gone from and the way out:
+
+```
+coop adopt --all --from bob
+```
+
+It takes every file bob changed, not only the one with the declaration: his callers and tests were updated to the new names too, and a branch with his types and the old callers would not build. The agent is told to write its own code against his names, to run the command when the rest of its change is done, and to build and test. From there it is a branch built on his, merged as below.
+
+The warning never stops an edit and never takes a file by itself. If his change comes after the code that uses the name was written, the agent hears of it at its next edit, or is kept from finishing once.
+
+It is a comparison of syntax, on purpose narrow, so that it does not cry wolf: a name that reaches the code through a re-export or an inferred type (`const doc = load()`), a member of a class, and a change of a type that keeps its name are not seen. Nothing is said when the teammate's file does not parse at that moment, when it re-exports with `export *`, or when both sides changed the declaring file (then the trial merge speaks).
 
 ### Merging the two branches
 
@@ -236,7 +259,7 @@ It changes nothing when it cannot finish, and says why:
 - **One branch on top of one other.** A branch built on someone's work cannot be built on by a third, and cannot take from a second teammate ([#13](https://github.com/LeoBernazzoli/co-op/issues/13)).
 - **The restack happens on a developer's machine.** Until it has been run and pushed, the pull request of the second branch shows conflicts.
 - **If the work you built on is abandoned or rewritten**, what you put on top of it conflicts. Nothing can prevent that.
-- **Only the files you name and the files of theirs those import are taken.** A stylesheet or a test that goes with them is named in the answer, and taken by naming it.
+- **Only the files you name and the files of theirs those import are taken.** A stylesheet or a test that goes with them is named in the answer, and taken by naming it. `--all` takes every file they changed (40 at most), leaving out the ones co-op never writes.
 - **Needs the teammate to share their code**, and is refused for a file co-op never writes: see the [security model](#security-model).
 
 ## The live view

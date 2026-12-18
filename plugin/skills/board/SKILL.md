@@ -50,14 +50,19 @@ Never copy their file into yours by hand to "have it": git would then see two di
 ```
 coop adopt <file>... --from <user>   their unmerged version of those files in your working tree, merged with what you changed
                                      in them, plus the files of theirs those import
+coop adopt --all --from <user>       the same for every file they changed
 coop stack                           what your branch is built on, and whose branch is built on yours
 coop restack                         once their branch is on main: merge main into yours on top of what was shared
 coop adopt --drop <file>             stop treating a file as theirs: what is in it counts as your change from here on
 ```
 
-Use `coop adopt` when both changes need the same lines or your code depends on a name their branch removes. Git can merge different files cleanly and still leave a broken build.
+Use `coop adopt` when both changes need the same lines, not to have their feature early.
 
-For a rename, check the change with `coop show <file> --from <user> --diff`. Agree when the migration is ready. Use `coop who` to find the related callers, data and tests and adopt them together with the declarations. Adoption follows imports, so callers need to be named explicitly. Update your code to the new names and run the build and tests on your branch.
+Use `coop adopt --all` when coop tells you that your code uses a name their branch no longer has (they renamed or removed a field, a type, a function). git merges the two branches without a conflict and the result does not build, so "whoever merges second fixes it" leaves a broken main. Instead:
+
+1. Read their names: `coop show <file> --from <user> --diff`. Write your code against them.
+2. When the rest of your change is done, run `coop adopt --all --from <user>`. It takes every file they changed, the callers and tests they updated included, so your branch builds on its own. Taking only the file with the declaration would leave their old callers in your tree, and your build broken.
+3. Build and test. A failure inside their files means they are still mid-change: run the command again a little later. Do not fix their files yourself.
 
 After adoption:
 

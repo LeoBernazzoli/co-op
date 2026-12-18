@@ -450,7 +450,7 @@ async function hunksBetween(root, before, after) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+b9db182fc7" : "dev";
+var BUILD = true ? "0.1.0+fc554dd5bf" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1688,16 +1688,24 @@ function noteImports(session, hits) {
     if (!fresh.length) continue;
     let group = groups.get(peer.clientId);
     if (!group) {
-      group = { peer, reasons: [], paths: /* @__PURE__ */ new Set(), adoptable };
+      group = { peer, reasons: [], source, adoptable };
       groups.set(peer.clientId, group);
     }
-    group.paths.add(source);
-    group.reasons.push(`${consumer} uses ${nameList(fresh)} missing from ${peer.user}'s ${source}.`);
+    group.reasons.push(`${consumer} uses ${nameList(fresh)}, which ${peer.user}'s unmerged ${source} no longer has.`);
   }
   const lines = [];
-  for (const { peer, reasons, paths, adoptable } of groups.values()) {
-    const how = adoptable ? `To keep this branch building alone and after merging, use \`coop adopt ${[...paths].map(shellPath).join(" ")} --from ${shellName(peer.user)}\`. For a rename, coordinate with them and adopt the related callers, data and tests together when ready (coop who). Update your code to the new names and run build and tests. Your branch will include their work. Tell your user to merge after ${peer.user} and run git fetch and coop restack once their branch lands.` : `Coordinate the new names and merge order with ${peer.user} before finishing.`;
-    lines.push(`coop: ${reasons.join(" ")} Git may merge cleanly but the result will not build with those names. ${how}`);
+  for (const { peer, reasons, source, adoptable } of groups.values()) {
+    const told = `import-how|${peer.clientId}`;
+    const take = `coop adopt --all --from ${shellName(peer.user)}`;
+    let how;
+    if (session.seen.has(told)) how = adoptable ? `Same way out: their names, then \`${take}\`.` : `Same as before: settle it with ${peer.user}.`;
+    else if (adoptable) {
+      how = `git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff). When the rest of your change is done, run \`${take}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Their branch is then merged before yours; the command says what to tell your user.`;
+    } else {
+      how = `git will merge the two branches without a conflict, and the result will not build. Their names: coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff. Tell your user which branch has to follow the other's names, and settle it with ${peer.user} (coop msg send ${shellName(peer.user)} "...").`;
+    }
+    session.seen.add(told);
+    lines.push(`coop: ${reasons.join(" ")} ${how}`);
   }
   return lines.join("\n") || void 0;
 }
@@ -3073,7 +3081,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return text2;
   };
-  const checkImports = async (deadline, edit) => {
+  const findBrokenImports = async (deadline, edit) => {
     const graph2 = code;
     if (!graph2) return [];
     const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
@@ -3127,6 +3135,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return (await Promise.all(checks)).filter((item) => item !== null);
   };
+  const checkImports = (deadline, edit) => findBrokenImports(deadline, edit).catch((error) => {
+    log(`could not check imports against teammates' versions: ${String(error)}`);
+    return [];
+  });
   const forecastEdit = async (tool, input, path) => {
     const forecasts = /* @__PURE__ */ new Map();
     const sharing = sharingOn(path);
@@ -3289,14 +3301,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const entry = await gitResult(repo.root, ["--literal-pathspecs", "ls-tree", "-z", commit, "--", path]);
     return entry.code === 0 && !entry.stdout ? null : void 0;
   };
-  const adopt2 = async (wanted, from, deps) => {
+  const adopt2 = async (wanted, from, deps, all = false) => {
     const blank = { ok: false, user: from, branch: "", files: [], skipped: [], conflicts: [], related: [] };
     const fail = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json)`);
     if (!relay?.connected) return fail("not connected to the relay");
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, "")).filter(Boolean))];
     const first = paths[0];
-    if (!first) return fail("say which file: coop adopt <file> --from <user>");
+    if (all ? !from || first : !first) return fail("say which file: coop adopt <file> --from <user>, or all of theirs: coop adopt --all --from <user>");
     await rescan();
     const branch = own.branch;
     if (!branch || branch === "no-commits" || branch.startsWith("detached@")) return fail("check out a branch first: what a branch is built on is remembered per branch");
@@ -3322,34 +3334,37 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const aliases = loadAliases(repo.root);
       const got = /* @__PURE__ */ new Map();
       const skipped = [];
-      const queue = paths.map((path) => ({ path, because: "" }));
+      const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: "", named: !all }));
       for (let next = queue.shift(); next; next = queue.shift()) {
-        const { path, because } = next;
+        const { path, because, named: named2 } = next;
         if (got.has(path) || skipped.some((item) => item.path === path)) continue;
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who3);
         const ignored = (await gitResult(repo.root, ["check-ignore", "-q", "--", path])).code === 0;
         const problem = unsafeToWrite(path) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null);
-        if (problem && !because) return fail(`${path} ${problem}`, who3);
+        if (problem && named2) return fail(`${path} ${problem}`, who3);
         if (problem) {
           skipped.push({ path, why: problem });
           continue;
         }
-        if (got.size >= LIMITS.maxAdopted) return fail(`with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who3);
+        if (got.size >= LIMITS.maxAdopted) {
+          return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: name the ones you need` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who3);
+        }
         const reply2 = await askCode(peer, path, "", "adopt");
-        if (!reply2.ok && !because) return fail(`${path}: ${reply2.error}`, who3);
+        if (!reply2.ok && named2) return fail(`${path}: ${reply2.error}`, who3);
         if (!reply2.ok) {
           skipped.push({ path, why: reply2.error });
           continue;
         }
         got.set(path, { reply: reply2, because });
-        if (!deps) continue;
+        if (!deps || all) continue;
         for (const specifier of importSpecifiers(reply2.text)) {
           const needs = resolveAmong(path, specifier, theirs, aliases);
-          if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path });
+          if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path, named: false });
         }
       }
       const fork = await baseCommit(repo.root);
-      const peerFork = got.get(first)?.reply.base;
+      if (got.size === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who3, skipped });
+      const peerFork = got.values().next().value?.reply.base;
       if (!fork || !peerFork) return fail("cannot determine where both branches started: nothing was taken", who3);
       if ([...got.values()].some(({ reply: reply2 }) => reply2.base !== peerFork)) return fail(`${peer.user}'s base changed during adoption: try again`, who3);
       const common = await commonBase(repo.root, fork, peerFork);
@@ -3692,7 +3707,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${users}'s were built 
         } else if (route === "POST /adopt") {
           const body = JSON.parse(await readBody(req));
           const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path) => typeof path === "string").slice(0, LIMITS.maxAdopted);
-          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt2(paths, sanitizeUser(body.from), body.deps !== false));
+          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt2(paths, sanitizeUser(body.from), body.deps !== false, body.all === true));
         } else if (route === "POST /restack") {
           const body = JSON.parse(await readBody(req));
           reply(res, await restack2(typeof body.onto === "string" ? body.onto.trim().slice(0, 200) : "", body.landed === true));
@@ -3804,6 +3819,8 @@ When both changes need the same lines (one signature, one import line), build yo
                                     Put their unmerged version of the files in your working tree, merged
                                     with what you changed in them, along with the files of theirs they
                                     import. Your branch then contains that work and is merged after theirs
+  coop adopt --all --from <user>    The same for every file they changed: when your code needs names their
+                                    branch renames or removes, the callers they updated have to come too
   coop adopt --drop <file>... | --drop --all
                                     Stop treating files as theirs: they count as your own change again
   coop stack [--json]               What this branch is built on, and whose branch is built on it
@@ -4201,7 +4218,7 @@ var ADOPT_STATE = {
 var AFTER_THEIRS = "commit, git fetch, coop restack";
 async function adopt(args) {
   const { flags, rest } = parseArgs(args, ["--from"]);
-  const usage = "usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --drop <file>... | --drop --all";
+  const usage = "usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all";
   if (flags.has("--drop")) {
     if (rest.length === 0 && !flags.has("--all")) throw new Error(usage);
     const r2 = await request(await daemonHere(), "POST", "/adopt", { drop: true, paths: rest, all: flags.has("--all") }, 2e4);
@@ -4210,8 +4227,9 @@ async function adopt(args) {
     );
     return;
   }
-  if (rest.length === 0) throw new Error(usage);
-  const r = await request(await daemonHere(), "POST", "/adopt", { paths: rest, from: flags.get("--from") ?? "", deps: !flags.has("--no-deps") }, 9e4);
+  const all = flags.has("--all");
+  if (all ? rest.length > 0 || !flags.get("--from") : rest.length === 0) throw new Error(usage);
+  const r = await request(await daemonHere(), "POST", "/adopt", { paths: rest, from: flags.get("--from") ?? "", deps: !flags.has("--no-deps"), all }, 9e4);
   if (flags.has("--json")) {
     console.log(JSON.stringify(r));
     if (!r.ok) process.exitCode = 1;

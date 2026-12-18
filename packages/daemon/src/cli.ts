@@ -55,6 +55,8 @@ When both changes need the same lines (one signature, one import line), build yo
                                     Put their unmerged version of the files in your working tree, merged
                                     with what you changed in them, along with the files of theirs they
                                     import. Your branch then contains that work and is merged after theirs
+  coop adopt --all --from <user>    The same for every file they changed: when your code needs names their
+                                    branch renames or removes, the callers they updated have to come too
   coop adopt --drop <file>... | --drop --all
                                     Stop treating files as theirs: they count as your own change again
   coop stack [--json]               What this branch is built on, and whose branch is built on it
@@ -524,7 +526,7 @@ const AFTER_THEIRS = 'commit, git fetch, coop restack';
 
 async function adopt(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from']);
-  const usage = 'usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --drop <file>... | --drop --all';
+  const usage = 'usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all';
   if (flags.has('--drop')) {
     if (rest.length === 0 && !flags.has('--all')) throw new Error(usage);
     const r = await request<{ dropped: string[] }>(await daemonHere(), 'POST', '/adopt', { drop: true, paths: rest, all: flags.has('--all') }, 20_000);
@@ -535,8 +537,9 @@ async function adopt(args: string[]): Promise<void> {
     );
     return;
   }
-  if (rest.length === 0) throw new Error(usage);
-  const r = await request<AdoptResult>(await daemonHere(), 'POST', '/adopt', { paths: rest, from: flags.get('--from') ?? '', deps: !flags.has('--no-deps') }, 90_000);
+  const all = flags.has('--all');
+  if (all ? rest.length > 0 || !flags.get('--from') : rest.length === 0) throw new Error(usage);
+  const r = await request<AdoptResult>(await daemonHere(), 'POST', '/adopt', { paths: rest, from: flags.get('--from') ?? '', deps: !flags.has('--no-deps'), all }, 90_000);
   if (flags.has('--json')) {
     console.log(JSON.stringify(r));
     if (!r.ok) process.exitCode = 1;
