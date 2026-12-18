@@ -450,7 +450,7 @@ async function hunksBetween(root, before, after) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+5d5af08947" : "dev";
+var BUILD = true ? "0.1.0+77319c1664" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1013,7 +1013,9 @@ function mergeTexts(mine, base, theirs) {
   });
 }
 async function trialMerge(mine, base, theirs) {
-  [mine, base, theirs] = alike([mine, base, theirs], mine).texts;
+  if ([mine, base, theirs].some((text2) => text2?.includes("\r\n"))) {
+    [mine, base, theirs] = [mine, base, theirs].map((text2) => text2?.replace(/\r\n/g, "\n") ?? null);
+  }
   if (mine === theirs || mine === base || theirs === base) return { conflicts: [] };
   if (mine === null) return { conflicts: [], whole: "deleted-here" };
   if (theirs === null) return { conflicts: [], whole: "deleted-there" };

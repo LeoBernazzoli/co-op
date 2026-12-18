@@ -127,7 +127,11 @@ function mergeTexts(mine: string, base: string, theirs: string): Promise<{ confl
  * common base, deleted here, or deleted there.
  */
 export async function trialMerge(mine: string | null, base: string | null, theirs: string | null): Promise<Trial> {
-  [mine, base, theirs] = alike([mine, base, theirs], mine).texts as [string | null, string | null, string | null];
+  // Only conflicts are counted here, nothing is written: every CR goes, even from a text that mixes
+  // both line ends, as the file an Edit with `\n` in it is about to make of a CRLF one does.
+  if ([mine, base, theirs].some((text) => text?.includes('\r\n'))) {
+    [mine, base, theirs] = [mine, base, theirs].map((text) => text?.replace(/\r\n/g, '\n') ?? null) as [string | null, string | null, string | null];
+  }
   // The same on both sides, or changed on one side only: nothing to merge.
   if (mine === theirs || mine === base || theirs === base) return { conflicts: [] };
   if (mine === null) return { conflicts: [], whole: 'deleted-here' };

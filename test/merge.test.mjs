@@ -55,9 +55,12 @@ test('a checkout with CRLF line ends (git on Windows) merges with LF ones, and k
   const lf = await mergeFile(text('a', 'B', 'c', 'd', 'e'), crlf(BASE), crlf(text('a', 'b', 'c', 'D', 'e')));
   assert.deepEqual(lf, { conflicts: 0, merged: text('a', 'B', 'c', 'D', 'e') });
 
-  // A file that mixes both is merged as it is: its CRs may be the point.
+  // An Edit whose new lines use \n, made to a CRLF file, leaves it mixed: it is still tried on its code.
+  const inserted = crlf(text('a', 'b')) + 'X\n' + crlf(text('c', 'd', 'e'));
+  assert.equal(await count(inserted, text('a', 'b', 'c', 'd', 'E')), 0, 'a mixed file is compared without its CRs');
+  // Merged to be written, a file that mixes both is merged as it is: its CRs may be the point.
   const mixed = 'a\r\nB\nc\nd\ne\n';
-  assert.equal(await count(mixed, crlf(text('a', 'b', 'c', 'D', 'e'))) > 0, true);
+  assert.equal((await mergeFile(mixed, crlf(BASE), crlf(text('a', 'b', 'c', 'D', 'e')))).conflicts > 0, true);
 });
 
 test('a side that did not change the file never conflicts; a deletion against a change does', async () => {
