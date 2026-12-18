@@ -33,6 +33,12 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
  */
 export const DEFAULT_SCENARIO = 'toolbar';
 export const scenarioOf = (report) => report.scenario ?? DEFAULT_SCENARIO;
+/** How many seconds after the first session the second one started: 0 for reports from before --stagger. */
+export const staggerOf = (report) => Number(report.stagger?.seconds) || 0;
+/** The name runs are grouped, compared and written under: the scenario, and the stagger when there is one. */
+export const groupKey = (scenario, stagger) => (stagger > 0 ? `${scenario}@${stagger}s` : scenario);
+/** What a person reads after the scenario's name when the second session started later. */
+const later = (summary) => (summary.stagger > 0 ? `, second session ${summary.stagger} s later` : '');
 
 /** The order of the tables: the scenarios bench/README.md describes, then any other by name. */
 const SCENARIO_ORDER = ['toolbar', 'field-rename', 'module-split'];
@@ -92,6 +98,7 @@ export function summarize(reports) {
   return {
     kind: kindOf(first),
     scenario: scenarioOf(first),
+    stagger: staggerOf(first),
     runs: runs.length,
     validRuns: valid.length,
     invalidRuns: runs.length - valid.length - failed,
@@ -130,17 +137,21 @@ function modelOf(report) {
   return [...new Set(modelsOf(report))].sort().join(' + ') || null;
 }
 
-/** Reports grouped by scenario, each group summarized; the scenarios in a fixed order. */
+/**
+ * Reports grouped by scenario, each group summarized; the scenarios in a fixed order. Runs whose
+ * second session started later (--stagger) are a group of their own, after the scenario's plain one.
+ */
 export function summarizeByScenario(reports) {
   const groups = new Map();
   for (const report of reports) {
-    const name = scenarioOf(report);
-    if (!groups.has(name)) groups.set(name, []);
-    groups.get(name).push(report);
+    const key = groupKey(scenarioOf(report), staggerOf(report));
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(report);
   }
-  return [...groups.keys()]
-    .sort((a, b) => scenarioRank(a) - scenarioRank(b) || a.localeCompare(b))
-    .map((scenario) => ({ scenario, reports: groups.get(scenario), summary: summarize(groups.get(scenario)) }));
+  return [...groups.values()]
+    .map((like) => ({ scenario: scenarioOf(like[0]), stagger: staggerOf(like[0]), reports: like }))
+    .sort((a, b) => scenarioRank(a.scenario) - scenarioRank(b.scenario) || a.scenario.localeCompare(b.scenario) || a.stagger - b.stagger)
+    .map((group) => ({ ...group, key: groupKey(group.scenario, group.stagger), summary: summarize(group.reports) }));
 }
 
 /** The settings files a report's sessions read; null for reports from before the runner chose them. */
@@ -149,8 +160,9 @@ const settingSourcesOf = (report) => report.sessionConfig?.settingSources ?? nul
 /**
  * The committed real runs without co-op: what the same work costs when nobody coordinates.
  * Given the reports under comparison, only the runs like theirs: the same scenario, the same
- * model, and sessions that read the same settings files (an effort level or a plugin in the
- * settings changes the cost as much as co-op does). Without them, the default scenario's.
+ * model, the second session started as late (--stagger), and sessions that read the same
+ * settings files (an effort level or a plugin in the settings changes the cost as much as
+ * co-op does). Without them, the default scenario's, both sessions started together.
  */
 export function loadBaseline(dir, like = []) {
   let names;
@@ -162,10 +174,12 @@ export function loadBaseline(dir, like = []) {
   const sources = new Set(like.map(settingSourcesOf));
   const scenarios = new Set(like.length > 0 ? like.map(scenarioOf) : [DEFAULT_SCENARIO]);
   const models = new Set(like.map(modelOf).filter(Boolean));
+  const staggers = new Set(like.length > 0 ? like.map(staggerOf) : [0]);
   const reports = names
     .map((name) => JSON.parse(readFileSync(path.join(dir, name), 'utf8')))
     .filter((report) => report.mode === 'claude' && !report.withCoop)
     .filter((report) => scenarios.has(scenarioOf(report)))
+    .filter((report) => staggers.has(staggerOf(report)))
     .filter((report) => models.size === 0 || models.has(modelOf(report)))
     .filter((report) => sources.size === 0 || sources.has(settingSourcesOf(report)));
   const baseline = summarize(reports);
@@ -194,7 +208,8 @@ export function readReference(file) {
   else if (data.scenarios && typeof data.scenarios === 'object') {
     summaries = Object.entries(data.scenarios)
       .filter(([, summary]) => isSummary(summary))
-      .map(([scenario, summary]) => ({ ...summary, scenario }));
+      // The key is the group's; older summaries carry no scenario of their own, and no stagger.
+      .map(([key, summary]) => ({ ...summary, scenario: summary.scenario ?? key, stagger: summary.stagger ?? 0 }));
   }
   if (!summaries) {
     console.error(`summarize: no reference: ${file} is neither a summary nor a report`);
@@ -205,12 +220,12 @@ export function readReference(file) {
     console.error(`summarize: no reference: ${file} has no measured run`);
     return null;
   }
-  return new Map(measured.map((summary) => [summary.scenario, summary]));
+  return new Map(measured.map((summary) => [groupKey(summary.scenario, summary.stagger ?? 0), summary]));
 }
 
-/** main's numbers for one scenario, or null. */
-export function loadReference(file, scenario = DEFAULT_SCENARIO) {
-  return readReference(file)?.get(scenario) ?? null;
+/** main's numbers for one scenario, its second session started `stagger` seconds later; or null. */
+export function loadReference(file, scenario = DEFAULT_SCENARIO, stagger = 0) {
+  return readReference(file)?.get(groupKey(scenario, stagger)) ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -260,7 +275,7 @@ export function renderMarkdown({ current, reference, baseline, title, level = 2 
     ['**Slowest session**, mean', (s) => duration(s?.slowestSessionMs), (c, r) => delta(c.slowestSessionMs, r?.slowestSessionMs, duration)],
   ];
   const lines = [
-    `${'#'.repeat(level)} ${title ?? `Benchmark: ${current.kind}, ${current.scenario} scenario`}`,
+    `${'#'.repeat(level)} ${title ?? `Benchmark: ${current.kind}, ${current.scenario} scenario${later(current)}`}`,
     '',
     header,
     `| --- | ${columns.map(() => '---').join(' | ')} | --- |`,
@@ -276,7 +291,7 @@ export function renderMarkdown({ current, reference, baseline, title, level = 2 
       `| ${i + 1} | ${run.effectiveOutcome} | ${run.outcome} | ${run.builtOnOther ? 'yes' : 'no'} | ${run.conflictFiles} | ${run.conflictHunks} | ${run.conflictingLines} | ${money(run.costUsd)} | ${duration(run.slowestSessionMs)} |`),
     '',
     `Build ${current.builds.join(', ') || '–'}; model ${current.models.join(', ') || '–'}; Claude Code ${current.claude.map((v) => v.replace(/\s*\(Claude Code\)/, '')).join(', ') || 'unknown'}.`,
-    reference ? `main: build ${reference.builds.join(', ') || '–'}.` : `No reference from main yet for the ${current.scenario} scenario: the first benchmarked merge sets it.`,
+    reference ? `main: build ${reference.builds.join(', ') || '–'}.` : `No reference from main yet for the ${current.scenario} scenario${later(current)}: the first benchmarked merge sets it.`,
     '',
     '</details>',
     '',
@@ -298,7 +313,7 @@ export function renderScenarios(sections, title) {
   return [
     `## ${title ?? `Benchmark: ${kind}`}`,
     '',
-    ...sections.map((section) => renderMarkdown({ ...section, title: `Scenario \`${section.current.scenario}\``, level: 3 })),
+    ...sections.map((section) => renderMarkdown({ ...section, title: `Scenario \`${section.current.scenario}\`${later(section.current)}`, level: 3 })),
   ].join('\n');
 }
 
@@ -333,14 +348,14 @@ function main() {
   const reports = options.files.map((file) => JSON.parse(readFileSync(file, 'utf8')));
   const groups = summarizeByScenario(reports);
   const references = new Map(options.references.flatMap((file) => [...(readReference(file) ?? [])]));
-  const sections = groups.map(({ scenario, reports: like, summary }) => ({
+  const sections = groups.map(({ key, reports: like, summary }) => ({
     current: summary,
-    reference: references.get(scenario) ?? null,
+    reference: references.get(key) ?? null,
     baseline: loadBaseline(options.history, like),
   }));
   const markdown = renderScenarios(sections, options.title);
   if (options.json) {
-    const scenarios = Object.fromEntries(groups.map(({ scenario, summary }) => [scenario, summary]));
+    const scenarios = Object.fromEntries(groups.map(({ key, summary }) => [key, summary]));
     writeFileSync(options.json, `${JSON.stringify({ scenarios }, null, 2)}\n`);
   }
   if (options.markdown) writeFileSync(options.markdown, markdown);

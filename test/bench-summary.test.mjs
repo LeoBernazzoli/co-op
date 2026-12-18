@@ -218,11 +218,12 @@ const shapedRun = (cost, outcome = 'textual-conflict') => ({
   sessions: { 'feature-a': session(cost, 1000), 'feature-b': session(cost, 2000) },
   merge: { conflictFiles: outcome === 'clean' ? 0 : 1, conflictHunks: outcome === 'clean' ? 0 : 1, steps: [] },
 });
-const shapedReport = ({ scenario, withCoop = false, model = 'claude-opus-5-5', cost = 1, outcome } = {}) => ({
+const shapedReport = ({ scenario, withCoop = false, model = 'claude-opus-5-5', cost = 1, outcome, stagger } = {}) => ({
   mode: 'claude',
   withCoop,
   coop: withCoop ? { shareCode: true, build: 'b' } : null,
   ...(scenario ? { scenario } : {}),
+  ...(stagger ? { stagger: { feature: 'feature-b', seconds: stagger } } : {}),
   sessionConfig: { model, settingSources: 'project,local' },
   runs: [shapedRun(cost, outcome)],
 });
@@ -334,6 +335,48 @@ test('the command line writes every scenario to the summary, and fails when one 
     writeFileSync(join(dir, 'failed.json'), JSON.stringify({ ...shapedReport({ scenario: 'module-split', withCoop: true }), runs: [{ index: 1, error: 'boom' }] }));
     const failed = await run(process.execPath, [script, join(dir, 'toolbar.json'), join(dir, 'failed.json'), '--history', dir]);
     assert.equal(failed.code, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runs whose second session started later are compared only with runs started the same way', async () => {
+  const groups = summarizeByScenario([
+    shapedReport({ scenario: 'field-rename', withCoop: true, cost: 2, stagger: 60 }),
+    shapedReport({ scenario: 'field-rename', withCoop: true, cost: 1 }),
+    shapedReport({ withCoop: true, cost: 1 }),
+    shapedReport({ scenario: 'field-rename', withCoop: true, cost: 4, stagger: 60 }),
+  ]);
+  assert.deepEqual(groups.map((group) => group.key), ['toolbar', 'field-rename', 'field-rename@60s'], 'after the scenario started together');
+  assert.deepEqual(groups.map((group) => group.summary.costUsd), [2, 2, 6]);
+  assert.deepEqual(groups.map((group) => group.summary.stagger), [0, 0, 60]);
+
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-stagger-'));
+  try {
+    writeFileSync(join(dir, 'together.json'), JSON.stringify(shapedReport({ scenario: 'field-rename', cost: 1 })));
+    writeFileSync(join(dir, 'later.json'), JSON.stringify(shapedReport({ scenario: 'field-rename', cost: 5, stagger: 60 })));
+    const later = shapedReport({ scenario: 'field-rename', withCoop: true, cost: 3, stagger: 60 });
+    assert.equal(loadBaseline(dir, [later]).costUsd, 10);
+    assert.equal(loadBaseline(dir, [shapedReport({ scenario: 'field-rename', withCoop: true })]).costUsd, 2, 'a report from before --stagger started both together');
+    assert.equal(loadBaseline(dir, [shapedReport({ scenario: 'field-rename', withCoop: true, stagger: 30 })]), null);
+
+    const markdown = renderScenarios(groups.map(({ summary }) => ({ current: summary, reference: null, baseline: null })));
+    assert.match(markdown, /### Scenario `field-rename`\n/);
+    assert.match(markdown, /### Scenario `field-rename`, second session 60 s later\n/);
+    assert.match(markdown, /No reference from main yet for the field-rename scenario, second session 60 s later:/);
+    assert.match(renderMarkdown({ current: groups[2].summary, reference: null, baseline: null }), /^## Benchmark: co-op \+ code sharing, field-rename scenario, second session 60 s later\n/);
+
+    // main's numbers come back under the same key, so a later run meets the later reference only.
+    writeFileSync(join(dir, 'coop-later.json'), JSON.stringify(later));
+    writeFileSync(join(dir, 'coop-together.json'), JSON.stringify(shapedReport({ scenario: 'field-rename', withCoop: true, cost: 7 })));
+    const script = join(RESULTS, '..', 'summarize.mjs');
+    const written = await run(process.execPath, [script, join(dir, 'coop-later.json'), join(dir, 'coop-together.json'), '--history', dir, '--json', join(dir, 's.json')]);
+    assert.equal(written.code, 0, written.stderr);
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, 's.json'), 'utf8')).scenarios), ['field-rename', 'field-rename@60s']);
+    assert.equal(loadReference(join(dir, 's.json'), 'field-rename', 60).costUsd, 6);
+    assert.equal(loadReference(join(dir, 's.json'), 'field-rename').costUsd, 14);
+    const compared = await run(process.execPath, [script, join(dir, 'coop-later.json'), '--history', dir, '--reference', join(dir, 's.json')]);
+    assert.match(compared.stdout, /\| \*\*Cost of the two sessions\*\*, mean \| \$10\.00 \| \$6\.00 \| \$6\.00 \| \+0% \|/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

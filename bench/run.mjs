@@ -105,6 +105,8 @@ Usage: node bench/run.mjs [options]
   --fixtures <name>   Fixture set used by --dry-run (default "${DEFAULT_FIXTURES}").
   --model <name>      Model for the Claude sessions (default: your Claude Code default).
   --timeout-min <n>   Give up on a Claude session after n minutes (default ${DEFAULT_SESSION_TIMEOUT_MIN}).
+  --stagger <s>       Start feature-b's session s seconds after feature-a's (default 0:
+                      together), as when one developer starts while the other is at work.
   --keep              Keep the temporary directory with the clones.
   --with-coop         Load the co-op plugin in both sessions, with a relay between
                       them. With --dry-run it only tests that plumbing.
@@ -997,6 +999,10 @@ async function runOnce(index, options, artifactsDir) {
     say(options.dryRun ? `applying fixtures "${options.fixtures}"` : 'running two Claude sessions in parallel (this takes a while)');
     const sessionList = await Promise.all(
       FEATURES.map(async (feature, i) => {
+        if (i > 0 && options.stagger > 0) {
+          say(`${feature.name}: starting ${options.stagger} s after ${FEATURES[0].name}`);
+          await new Promise((resolve) => setTimeout(resolve, options.stagger * 1000));
+        }
         const session = options.dryRun
           ? await applyFixture(clones[i], path.join(FIXTURES_DIR, options.fixtures, `${feature.name}.patch`))
           : await runClaudeSession(clones[i], options.prompts[feature.name], {
@@ -1245,7 +1251,7 @@ function printSummary(report, reportFile) {
   const { summary } = report;
   const percent = (value) => (value == null ? 'n/a' : `${Math.round(value * 100)}%`);
   out('');
-  const what = (report.withCoop ? `with co-op ${report.coop.build ?? ''}`.trim() + (report.coop.shareCode ? ', code sharing on' : '') : 'baseline without co-op') + `, scenario "${report.scenario}"`;
+  const what = (report.withCoop ? `with co-op ${report.coop.build ?? ''}`.trim() + (report.coop.shareCode ? ', code sharing on' : '') : 'baseline without co-op') + `, scenario "${report.scenario}"` + (report.stagger ? `, ${report.stagger.feature} ${report.stagger.seconds} s later` : '');
   out(`co-op benchmark: ${report.mode === 'dry-run' ? `dry run with fixtures "${report.fixtures}"${report.withCoop ? ', co-op plumbing only' : ''}` : what}, ${summary.runs} run${summary.runs === 1 ? '' : 's'}`);
   report.runs.forEach(printRun);
   out('');
@@ -1299,6 +1305,7 @@ function parseOptions(argv) {
         fixtures: { type: 'string', default: DEFAULT_FIXTURES },
         model: { type: 'string' },
         'timeout-min': { type: 'string', default: String(DEFAULT_SESSION_TIMEOUT_MIN) },
+        stagger: { type: 'string', default: '0' },
         keep: { type: 'boolean', default: false },
         'with-coop': { type: 'boolean', default: false },
         'share-code': { type: 'boolean', default: false },
@@ -1313,6 +1320,9 @@ function parseOptions(argv) {
   const timeoutMin = Number(values['timeout-min']);
   if (!Number.isInteger(runs) || runs < 1) usageError('--runs takes a positive integer');
   if (!(timeoutMin > 0)) usageError('--timeout-min takes a positive number');
+  const stagger = Number(values.stagger);
+  // Whole seconds: runs are compared only with runs started the same way, so the value is a key.
+  if (!/^\d+$/.test(values.stagger) || stagger > 3600) usageError('--stagger takes a whole number of seconds, from 0 to 3600');
   if (values['share-code'] && !values['with-coop']) usageError('--share-code needs --with-coop');
   if (values.scenario !== undefined && values['dry-run']) usageError('--scenario picks the tasks of the two sessions, and a dry run has none: it applies --fixtures');
   return {
@@ -1322,6 +1332,7 @@ function parseOptions(argv) {
     fixtures: values.fixtures,
     model: values.model,
     timeoutMs: timeoutMin * 60_000,
+    stagger,
     keep: values.keep,
     withCoop: values['with-coop'],
     shareCode: values['share-code'],
@@ -1418,6 +1429,8 @@ async function main() {
     coop: options.withCoop ? { build: options.coopBuild, plugin: path.relative(REPO_DIR, COOP_PLUGIN_DIR), shareCode: options.shareCode } : null,
     fixtures: options.dryRun ? options.fixtures : null,
     scenario: options.scenario,
+    // Runs are compared only with runs whose second session started as late (bench/summarize.mjs).
+    stagger: options.stagger > 0 ? { feature: FEATURES[1].name, seconds: options.stagger } : null,
     environment: {
       node: process.version,
       platform: `${process.platform}-${process.arch}`,
