@@ -4022,6 +4022,102 @@ var Query = class {
   }
 };
 
+// packages/graph/src/fields.ts
+function declaredFields(root) {
+  const shapes = /* @__PURE__ */ new Map();
+  for (const statement of root.namedChildren) {
+    const node = statement?.type === "export_statement" ? statement.childForFieldName("declaration") : statement;
+    if (node?.type !== "interface_declaration" && node?.type !== "type_alias_declaration") continue;
+    const name2 = node.childForFieldName("name")?.text;
+    if (!name2) continue;
+    const body2 = node.childForFieldName("body") ?? node.childForFieldName("value");
+    if (!body2 || !["interface_body", "object_type"].includes(body2.type)) continue;
+    if (shapes.has(name2) || node.namedChildren.some((c) => c?.type === "extends_type_clause")) {
+      shapes.set(name2, null);
+      continue;
+    }
+    const fields = /* @__PURE__ */ new Set();
+    shapes.set(name2, fields);
+    for (const member of body2.namedChildren) {
+      if (!member || member.type === "comment") continue;
+      const key = member.childForFieldName("name");
+      if (member.type !== "property_signature" || key?.type !== "property_identifier") {
+        shapes.set(name2, null);
+        break;
+      }
+      fields.add(key.text);
+    }
+  }
+  return shapes;
+}
+function importedFields(root, imports) {
+  if (imports.length === 0) return;
+  const byName = new Map(imports.map((item) => [item.local, item]));
+  const bindings = /* @__PURE__ */ new Map();
+  const scopes = [];
+  const bind = (id, binding) => {
+    if (id?.type !== "identifier") return;
+    const scope = scopes.at(-1);
+    if (!scope.has(id.text)) scope.set(id.text, bindings.get(id.text) ?? null);
+    bindings.set(id.text, binding);
+  };
+  const element = (arrow) => {
+    if (arrow?.type !== "arrow_function") return null;
+    const args2 = arrow.parent;
+    if (args2?.type !== "arguments" || args2.firstNamedChild?.id !== arrow.id) return null;
+    const method = args2.parent?.childForFieldName("function");
+    if (!/^(map|filter|find|some|every|forEach|flatMap)$/.test(method?.childForFieldName("property")?.text ?? "")) return null;
+    const receiver = method?.childForFieldName("object");
+    const list = receiver?.type === "identifier" ? bindings.get(receiver.text) : null;
+    return list?.array ? { item: list.item, array: false } : null;
+  };
+  const cursor = root.walk();
+  let depth = 0;
+  const scoped = /* @__PURE__ */ new Set(["program", "statement_block", "function_declaration", "function_expression", "arrow_function", "method_definition", "for_in_statement"]);
+  walk: for (; ; ) {
+    const kind = cursor.nodeType;
+    if (scoped.has(kind)) scopes.push(/* @__PURE__ */ new Map());
+    if (kind === "required_parameter" || kind === "optional_parameter" || kind === "variable_declarator") {
+      const node = cursor.currentNode;
+      let type = node.childForFieldName("type")?.firstNamedChild;
+      if (type?.type === "readonly_type") type = type.firstNamedChild;
+      const array = type?.type === "array_type";
+      if (array) type = type?.firstNamedChild;
+      const item = type?.type === "type_identifier" ? byName.get(type.text) : null;
+      const params = !type && kind === "required_parameter" ? node.parent : null;
+      const inferred = params?.firstNamedChild?.id === node.id ? element(params.parent) : null;
+      bind(node.childForFieldName("pattern") ?? node.childForFieldName("name"), item ? { item, array } : inferred);
+    } else if (kind === "arrow_function") {
+      const arrow = cursor.currentNode;
+      const parameter = arrow.childForFieldName("parameter");
+      if (parameter) bind(parameter, element(arrow));
+    } else if (kind === "for_in_statement") {
+      const node = cursor.currentNode;
+      const right = node.childForFieldName("right");
+      const list = right?.type === "identifier" && node.childForFieldName("operator")?.text === "of" ? bindings.get(right.text) : null;
+      bind(node.childForFieldName("left"), list?.array ? { item: list.item, array: false } : null);
+    } else if (kind === "member_expression") {
+      const node = cursor.currentNode;
+      const object = node.childForFieldName("object");
+      const binding = object?.type === "identifier" ? bindings.get(object.text) : null;
+      const property = node.childForFieldName("property");
+      if (binding && !binding.array && property?.type === "property_identifier") (binding.item.fields ??= []).push(property.text);
+    }
+    if (cursor.gotoFirstChild()) {
+      depth++;
+      continue;
+    }
+    for (; ; ) {
+      if (scoped.has(cursor.nodeType)) for (const [id, previous] of scopes.pop()) bindings.set(id, previous);
+      if (depth === 0) break walk;
+      if (cursor.gotoNextSibling()) break;
+      cursor.gotoParent();
+      depth--;
+    }
+  }
+  cursor.delete();
+}
+
 // packages/graph/src/extract.ts
 var GRAMMARS = {
   ".ts": "typescript",
@@ -4048,12 +4144,13 @@ function loadExtractor() {
       parser.setLanguage(await Language.load(wasm(`tree-sitter-${grammar}.wasm`, "tree-sitter-typescript")));
       parsers.set(grammar, parser);
     }
-    return (path, source) => {
+    return (path, source, check) => {
       const grammar = GRAMMARS[extname(path).toLowerCase()];
       const tree = grammar ? parsers.get(grammar)?.parse(source) : null;
       if (!tree) return null;
       try {
-        return extract(tree.rootNode);
+        if (check && tree.rootNode.hasError) return null;
+        return extract(tree.rootNode, check);
       } finally {
         tree.delete();
       }
@@ -4187,7 +4284,11 @@ function exportInto(node, info2, localExports) {
   const declaration = node.childForFieldName("declaration");
   if (declaration) {
     const names = declare(declaration, node, info2, true);
-    if (!isDefault) return;
+    if (!isDefault) {
+      if (!names.length) info2.namedExports?.set("*", null);
+      for (const name2 of names) info2.namedExports?.set(name2, null);
+      return;
+    }
     if (names[0]) info2.defaultExport = names[0];
     else {
       add(info2, "default", DECLARATION_KINDS[declaration.type] ?? "function", node, true, declaration);
@@ -4221,11 +4322,13 @@ function exportInto(node, info2, localExports) {
     info2.reexports.push({ exported: name2 ?? "*", imported: "*", from });
   }
 }
-function extract(root) {
+function extract(root, check) {
   const info2 = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
+  if (check === "exports") info2.namedExports = /* @__PURE__ */ new Map();
   const localExports = [];
   for (const statement of named(root)) {
     if (statement.type === "import_statement") importInto(statement, info2);
+    else if (check === "imports") continue;
     else if (statement.type === "export_statement") exportInto(statement, info2, localExports);
     else if (statement.type === "expression_statement") {
       const inner = named(statement)[0];
@@ -4233,6 +4336,7 @@ function extract(root) {
     } else declare(statement, statement, info2, false);
   }
   for (const [local, exported] of localExports) {
+    if (exported !== "default") info2.namedExports?.set(exported, null);
     let known = false;
     for (const symbol of info2.symbols) {
       if (symbol.name !== local && !symbol.name.startsWith(`${local}.`)) continue;
@@ -4242,6 +4346,15 @@ function extract(root) {
     if (!known) continue;
     if (exported === "default") info2.defaultExport = local;
     else if (exported !== local) info2.exportAliases[exported] = local;
+  }
+  if (check === "imports") importedFields(root, info2.imports);
+  if (info2.namedExports) {
+    const shapes = declaredFields(root);
+    for (const name2 of info2.namedExports.keys()) {
+      const local = Object.hasOwn(info2.exportAliases, name2) ? info2.exportAliases[name2] : name2;
+      info2.namedExports.set(name2, shapes.get(local) ?? null);
+    }
+    for (const item of info2.reexports) info2.namedExports.set(item.exported, null);
   }
   return info2;
 }
@@ -4465,6 +4578,7 @@ ${name2}`;
     for (const file of entry.reexportFrom) if (file) this.reexporters.get(file)?.delete(path);
   }
   // ---- names to nodes ------------------------------------------------------------------------
+  /** Resolve an import even when the importing file has not been written yet. */
   resolve(from, specifier) {
     const bases = [];
     if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {

@@ -247,7 +247,8 @@ export class CodeGraph {
 
   // ---- names to nodes ------------------------------------------------------------------------
 
-  private resolve(from: string, specifier: string): string | null {
+  /** Resolve an import even when the importing file has not been written yet. */
+  resolve(from: string, specifier: string): string | null {
     const bases: string[] = [];
     if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
       bases.push(posix.join(posix.dirname(from), specifier));

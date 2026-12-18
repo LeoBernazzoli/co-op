@@ -448,7 +448,7 @@ async function hunksBetween(root, before, after) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+1f9270dac7" : "dev";
+var BUILD = true ? "0.1.0+e35fe9f698" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -674,12 +674,13 @@ function symbolsAt(info, ranges, limit = 24) {
 }
 
 // packages/daemon/src/daemon.ts
-import { createHash as createHash4, randomBytes } from "node:crypto";
+import { createHash as createHash5, randomBytes } from "node:crypto";
 import { appendFileSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync6, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { createServer } from "node:http";
 import { basename as basename2, join as join7 } from "node:path";
 
 // packages/daemon/src/codegraph.ts
+import { createHash as createHash3 } from "node:crypto";
 import { readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
 import { join as join3, posix } from "node:path";
 var MAX_FILES = 8e3;
@@ -739,6 +740,7 @@ var LocalGraph = class _LocalGraph {
   pumping = false;
   total = 0;
   baseVersions = /* @__PURE__ */ new Map();
+  checked = /* @__PURE__ */ new Map();
   repo;
   graph;
   extract;
@@ -771,6 +773,50 @@ var LocalGraph = class _LocalGraph {
   }
   isSupported(path) {
     return this.supported(path);
+  }
+  /** Reuse unchanged consumers and providers across hooks. Neither side enters the live graph. */
+  inspect(path, text2, check) {
+    const key2 = `${check}:${path}:${createHash3("sha1").update(text2).digest("base64url")}`;
+    const cached = this.checked.get(key2);
+    if (cached !== void 0) return cached;
+    let info = null;
+    try {
+      info = this.extract(path, text2, check);
+    } catch {
+    }
+    if (this.checked.size >= 32) this.checked.delete(this.checked.keys().next().value);
+    this.checked.set(key2, info);
+    return info;
+  }
+  /** Resolve named imports in a proposed file without putting it in the checkout's graph. */
+  imports(path, text2) {
+    const result = /* @__PURE__ */ new Map();
+    for (const item of this.inspect(path, text2, "imports")?.imports ?? []) {
+      if (item.imported === "default" || item.imported === "*") continue;
+      const source = this.graph.resolve(path, item.from);
+      if (!source || source === path) continue;
+      if (!result.has(source)) result.set(source, []);
+      result.get(source).push(item);
+    }
+    return result;
+  }
+  /** Only report names present here and absent there. A star re-export could still supply a name. */
+  removed(path, here, there, imports) {
+    const before = this.inspect(path, here, "exports")?.namedExports;
+    const after = this.inspect(path, there, "exports")?.namedExports;
+    if (!before || !after || after.has("*")) return [];
+    const missing = /* @__PURE__ */ new Set();
+    for (const { imported, fields } of imports) {
+      if (!before.has(imported)) continue;
+      if (!after.has(imported)) missing.add(imported);
+      else {
+        const oldFields = before.get(imported);
+        const newFields = after.get(imported);
+        if (!oldFields || !newFields) continue;
+        for (const key2 of fields ?? []) if (oldFields.has(key2) && !newFields.has(key2)) missing.add(`${imported}.${key2}`);
+      }
+    }
+    return [...missing];
   }
   /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
   async sync() {
@@ -994,7 +1040,7 @@ async function trialMerge(mine, base, theirs) {
 }
 
 // packages/daemon/src/stack.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 import { mkdirSync as mkdirSync3, readFileSync as readFileSync5, readdirSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join6, posix as posix2 } from "node:path";
 
@@ -1067,7 +1113,7 @@ function writeBatch(root, files, log) {
 }
 
 // packages/daemon/src/stack.ts
-var snapshotHash = (text2) => createHash3("sha256").update(text2).digest("hex").slice(0, 32);
+var snapshotHash = (text2) => createHash4("sha256").update(text2).digest("hex").slice(0, 32);
 var MAX_SERVED_VERSIONS = 4;
 var MAX_SERVED = 400;
 var SERVED_TTL_MS = 60 * 24 * 36e5;
@@ -1599,6 +1645,32 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   return { note, overlapWith };
 }
 var MAX_NEAR_LINES = 3;
+function noteImports(session, hits) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const { consumer, source, peer, missing, adoptable } of hits) {
+    const fresh = missing.filter((name) => {
+      const key2 = `import|${peer.clientId}|${source}#${name}`;
+      if (session.seen.has(key2)) return false;
+      session.seen.add(key2);
+      session.seen.add(`near|${source}#${name.split(".")[0]}|${peer.clientId}`);
+      return true;
+    });
+    if (!fresh.length) continue;
+    let group = groups.get(peer.clientId);
+    if (!group) {
+      group = { peer, reasons: [], paths: /* @__PURE__ */ new Set(), adoptable };
+      groups.set(peer.clientId, group);
+    }
+    group.paths.add(source);
+    group.reasons.push(`${consumer} uses ${nameList(fresh)} missing from ${peer.user}'s ${source}.`);
+  }
+  const lines = [];
+  for (const { peer, reasons, paths, adoptable } of groups.values()) {
+    const how = adoptable ? `To keep this branch building alone and after merging, use \`coop adopt ${[...paths].map(shellPath).join(" ")} --from ${shellName(peer.user)}\`. For a rename, coordinate with them and adopt the related callers, data and tests together when ready (coop who). Update your code to the new names and run build and tests. Your branch will include their work. Tell your user to merge after ${peer.user} and run git fetch and coop restack once their branch lands.` : `Coordinate the new names and merge order with ${peer.user} before finishing.`;
+    lines.push(`coop: ${reasons.join(" ")} Git may merge cleanly but the result will not build with those names. ${how}`);
+  }
+  return lines.join("\n") || void 0;
+}
 function noteNear(session, hits, now) {
   const lines = [];
   for (const hit of hits) {
@@ -1925,6 +1997,7 @@ var STOP_WAIT_MS = 3500;
 var MAX_STOP_TRIALS = 12;
 var MAX_STOP_HOLDS = 3;
 var MAX_TRIAL_PEERS = 3;
+var MAX_IMPORT_SOURCES = 3;
 var GAVE_RECENTLY_MS = 6e4;
 var ADOPTED_CHECK_DEBOUNCE_MS = 600;
 var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md)(\/|$)/i;
@@ -2556,15 +2629,20 @@ async function runDaemon(repo, origin) {
         if (!relay?.connected || s.holds >= MAX_STOP_HOLDS) return null;
         await rescan();
         const shared2 = own.lights.filter((light) => light.kind === "edit" && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
-        if (shared2.length > 0) await Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path))), sleep2(STOP_WAIT_MS)]);
+        const deadline = sleep2(STOP_WAIT_MS);
+        const [, broken] = await Promise.all([
+          Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path))), deadline]),
+          checkImports(deadline)
+        ]);
+        const warning = noteImports(s, broken);
         const cutoff = Date.now() - NOTICE_TTL_MS;
         const news = inbox.length > 0 || notices.some((n) => n.hold && n.at >= cutoff && !s.seen.has(`notice|${n.id}`));
-        if (!news) return null;
+        if (!news && !warning) return null;
         s.holds += 1;
         return {
           decision: "block",
           reason: `coop: before you finish, this arrived since your last step:
-${takeMail(s).join("\n")}
+${[...takeMail(s), warning].filter(Boolean).join("\n")}
 If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`
         };
       }
@@ -2593,7 +2671,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (!EDIT_TOOLS.has(tool)) return null;
         const targets = code?.editTargets(tool, input.tool_input ?? {}, path) ?? null;
         const call = input.tool_input ?? {};
-        const forecasts = await Promise.race([forecastEdit(tool, call, path), sleep2(TRIAL_WAIT_MS).then(() => /* @__PURE__ */ new Map())]);
+        const deadline = sleep2(TRIAL_WAIT_MS);
+        const [forecasts, broken] = await Promise.all([
+          Promise.race([forecastEdit(tool, call, path), deadline.then(() => /* @__PURE__ */ new Map())]),
+          checkImports(deadline, { path, tool, call })
+        ]);
         const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
         const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer)).map((hit) => hit.peer.clientId));
         const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable });
@@ -2607,6 +2689,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         return context("PreToolUse", [
           ...takeMail(s),
           decision.note,
+          noteImports(s, broken),
           noteNear(s, nearHits(path, targets), now),
           noteDecisions(s, await decisionHits(s, path, targets, true), now)
         ]);
@@ -2641,7 +2724,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
   };
   const sleep2 = (ms) => new Promise((resolve4) => setTimeout(resolve4, ms));
-  const digest = (text2) => createHash4("sha1").update(text2).digest("base64url");
+  const digest = (text2) => createHash5("sha1").update(text2).digest("base64url");
   const readOwn = (path) => {
     const full = join7(repo.root, path);
     try {
@@ -2828,6 +2911,60 @@ If it changes what you are about to hand over, deal with it now or say so in you
       text2 = edit.replace_all === true ? text2.split(from).join(to) : text2.replace(from, () => to);
     }
     return text2;
+  };
+  const checkImports = async (deadline, edit) => {
+    const graph2 = code;
+    if (!graph2) return [];
+    const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
+    const sources = /* @__PURE__ */ new Set();
+    for (const peer of peers.values()) {
+      if (!peer.online || !peer.code) continue;
+      for (const light of peer.lights) {
+        if (light.kind === "edit" && !mine.has(light.path) && light.path !== edit?.path) sources.add(light.path);
+      }
+    }
+    if (!sources.size) return [];
+    const recent = own.lights.filter((l) => l.kind === "edit" && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
+    const consumers = recent.slice(0, MAX_STOP_TRIALS).map((l) => l.path);
+    if (edit) consumers.unshift(edit.path);
+    const checks = [];
+    const pending = /* @__PURE__ */ new Map();
+    for (const consumer of consumers) {
+      if (!graph2.isSupported(consumer) || unsafeToWrite(consumer)) continue;
+      if (consumer !== edit?.path && !graph2.code.file(consumer)?.imports.some((i) => sources.has(graph2.code.resolve(consumer, i.from) ?? ""))) continue;
+      const disk = readOwn(consumer);
+      if ("error" in disk) continue;
+      const text2 = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
+      if (!text2 || Buffer.byteLength(text2) > LIMITS.maxCodeBytes) continue;
+      for (const [source, imports] of graph2.imports(consumer, text2)) {
+        if (!sources.has(source) || unsafeToWrite(source)) continue;
+        const here = readOwn(source);
+        if ("error" in here || here.text === null) continue;
+        const local = here.text;
+        for (const { peer, light } of sharingOn(source)) {
+          if (sharedSnapshot(source, peer) !== null) continue;
+          const key3 = `${peer.clientId}|${source}`;
+          let version2 = pending.get(key3);
+          if (!version2) {
+            if (pending.size >= MAX_IMPORT_SOURCES) continue;
+            version2 = theirVersion(peer, light).then(async (reply2) => {
+              if (!reply2.ok || reply2.truncated || reply2.status !== "modified" || reply2.path !== source) return null;
+              if (reply2.base !== ownBase && (!reply2.base || await fileAt(repo.root, reply2.base, source) !== local)) return null;
+              return reply2.text;
+            });
+            pending.set(key3, version2);
+          }
+          checks.push(
+            Promise.race([version2, deadline]).then((there) => {
+              if (there == null) return null;
+              const missing = graph2.removed(source, local, there, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              return missing.length ? { consumer, source, peer, missing, adoptable: canAdoptFrom(peer) } : null;
+            })
+          );
+        }
+      }
+    }
+    return (await Promise.all(checks)).filter((item) => item !== null);
   };
   const forecastEdit = async (tool, input, path) => {
     const forecasts = /* @__PURE__ */ new Map();
