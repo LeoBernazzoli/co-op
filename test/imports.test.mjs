@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
+
+const types = 'export interface Item { kind: string; title: string; sizeBytes: number }\n';
+const read = "import type { Item as Doc } from './types';\nexport const title = (d: Doc) => d.title;\n";
+const page = "import { kindLabel as label } from './format';\n" + read + 'export const Page = (d: Doc) => <p>{label(d.kind)}</p>;\n';
+const changed = {
+  'types.ts': types.replace('kind', 'type').replace('sizeBytes', 'size'),
+  'format.ts': 'export const typeLabel = String;\n',
+};
+
+async function setup(t, options = {}, share = true) {
+  const world = await makeWorld({ 'types.ts': types, 'format.ts': 'export const kindLabel = String;\n', 'existing.ts': read }, ['alice', 'bob']);
+  const token = 'imports';
+  const relay = await startRelay(world.dir, token);
+  const alice = developer('alice', world.clones.alice, relay, token, options);
+  const bob = developer('bob', world.clones.bob, relay, token, { COOP_SHARE_CODE: String(share) });
+  t.after(async () => {
+    await Promise.allSettled([alice.stop(), bob.stop()]);
+    await relay.stop();
+    world.cleanup();
+  });
+  await Promise.all([alice.hook('SessionStart'), bob.hook('SessionStart')]);
+  const rename = async () => {
+    for (const [file, text] of Object.entries(changed)) writeFileSync(join(bob.clone, file), text);
+    await bob.hook('PostToolUse', { tool: 'Bash' });
+    await waitFor(async () => {
+      const board = await alice.who();
+      return board.graph.indexed > 0 && board.peers.some((p) => p.user === 'bob' && Object.keys(changed).every((file) => p.lights.some((l) => l.path === file)));
+    });
+  };
+  const propose = async (content, file = 'Page.tsx') => (await alice.hook('PreToolUse', { tool: 'Write', file, toolInput: { content } })).json?.hookSpecificOutput;
+  return { alice, rename, propose };
+}
+
+test('a proposed new page uses removed exports and fields before it exists on disk', async (t) => {
+  const { alice, rename, propose } = await setup(t);
+  await rename();
+  assert.equal(await propose(read), undefined, 'an unchanged field still works');
+  const message = (await propose(page))?.additionalContext ?? '';
+  assert.match(message, /Page.tsx/);
+  assert.match(message, /kindLabel/);
+  assert.match(message, /Item\.kind/);
+  assert.doesNotMatch(message, /sizeBytes/);
+  assert.match(message, /will not build/);
+  assert.match(message, /coop adopt (format.ts types.ts|types.ts format.ts) --from bob/);
+  assert.match(message, /merge after bob/);
+  assert.match(message, /coop restack/);
+  assert.equal(await propose(page), undefined, 'no repeat on retry');
+  assert.equal(readFileSync(join(alice.clone, 'types.ts'), 'utf8'), types, 'the warning never writes');
+  const adopted = await alice.coop('adopt', 'format.ts', 'types.ts', '--from', 'bob');
+  assert.equal(adopted.code, 0, adopted.stderr);
+  assert.equal(await propose(page.replace('kindLabel', 'typeLabel').replace('d.kind', 'd.type')), undefined);
+});
+
+test('an edit introducing a removed field is checked against the proposed text even with adopt disabled', async (t) => {
+  const { alice, rename } = await setup(t, { COOP_ADOPT: 'off' });
+  await rename();
+  const result = await alice.hook('PreToolUse', { tool: 'Edit', file: 'existing.ts', toolInput: { old_string: 'd.title', new_string: 'd.sizeBytes' } });
+  const note = result.json?.hookSpecificOutput?.additionalContext ?? '';
+  assert.match(note, /Item\.sizeBytes/);
+  assert.doesNotMatch(note, /coop adopt/);
+});
+
+test('a peer who renames after the write is caught before finishing, once', async (t) => {
+  const { alice, rename } = await setup(t);
+  writeFileSync(join(alice.clone, 'fresh.ts'), read.replace('d.title', 'd.kind'));
+  await alice.hook('PostToolUse', { tool: 'Write', file: 'fresh.ts' });
+  await rename();
+  const result = (await alice.hook('Stop')).json;
+  assert.equal(result?.decision, 'block');
+  assert.match(result.reason, /fresh.ts.*Item\.kind/s);
+  assert.equal((await alice.hook('Stop')).json, null);
+});
+
+test('a late rename reaches the next edit, even in another file, without another warning at Stop', async (t) => {
+  const { alice, rename, propose } = await setup(t);
+  const text = "import type { Item } from './types';\nexport const sizes = (rows: readonly Item[]) => rows.map((r) => r.sizeBytes);\n";
+  assert.equal(await propose(text, 'sizes.ts'), undefined);
+  writeFileSync(join(alice.clone, 'sizes.ts'), text);
+  await alice.hook('PostToolUse', { tool: 'Write', file: 'sizes.ts' });
+  await rename();
+  await waitFor(async () => (await alice.who()).own.some((l) => l.path === 'sizes.ts'));
+  const result = await propose(read, 'other.ts');
+  assert.match(result.additionalContext, /sizes.ts.*Item\.sizeBytes.*coop adopt types.ts --from bob/);
+  assert.equal((await alice.hook('Stop')).json, null);
+});
+
+test('no code sharing means no claim about what the other file exports', async (t) => {
+  const { rename, propose } = await setup(t, {}, false);
+  await rename();
+  assert.equal(await propose(page), undefined);
+});

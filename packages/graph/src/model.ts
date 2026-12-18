@@ -22,6 +22,8 @@ export interface ImportInfo {
   /** The name it has where it comes from; `default`, or `*` for a namespace import. */
   imported: string;
   from: string;
+  /** Only for an import check. Fields used on values explicitly typed with this import. */
+  fields?: string[];
 }
 
 export interface ReExportInfo {
@@ -40,6 +42,8 @@ export interface FileInfo {
   defaultExport: string | null;
   /** exported name -> local symbol, for `export { a as b }`. */
   exportAliases: Record<string, string>;
+  /** Only for an export check. Null means the name exists but its fields are unknown. */
+  namedExports?: Map<string, Set<string> | null>;
 }
 
 /** Where a change falls when it is outside every declaration: imports, top-level statements. */

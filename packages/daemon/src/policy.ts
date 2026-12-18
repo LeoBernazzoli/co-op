@@ -284,6 +284,46 @@ export interface NearHit {
 
 const MAX_NEAR_LINES = 3;
 
+export interface BrokenImport {
+  consumer: string;
+  source: string;
+  peer: Presence;
+  missing: string[];
+  adoptable: boolean;
+}
+
+/** One actionable warning per peer. A retry or another use of the same missing name adds no context. */
+export function noteImports(session: SessionState, hits: BrokenImport[]): string | undefined {
+  const groups = new Map<string, { peer: Presence; reasons: string[]; paths: Set<string>; adoptable: boolean }>();
+  for (const { consumer, source, peer, missing, adoptable } of hits) {
+    const fresh = missing.filter((name) => {
+      const key = `import|${peer.clientId}|${source}#${name}`;
+      if (session.seen.has(key)) return false;
+      session.seen.add(key);
+      session.seen.add(`near|${source}#${name.split('.')[0]}|${peer.clientId}`);
+      return true;
+    });
+    if (!fresh.length) continue;
+    let group = groups.get(peer.clientId);
+    if (!group) {
+      group = { peer, reasons: [], paths: new Set(), adoptable };
+      groups.set(peer.clientId, group);
+    }
+    group.paths.add(source);
+    group.reasons.push(`${consumer} uses ${nameList(fresh)} missing from ${peer.user}'s ${source}.`);
+  }
+  const lines: string[] = [];
+  for (const { peer, reasons, paths, adoptable } of groups.values()) {
+    const how = adoptable
+      ? `To keep this branch building alone and after merging, use \`coop adopt ${[...paths].map(shellPath).join(' ')} --from ${shellName(peer.user)}\`. ` +
+        `For a rename, coordinate with them and adopt the related callers, data and tests together when ready (coop who). Update your code to the new names and run build and tests. ` +
+        `Your branch will include their work. Tell your user to merge after ${peer.user} and run git fetch and coop restack once their branch lands.`
+      : `Coordinate the new names and merge order with ${peer.user} before finishing.`;
+    lines.push(`coop: ${reasons.join(' ')} Git may merge cleanly but the result will not build with those names. ${how}`);
+  }
+  return lines.join('\n') || undefined;
+}
+
 /**
  * Changes one step away in the code graph: not the same code, so never a stop,
  * but the place where two branches that merge cleanly still break each other.

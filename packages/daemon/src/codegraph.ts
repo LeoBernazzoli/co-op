@@ -6,9 +6,10 @@
  * is loaded here, by the daemon only: the hook client that runs at every tool
  * call never pays for it. If it cannot be loaded, coop works at file level.
  */
+import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import type { Aliases, CodeGraph, Extractor, FileInfo } from '@coop/graph';
+import type { Aliases, CodeGraph, Extractor, FileInfo, ImportInfo } from '@coop/graph';
 import { TOP_LEVEL, nodeId, symbolsAt } from '@coop/graph/model';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
@@ -85,6 +86,7 @@ export class LocalGraph {
   private pumping = false;
   private total = 0;
   private baseVersions = new Map<string, FileInfo | null>();
+  private checked = new Map<string, FileInfo | null>();
   private readonly repo: Repo;
   private readonly graph: CodeGraph;
   private readonly extract: Extractor;
@@ -124,6 +126,54 @@ export class LocalGraph {
 
   isSupported(path: string): boolean {
     return this.supported(path);
+  }
+
+  /** Reuse unchanged consumers and providers across hooks. Neither side enters the live graph. */
+  private inspect(path: string, text: string, check: 'imports' | 'exports'): FileInfo | null {
+    const key = `${check}:${path}:${createHash('sha1').update(text).digest('base64url')}`;
+    const cached = this.checked.get(key);
+    if (cached !== undefined) return cached;
+    let info: FileInfo | null = null;
+    try {
+      info = this.extract(path, text, check);
+    } catch {
+      // Even if parsing fails, the normal trial merge and edit policy must still run.
+    }
+    if (this.checked.size >= 32) this.checked.delete(this.checked.keys().next().value as string);
+    this.checked.set(key, info);
+    return info;
+  }
+
+  /** Resolve named imports in a proposed file without putting it in the checkout's graph. */
+  imports(path: string, text: string): Map<string, ImportInfo[]> {
+    const result = new Map<string, ImportInfo[]>();
+    for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
+      if (item.imported === 'default' || item.imported === '*') continue;
+      const source = this.graph.resolve(path, item.from);
+      if (!source || source === path) continue;
+      if (!result.has(source)) result.set(source, []);
+      result.get(source)!.push(item);
+    }
+    return result;
+  }
+
+  /** Only report names present here and absent there. A star re-export could still supply a name. */
+  removed(path: string, here: string, there: string, imports: ImportInfo[]): string[] {
+    const before = this.inspect(path, here, 'exports')?.namedExports;
+    const after = this.inspect(path, there, 'exports')?.namedExports;
+    if (!before || !after || after.has('*')) return [];
+    const missing = new Set<string>();
+    for (const { imported, fields } of imports) {
+      if (!before.has(imported)) continue;
+      if (!after.has(imported)) missing.add(imported);
+      else {
+        const oldFields = before.get(imported);
+        const newFields = after.get(imported);
+        if (!oldFields || !newFields) continue;
+        for (const key of fields ?? []) if (oldFields.has(key) && !newFields.has(key)) missing.add(`${imported}.${key}`);
+      }
+    }
+    return [...missing];
   }
 
   /** Look at the whole repository again: new and removed files, and anything changed behind our back. */

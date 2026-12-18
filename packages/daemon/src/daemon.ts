@@ -70,6 +70,7 @@ import {
   hitsOn,
   newSessionState,
   noteDecisions,
+  noteImports,
   noteNear,
   notePlan,
   noteRead,
@@ -77,6 +78,7 @@ import {
   shellName,
   shellPath,
   trialCount,
+  type BrokenImport,
   type DecisionHit,
   type EditForecast,
   type NearHit,
@@ -124,6 +126,8 @@ const MAX_STOP_TRIALS = 12;
 /** A session is kept from finishing at most this many times: an agent can always end its turn. */
 const MAX_STOP_HOLDS = 3;
 const MAX_TRIAL_PEERS = 3;
+/** Bound the extra work per hook, even for an edit that imports hundreds of files. */
+const MAX_IMPORT_SOURCES = 3;
 /** After a teammate took a file of this checkout to build on, this checkout does not build on theirs for this long, whatever their board says yet. */
 const GAVE_RECENTLY_MS = 60_000;
 const ADOPTED_CHECK_DEBOUNCE_MS = 600;
@@ -1170,16 +1174,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!relay?.connected || s.holds >= MAX_STOP_HOLDS) return null;
         await rescan();
         const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
-        if (shared.length > 0) await Promise.race([Promise.all(shared.map((light) => trialsFor(light.path))), sleep(STOP_WAIT_MS)]);
+        const deadline = sleep(STOP_WAIT_MS);
+        const [, broken] = await Promise.all([
+          Promise.race([Promise.all(shared.map((light) => trialsFor(light.path))), deadline]),
+          checkImports(deadline),
+        ]);
+        const warning = noteImports(s, broken);
         const cutoff = Date.now() - NOTICE_TTL_MS;
         const news = inbox.length > 0 || notices.some((n) => n.hold && n.at >= cutoff && !s.seen.has(`notice|${n.id}`));
         // Anything lesser waits for the next tool call or the next prompt, as it always did.
-        if (!news) return null;
+        if (!news && !warning) return null;
         s.holds += 1;
         return {
           decision: 'block',
           reason:
-            `coop: before you finish, this arrived since your last step:\n${takeMail(s).join('\n')}\n` +
+            `coop: before you finish, this arrived since your last step:\n${[...takeMail(s), warning].filter(Boolean).join('\n')}\n` +
             `If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`,
         };
       }
@@ -1210,7 +1219,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const targets = code?.editTargets(tool, input.tool_input ?? {}, path) ?? null;
         // With a teammate who shares their code, the edit is tried against their version before it is made.
         const call = input.tool_input ?? {};
-        const forecasts = await Promise.race([forecastEdit(tool, call, path), sleep(TRIAL_WAIT_MS).then(() => new Map<string, EditForecast>())]);
+        const deadline = sleep(TRIAL_WAIT_MS);
+        const [forecasts, broken] = await Promise.all([
+          Promise.race([forecastEdit(tool, call, path), deadline.then(() => new Map<string, EditForecast>())]),
+          checkImports(deadline, { path, tool, call }),
+        ]);
         const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
         const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer)).map((hit) => hit.peer.clientId));
         const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable });
@@ -1225,6 +1238,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         return context('PreToolUse', [
           ...takeMail(s),
           decision.note,
+          noteImports(s, broken),
           noteNear(s, nearHits(path, targets), now),
           noteDecisions(s, await decisionHits(s, path, targets, true), now),
         ]);
@@ -1498,6 +1512,68 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       text = edit.replace_all === true ? text.split(from).join(to) : text.replace(from, () => to);
     }
     return text;
+  };
+
+  /**
+   * A clean text merge can still remove a name this edit needs. Check the
+   * proposed text first, then recent consumers in case the rename came later.
+   * Only ask for directly imported files that a sharing peer actually changed.
+   */
+  const checkImports = async (deadline: Promise<void>, edit?: { path: string; tool: string; call: Record<string, unknown> }): Promise<BrokenImport[]> => {
+    const graph = code;
+    if (!graph) return [];
+    const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
+    const sources = new Set<string>();
+    for (const peer of peers.values()) {
+      if (!peer.online || !peer.code) continue;
+      for (const light of peer.lights) {
+        // When both branches edit the provider, neither copy alone tells us its merged exports.
+        if (light.kind === 'edit' && !mine.has(light.path) && light.path !== edit?.path) sources.add(light.path);
+      }
+    }
+    if (!sources.size) return [];
+    const recent = own.lights.filter((l) => l.kind === 'edit' && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
+    const consumers = recent.slice(0, MAX_STOP_TRIALS).map((l) => l.path);
+    if (edit) consumers.unshift(edit.path);
+    const checks: Promise<BrokenImport | null>[] = [];
+    const pending = new Map<string, Promise<string | null>>();
+    for (const consumer of consumers) {
+      if (!graph.isSupported(consumer) || unsafeToWrite(consumer)) continue;
+      if (consumer !== edit?.path && !graph.code.file(consumer)?.imports.some((i) => sources.has(graph.code.resolve(consumer, i.from) ?? ''))) continue;
+      const disk = readOwn(consumer);
+      if ('error' in disk) continue;
+      const text = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
+      if (!text || Buffer.byteLength(text) > LIMITS.maxCodeBytes) continue;
+      for (const [source, imports] of graph.imports(consumer, text)) {
+        if (!sources.has(source) || unsafeToWrite(source)) continue;
+        const here = readOwn(source);
+        if ('error' in here || here.text === null) continue;
+        const local = here.text;
+        for (const { peer, light } of sharingOn(source)) {
+          if (sharedSnapshot(source, peer) !== null) continue;
+          const key = `${peer.clientId}|${source}`;
+          let version = pending.get(key);
+          if (!version) {
+            if (pending.size >= MAX_IMPORT_SOURCES) continue;
+            version = theirVersion(peer, light).then(async (reply) => {
+              if (!reply.ok || reply.truncated || reply.status !== 'modified' || reply.path !== source) return null;
+              // An older branch may simply never have had a name introduced on main.
+              if (reply.base !== ownBase && (!reply.base || (await fileAt(repo.root, reply.base, source)) !== local)) return null;
+              return reply.text;
+            });
+            pending.set(key, version);
+          }
+          checks.push(
+            Promise.race([version, deadline]).then((there) => {
+              if (there == null) return null;
+              const missing = graph.removed(source, local, there, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              return missing.length ? { consumer, source, peer, missing, adoptable: canAdoptFrom(peer) } : null;
+            }),
+          );
+        }
+      }
+    }
+    return (await Promise.all(checks)).filter((item) => item !== null);
   };
 
   /**
