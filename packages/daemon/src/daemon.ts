@@ -70,6 +70,7 @@ import {
   hitsOn,
   newSessionState,
   noteDecisions,
+  noteImports,
   noteNear,
   notePlan,
   noteRead,
@@ -77,6 +78,7 @@ import {
   shellName,
   shellPath,
   trialCount,
+  type BrokenImport,
   type DecisionHit,
   type EditForecast,
   type NearHit,
@@ -124,6 +126,8 @@ const MAX_STOP_TRIALS = 12;
 /** A session is kept from finishing at most this many times: an agent can always end its turn. */
 const MAX_STOP_HOLDS = 3;
 const MAX_TRIAL_PEERS = 3;
+/** Bound the extra work per hook, even for an edit that imports hundreds of files. */
+const MAX_IMPORT_SOURCES = 3;
 /** After a teammate took a file of this checkout to build on, this checkout does not build on theirs for this long, whatever their board says yet. */
 const GAVE_RECENTLY_MS = 60_000;
 const ADOPTED_CHECK_DEBOUNCE_MS = 600;
@@ -1170,16 +1174,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!relay?.connected || s.holds >= MAX_STOP_HOLDS) return null;
         await rescan();
         const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
-        if (shared.length > 0) await Promise.race([Promise.all(shared.map((light) => trialsFor(light.path))), sleep(STOP_WAIT_MS)]);
+        const deadline = sleep(STOP_WAIT_MS);
+        const [, broken] = await Promise.all([
+          Promise.race([Promise.all(shared.map((light) => trialsFor(light.path))), deadline]),
+          checkImports(deadline),
+        ]);
+        const warning = noteImports(s, broken);
         const cutoff = Date.now() - NOTICE_TTL_MS;
         const news = inbox.length > 0 || notices.some((n) => n.hold && n.at >= cutoff && !s.seen.has(`notice|${n.id}`));
         // Anything lesser waits for the next tool call or the next prompt, as it always did.
-        if (!news) return null;
+        if (!news && !warning) return null;
         s.holds += 1;
         return {
           decision: 'block',
           reason:
-            `coop: before you finish, this arrived since your last step:\n${takeMail(s).join('\n')}\n` +
+            `coop: before you finish, this arrived since your last step:\n${[...takeMail(s), warning].filter(Boolean).join('\n')}\n` +
             `If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`,
         };
       }
@@ -1210,7 +1219,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const targets = code?.editTargets(tool, input.tool_input ?? {}, path) ?? null;
         // With a teammate who shares their code, the edit is tried against their version before it is made.
         const call = input.tool_input ?? {};
-        const forecasts = await Promise.race([forecastEdit(tool, call, path), sleep(TRIAL_WAIT_MS).then(() => new Map<string, EditForecast>())]);
+        const deadline = sleep(TRIAL_WAIT_MS);
+        const [forecasts, broken] = await Promise.all([
+          Promise.race([forecastEdit(tool, call, path), deadline.then(() => new Map<string, EditForecast>())]),
+          checkImports(deadline, { path, tool, call }),
+        ]);
         const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
         const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer)).map((hit) => hit.peer.clientId));
         const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable });
@@ -1225,6 +1238,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         return context('PreToolUse', [
           ...takeMail(s),
           decision.note,
+          noteImports(s, broken),
           noteNear(s, nearHits(path, targets), now),
           noteDecisions(s, await decisionHits(s, path, targets, true), now),
         ]);
@@ -1501,6 +1515,75 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /**
+   * A clean text merge can still remove a name this edit needs. Check the
+   * proposed text first, then recent consumers in case the rename came later.
+   * Only ask for directly imported files that a sharing peer actually changed.
+   */
+  const findBrokenImports = async (deadline: Promise<void>, edit?: { path: string; tool: string; call: Record<string, unknown> }): Promise<BrokenImport[]> => {
+    const graph = code;
+    if (!graph) return [];
+    const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
+    const sources = new Set<string>();
+    for (const peer of peers.values()) {
+      if (!peer.online || !peer.code) continue;
+      for (const light of peer.lights) {
+        // When both branches edit the provider, neither copy alone tells us its merged exports.
+        if (light.kind === 'edit' && !mine.has(light.path) && light.path !== edit?.path) sources.add(light.path);
+      }
+    }
+    if (!sources.size) return [];
+    const recent = own.lights.filter((l) => l.kind === 'edit' && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
+    const consumers = recent.slice(0, MAX_STOP_TRIALS).map((l) => l.path);
+    if (edit) consumers.unshift(edit.path);
+    const checks: Promise<BrokenImport | null>[] = [];
+    const pending = new Map<string, Promise<string | null>>();
+    for (const consumer of consumers) {
+      if (!graph.isSupported(consumer) || unsafeToWrite(consumer)) continue;
+      if (consumer !== edit?.path && !graph.code.file(consumer)?.imports.some((i) => sources.has(graph.code.resolve(consumer, i.from) ?? ''))) continue;
+      const disk = readOwn(consumer);
+      if ('error' in disk) continue;
+      const text = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
+      if (!text || Buffer.byteLength(text) > LIMITS.maxCodeBytes) continue;
+      for (const [source, imports] of graph.imports(consumer, text)) {
+        if (!sources.has(source) || unsafeToWrite(source)) continue;
+        const here = readOwn(source);
+        if ('error' in here || here.text === null) continue;
+        const local = here.text;
+        for (const { peer, light } of sharingOn(source)) {
+          if (sharedSnapshot(source, peer) !== null) continue;
+          const key = `${peer.clientId}|${source}`;
+          let version = pending.get(key);
+          if (!version) {
+            if (pending.size >= MAX_IMPORT_SOURCES) continue;
+            version = theirVersion(peer, light).then(async (reply) => {
+              if (!reply.ok || reply.truncated || reply.status !== 'modified' || reply.path !== source) return null;
+              // An older branch may simply never have had a name introduced on main.
+              if (reply.base !== ownBase && (!reply.base || (await fileAt(repo.root, reply.base, source)) !== local)) return null;
+              return reply.text;
+            });
+            pending.set(key, version);
+          }
+          checks.push(
+            Promise.race([version, deadline]).then((there) => {
+              if (there == null) return null;
+              const missing = graph.removed(source, local, there, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              return missing.length ? { consumer, source, peer, missing, adoptable: canAdoptFrom(peer) } : null;
+            }),
+          );
+        }
+      }
+    }
+    return (await Promise.all(checks)).filter((item) => item !== null);
+  };
+
+  /** An extra look that must never cost the agent its tool call: any failure is "nothing to say". */
+  const checkImports = (deadline: Promise<void>, edit?: { path: string; tool: string; call: Record<string, unknown> }): Promise<BrokenImport[]> =>
+    findBrokenImports(deadline, edit).catch((error) => {
+      log(`could not check imports against teammates' versions: ${String(error)}`);
+      return [];
+    });
+
+  /**
    * Before an edit is made: would the file still merge with each sharing
    * teammate's version once it is? Empty when nobody shares, or the edit cannot
    * be worked out ahead of time.
@@ -1706,15 +1789,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * Take a teammate's unmerged version of some files into this working tree, to
    * build on it: the files named, and the files of theirs those import. Each is
    * merged with what this checkout changed in it. All of them, or none.
+   * `all` takes every file they changed: what a rename needs, since a branch
+   * with their declarations and its own old callers does not build.
    */
-  const adopt = async (wanted: string[], from: string, deps: boolean): Promise<AdoptResult> => {
+  const adopt = async (wanted: string[], from: string, deps: boolean, all = false): Promise<AdoptResult> => {
     const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], conflicts: [], related: [] };
     const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error });
     if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json)");
     if (!relay?.connected) return fail('not connected to the relay');
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, '')).filter(Boolean))];
     const first = paths[0];
-    if (!first) return fail('say which file: coop adopt <file> --from <user>');
+    if (all ? !from || first : !first) return fail('say which file: coop adopt <file> --from <user>, or all of theirs: coop adopt --all --from <user>');
     await rescan();
     const branch = own.branch;
     if (!branch || branch === 'no-commits' || branch.startsWith('detached@')) return fail('check out a branch first: what a branch is built on is remembered per branch');
@@ -1743,36 +1828,40 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const aliases = loadAliases(repo.root);
       const got = new Map<string, { reply: CodeReply; because: string }>();
       const skipped: AdoptResult['skipped'] = [];
-      const queue = paths.map((path) => ({ path, because: '' }));
+      // A file that cannot be taken stops the command when it was named, and is left out otherwise.
+      const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: '', named: !all }));
       for (let next = queue.shift(); next; next = queue.shift()) {
-        const { path, because } = next;
+        const { path, because, named } = next;
         if (got.has(path) || skipped.some((item) => item.path === path)) continue;
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who);
         // A file git ignores here would be written where no diff and no commit ever shows it.
         const ignored = (await gitResult(repo.root, ['check-ignore', '-q', '--', path])).code === 0;
         const problem = unsafeToWrite(path) ?? (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null);
-        if (problem && !because) return fail(`${path} ${problem}`, who);
+        if (problem && named) return fail(`${path} ${problem}`, who);
         if (problem) {
           skipped.push({ path, why: problem });
           continue;
         }
-        if (got.size >= LIMITS.maxAdopted) return fail(`with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
+        if (got.size >= LIMITS.maxAdopted) {
+          return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: name the ones you need` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
+        }
         const reply = await askCode(peer, path, '', 'adopt');
-        if (!reply.ok && !because) return fail(`${path}: ${reply.error}`, who);
+        if (!reply.ok && named) return fail(`${path}: ${reply.error}`, who);
         if (!reply.ok) {
           skipped.push({ path, why: reply.error });
           continue;
         }
         got.set(path, { reply, because });
-        if (!deps) continue;
+        if (!deps || all) continue;
         for (const specifier of importSpecifiers(reply.text)) {
           const needs = resolveAmong(path, specifier, theirs, aliases);
-          if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path });
+          if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path, named: false });
         }
       }
 
       const fork = await baseCommit(repo.root);
-      const peerFork = got.get(first)?.reply.base;
+      if (got.size === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who, skipped });
+      const peerFork = got.values().next().value?.reply.base;
       if (!fork || !peerFork) return fail('cannot determine where both branches started: nothing was taken', who);
       if ([...got.values()].some(({ reply }) => reply.base !== peerFork)) return fail(`${peer.user}'s base changed during adoption: try again`, who);
       const common = await commonBase(repo.root, fork, peerFork);
@@ -2170,7 +2259,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         } else if (route === 'POST /adopt') {
           const body = JSON.parse(await readBody(req)) as { paths?: unknown; from?: unknown; deps?: unknown; drop?: unknown; all?: unknown };
           const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path): path is string => typeof path === 'string').slice(0, LIMITS.maxAdopted);
-          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt(paths, sanitizeUser(body.from), body.deps !== false));
+          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt(paths, sanitizeUser(body.from), body.deps !== false, body.all === true));
         } else if (route === 'POST /restack') {
           const body = JSON.parse(await readBody(req)) as { onto?: unknown; landed?: unknown };
           reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true));

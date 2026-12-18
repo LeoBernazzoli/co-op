@@ -284,6 +284,61 @@ export interface NearHit {
 
 const MAX_NEAR_LINES = 3;
 
+export interface BrokenImport {
+  consumer: string;
+  source: string;
+  peer: Presence;
+  missing: string[];
+  adoptable: boolean;
+}
+
+/**
+ * Code here that needs a name a teammate's unmerged version no longer has: git
+ * merges the two branches and the result does not build. Said once per name
+ * and teammate; the way out is spelled out once per teammate, since a rename
+ * shows up file after file.
+ */
+export function noteImports(session: SessionState, hits: BrokenImport[]): string | undefined {
+  const groups = new Map<string, { peer: Presence; reasons: string[]; source: string; adoptable: boolean }>();
+  for (const { consumer, source, peer, missing, adoptable } of hits) {
+    const fresh = missing.filter((name) => {
+      const key = `import|${peer.clientId}|${source}#${name}`;
+      if (session.seen.has(key)) return false;
+      session.seen.add(key);
+      session.seen.add(`near|${source}#${name.split('.')[0]}|${peer.clientId}`);
+      return true;
+    });
+    if (!fresh.length) continue;
+    let group = groups.get(peer.clientId);
+    if (!group) {
+      group = { peer, reasons: [], source, adoptable };
+      groups.set(peer.clientId, group);
+    }
+    group.reasons.push(`${consumer} uses ${nameList(fresh)}, which ${peer.user}'s unmerged ${source} no longer has.`);
+  }
+  const lines: string[] = [];
+  for (const { peer, reasons, source, adoptable } of groups.values()) {
+    const told = `import-how|${peer.clientId}`;
+    const take = `coop adopt --all --from ${shellName(peer.user)}`;
+    let how: string;
+    if (session.seen.has(told)) how = adoptable ? `Same way out: their names, then \`${take}\`.` : `Same as before: settle it with ${peer.user}.`;
+    else if (adoptable) {
+      how =
+        `git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. ` +
+        `Write your code against their names now (coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff). ` +
+        `When the rest of your change is done, run \`${take}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. ` +
+        `If the build fails inside their files, they are still mid-change: run it again a little later. Their branch is then merged before yours; the command says what to tell your user.`;
+    } else {
+      how =
+        `git will merge the two branches without a conflict, and the result will not build. Their names: coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff. ` +
+        `Tell your user which branch has to follow the other's names, and settle it with ${peer.user} (coop msg send ${shellName(peer.user)} "...").`;
+    }
+    session.seen.add(told);
+    lines.push(`coop: ${reasons.join(' ')} ${how}`);
+  }
+  return lines.join('\n') || undefined;
+}
+
 /**
  * Changes one step away in the code graph: not the same code, so never a stop,
  * but the place where two branches that merge cleanly still break each other.

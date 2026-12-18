@@ -265,3 +265,34 @@ test('the picture holds what is lit or decided, and what is one step away from i
   assert.equal(full.hidden, 11);
   assert.ok(full.nodes.some((n) => n.id === 'src/Toolbar.tsx#Toolbar'));
 });
+
+test('import checks tie fields to their typed receiver and keep private analysis out of the graph', () => {
+  const text = `import type { Item as Doc } from './types';
+    function totals(rows: readonly Doc[], other: {kind: string}) {
+      const wrong = other.kind;
+      for (const row of rows) console.log(row.sizeBytes);
+      rows.some(row => row.starred);
+      return rows.map((row) => row.updatedAt);
+    }
+    const show = (row: Doc) => [row.title, others.map(row => row.kind), "row.kind"]; // row.kind
+  `;
+  assert.deepEqual(extract('new.ts', text, 'imports').imports[0].fields, ['sizeBytes', 'starred', 'updatedAt', 'title']);
+  assert.equal(extract('new.ts', text).imports[0].fields, undefined);
+  assert.equal(extract('new.ts', text + 'const x =', 'imports'), null);
+});
+
+test('export checks respect aliases, re-exports, default-only declarations and incomplete types', () => {
+  const text = `type Row = { title: string; kind: string };
+    export { Row as Item };
+    export { typeLabel as kindLabel } from './helpers';
+    export default function oldName() {}
+    export interface Child extends Row { title: string }
+    export interface Indexed { [key: string]: string }
+  `;
+  const api = extract('types.ts', text, 'exports').namedExports;
+  assert.deepEqual(api.get('Item'), new Set(['title', 'kind']));
+  assert(!api.has('Row') && !api.has('oldName'));
+  for (const name of ['kindLabel', 'Child', 'Indexed']) assert.equal(api.get(name), null);
+  assert(extract('types.ts', "export * from './next';", 'exports').namedExports.has('*'));
+  assert.equal(extract('types.ts', 'export interface Item {', 'exports'), null);
+});

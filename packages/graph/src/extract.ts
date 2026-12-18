@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Language, Parser, type Node } from 'web-tree-sitter';
+import { declaredFields, importedFields } from './fields.ts';
 import type { FileInfo, SymbolKind } from './model.ts';
 
 type Grammar = 'typescript' | 'tsx';
@@ -31,7 +32,7 @@ const GRAMMARS: Record<string, Grammar> = {
 export const isSupported = (path: string): boolean => extname(path).toLowerCase() in GRAMMARS;
 
 /** Parses a file's text; null when the language is not supported or the text cannot be parsed. */
-export type Extractor = (path: string, source: string) => FileInfo | null;
+export type Extractor = (path: string, source: string, check?: 'imports' | 'exports') => FileInfo | null;
 
 /** The .wasm files sit next to the bundle when installed, and in node_modules when run from source. */
 function wasm(file: string, pkg: string): string {
@@ -50,12 +51,14 @@ export function loadExtractor(): Promise<Extractor> {
       parser.setLanguage(await Language.load(wasm(`tree-sitter-${grammar}.wasm`, 'tree-sitter-typescript')));
       parsers.set(grammar, parser);
     }
-    return (path, source) => {
+    return (path, source, check) => {
       const grammar = GRAMMARS[extname(path).toLowerCase()];
       const tree = grammar ? parsers.get(grammar)?.parse(source) : null;
       if (!tree) return null;
       try {
-        return extract(tree.rootNode);
+        // A half-written declaration is not evidence that an export is gone.
+        if (check && tree.rootNode.hasError) return null;
+        return extract(tree.rootNode, check);
       } finally {
         tree.delete();
       }
@@ -209,7 +212,12 @@ function exportInto(node: Node, info: FileInfo, localExports: LocalExports): voi
   const declaration = node.childForFieldName('declaration');
   if (declaration) {
     const names = declare(declaration, node, info, true);
-    if (!isDefault) return;
+    if (!isDefault) {
+      // An unrecognized declaration (e.g. destructuring) can still export the old name.
+      if (!names.length) info.namedExports?.set('*', null);
+      for (const name of names) info.namedExports?.set(name, null);
+      return;
+    }
     if (names[0]) info.defaultExport = names[0];
     else {
       // `export default class {}`, `export default function () {}`
@@ -249,11 +257,13 @@ function exportInto(node: Node, info: FileInfo, localExports: LocalExports): voi
   }
 }
 
-function extract(root: Node): FileInfo {
+function extract(root: Node, check?: 'imports' | 'exports'): FileInfo {
   const info: FileInfo = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
+  if (check === 'exports') info.namedExports = new Map();
   const localExports: LocalExports = [];
   for (const statement of named(root)) {
     if (statement.type === 'import_statement') importInto(statement, info);
+    else if (check === 'imports') continue;
     else if (statement.type === 'export_statement') exportInto(statement, info, localExports);
     else if (statement.type === 'expression_statement') {
       // `namespace X {}` is wrapped in an expression statement.
@@ -262,6 +272,7 @@ function extract(root: Node): FileInfo {
     } else declare(statement, statement, info, false);
   }
   for (const [local, exported] of localExports) {
+    if (exported !== 'default') info.namedExports?.set(exported, null);
     let known = false;
     for (const symbol of info.symbols) {
       if (symbol.name !== local && !symbol.name.startsWith(`${local}.`)) continue;
@@ -271,6 +282,15 @@ function extract(root: Node): FileInfo {
     if (!known) continue;
     if (exported === 'default') info.defaultExport = local;
     else if (exported !== local) info.exportAliases[exported] = local;
+  }
+  if (check === 'imports') importedFields(root, info.imports);
+  if (info.namedExports) {
+    const shapes = declaredFields(root);
+    for (const name of info.namedExports.keys()) {
+      const local = Object.hasOwn(info.exportAliases, name) ? info.exportAliases[name]! : name;
+      info.namedExports.set(name, shapes.get(local) ?? null);
+    }
+    for (const item of info.reexports) info.namedExports.set(item.exported, null);
   }
   return info;
 }

@@ -450,7 +450,7 @@ async function hunksBetween(root, before, after) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+77319c1664" : "dev";
+var BUILD = true ? "0.1.0+fc554dd5bf" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -679,12 +679,13 @@ function symbolsAt(info, ranges, limit = 24) {
 }
 
 // packages/daemon/src/daemon.ts
-import { createHash as createHash4, randomBytes } from "node:crypto";
+import { createHash as createHash5, randomBytes } from "node:crypto";
 import { appendFileSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync6, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { createServer } from "node:http";
 import { basename as basename2, join as join7 } from "node:path";
 
 // packages/daemon/src/codegraph.ts
+import { createHash as createHash3 } from "node:crypto";
 import { readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
 import { join as join3, posix } from "node:path";
 var MAX_FILES = 8e3;
@@ -744,6 +745,7 @@ var LocalGraph = class _LocalGraph {
   pumping = false;
   total = 0;
   baseVersions = /* @__PURE__ */ new Map();
+  checked = /* @__PURE__ */ new Map();
   repo;
   graph;
   extract;
@@ -776,6 +778,50 @@ var LocalGraph = class _LocalGraph {
   }
   isSupported(path) {
     return this.supported(path);
+  }
+  /** Reuse unchanged consumers and providers across hooks. Neither side enters the live graph. */
+  inspect(path, text2, check) {
+    const key2 = `${check}:${path}:${createHash3("sha1").update(text2).digest("base64url")}`;
+    const cached = this.checked.get(key2);
+    if (cached !== void 0) return cached;
+    let info = null;
+    try {
+      info = this.extract(path, text2, check);
+    } catch {
+    }
+    if (this.checked.size >= 32) this.checked.delete(this.checked.keys().next().value);
+    this.checked.set(key2, info);
+    return info;
+  }
+  /** Resolve named imports in a proposed file without putting it in the checkout's graph. */
+  imports(path, text2) {
+    const result = /* @__PURE__ */ new Map();
+    for (const item of this.inspect(path, text2, "imports")?.imports ?? []) {
+      if (item.imported === "default" || item.imported === "*") continue;
+      const source = this.graph.resolve(path, item.from);
+      if (!source || source === path) continue;
+      if (!result.has(source)) result.set(source, []);
+      result.get(source).push(item);
+    }
+    return result;
+  }
+  /** Only report names present here and absent there. A star re-export could still supply a name. */
+  removed(path, here, there, imports) {
+    const before = this.inspect(path, here, "exports")?.namedExports;
+    const after = this.inspect(path, there, "exports")?.namedExports;
+    if (!before || !after || after.has("*")) return [];
+    const missing = /* @__PURE__ */ new Set();
+    for (const { imported, fields } of imports) {
+      if (!before.has(imported)) continue;
+      if (!after.has(imported)) missing.add(imported);
+      else {
+        const oldFields = before.get(imported);
+        const newFields = after.get(imported);
+        if (!oldFields || !newFields) continue;
+        for (const key2 of fields ?? []) if (oldFields.has(key2) && !newFields.has(key2)) missing.add(`${imported}.${key2}`);
+      }
+    }
+    return [...missing];
   }
   /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
   async sync() {
@@ -1024,7 +1070,7 @@ async function trialMerge(mine, base, theirs) {
 }
 
 // packages/daemon/src/stack.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 import { mkdirSync as mkdirSync3, readFileSync as readFileSync5, readdirSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join6, posix as posix2 } from "node:path";
 
@@ -1097,7 +1143,7 @@ function writeBatch(root, files, log) {
 }
 
 // packages/daemon/src/stack.ts
-var snapshotHash = (text2) => createHash3("sha256").update(text2).digest("hex").slice(0, 32);
+var snapshotHash = (text2) => createHash4("sha256").update(text2).digest("hex").slice(0, 32);
 var MAX_SERVED_VERSIONS = 4;
 var MAX_SERVED = 400;
 var SERVED_TTL_MS = 60 * 24 * 36e5;
@@ -1629,6 +1675,40 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   return { note, overlapWith };
 }
 var MAX_NEAR_LINES = 3;
+function noteImports(session, hits) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const { consumer, source, peer, missing, adoptable } of hits) {
+    const fresh = missing.filter((name) => {
+      const key2 = `import|${peer.clientId}|${source}#${name}`;
+      if (session.seen.has(key2)) return false;
+      session.seen.add(key2);
+      session.seen.add(`near|${source}#${name.split(".")[0]}|${peer.clientId}`);
+      return true;
+    });
+    if (!fresh.length) continue;
+    let group = groups.get(peer.clientId);
+    if (!group) {
+      group = { peer, reasons: [], source, adoptable };
+      groups.set(peer.clientId, group);
+    }
+    group.reasons.push(`${consumer} uses ${nameList(fresh)}, which ${peer.user}'s unmerged ${source} no longer has.`);
+  }
+  const lines = [];
+  for (const { peer, reasons, source, adoptable } of groups.values()) {
+    const told = `import-how|${peer.clientId}`;
+    const take = `coop adopt --all --from ${shellName(peer.user)}`;
+    let how;
+    if (session.seen.has(told)) how = adoptable ? `Same way out: their names, then \`${take}\`.` : `Same as before: settle it with ${peer.user}.`;
+    else if (adoptable) {
+      how = `git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff). When the rest of your change is done, run \`${take}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Their branch is then merged before yours; the command says what to tell your user.`;
+    } else {
+      how = `git will merge the two branches without a conflict, and the result will not build. Their names: coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff. Tell your user which branch has to follow the other's names, and settle it with ${peer.user} (coop msg send ${shellName(peer.user)} "...").`;
+    }
+    session.seen.add(told);
+    lines.push(`coop: ${reasons.join(" ")} ${how}`);
+  }
+  return lines.join("\n") || void 0;
+}
 function noteNear(session, hits, now) {
   const lines = [];
   for (const hit of hits) {
@@ -2086,6 +2166,7 @@ var STOP_WAIT_MS = 3500;
 var MAX_STOP_TRIALS = 12;
 var MAX_STOP_HOLDS = 3;
 var MAX_TRIAL_PEERS = 3;
+var MAX_IMPORT_SOURCES = 3;
 var GAVE_RECENTLY_MS = 6e4;
 var ADOPTED_CHECK_DEBOUNCE_MS = 600;
 var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md)(\/|$)/i;
@@ -2717,15 +2798,20 @@ async function runDaemon(repo, origin) {
         if (!relay?.connected || s.holds >= MAX_STOP_HOLDS) return null;
         await rescan();
         const shared2 = own.lights.filter((light) => light.kind === "edit" && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
-        if (shared2.length > 0) await Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path))), sleep2(STOP_WAIT_MS)]);
+        const deadline = sleep2(STOP_WAIT_MS);
+        const [, broken] = await Promise.all([
+          Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path))), deadline]),
+          checkImports(deadline)
+        ]);
+        const warning = noteImports(s, broken);
         const cutoff = Date.now() - NOTICE_TTL_MS;
         const news = inbox.length > 0 || notices.some((n) => n.hold && n.at >= cutoff && !s.seen.has(`notice|${n.id}`));
-        if (!news) return null;
+        if (!news && !warning) return null;
         s.holds += 1;
         return {
           decision: "block",
           reason: `coop: before you finish, this arrived since your last step:
-${takeMail(s).join("\n")}
+${[...takeMail(s), warning].filter(Boolean).join("\n")}
 If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`
         };
       }
@@ -2754,7 +2840,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (!EDIT_TOOLS.has(tool)) return null;
         const targets = code?.editTargets(tool, input.tool_input ?? {}, path) ?? null;
         const call = input.tool_input ?? {};
-        const forecasts = await Promise.race([forecastEdit(tool, call, path), sleep2(TRIAL_WAIT_MS).then(() => /* @__PURE__ */ new Map())]);
+        const deadline = sleep2(TRIAL_WAIT_MS);
+        const [forecasts, broken] = await Promise.all([
+          Promise.race([forecastEdit(tool, call, path), deadline.then(() => /* @__PURE__ */ new Map())]),
+          checkImports(deadline, { path, tool, call })
+        ]);
         const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
         const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer)).map((hit) => hit.peer.clientId));
         const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable });
@@ -2768,6 +2858,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         return context("PreToolUse", [
           ...takeMail(s),
           decision.note,
+          noteImports(s, broken),
           noteNear(s, nearHits(path, targets), now),
           noteDecisions(s, await decisionHits(s, path, targets, true), now)
         ]);
@@ -2802,7 +2893,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
   };
   const sleep2 = (ms) => new Promise((resolve4) => setTimeout(resolve4, ms));
-  const digest = (text2) => createHash4("sha1").update(text2).digest("base64url");
+  const digest = (text2) => createHash5("sha1").update(text2).digest("base64url");
   const readOwn = (path) => {
     const full = join7(repo.root, path);
     try {
@@ -2990,6 +3081,64 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return text2;
   };
+  const findBrokenImports = async (deadline, edit) => {
+    const graph2 = code;
+    if (!graph2) return [];
+    const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
+    const sources = /* @__PURE__ */ new Set();
+    for (const peer of peers.values()) {
+      if (!peer.online || !peer.code) continue;
+      for (const light of peer.lights) {
+        if (light.kind === "edit" && !mine.has(light.path) && light.path !== edit?.path) sources.add(light.path);
+      }
+    }
+    if (!sources.size) return [];
+    const recent = own.lights.filter((l) => l.kind === "edit" && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
+    const consumers = recent.slice(0, MAX_STOP_TRIALS).map((l) => l.path);
+    if (edit) consumers.unshift(edit.path);
+    const checks = [];
+    const pending = /* @__PURE__ */ new Map();
+    for (const consumer of consumers) {
+      if (!graph2.isSupported(consumer) || unsafeToWrite(consumer)) continue;
+      if (consumer !== edit?.path && !graph2.code.file(consumer)?.imports.some((i) => sources.has(graph2.code.resolve(consumer, i.from) ?? ""))) continue;
+      const disk = readOwn(consumer);
+      if ("error" in disk) continue;
+      const text2 = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
+      if (!text2 || Buffer.byteLength(text2) > LIMITS.maxCodeBytes) continue;
+      for (const [source, imports] of graph2.imports(consumer, text2)) {
+        if (!sources.has(source) || unsafeToWrite(source)) continue;
+        const here = readOwn(source);
+        if ("error" in here || here.text === null) continue;
+        const local = here.text;
+        for (const { peer, light } of sharingOn(source)) {
+          if (sharedSnapshot(source, peer) !== null) continue;
+          const key3 = `${peer.clientId}|${source}`;
+          let version2 = pending.get(key3);
+          if (!version2) {
+            if (pending.size >= MAX_IMPORT_SOURCES) continue;
+            version2 = theirVersion(peer, light).then(async (reply2) => {
+              if (!reply2.ok || reply2.truncated || reply2.status !== "modified" || reply2.path !== source) return null;
+              if (reply2.base !== ownBase && (!reply2.base || await fileAt(repo.root, reply2.base, source) !== local)) return null;
+              return reply2.text;
+            });
+            pending.set(key3, version2);
+          }
+          checks.push(
+            Promise.race([version2, deadline]).then((there) => {
+              if (there == null) return null;
+              const missing = graph2.removed(source, local, there, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              return missing.length ? { consumer, source, peer, missing, adoptable: canAdoptFrom(peer) } : null;
+            })
+          );
+        }
+      }
+    }
+    return (await Promise.all(checks)).filter((item) => item !== null);
+  };
+  const checkImports = (deadline, edit) => findBrokenImports(deadline, edit).catch((error) => {
+    log(`could not check imports against teammates' versions: ${String(error)}`);
+    return [];
+  });
   const forecastEdit = async (tool, input, path) => {
     const forecasts = /* @__PURE__ */ new Map();
     const sharing = sharingOn(path);
@@ -3152,14 +3301,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const entry = await gitResult(repo.root, ["--literal-pathspecs", "ls-tree", "-z", commit, "--", path]);
     return entry.code === 0 && !entry.stdout ? null : void 0;
   };
-  const adopt2 = async (wanted, from, deps) => {
+  const adopt2 = async (wanted, from, deps, all = false) => {
     const blank = { ok: false, user: from, branch: "", files: [], skipped: [], conflicts: [], related: [] };
     const fail = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json)`);
     if (!relay?.connected) return fail("not connected to the relay");
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, "")).filter(Boolean))];
     const first = paths[0];
-    if (!first) return fail("say which file: coop adopt <file> --from <user>");
+    if (all ? !from || first : !first) return fail("say which file: coop adopt <file> --from <user>, or all of theirs: coop adopt --all --from <user>");
     await rescan();
     const branch = own.branch;
     if (!branch || branch === "no-commits" || branch.startsWith("detached@")) return fail("check out a branch first: what a branch is built on is remembered per branch");
@@ -3185,34 +3334,37 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const aliases = loadAliases(repo.root);
       const got = /* @__PURE__ */ new Map();
       const skipped = [];
-      const queue = paths.map((path) => ({ path, because: "" }));
+      const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: "", named: !all }));
       for (let next = queue.shift(); next; next = queue.shift()) {
-        const { path, because } = next;
+        const { path, because, named: named2 } = next;
         if (got.has(path) || skipped.some((item) => item.path === path)) continue;
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who3);
         const ignored = (await gitResult(repo.root, ["check-ignore", "-q", "--", path])).code === 0;
         const problem = unsafeToWrite(path) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null);
-        if (problem && !because) return fail(`${path} ${problem}`, who3);
+        if (problem && named2) return fail(`${path} ${problem}`, who3);
         if (problem) {
           skipped.push({ path, why: problem });
           continue;
         }
-        if (got.size >= LIMITS.maxAdopted) return fail(`with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who3);
+        if (got.size >= LIMITS.maxAdopted) {
+          return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: name the ones you need` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who3);
+        }
         const reply2 = await askCode(peer, path, "", "adopt");
-        if (!reply2.ok && !because) return fail(`${path}: ${reply2.error}`, who3);
+        if (!reply2.ok && named2) return fail(`${path}: ${reply2.error}`, who3);
         if (!reply2.ok) {
           skipped.push({ path, why: reply2.error });
           continue;
         }
         got.set(path, { reply: reply2, because });
-        if (!deps) continue;
+        if (!deps || all) continue;
         for (const specifier of importSpecifiers(reply2.text)) {
           const needs = resolveAmong(path, specifier, theirs, aliases);
-          if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path });
+          if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path, named: false });
         }
       }
       const fork = await baseCommit(repo.root);
-      const peerFork = got.get(first)?.reply.base;
+      if (got.size === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who3, skipped });
+      const peerFork = got.values().next().value?.reply.base;
       if (!fork || !peerFork) return fail("cannot determine where both branches started: nothing was taken", who3);
       if ([...got.values()].some(({ reply: reply2 }) => reply2.base !== peerFork)) return fail(`${peer.user}'s base changed during adoption: try again`, who3);
       const common = await commonBase(repo.root, fork, peerFork);
@@ -3555,7 +3707,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${users}'s were built 
         } else if (route === "POST /adopt") {
           const body = JSON.parse(await readBody(req));
           const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path) => typeof path === "string").slice(0, LIMITS.maxAdopted);
-          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt2(paths, sanitizeUser(body.from), body.deps !== false));
+          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt2(paths, sanitizeUser(body.from), body.deps !== false, body.all === true));
         } else if (route === "POST /restack") {
           const body = JSON.parse(await readBody(req));
           reply(res, await restack2(typeof body.onto === "string" ? body.onto.trim().slice(0, 200) : "", body.landed === true));
@@ -3667,6 +3819,8 @@ When both changes need the same lines (one signature, one import line), build yo
                                     Put their unmerged version of the files in your working tree, merged
                                     with what you changed in them, along with the files of theirs they
                                     import. Your branch then contains that work and is merged after theirs
+  coop adopt --all --from <user>    The same for every file they changed: when your code needs names their
+                                    branch renames or removes, the callers they updated have to come too
   coop adopt --drop <file>... | --drop --all
                                     Stop treating files as theirs: they count as your own change again
   coop stack [--json]               What this branch is built on, and whose branch is built on it
@@ -4064,7 +4218,7 @@ var ADOPT_STATE = {
 var AFTER_THEIRS = "commit, git fetch, coop restack";
 async function adopt(args) {
   const { flags, rest } = parseArgs(args, ["--from"]);
-  const usage = "usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --drop <file>... | --drop --all";
+  const usage = "usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all";
   if (flags.has("--drop")) {
     if (rest.length === 0 && !flags.has("--all")) throw new Error(usage);
     const r2 = await request(await daemonHere(), "POST", "/adopt", { drop: true, paths: rest, all: flags.has("--all") }, 2e4);
@@ -4073,8 +4227,9 @@ async function adopt(args) {
     );
     return;
   }
-  if (rest.length === 0) throw new Error(usage);
-  const r = await request(await daemonHere(), "POST", "/adopt", { paths: rest, from: flags.get("--from") ?? "", deps: !flags.has("--no-deps") }, 9e4);
+  const all = flags.has("--all");
+  if (all ? rest.length > 0 || !flags.get("--from") : rest.length === 0) throw new Error(usage);
+  const r = await request(await daemonHere(), "POST", "/adopt", { paths: rest, from: flags.get("--from") ?? "", deps: !flags.has("--no-deps"), all }, 9e4);
   if (flags.has("--json")) {
     console.log(JSON.stringify(r));
     if (!r.ok) process.exitCode = 1;
