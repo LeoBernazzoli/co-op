@@ -124,3 +124,58 @@ test('main\'s reference is a summary or a committed report, and a missing one is
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// #23: a run the runner could not finish has an error and no outcome.
+const FAILED = '2026-12-14T22-14-15Z';
+
+test('a run that failed before it was measured counts in no mean and no rate', () => {
+  const failed = summarize([report(FAILED)]);
+  assert.equal(failed.validRuns, 0);
+  assert.equal(failed.failedRuns, 1);
+  assert.equal(failed.invalidRuns, 0);
+  assert.equal(failed.conflictFiles, null, 'nothing measured is unknown, not zero');
+  assert.equal(failed.costUsd, null);
+  assert.equal(failed.perRun[0].outcome, 'failed');
+  assert.match(failed.perRun[0].error, /^git clone .* failed with code 128:$/);
+
+  const mixed = summarize([...SHARING, FAILED].map(report));
+  assert.equal(mixed.runs, 5);
+  assert.equal(mixed.validRuns, 4);
+  assert.equal(mixed.failedRuns, 1);
+  assert.equal(mixed.conflictFiles, 1.5, 'the mean of 1, 1, 2 and 2, not of five runs');
+  assert.equal(mixed.costUsd.toFixed(2), '3.49');
+
+  const markdown = renderMarkdown({ current: mixed, reference: null, baseline: null });
+  assert.match(markdown, /\*\*1 of 5 runs failed\*\* before being measured, left out of every number: `git clone /);
+  assert.match(markdown, /\| \*\*Clean merges\*\* \| – \| – \| 0\/4 \|/);
+});
+
+test('a batch with a valid restack still counts it, next to a failed run', () => {
+  const restacked = {
+    outcome: 'textual-conflict',
+    sessions: { 'feature-a': session(1.5, 200_000), 'feature-b': session(2, 260_000) },
+    merge: { conflictFiles: 1, conflictHunks: 2, steps: [{ conflicts: [conflict('src/Toolbar.tsx', 2, 40)] }] },
+    restack: { outcome: 'clean', merge: { clean: true, conflictFiles: 0, conflictHunks: 0, conflicts: [] } },
+  };
+  const summary = summarize([{ withCoop: true, coop: { shareCode: true }, runs: [restacked, { index: 2, error: 'boom' }] }]);
+  assert.deepEqual([summary.validRuns, summary.failedRuns, summary.clean, summary.builtOnOther], [1, 1, 1, 1]);
+  assert.equal(summary.conflictFiles, 0);
+  assert.equal(summary.costUsd, 3.5);
+});
+
+test('a report or a summary with no measured run is no reference', () => {
+  assert.equal(loadReference(join(RESULTS, `${FAILED}.json`)), null);
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-reference-'));
+  try {
+    writeFileSync(join(dir, 'summary.json'), JSON.stringify(summarize([report(FAILED)])));
+    assert.equal(loadReference(join(dir, 'summary.json')), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the command line fails on a batch with a failed run', async () => {
+  const result = await run(process.execPath, [join(RESULTS, '..', 'summarize.mjs'), join(RESULTS, `${SHARING[0]}.json`), join(RESULTS, `${FAILED}.json`)]);
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /1 of 2 runs failed/);
+});

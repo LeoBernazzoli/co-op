@@ -12,7 +12,9 @@
 //                     co-op are the baseline (default: bench/results)
 //
 // Exits 1 when a run is invalid (a session failed, timed out or changed
-// nothing) or there is no valid run at all: then the numbers say nothing.
+// nothing), when a run failed before it was measured (the runner recorded an
+// error instead of an outcome), or when there is no valid run at all: then
+// the numbers say nothing.
 import { readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,20 +30,29 @@ export function effectiveOutcome(run) {
   return run.restack?.outcome ?? run.outcome;
 }
 
-/** One run, reduced to what is compared. */
+/** The outcomes of a run that was measured. Any other says nothing about co-op. */
+const MEASURED = new Set(['clean', 'textual-conflict', 'semantic-conflict', 'broken-branch']);
+
+/**
+ * A run the runner could not finish has an `error` and no outcome: it failed
+ * before it was measured. Its outcome here is `failed`, and what it did not
+ * measure is unknown (null), never zero.
+ */
 export function measureRun(run) {
   const sessions = Object.values(run.sessions ?? {});
   const costs = sessions.map((session) => session.costUsd);
   const durations = sessions.map((session) => session.durationMs).filter((ms) => typeof ms === 'number');
-  const merge = run.restack?.merge ?? run.merge ?? {};
-  const conflicts = merge.conflicts ?? (merge.steps ?? []).flatMap((step) => step.conflicts ?? []);
+  const merge = run.restack?.merge ?? run.merge ?? null;
+  const conflicts = merge ? (merge.conflicts ?? (merge.steps ?? []).flatMap((step) => step.conflicts ?? [])) : [];
+  const outcome = run.outcome ?? 'failed';
   return {
-    outcome: run.outcome,
-    effectiveOutcome: effectiveOutcome(run),
+    outcome,
+    effectiveOutcome: MEASURED.has(outcome) ? effectiveOutcome(run) : outcome,
+    ...(run.error ? { error: String(run.error).split('\n')[0] } : {}),
     builtOnOther: Boolean(run.restack?.merge),
-    conflictFiles: merge.conflictFiles ?? 0,
-    conflictHunks: merge.conflictHunks ?? 0,
-    conflictingLines: conflicts.reduce((sum, conflict) => sum + (conflict.conflictingLines ?? 0), 0),
+    conflictFiles: merge?.conflictFiles ?? null,
+    conflictHunks: merge?.conflictHunks ?? null,
+    conflictingLines: merge ? conflicts.reduce((sum, conflict) => sum + (conflict.conflictingLines ?? 0), 0) : null,
     costUsd: costs.length > 0 && costs.every((cost) => typeof cost === 'number') ? costs.reduce((a, b) => a + b, 0) : null,
     slowestSessionMs: durations.length > 0 ? Math.max(...durations) : null,
   };
@@ -55,13 +66,15 @@ const mean = (values) => {
 /** A set of reports, summarized. */
 export function summarize(reports) {
   const runs = reports.flatMap((report) => (report.runs ?? []).map((run) => ({ report, run: measureRun(run) })));
-  const valid = runs.filter(({ run }) => run.outcome !== 'invalid').map(({ run }) => run);
+  const valid = runs.filter(({ run }) => MEASURED.has(run.outcome)).map(({ run }) => run);
+  const failed = runs.filter(({ run }) => run.outcome === 'failed').length;
   const first = reports[0] ?? {};
   return {
     kind: kindOf(first),
     runs: runs.length,
     validRuns: valid.length,
-    invalidRuns: runs.length - valid.length,
+    invalidRuns: runs.length - valid.length - failed,
+    failedRuns: failed,
     clean: valid.filter((run) => run.effectiveOutcome === 'clean').length,
     plainClean: valid.filter((run) => run.outcome === 'clean').length,
     builtOnOther: valid.filter((run) => run.builtOnOther).length,
@@ -97,7 +110,8 @@ export function loadBaseline(dir) {
   const reports = names
     .map((name) => JSON.parse(readFileSync(path.join(dir, name), 'utf8')))
     .filter((report) => report.mode === 'claude' && !report.withCoop);
-  return reports.length > 0 ? summarize(reports) : null;
+  const baseline = summarize(reports);
+  return baseline.validRuns > 0 ? baseline : null;
 }
 
 /**
@@ -113,10 +127,16 @@ export function loadReference(file) {
     console.error(`summarize: no reference: ${error.message}`);
     return null;
   }
-  if (Array.isArray(data.runs)) return summarize([data]);
-  if (Array.isArray(data.perRun)) return data;
-  console.error(`summarize: no reference: ${file} is neither a summary nor a report`);
-  return null;
+  const summary = Array.isArray(data.runs) ? summarize([data]) : Array.isArray(data.perRun) ? data : null;
+  if (!summary) {
+    console.error(`summarize: no reference: ${file} is neither a summary nor a report`);
+    return null;
+  }
+  if (!(summary.validRuns > 0)) {
+    console.error(`summarize: no reference: ${file} has no measured run`);
+    return null;
+  }
+  return summary;
 }
 
 // ---------------------------------------------------------------------------
@@ -187,6 +207,8 @@ export function renderMarkdown({ current, reference, baseline, title }) {
     '</details>',
     '',
   ];
+  const errors = [...new Set(current.perRun.map((run) => run.error).filter(Boolean))];
+  if (current.failedRuns > 0) lines.splice(2, 0, `> **${current.failedRuns} of ${plural(current.runs, 'run')} failed** before being measured, left out of every number${errors.length > 0 ? `: ${errors.map((error) => `\`${error.replaceAll('`', "'")}\``).join('; ')}` : ''}.`, '');
   if (current.invalidRuns > 0) lines.splice(2, 0, `> **${current.invalidRuns} of ${plural(current.runs, 'run')} invalid** (a session failed, timed out or changed nothing): see the logs.`, '');
   if (current.validRuns > 0 && current.validRuns < 5) lines.push(`_${current.validRuns} runs are few: agents never write the same code twice, so one clean merge more or less, or ±15% in cost, can be noise._`, '');
   return lines.join('\n');
@@ -227,7 +249,7 @@ function main() {
   if (options.json) writeFileSync(options.json, `${JSON.stringify(current, null, 2)}\n`);
   if (options.markdown) writeFileSync(options.markdown, markdown);
   else process.stdout.write(markdown);
-  if (current.validRuns === 0 || current.invalidRuns > 0) process.exitCode = 1;
+  if (current.validRuns === 0 || current.invalidRuns > 0 || current.failedRuns > 0) process.exitCode = 1;
 }
 
 // Real paths on both sides: started through a symbolic link, it must still run.
