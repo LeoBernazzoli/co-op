@@ -47,6 +47,8 @@ const COOP_SERVER = path.join(REPO_DIR, 'packages', 'server', 'dist', 'coop-serv
 
 const REPORT_SCHEMA_VERSION = 1;
 const DEFAULT_FIXTURES = 'textual-conflict';
+/** The pair of tasks of the first reports, which carry no `scenario` field. */
+export const DEFAULT_SCENARIO = 'toolbar';
 const DEFAULT_SESSION_TIMEOUT_MIN = 45;
 const CHECK_TIMEOUT_MS = 10 * 60_000;
 
@@ -96,6 +98,8 @@ const HELP = `co-op benchmark: collisions between two agents working in parallel
 Usage: node bench/run.mjs [options]
 
   --runs <n>          Repeat the whole experiment n times (default 1).
+  --scenario <name>   Pair of tasks the two sessions get, from bench/tasks/<name>/
+                      (default "${DEFAULT_SCENARIO}"): toolbar, field-rename or module-split.
   --dry-run           Replace the two Claude sessions with the canned patches
                       in bench/fixtures/, to test the pipeline for free.
   --fixtures <name>   Fixture set used by --dry-run (default "${DEFAULT_FIXTURES}").
@@ -237,6 +241,30 @@ export async function makeScrubber(root, user = currentUser()) {
     const scrubbed = targets.reduce((result, target) => result.replaceAll(target, '<workspace>'), text);
     return owner ? scrubbed.replace(owner, (_, lead, gap, group) => `${lead}<user>${gap}${group ? '<user>' : ''}`) : scrubbed;
   };
+}
+
+/**
+ * The two prompts of a scenario: `bench/tasks/<name>/feature-a.md` and `feature-b.md`. A scenario is a pair
+ * of tasks on the same app with one kind of overlap; see bench/README.md.
+ */
+export async function loadScenario(name, tasksDir = TASKS_DIR) {
+  const available = async () =>
+    (await fs.readdir(tasksDir, { withFileTypes: true }).catch(() => []))
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
+    return { ok: false, reason: `"${name}" is not a scenario name. Available: ${(await available()).join(', ')}` };
+  }
+  const prompts = {};
+  for (const feature of FEATURES) {
+    const prompt = await fs.readFile(path.join(tasksDir, name, `${feature.name}.md`), 'utf8').catch(() => null);
+    if (!prompt?.trim()) {
+      return { ok: false, reason: `Unknown scenario "${name}": no ${feature.name}.md in bench/tasks/${name}/. Available: ${(await available()).join(', ')}` };
+    }
+    prompts[feature.name] = prompt;
+  }
+  return { ok: true, prompts };
 }
 
 async function pathExists(target) {
@@ -1001,7 +1029,9 @@ async function runOnce(index, options, artifactsDir) {
 
     const sessions = {};
     for (const [i, feature] of FEATURES.entries()) {
-      const subject = `${feature.name}: ${options.prompts[feature.name].split('\n')[0].slice(0, 60)}`;
+      const subject = options.prompts
+        ? `${feature.name}: ${options.prompts[feature.name].split('\n')[0].slice(0, 60)}`
+        : `${feature.name}: fixture set "${options.fixtures}"`;
       const session = sessionList[i];
       for (const key of ['finalMessage', 'error']) {
         if (typeof session[key] === 'string') session[key] = scrub(session[key]);
@@ -1215,7 +1245,7 @@ function printSummary(report, reportFile) {
   const { summary } = report;
   const percent = (value) => (value == null ? 'n/a' : `${Math.round(value * 100)}%`);
   out('');
-  const what = report.withCoop ? `with co-op ${report.coop.build ?? ''}`.trim() + (report.coop.shareCode ? ', code sharing on' : '') : 'baseline without co-op';
+  const what = (report.withCoop ? `with co-op ${report.coop.build ?? ''}`.trim() + (report.coop.shareCode ? ', code sharing on' : '') : 'baseline without co-op') + `, scenario "${report.scenario}"`;
   out(`co-op benchmark: ${report.mode === 'dry-run' ? `dry run with fixtures "${report.fixtures}"${report.withCoop ? ', co-op plumbing only' : ''}` : what}, ${summary.runs} run${summary.runs === 1 ? '' : 's'}`);
   report.runs.forEach(printRun);
   out('');
@@ -1264,6 +1294,7 @@ function parseOptions(argv) {
       args: argv,
       options: {
         runs: { type: 'string', default: '1' },
+        scenario: { type: 'string' },
         'dry-run': { type: 'boolean', default: false },
         fixtures: { type: 'string', default: DEFAULT_FIXTURES },
         model: { type: 'string' },
@@ -1283,8 +1314,10 @@ function parseOptions(argv) {
   if (!Number.isInteger(runs) || runs < 1) usageError('--runs takes a positive integer');
   if (!(timeoutMin > 0)) usageError('--timeout-min takes a positive number');
   if (values['share-code'] && !values['with-coop']) usageError('--share-code needs --with-coop');
+  if (values.scenario !== undefined && values['dry-run']) usageError('--scenario picks the tasks of the two sessions, and a dry run has none: it applies --fixtures');
   return {
     runs,
+    scenario: values['dry-run'] ? null : (values.scenario ?? DEFAULT_SCENARIO),
     dryRun: values['dry-run'],
     fixtures: values.fixtures,
     model: values.model,
@@ -1321,9 +1354,11 @@ async function main() {
   }
   if (Number(process.versions.node.split('.')[0]) < 22) usageError(`Node.js 22 or newer is required (this is ${process.version}).`);
 
-  options.prompts = {};
-  for (const feature of FEATURES) {
-    options.prompts[feature.name] = await fs.readFile(path.join(TASKS_DIR, `${feature.name}.md`), 'utf8');
+  options.prompts = null;
+  if (options.scenario) {
+    const scenario = await loadScenario(options.scenario);
+    if (!scenario.ok) usageError(scenario.reason);
+    options.prompts = scenario.prompts;
   }
 
   options.coopBuild = null;
@@ -1382,6 +1417,7 @@ async function main() {
     withCoop: options.withCoop,
     coop: options.withCoop ? { build: options.coopBuild, plugin: path.relative(REPO_DIR, COOP_PLUGIN_DIR), shareCode: options.shareCode } : null,
     fixtures: options.dryRun ? options.fixtures : null,
+    scenario: options.scenario,
     environment: {
       node: process.version,
       platform: `${process.platform}-${process.arch}`,
@@ -1397,9 +1433,14 @@ async function main() {
           model: options.model ?? 'default',
           timeoutMin: options.timeoutMs / 60_000,
         },
-    tasks: Object.fromEntries(
-      FEATURES.map((feature) => [feature.name, { file: `tasks/${feature.name}.md`, sha256: sha256(options.prompts[feature.name]) }]),
-    ),
+    tasks: options.prompts
+      ? Object.fromEntries(
+          FEATURES.map((feature) => [
+            feature.name,
+            { file: `tasks/${options.scenario}/${feature.name}.md`, sha256: sha256(options.prompts[feature.name]) },
+          ]),
+        )
+      : null,
     artifacts: `results/${stamp}/`,
     summary: summarize(runs, options.withCoop),
     runs,

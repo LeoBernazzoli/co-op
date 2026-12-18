@@ -7,7 +7,17 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { run } from './helpers.mjs';
-import { effectiveOutcome, loadBaseline, loadReference, measureRun, renderMarkdown, summarize } from '../bench/summarize.mjs';
+import {
+  effectiveOutcome,
+  loadBaseline,
+  loadReference,
+  measureRun,
+  readReference,
+  renderMarkdown,
+  renderScenarios,
+  summarize,
+  summarizeByScenario,
+} from '../bench/summarize.mjs';
 
 const RESULTS = join(dirname(fileURLToPath(import.meta.url)), '..', 'bench', 'results');
 const report = (stamp) => JSON.parse(readFileSync(join(RESULTS, `${stamp}.json`), 'utf8'));
@@ -115,8 +125,8 @@ test('the command line writes both files, even started through a symbolic link, 
     symlinkSync(join(RESULTS, '..', 'summarize.mjs'), link);
     const good = await run(process.execPath, [link, join(RESULTS, `${SHARING[0]}.json`), '--json', join(dir, 's.json'), '--markdown', join(dir, 's.md')]);
     assert.equal(good.code, 0, good.stderr);
-    assert.equal(JSON.parse(readFileSync(join(dir, 's.json'), 'utf8')).validRuns, 1);
-    assert.match(readFileSync(join(dir, 's.md'), 'utf8'), /^## Benchmark: co-op \+ code sharing/);
+    assert.equal(JSON.parse(readFileSync(join(dir, 's.json'), 'utf8')).scenarios.toolbar.validRuns, 1);
+    assert.match(readFileSync(join(dir, 's.md'), 'utf8'), /^## Benchmark: co-op \+ code sharing, toolbar scenario/);
 
     const invalid = report(SHARING[1]);
     invalid.runs[0].outcome = 'invalid';
@@ -199,4 +209,132 @@ test('the command line fails on a batch with a failed run', async () => {
   const result = await run(process.execPath, [join(RESULTS, '..', 'summarize.mjs'), join(RESULTS, `${SHARING[0]}.json`), join(RESULTS, `${FAILED}.json`)]);
   assert.equal(result.code, 1);
   assert.match(result.stdout, /1 of 2 runs failed/);
+});
+
+// #4: three scenarios, never averaged together.
+const shapedRun = (cost, outcome = 'textual-conflict') => ({
+  index: 1,
+  outcome,
+  sessions: { 'feature-a': session(cost, 1000), 'feature-b': session(cost, 2000) },
+  merge: { conflictFiles: outcome === 'clean' ? 0 : 1, conflictHunks: outcome === 'clean' ? 0 : 1, steps: [] },
+});
+const shapedReport = ({ scenario, withCoop = false, model = 'claude-opus-5-5', cost = 1, outcome } = {}) => ({
+  mode: 'claude',
+  withCoop,
+  coop: withCoop ? { shareCode: true, build: 'b' } : null,
+  ...(scenario ? { scenario } : {}),
+  sessionConfig: { model, settingSources: 'project,local' },
+  runs: [shapedRun(cost, outcome)],
+});
+
+test('reports are summarized scenario by scenario, toolbar first, and a report without a scenario is the toolbar pair', () => {
+  const groups = summarizeByScenario([
+    shapedReport({ scenario: 'module-split', withCoop: true, cost: 3 }),
+    shapedReport({ withCoop: true, cost: 1, outcome: 'clean' }),
+    shapedReport({ scenario: 'field-rename', withCoop: true, cost: 2, outcome: 'semantic-conflict' }),
+    shapedReport({ scenario: 'toolbar', withCoop: true, cost: 2 }),
+  ]);
+  assert.deepEqual(groups.map((group) => group.scenario), ['toolbar', 'field-rename', 'module-split']);
+  assert.deepEqual(groups.map((group) => group.summary.runs), [2, 1, 1]);
+  assert.deepEqual(groups.map((group) => group.summary.costUsd), [3, 4, 6]);
+  assert.equal(groups[0].summary.clean, 1);
+  assert.equal(groups[1].summary.scenario, 'field-rename');
+});
+
+test('the baseline of a scenario is its own, on the same model', () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-baseline-'));
+  try {
+    writeFileSync(join(dir, 'toolbar.json'), JSON.stringify(shapedReport({ cost: 1 })));
+    writeFileSync(join(dir, 'rename.json'), JSON.stringify(shapedReport({ scenario: 'field-rename', cost: 2 })));
+    writeFileSync(join(dir, 'rename-sonnet.json'), JSON.stringify(shapedReport({ scenario: 'field-rename', model: 'claude-sonnet-5-5', cost: 7 })));
+    const rename = shapedReport({ scenario: 'field-rename', withCoop: true });
+    assert.equal(loadBaseline(dir, [rename]).costUsd, 4);
+    assert.equal(loadBaseline(dir, [rename]).scenario, 'field-rename');
+    assert.equal(loadBaseline(dir, [{ ...rename, sessionConfig: { model: 'claude-sonnet-5-5', settingSources: 'project,local' } }]).costUsd, 14);
+    assert.equal(loadBaseline(dir, [shapedReport({ withCoop: true })]).costUsd, 2);
+    assert.equal(loadBaseline(dir, [shapedReport({ scenario: 'module-split', withCoop: true })]), null, 'no baseline yet');
+    assert.equal(loadBaseline(dir).costUsd, 2, 'with nothing to compare, the toolbar pair');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a model left to the default is told by the models the sessions used', () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-baseline-'));
+  try {
+    const old = { ...shapedReport({ cost: 3 }), sessionConfig: { model: 'default', settingSources: 'project,local' } };
+    writeFileSync(join(dir, 'old.json'), JSON.stringify(old));
+    assert.equal(loadBaseline(dir, [{ ...shapedReport({ withCoop: true }), sessionConfig: { model: 'm', settingSources: 'project,local' } }]).costUsd, 6);
+    assert.equal(loadBaseline(dir, [shapedReport({ withCoop: true })]), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('main\'s reference is read scenario by scenario, from a report, an older summary or a summary of several scenarios', () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-reference-'));
+  try {
+    const toolbar = summarize([shapedReport({ withCoop: true, cost: 1 })]);
+    const rename = summarize([shapedReport({ scenario: 'field-rename', withCoop: true, cost: 2 })]);
+    const failed = summarize([{ ...shapedReport({ scenario: 'module-split', withCoop: true }), runs: [{ index: 1, error: 'boom' }] }]);
+    writeFileSync(join(dir, 'several.json'), JSON.stringify({ scenarios: { toolbar, 'field-rename': rename, 'module-split': failed } }));
+    const several = readReference(join(dir, 'several.json'));
+    assert.deepEqual([...several.keys()], ['toolbar', 'field-rename'], 'a scenario with no measured run is no reference');
+    assert.equal(loadReference(join(dir, 'several.json'), 'field-rename').costUsd, 4);
+    assert.equal(loadReference(join(dir, 'several.json'), 'module-split'), null);
+
+    const older = { ...toolbar };
+    delete older.scenario;
+    writeFileSync(join(dir, 'older.json'), JSON.stringify(older));
+    assert.equal(loadReference(join(dir, 'older.json')).costUsd, 2);
+    assert.equal(loadReference(join(dir, 'older.json'), 'field-rename'), null);
+
+    writeFileSync(join(dir, 'report.json'), JSON.stringify(shapedReport({ scenario: 'field-rename', withCoop: true, cost: 5 })));
+    assert.equal(loadReference(join(dir, 'report.json'), 'field-rename').costUsd, 10);
+    assert.equal(loadReference(join(dir, 'report.json')), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('several scenarios give one table each, under one heading', () => {
+  const sections = summarizeByScenario([
+    shapedReport({ withCoop: true, cost: 1, outcome: 'clean' }),
+    shapedReport({ scenario: 'field-rename', withCoop: true, cost: 2, outcome: 'semantic-conflict' }),
+  ]).map(({ summary }) => ({ current: summary, reference: null, baseline: null }));
+  const markdown = renderScenarios(sections, 'Benchmark: three scenarios');
+  assert.match(markdown, /^## Benchmark: three scenarios\n\n### Scenario `toolbar`\n/);
+  assert.match(markdown, /### Scenario `field-rename`\n/);
+  assert.equal(markdown.match(/\| \*\*Clean merges\*\* /g).length, 2);
+  assert.match(markdown, /No reference from main yet for the field-rename scenario/);
+  assert.match(renderScenarios(sections.slice(1)), /^## Benchmark: co-op \+ code sharing, field-rename scenario\n/);
+});
+
+test('the command line writes every scenario to the summary, and fails when one of them has no valid run', async () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-summary-'));
+  try {
+    writeFileSync(join(dir, 'toolbar.json'), JSON.stringify(shapedReport({ withCoop: true, outcome: 'clean' })));
+    writeFileSync(join(dir, 'rename.json'), JSON.stringify(shapedReport({ scenario: 'field-rename', withCoop: true })));
+    const script = join(RESULTS, '..', 'summarize.mjs');
+    const both = await run(process.execPath, [script, join(dir, 'toolbar.json'), join(dir, 'rename.json'), '--history', dir, '--json', join(dir, 's.json')]);
+    assert.equal(both.code, 0, both.stderr);
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, 's.json'), 'utf8')).scenarios), ['toolbar', 'field-rename']);
+
+    const reference = await run(process.execPath, [script, join(dir, 'rename.json'), '--reference', join(dir, 's.json'), '--history', join(dir, 'none')]);
+    assert.match(reference.stdout, /\| Baseline, no co-op \| main \(1 run\) \| This change \(1 run\) \|/);
+
+    writeFileSync(join(dir, 'main-rename.json'), JSON.stringify(shapedReport({ scenario: 'field-rename', withCoop: true, cost: 9 })));
+    const two = await run(process.execPath, [script, join(dir, 'toolbar.json'), join(dir, 'rename.json'), '--history', dir,
+      '--reference', join(dir, 's.json'), '--reference', join(dir, 'main-rename.json'), '--reference', join(dir, 'missing.json')]);
+    assert.equal(two.code, 0, two.stderr);
+    assert.match(two.stdout, /### Scenario `toolbar`[^#]*\| \*\*Cost of the two sessions\*\*, mean \| – \| \$2\.00 \| \$2\.00 \| \+0% \|/, 'no baseline: the history holds only runs with co-op');
+    assert.match(two.stdout, /### Scenario `field-rename`[^#]*\| \*\*Cost of the two sessions\*\*, mean \| – \| \$18\.00 \| \$2\.00 \| −89% \|/, 'the last file with the scenario counts');
+    assert.match(two.stderr, /no reference: .*missing\.json/);
+
+    writeFileSync(join(dir, 'failed.json'), JSON.stringify({ ...shapedReport({ scenario: 'module-split', withCoop: true }), runs: [{ index: 1, error: 'boom' }] }));
+    const failed = await run(process.execPath, [script, join(dir, 'toolbar.json'), join(dir, 'failed.json'), '--history', dir]);
+    assert.equal(failed.code, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
