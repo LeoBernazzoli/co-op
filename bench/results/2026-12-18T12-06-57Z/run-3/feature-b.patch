@@ -1,0 +1,511 @@
+diff --git a/src/components/Button.tsx b/src/components/Button.tsx
+index e0c921e..7a7b7bc 100644
+--- a/src/components/Button.tsx
++++ b/src/components/Button.tsx
+@@ -1,9 +1,11 @@
+-import type { ButtonHTMLAttributes } from 'react';
++import type { ButtonHTMLAttributes, Ref } from 'react';
+ 
+ export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
+ 
+ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+   variant?: ButtonVariant;
++  /** Passed through to the underlying <button> (a plain prop since React 19). */
++  ref?: Ref<HTMLButtonElement>;
+ }
+ 
+ export function Button({ variant = 'secondary', className, type = 'button', ...rest }: ButtonProps) {
+diff --git a/src/components/DocumentList.tsx b/src/components/DocumentList.tsx
+index 1d8347c..46d70d3 100644
+--- a/src/components/DocumentList.tsx
++++ b/src/components/DocumentList.tsx
+@@ -7,10 +7,20 @@ interface DocumentListProps {
+   density: Density;
+   showOwner: boolean;
+   onToggleStar: (id: string) => void;
++  onRename: (id: string, title: string) => void;
++  onDuplicate: (id: string) => void;
+   onDelete: (id: string) => void;
+ }
+ 
+-export function DocumentList({ documents, density, showOwner, onToggleStar, onDelete }: DocumentListProps) {
++export function DocumentList({
++  documents,
++  density,
++  showOwner,
++  onToggleStar,
++  onRename,
++  onDuplicate,
++  onDelete,
++}: DocumentListProps) {
+   if (documents.length === 0) {
+     return <EmptyState title="No documents yet">Create one with “New document”.</EmptyState>;
+   }
+@@ -41,6 +51,8 @@ export function DocumentList({ documents, density, showOwner, onToggleStar, onDe
+             document={document}
+             showOwner={showOwner}
+             onToggleStar={onToggleStar}
++            onRename={onRename}
++            onDuplicate={onDuplicate}
+             onDelete={onDelete}
+           />
+         ))}
+diff --git a/src/components/DocumentRow.tsx b/src/components/DocumentRow.tsx
+index 60498c4..ff86e86 100644
+--- a/src/components/DocumentRow.tsx
++++ b/src/components/DocumentRow.tsx
+@@ -1,3 +1,4 @@
++import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+ import { formatBytes, formatDate, kindLabel } from '../lib/format';
+ import type { DocumentItem } from '../types';
+ import { Button } from './Button';
+@@ -6,10 +7,59 @@ interface DocumentRowProps {
+   document: DocumentItem;
+   showOwner: boolean;
+   onToggleStar: (id: string) => void;
++  onRename: (id: string, title: string) => void;
++  onDuplicate: (id: string) => void;
+   onDelete: (id: string) => void;
+ }
+ 
+-export function DocumentRow({ document, showOwner, onToggleStar, onDelete }: DocumentRowProps) {
++export function DocumentRow({
++  document,
++  showOwner,
++  onToggleStar,
++  onRename,
++  onDuplicate,
++  onDelete,
++}: DocumentRowProps) {
++  const [editing, setEditing] = useState(false);
++  const inputRef = useRef<HTMLInputElement>(null);
++  const renameButtonRef = useRef<HTMLButtonElement>(null);
++  // Set once the edit is saved or cancelled, so a blur that follows does not save a second time.
++  const finishedRef = useRef(false);
++  // Enter and Escape hand focus back to the Rename button; leaving the field by blur does not.
++  const refocusRef = useRef(false);
++
++  useEffect(() => {
++    if (editing) {
++      inputRef.current?.select();
++    } else if (refocusRef.current) {
++      refocusRef.current = false;
++      renameButtonRef.current?.focus();
++    }
++  }, [editing]);
++
++  function startEditing() {
++    finishedRef.current = false;
++    setEditing(true);
++  }
++
++  function finishEditing(save: boolean, refocus: boolean) {
++    if (finishedRef.current) return;
++    finishedRef.current = true;
++    if (save) onRename(document.id, inputRef.current?.value ?? '');
++    refocusRef.current = refocus;
++    setEditing(false);
++  }
++
++  function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
++    if (event.key === 'Enter') {
++      event.preventDefault();
++      finishEditing(true, true);
++    } else if (event.key === 'Escape') {
++      event.preventDefault();
++      finishEditing(false, true);
++    }
++  }
++
+   return (
+     <tr className="document-row">
+       <td className="document-row__star">
+@@ -24,7 +74,19 @@ export function DocumentRow({ document, showOwner, onToggleStar, onDelete }: Doc
+         </button>
+       </td>
+       <th scope="row" className="document-row__title">
+-        {document.title}
++        {editing ? (
++          <input
++            ref={inputRef}
++            className="input document-row__title-input"
++            aria-label={`New title for ${document.title}`}
++            defaultValue={document.title}
++            autoFocus
++            onKeyDown={handleKeyDown}
++            onBlur={() => finishEditing(true, false)}
++          />
++        ) : (
++          document.title
++        )}
+       </th>
+       <td>
+         <span className={`badge badge--${document.kind}`}>{kindLabel(document.kind)}</span>
+@@ -33,6 +95,21 @@ export function DocumentRow({ document, showOwner, onToggleStar, onDelete }: Doc
+       <td>{formatDate(document.updatedAt)}</td>
+       <td className="document-row__size">{formatBytes(document.sizeBytes)}</td>
+       <td className="document-row__actions">
++        <Button
++          ref={renameButtonRef}
++          variant="ghost"
++          aria-label={`Rename ${document.title}`}
++          onClick={startEditing}
++        >
++          Rename
++        </Button>
++        <Button
++          variant="ghost"
++          aria-label={`Duplicate ${document.title}`}
++          onClick={() => onDuplicate(document.id)}
++        >
++          Duplicate
++        </Button>
+         <Button
+           variant="ghost"
+           aria-label={`Delete ${document.title}`}
+diff --git a/src/lib/documents.test.ts b/src/lib/documents.test.ts
+index 1a3a84a..b7b5ed4 100644
+--- a/src/lib/documents.test.ts
++++ b/src/lib/documents.test.ts
+@@ -1,6 +1,17 @@
+ import { describe, expect, it } from 'vitest';
+ import { SEED_DOCUMENTS } from '../data/documents';
+-import { createDocument, nextUntitledTitle, removeDocument, toggleStar } from './documents';
++import type { DocumentItem } from '../types';
++import {
++  copyTitle,
++  createDocument,
++  duplicateDocument,
++  nextUntitledTitle,
++  removeDocument,
++  renameDocument,
++  toggleStar,
++} from './documents';
++
++const NOW = new Date('2026-04-01T12:00:00.000Z');
+ 
+ describe('createDocument', () => {
+   it('creates an empty note owned by the given user with the next free id', () => {
+@@ -40,3 +51,85 @@ describe('removeDocument', () => {
+     expect(result.some((doc) => doc.id === 'doc-3')).toBe(false);
+   });
+ });
++
++describe('renameDocument', () => {
++  it('sets the trimmed title and marks the document as updated now', () => {
++    const result = renameDocument(SEED_DOCUMENTS, 'doc-2', '  Budget 2027  ', NOW);
++    expect(result.find((doc) => doc.id === 'doc-2')).toEqual({
++      ...SEED_DOCUMENTS[1],
++      title: 'Budget 2027',
++      updatedAt: NOW.toISOString(),
++    });
++  });
++
++  it('leaves the other documents untouched', () => {
++    const result = renameDocument(SEED_DOCUMENTS, 'doc-2', 'Budget 2027', NOW);
++    expect(result.filter((doc) => doc.id !== 'doc-2')).toEqual(
++      SEED_DOCUMENTS.filter((doc) => doc.id !== 'doc-2'),
++    );
++  });
++
++  it('keeps the old title and timestamp when the new title is empty or blank', () => {
++    expect(renameDocument(SEED_DOCUMENTS, 'doc-2', '', NOW)).toEqual(SEED_DOCUMENTS);
++    expect(renameDocument(SEED_DOCUMENTS, 'doc-2', '   ', NOW)).toEqual(SEED_DOCUMENTS);
++  });
++
++  it('does not touch the timestamp when the title is unchanged', () => {
++    expect(renameDocument(SEED_DOCUMENTS, 'doc-2', ' Budget 2026 ', NOW)).toEqual(SEED_DOCUMENTS);
++  });
++});
++
++describe('copyTitle', () => {
++  const titled = (...titles: string[]): DocumentItem[] =>
++    titles.map((title, i) => ({
++      id: `doc-${i + 1}`,
++      title,
++      kind: 'note',
++      owner: 'Ada',
++      updatedAt: '2026-03-01T00:00:00.000Z',
++      sizeBytes: 0,
++      starred: false,
++    }));
++
++  it('appends "(copy)" when that title is free', () => {
++    expect(copyTitle(titled('Plan'), 'Plan')).toBe('Plan (copy)');
++  });
++
++  it('numbers further copies, skipping titles already taken', () => {
++    expect(copyTitle(titled('Plan', 'Plan (copy)'), 'Plan')).toBe('Plan (copy 2)');
++    expect(copyTitle(titled('Plan', 'Plan (copy)', 'Plan (copy 2)', 'Plan (copy 4)'), 'Plan')).toBe(
++      'Plan (copy 3)',
++    );
++  });
++});
++
++describe('duplicateDocument', () => {
++  it('inserts an unstarred copy owned by the given user right after the original', () => {
++    const result = duplicateDocument(SEED_DOCUMENTS, 'doc-3', 'Linus', NOW);
++    expect(result).toHaveLength(SEED_DOCUMENTS.length + 1);
++    expect(result.map((doc) => doc.id).slice(0, 4)).toEqual(['doc-1', 'doc-2', 'doc-3', 'doc-11']);
++    expect(result[3]).toEqual({
++      id: 'doc-11',
++      title: 'Launch keynote (copy)',
++      kind: 'presentation',
++      owner: 'Linus',
++      updatedAt: NOW.toISOString(),
++      sizeBytes: 7_340_032,
++      starred: false,
++    });
++  });
++
++  it('keeps the original unchanged and gives repeated copies distinct titles and ids', () => {
++    const once = duplicateDocument(SEED_DOCUMENTS, 'doc-1', 'Ada', NOW);
++    const twice = duplicateDocument(once, 'doc-1', 'Ada', NOW);
++    expect(twice[0]).toEqual(SEED_DOCUMENTS[0]);
++    expect(twice.slice(1, 3).map((doc) => [doc.id, doc.title])).toEqual([
++      ['doc-12', 'Q3 planning notes (copy 2)'],
++      ['doc-11', 'Q3 planning notes (copy)'],
++    ]);
++  });
++
++  it('returns the list unchanged for an unknown id', () => {
++    expect(duplicateDocument(SEED_DOCUMENTS, 'doc-404', 'Ada', NOW)).toEqual(SEED_DOCUMENTS);
++  });
++});
+diff --git a/src/lib/documents.ts b/src/lib/documents.ts
+index f92464e..73f4d1b 100644
+--- a/src/lib/documents.ts
++++ b/src/lib/documents.ts
+@@ -38,3 +38,53 @@ export function toggleStar(documents: readonly DocumentItem[], id: string): Docu
+ export function removeDocument(documents: readonly DocumentItem[], id: string): DocumentItem[] {
+   return documents.filter((doc) => doc.id !== id);
+ }
++
++/**
++ * Renames the matching document and marks it as updated at `now`. The title is trimmed; an empty
++ * title, or one equal to the current title, leaves the document unchanged.
++ */
++export function renameDocument(
++  documents: readonly DocumentItem[],
++  id: string,
++  title: string,
++  now: Date,
++): DocumentItem[] {
++  const trimmed = title.trim();
++  return documents.map((doc) =>
++    doc.id === id && trimmed !== '' && trimmed !== doc.title
++      ? { ...doc, title: trimmed, updatedAt: now.toISOString() }
++      : doc,
++  );
++}
++
++/** Picks "<title> (copy)", then "<title> (copy 2)", ... so the copy's title never collides. */
++export function copyTitle(documents: readonly DocumentItem[], title: string): string {
++  const taken = new Set(documents.map((doc) => doc.title));
++  const first = `${title} (copy)`;
++  if (!taken.has(first)) return first;
++  let n = 2;
++  while (taken.has(`${title} (copy ${n})`)) n += 1;
++  return `${title} (copy ${n})`;
++}
++
++/**
++ * Inserts a copy of the matching document right after it. The copy keeps the original's kind and
++ * size, belongs to `owner`, is not starred and was updated at `now`. An unknown id changes nothing.
++ */
++export function duplicateDocument(
++  documents: readonly DocumentItem[],
++  id: string,
++  owner: string,
++  now: Date,
++): DocumentItem[] {
++  const index = documents.findIndex((doc) => doc.id === id);
++  const original = documents[index];
++  if (!original) return [...documents];
++  const copy: DocumentItem = {
++    ...createDocument(documents, owner, now),
++    title: copyTitle(documents, original.title),
++    kind: original.kind,
++    sizeBytes: original.sizeBytes,
++  };
++  return [...documents.slice(0, index + 1), copy, ...documents.slice(index + 1)];
++}
+diff --git a/src/pages/DocumentsPage.test.tsx b/src/pages/DocumentsPage.test.tsx
+index 6013257..34567d2 100644
+--- a/src/pages/DocumentsPage.test.tsx
++++ b/src/pages/DocumentsPage.test.tsx
+@@ -1,6 +1,6 @@
+ import { screen, within } from '@testing-library/react';
+ import userEvent from '@testing-library/user-event';
+-import { describe, expect, it } from 'vitest';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+ import { SETTINGS_STORAGE_KEY } from '../lib/settings';
+ import { renderWithSettings } from '../test/render';
+ import type { DocumentItem } from '../types';
+@@ -65,6 +65,115 @@ describe('DocumentsPage', () => {
+     expect(rowTitles()).toEqual(['Roadmap']);
+   });
+ 
++  describe('renaming', () => {
++    beforeEach(() => {
++      vi.useFakeTimers({ toFake: ['Date'] });
++      vi.setSystemTime(new Date('2026-04-10T08:00:00.000Z'));
++    });
++    afterEach(() => {
++      vi.useRealTimers();
++    });
++
++    it('turns the title into a field with the current title selected', async () => {
++      renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++
++      await userEvent.click(screen.getByRole('button', { name: 'Rename Roadmap' }));
++
++      const field = screen.getByRole<HTMLInputElement>('textbox', { name: 'New title for Roadmap' });
++      expect(field).toHaveFocus();
++      expect(field).toHaveValue('Roadmap');
++      expect(field.selectionStart).toBe(0);
++      expect(field.selectionEnd).toBe('Roadmap'.length);
++    });
++
++    it('saves the trimmed title on Enter and sets "Last updated" to now', async () => {
++      renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++
++      await userEvent.click(screen.getByRole('button', { name: 'Rename Roadmap' }));
++      await userEvent.keyboard('  Product roadmap  {Enter}');
++
++      expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
++      const row = screen.getByRole('row', { name: /Product roadmap/ });
++      expect(within(row).getByText('Apr 10, 2026')).toBeInTheDocument();
++      expect(screen.getByRole('button', { name: 'Rename Product roadmap' })).toHaveFocus();
++      // Newest first: the renamed document now leads the list.
++      expect(rowTitles()).toEqual(['Product roadmap', 'Budget']);
++    });
++
++    it('saves when the field loses focus', async () => {
++      renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++
++      await userEvent.click(screen.getByRole('button', { name: 'Rename Budget' }));
++      await userEvent.keyboard('Budget 2027');
++      await userEvent.click(screen.getByRole('heading', { name: 'Documents' }));
++
++      expect(rowTitles()).toEqual(['Budget 2027', 'Roadmap']);
++    });
++
++    it('cancels on Escape', async () => {
++      renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++
++      await userEvent.click(screen.getByRole('button', { name: 'Rename Budget' }));
++      await userEvent.keyboard('Something else{Escape}');
++
++      expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
++      expect(rowTitles()).toEqual(['Budget', 'Roadmap']);
++      const row = screen.getByRole('row', { name: /Budget/ });
++      expect(within(row).getByText('Mar 5, 2026')).toBeInTheDocument();
++      expect(screen.getByRole('button', { name: 'Rename Budget' })).toHaveFocus();
++    });
++
++    it('keeps the old title when the new one is empty', async () => {
++      renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++
++      await userEvent.click(screen.getByRole('button', { name: 'Rename Budget' }));
++      await userEvent.keyboard('{Backspace}   {Enter}');
++
++      expect(rowTitles()).toEqual(['Budget', 'Roadmap']);
++      const row = screen.getByRole('row', { name: /Budget/ });
++      expect(within(row).getByText('Mar 5, 2026')).toBeInTheDocument();
++    });
++  });
++
++  describe('duplicating', () => {
++    beforeEach(() => {
++      vi.useFakeTimers({ toFake: ['Date'] });
++      vi.setSystemTime(new Date('2026-04-10T08:00:00.000Z'));
++    });
++    afterEach(() => {
++      vi.useRealTimers();
++    });
++
++    it('adds an unstarred copy owned by the current user, updated now', async () => {
++      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ displayName: 'Linus' }));
++      renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++
++      await userEvent.click(screen.getByRole('button', { name: 'Duplicate Budget' }));
++
++      expect(screen.getByText('3 documents')).toBeInTheDocument();
++      const row = screen.getByRole('row', { name: /Budget \(copy\)/ });
++      expect(within(row).getByText('Spreadsheet')).toBeInTheDocument();
++      expect(within(row).getByText('1.0 KB')).toBeInTheDocument();
++      expect(within(row).getByText('Linus')).toBeInTheDocument();
++      expect(within(row).getByText('Apr 10, 2026')).toBeInTheDocument();
++      expect(within(row).getByRole('button', { name: 'Star Budget (copy)' })).toHaveAttribute(
++        'aria-pressed',
++        'false',
++      );
++    });
++
++    it('numbers further copies so titles never repeat', async () => {
++      renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++      await userEvent.selectOptions(screen.getByLabelText('Sort by'), 'title');
++
++      await userEvent.click(screen.getByRole('button', { name: 'Duplicate Budget' }));
++      expect(rowTitles()).toEqual(['Budget', 'Budget (copy)', 'Roadmap']);
++
++      await userEvent.click(screen.getByRole('button', { name: 'Duplicate Budget' }));
++      expect(rowTitles()).toEqual(['Budget', 'Budget (copy 2)', 'Budget (copy)', 'Roadmap']);
++    });
++  });
++
+   it('shows an empty state when there is nothing to list', () => {
+     renderWithSettings(<DocumentsPage initialDocuments={[]} />);
+     expect(screen.getByText('No documents yet')).toBeInTheDocument();
+diff --git a/src/pages/DocumentsPage.tsx b/src/pages/DocumentsPage.tsx
+index 3037671..c0f2ff9 100644
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@ -3,7 +3,13 @@ import { DocumentList } from '../components/DocumentList';
+ import { Toolbar } from '../components/Toolbar';
+ import { SEED_DOCUMENTS } from '../data/documents';
+ import { useSettings } from '../hooks/useSettings';
+-import { createDocument, removeDocument, toggleStar } from '../lib/documents';
++import {
++  createDocument,
++  duplicateDocument,
++  removeDocument,
++  renameDocument,
++  toggleStar,
++} from '../lib/documents';
+ import { defaultDirection, sortDocuments } from '../lib/sort';
+ import type { DocumentItem, SortOrder } from '../types';
+ 
+@@ -38,6 +44,14 @@ export function DocumentsPage({ initialDocuments = SEED_DOCUMENTS }: DocumentsPa
+         density={settings.density}
+         showOwner={settings.showOwner}
+         onToggleStar={(id) => setDocuments((current) => toggleStar(current, id))}
++        onRename={(id, title) =>
++          setDocuments((current) => renameDocument(current, id, title, new Date()))
++        }
++        onDuplicate={(id) =>
++          setDocuments((current) =>
++            duplicateDocument(current, id, settings.displayName, new Date()),
++          )
++        }
+         onDelete={(id) => setDocuments((current) => removeDocument(current, id))}
+       />
+     </section>
+diff --git a/src/styles/components.css b/src/styles/components.css
+index 099f3c4..3bc73f6 100644
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@ -173,6 +173,12 @@
+ .document-row__actions {
+   width: 1%;
+   text-align: right;
++  white-space: nowrap;
++}
++
++.document-row__title-input {
++  width: 100%;
++  font: inherit;
+ }
+ 
+ .star {

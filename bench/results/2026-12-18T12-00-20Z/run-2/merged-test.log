@@ -1,0 +1,49 @@
+
+> coop-bench-app@0.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 <workspace>/integration
+
+ ❯ src/pages/InsightsPage.test.tsx (6 tests | 6 failed) 20ms
+   ❯ InsightsPage (6)
+     × shows the summary cards 11ms
+     × shows every type with its count and total size, largest first 2ms
+     × lists the five largest documents, largest first 2ms
+     × lists documents updated in the last 30 days, newest first 1ms
+     × says so when nothing was updated recently 2ms
+     × summarises the sample documents by default 1ms
+
+ Test Files  1 failed | 8 passed (9)
+      Tests  6 failed | 50 passed (56)
+   Start at  13:04:32
+   Duration  825ms (environment 73%, setup 16%, tests 7%, import 2%, transform 1%, worker 1%)
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 6 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > shows the summary cards
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > shows every type with its count and total size, largest first
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists the five largest documents, largest first
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists documents updated in the last 30 days, newest first
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > says so when nothing was updated recently
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > summarises the sample documents by default
+TypeError: kindLabel is not a function
+ ❯ src/pages/InsightsPage.tsx:65:65
+     63|               <tr key={row.kind}>
+     64|                 <th scope="row">
+     65|                   <span className={`badge badge--${row.kind}`}>{kindLa…
+       |                                                                 ^
+     66|                 </th>
+     67|                 <td className="insights-table__number">{row.count}</td>
+ ❯ InsightsPage src/pages/InsightsPage.tsx:62:21
+ ❯ Object.react_stack_bottom_frame node_modules/react-dom/cjs/react-dom-client.development.js:28571:20
+ ❯ renderWithHooks node_modules/react-dom/cjs/react-dom-client.development.js:8030:22
+ ❯ updateFunctionComponent node_modules/react-dom/cjs/react-dom-client.development.js:10569:19
+ ❯ beginWork node_modules/react-dom/cjs/react-dom-client.development.js:12205:18
+ ❯ runWithFiberInDEV node_modules/react-dom/cjs/react-dom-client.development.js:1048:13
+ ❯ performUnitOfWork node_modules/react-dom/cjs/react-dom-client.development.js:19176:22
+ ❯ workLoopSync node_modules/react-dom/cjs/react-dom-client.development.js:19004:41
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+

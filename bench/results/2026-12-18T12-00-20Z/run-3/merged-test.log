@@ -1,0 +1,187 @@
+
+> coop-bench-app@0.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 <workspace>/integration
+
+ ❯ src/pages/InsightsPage.test.tsx (6 tests | 6 failed) 32ms
+   ❯ InsightsPage (6)
+     × shows the number of documents, starred documents and their total size 15ms
+     × lists every type by total size, including types without documents 2ms
+     × lists the largest documents first with their type and size 2ms
+     × lists the documents updated in the last 30 days, newest first 1ms
+     × says so when nothing was updated in the last 30 days 3ms
+     × summarises the sample documents by default 8ms
+ ❯ src/lib/insights.test.ts (10 tests | 4 failed) 17ms
+   ❯ summarizeDocuments (2)
+     × counts documents and starred documents and adds up their sizes 5ms
+   ❯ summarizeByKind (2)
+     × has one entry per type, largest total size first 2ms
+   ❯ largestDocuments (3)
+     × returns the five largest, largest first 8ms
+   ❯ recentlyUpdated (3)
+     × keeps the documents updated in the last 30 days, newest first 1ms
+
+ Test Files  2 failed | 8 passed (10)
+      Tests  10 failed | 48 passed (58)
+   Start at  13:06:53
+   Duration  910ms (environment 76%, setup 15%, tests 6%, import 2%, transform 2%, worker 1%)
+
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 10 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/lib/insights.test.ts > summarizeDocuments > counts documents and starred documents and adds up their sizes
+AssertionError: expected { count: 10, starred: 3, …(1) } to deeply equal { count: 10, starred: 3, …(1) }
+
+- Expected
++ Received
+
+  {
+    "count": 10,
+-   "sizeBytes": 12733938,
++   "sizeBytes": NaN,
+    "starred": 3,
+  }
+
+ ❯ src/lib/insights.test.ts:22:48
+     20| describe('summarizeDocuments', () => {
+     21|   it('counts documents and starred documents and adds up their sizes',…
+     22|     expect(summarizeDocuments(SEED_DOCUMENTS)).toEqual({
+       |                                                ^
+     23|       count: 10,
+     24|       starred: 3,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/5]⎯
+
+ FAIL  src/lib/insights.test.ts > summarizeByKind > has one entry per type, largest total size first
+AssertionError: expected [ …(4) ] to deeply equal [ Array(4) ]
+
+- Expected
++ Received
+
+  [
+    {
+-     "count": 2,
+-     "kind": "presentation",
+-     "sizeBytes": 10485760,
++     "count": 0,
++     "kind": "note",
++     "sizeBytes": 0,
+    },
+    {
+-     "count": 2,
+-     "kind": "pdf",
+-     "sizeBytes": 1478809,
++     "count": 0,
++     "kind": "spreadsheet",
++     "sizeBytes": 0,
+    },
+    {
+-     "count": 3,
+-     "kind": "spreadsheet",
+-     "sizeBytes": 732823,
++     "count": 0,
++     "kind": "presentation",
++     "sizeBytes": 0,
+    },
+    {
+-     "count": 3,
+-     "kind": "note",
+-     "sizeBytes": 36546,
++     "count": 0,
++     "kind": "pdf",
++     "sizeBytes": 0,
+    },
+  ]
+
+ ❯ src/lib/insights.test.ts:36:45
+     34| describe('summarizeByKind', () => {
+     35|   it('has one entry per type, largest total size first', () => {
+     36|     expect(summarizeByKind(SEED_DOCUMENTS)).toEqual([
+       |                                             ^
+     37|       { kind: 'presentation', count: 2, sizeBytes: 10_485_760 },
+     38|       { kind: 'pdf', count: 2, sizeBytes: 1_478_809 },
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/5]⎯
+
+ FAIL  src/lib/insights.test.ts > largestDocuments > returns the five largest, largest first
+AssertionError: expected [ 'Api naming conventions', …(4) ] to deeply equal [ 'Launch keynote', …(4) ]
+
+- Expected
++ Received
+
+  [
+-   "Launch keynote",
++   "Api naming conventions",
+    "Architecture review",
+-   "Vendor contract (signed)",
+    "Budget 2026",
+-   "Incident report 2026-02-14",
++   "Customer interviews",
++   "Hiring pipeline",
+  ]
+
+ ❯ src/lib/insights.test.ts:57:54
+     55| describe('largestDocuments', () => {
+     56|   it('returns the five largest, largest first', () => {
+     57|     expect(titles(largestDocuments(SEED_DOCUMENTS))).toEqual([
+       |                                                      ^
+     58|       'Launch keynote',
+     59|       'Architecture review',
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/5]⎯
+
+ FAIL  src/lib/insights.test.ts > recentlyUpdated > keeps the documents updated in the last 30 days, newest first
+AssertionError: expected [] to deeply equal [ 'Launch keynote', …(7) ]
+
+- Expected
++ Received
+
+- [
+-   "Launch keynote",
+-   "Customer interviews",
+-   "Q3 planning notes",
+-   "Hiring pipeline",
+-   "Budget 2026",
+-   "Architecture review",
+-   "Incident report 2026-02-14",
+-   "Onboarding checklist",
+- ]
++ []
+
+ ❯ src/lib/insights.test.ts:86:58
+     84|
+     85|   it('keeps the documents updated in the last 30 days, newest first', …
+     86|     expect(titles(recentlyUpdated(SEED_DOCUMENTS, now))).toEqual([
+       |                                                          ^
+     87|       'Launch keynote',
+     88|       'Customer interviews',
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/5]⎯
+
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > shows the number of documents, starred documents and their total size
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists every type by total size, including types without documents
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists the largest documents first with their type and size
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists the documents updated in the last 30 days, newest first
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > says so when nothing was updated in the last 30 days
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > summarises the sample documents by default
+TypeError: kindLabel is not a function
+ ❯ src/pages/InsightsPage.tsx:66:67
+     64|               <tr key={entry.kind}>
+     65|                 <th scope="row">
+     66|                   <span className={`badge badge--${entry.kind}`}>{kind…
+       |                                                                   ^
+     67|                 </th>
+     68|                 <td className="insights-table__number">{entry.count}</…
+ ❯ InsightsPage src/pages/InsightsPage.tsx:63:21
+ ❯ Object.react_stack_bottom_frame node_modules/react-dom/cjs/react-dom-client.development.js:28571:20
+ ❯ renderWithHooks node_modules/react-dom/cjs/react-dom-client.development.js:8030:22
+ ❯ updateFunctionComponent node_modules/react-dom/cjs/react-dom-client.development.js:10569:19
+ ❯ beginWork node_modules/react-dom/cjs/react-dom-client.development.js:12205:18
+ ❯ runWithFiberInDEV node_modules/react-dom/cjs/react-dom-client.development.js:1048:13
+ ❯ performUnitOfWork node_modules/react-dom/cjs/react-dom-client.development.js:19176:22
+ ❯ workLoopSync node_modules/react-dom/cjs/react-dom-client.development.js:19004:41
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/5]⎯
+
