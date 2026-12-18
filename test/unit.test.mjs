@@ -262,3 +262,21 @@ test('a task list is rebuilt from calls that change one task at a time', () => {
     { text: 'Two, renamed', status: 'pending' },
   ]);
 });
+
+test('the task tools, as a live session sent them (Claude Code 2.1.341)', () => {
+  const tasks = new Map();
+  const created = (id, subject) => ({ task: { id, subject, description: `${subject}, in more words.` } });
+  const updated = (taskId, from, to) => ({ success: true, taskId, updatedFields: [to === 'deleted' ? 'deleted' : 'status'], statusChange: { from, to } });
+  for (const [id, subject] of [['1', 'Add Export button to src/Toolbar.tsx'], ['2', 'Wire Export button in src/App.tsx'], ['3', 'Add test for Export button']]) {
+    const input = { subject, description: `${subject}, in more words.`, activeForm: `Working on: ${subject}` };
+    assert.equal(applyTaskCall(tasks, 'TaskCreate', input, created(id, subject)), true);
+  }
+  assert.equal(applyTaskCall(tasks, 'TaskUpdate', { taskId: '1', status: 'in_progress' }, updated('1', 'pending', 'in_progress')), true);
+  assert.equal(applyTaskCall(tasks, 'TaskUpdate', { taskId: '1', status: 'completed' }, updated('1', 'in_progress', 'completed')), true);
+  assert.equal(applyTaskCall(tasks, 'TaskUpdate', { taskId: '2', status: 'in_progress' }, updated('2', 'pending', 'in_progress')), true);
+  assert.equal(applyTaskCall(tasks, 'TaskUpdate', { taskId: '3', status: 'deleted' }, updated('3', 'pending', 'deleted')), true);
+  assert.deepEqual([...tasks.entries()], [
+    ['1', { text: 'Add Export button to src/Toolbar.tsx', status: 'completed' }],
+    ['2', { text: 'Wire Export button in src/App.tsx', status: 'in_progress' }],
+  ]);
+});

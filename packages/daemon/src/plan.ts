@@ -34,10 +34,12 @@ function createdTaskId(response: unknown): string | null {
  * The task tools that change one task per call (TaskCreate, TaskUpdate): the
  * list is rebuilt here from the calls. Returns whether `tasks` changed.
  *
- * These tools exist only in interactive sessions, so the shapes below come
- * from the tool definitions, not from a captured hook input: they are read
- * tolerantly. A new task whose id cannot be found is numbered by position,
- * which is how Claude Code numbers a list that starts in the session.
+ * The shapes were checked against the hook input of a live session (Claude
+ * Code 2.1.341): TaskCreate answers `{ task: { id, subject, description } }`,
+ * TaskUpdate sends `taskId` as a string and a deletion as `status: 'deleted'`.
+ * They are still read tolerantly. A new task whose id cannot be found is
+ * numbered by position, which is how Claude Code numbers a list that starts
+ * in the session.
  */
 export function applyTaskCall(tasks: Map<string, PlanTask>, tool: string, input: Record<string, unknown>, response: unknown): boolean {
   const subject = typeof input.subject === 'string' ? input.subject.trim() : '';
