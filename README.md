@@ -48,23 +48,17 @@ Each checkout runs a small co-op process next to Claude Code. It reads your git 
 
 ## Does it actually help?
 
-It was measured. Same small React app, two feature requests that collide on purpose, two Claude Code sessions in parallel, each in its own clone, then `git merge`. Ten runs:
+It is measured, not assumed. A small React app gets three pairs of feature requests that collide on purpose, each pair in its own way. Each pair goes to two Claude Code sessions in parallel, each in its own clone, then `git merge`. These are three runs of each pair, on December 18, 2026:
 
-| | Without co-op | co-op | co-op + code sharing |
+| Scenario | How the two features collide | Without co-op | co-op + code sharing |
 | --- | --- | --- | --- |
-| Runs | 4 | 1 | 5 |
-| Files git could not merge | 6 to 9 | 6 | **1 to 2** |
-| Conflict hunks | 9 to 13 | 11 | **2 to 3** |
-| Fully clean merges | 0 | 0 | 0 |
+| `toolbar` | Both rework the same component | 0 of 3 clean, 8.3 files in conflict | **1 of 3 clean**, 1 file in conflict |
+| `field-rename` | One renames fields the other's new code reads | 0 of 3: merges as text, does not build | 0 of 3, the same |
+| `module-split` | One moves and deletes files the other edits | 0 of 3, 3.7 files in conflict | 0 of 3, 4 files in conflict |
 
-The honest fine print:
+Where both agents edit the same files, co-op makes the conflict much smaller. When one agent builds on the other's unmerged work (`coop adopt`), the merge made with `coop restack` is clean. It does not help yet when one side renames what the other calls ([#33](https://github.com/LeoBernazzoli/co-op/issues/33)) or deletes what the other edits ([#34](https://github.com/LeoBernazzoli/co-op/issues/34)). It also costs more: about a third more for the two sessions on the toolbar, and the slowest session runs about two and a half minutes longer.
 
-- **No run merged fully clean yet.** What is left is always the toolbar: both features must rewrite its one-line parameter list, and no placement merges that. That is the case `coop adopt` is for, and it has not been benchmarked yet.
-- **Code sharing is what made the difference.** The one run without it landed with the baselines.
-- **It costs more.** About a third more for the two sessions ($3.49 against $2.62 on average), and in every run with code sharing one session took longer than the slowest session without co-op, by 51 seconds to 2 minutes 37 seconds.
-- **Ten runs, one app, one model, one day.** A clear signal, not a law of nature.
-
-The method, every number and every raw report: [bench/README.md](bench/README.md).
+The method, every number and every raw report: [bench/README.md](bench/README.md). Where 1.0 stands: [#1](https://github.com/LeoBernazzoli/co-op/issues/1).
 
 ## Set it up in a few minutes
 
@@ -131,15 +125,9 @@ COOP_SERVER=<relay-url> COOP_TOKEN=live-token COOP_USER=alice claude
 
 If the relay or co-op is down, every tool call goes through as if co-op were not installed.
 
-## Status: early preview
+## Status
 
-co-op works and is tested end to end, but it is young. What to know:
-
-- So far it has been run on one machine with several clones, not yet by a real team across a network.
-- Building on a teammate's branch (`coop adopt`, `coop restack`) has not been benchmarked yet.
-- It knows functions and classes in TypeScript and JavaScript. Every other language is tracked per file.
-- It does a textual merge, like git. Two changes that merge and still break each other can get a heads-up when the TypeScript or JavaScript code graph links them; there is no guarantee.
-- Claude Code only. Developed on macOS; the test suite is set up for Linux too. Windows is untested.
+co-op works and is tested end to end, and is on its way to 1.0: clean merges in every benchmark scenario, at little extra cost. What is left before 1.0 is in the [1.0 milestone](https://github.com/LeoBernazzoli/co-op/milestone/1), and every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues).
 
 Everything else, from every setting to the security model: **[the full guide](docs/guide.md)**.
 

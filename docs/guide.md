@@ -6,7 +6,7 @@ A shared board between the coding agents of different developers working on the 
 
 Git keeps two developers isolated until the pull request: their agents find out they changed the same code only at merge time, when both have already built on diverging versions. co-op is a Claude Code plugin that tells each agent, inside the tool call, when someone else's agent is working on the same spot, what it is doing and what it plans to do.
 
-> **Status: early.** Lights, plans, decisions, notes, the code graph, the live view and unmerged code on request work, down to the declaration for TypeScript and JavaScript and per file for everything else. They pass an end-to-end test suite that drives the real hook binary, and the main paths were checked with live Claude Code sessions (see [What was checked live](#what-was-checked-live)). So far it has only been run on one machine with two clones, not by a team on a network. In the first pair of benchmark runs it made the overlap known and negotiated early, but it did not prevent the merge conflict; with unmerged code on request, the five runs so far still conflicted, in one or two files instead of six to nine: see [Benchmark](#benchmark).
+> **Status: before 1.0.** Lights, plans, decisions, notes, the code graph, the live view, unmerged code on request and building on it work: down to the declaration for TypeScript and JavaScript, per file for everything else. They pass an end-to-end test suite that drives the real hook binary, and the main paths were checked with live Claude Code sessions (see [What was checked live](#what-was-checked-live)). How well it prevents conflicts is measured by the [benchmark](#benchmark). What is left before 1.0 is in the [1.0 milestone](https://github.com/LeoBernazzoli/co-op/milestone/1), and every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues).
 
 ## How it works
 
@@ -140,12 +140,12 @@ An environment variable must be in the environment Claude Code starts with, sinc
 
 ## The code graph
 
-Read with tree-sitter from `.ts`, `.tsx`, `.js`, `.jsx` (and their `m`/`c` variants). Other files, and checkouts where the graph is off, are handled per file: an edit anywhere in a file someone is changing counts as the same spot.
+Read with tree-sitter from `.ts`, `.tsx`, `.js`, `.jsx` (and their `m`/`c` variants). Other files ([#11](https://github.com/LeoBernazzoli/co-op/issues/11)), and checkouts where the graph is off, are handled per file: an edit anywhere in a file someone is changing counts as the same spot.
 
 - Nodes are top-level declarations and class members; a change outside any declaration (imports, top-level statements) is its own spot.
 - A changed file is diffed against where the branch left `main`, on both sides, so a function that was renamed or removed is still named.
 - Imports are followed through relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`), default exports, and the `baseUrl` and `paths` of the root `tsconfig.json` or `jsconfig.json`.
-- It is syntax only. A use is "this name appears here": a local variable that shadows an import still counts, and a call such as `x.save()` cannot be tied to one class, so a method answers for its class. `extends` in tsconfig, per-package tsconfigs, `require()` and dynamic `import()` are not followed.
+- It is syntax only. A use is "this name appears here": a local variable that shadows an import still counts, and a call such as `x.save()` cannot be tied to one class, so a method answers for its class. `extends` in tsconfig, per-package tsconfigs, `require()` and dynamic `import()` are not followed ([#12](https://github.com/LeoBernazzoli/co-op/issues/12)).
 - Up to 8,000 source files of at most 512 KB each are read, in the background, when the daemon starts.
 
 ## Unmerged code on request
@@ -171,7 +171,7 @@ Two changes to a file merge only when they are identical or at least one unchang
 Limits worth knowing:
 
 - When both changes need the same line (two new parameters in a one-line signature), no placement merges. co-op says so before the merge instead of after, and names the way out: [build one change on top of the other](#building-on-a-teammates-unmerged-work).
-- It is a textual merge, the one git does. Two changes that merge and still break each other (one renames what the other calls) are what the graph's "uses" notes are for.
+- It is a textual merge, the one git does. Two changes that merge and still break each other (one renames what the other calls) are not caught by it. The graph's "uses" notes are the only warning, and the benchmark shows they are not enough yet ([#33](https://github.com/LeoBernazzoli/co-op/issues/33)).
 - The trial is between working trees, including what is not committed yet. If her branch left `main` at a commit your clone has not fetched, your own base is used, and a conflict may be reported that a fetch would dissolve.
 - Whole files travel, at most when her copy changes, and a checkout may ask 600 times an hour.
 
@@ -215,7 +215,7 @@ It changes nothing when it cannot finish, and says why:
 ### What to know before relying on it
 
 - **It is a real dependency.** Your branch carries a teammate's unreviewed code. If it is merged first, that code goes with it. The order is for the two people to decide; co-op only says which order needs no extra step.
-- **One branch on top of one other.** A branch built on someone's work cannot be built on by a third, and cannot take from a second teammate.
+- **One branch on top of one other.** A branch built on someone's work cannot be built on by a third, and cannot take from a second teammate ([#13](https://github.com/LeoBernazzoli/co-op/issues/13)).
 - **The restack happens on a developer's machine.** Until it has been run and pushed, the pull request of the second branch shows conflicts.
 - **If the work you built on is abandoned or rewritten**, what you put on top of it conflicts. Nothing can prevent that.
 - **Only the files you name and the files of theirs those import are taken.** A stylesheet or a test that goes with them is named in the answer, and taken by naming it.
@@ -262,39 +262,19 @@ Also checked, without a model in the loop:
 - the live view in a browser, in the light and the dark scheme: the picture, selection, search and a plan, on a two-clone playground;
 - `claude plugin marketplace add` and `claude plugin install coop@coop --config ...` against this repository, in a separate Claude Code configuration directory: the plugin is copied with its runtime, its hooks fire, and the options arrive as `CLAUDE_PLUGIN_OPTION_SERVER_URL` and `CLAUDE_PLUGIN_OPTION_DISPLAY_NAME`.
 
-Not checked live yet, because headless sessions do not have these tools: the stop when a plan is presented (`ExitPlanMode`) and the task-list tools (`TodoWrite`, `TaskCreate`, `TaskUpdate`). Their handling is covered by the test suite only, with input shapes taken from the tool definitions.
+The stop when a plan is presented (`ExitPlanMode`) and the task-list tools (`TodoWrite`, `TaskCreate`, `TaskUpdate`) are not in headless sessions, so their handling is covered by the test suite only ([#15](https://github.com/LeoBernazzoli/co-op/issues/15)).
 
 To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: every hook call is appended to it as one JSON line.
 
 ## Benchmark
 
-`bench/` holds a small React and TypeScript app and two feature requests that land on the same part of its UI. `node bench/run.mjs` gives each request to a headless Claude Code session in its own clone, at the same time, merges the two branches and measures what happens. [bench/README.md](../bench/README.md) has the method and the numbers.
+`bench/` holds a small React and TypeScript app and three pairs of feature requests that collide on purpose, each pair in its own way:
 
-So far there are ten runs on the same app, the same prompts and the same model: four without co-op, one with it, and five with it and [code sharing](#unmerged-code-on-request). **None produced a clean merge. Every run with code sharing left a smaller conflict than every run without it:**
+- **`toolbar`**: both features rework the same component.
+- **`field-rename`**: one renames fields that the other's new code reads.
+- **`module-split`**: one moves and deletes files that the other edits.
 
-| | Without co-op | With co-op | With co-op and code sharing |
-| --- | --- | --- | --- |
-| Runs | 4 | 1 | 5 |
-| Clean merges | 0 | 0 | 0 |
-| Files git could not merge | 6 to 9 | 6 | 1 to 2 |
-| Hunks git could not merge | 9 to 13 | 11 | 2 to 3 |
-| Conflicting lines | 156 to 320 | 253 | 38 to 75 |
-| Files both agents changed | 10 to 11 | 9 | 9 to 12 |
-| Cost of the two sessions, mean | $2.62 | $3.07 | $3.49 |
-
-Each branch built and passed its tests alone in all ten. Two of the ten were measured after the fact, because the runner died once the sessions had finished; [bench/README.md](../bench/README.md) says how, and why their numbers stand.
-
-Ten runs of one app, one pair of tasks and one model, on one day, are not a general result. Within that, the two groups do not overlap, and the traces show why.
-
-**Without code sharing**, each agent knew within seconds what the other was asked and which declarations it was changing; they wrote to each other and recorded what they agreed. But both features had to add to the same lines, and knowing that someone is changing a declaration does not give you their version of it to build on, so each agent retried the edit it had been stopped at. They agreed on how to resolve the conflicts instead of avoiding them.
-
-**With code sharing**, every file both agents changed merged cleanly except the toolbar component and, in three runs of five, its tests. The agents read each other's diff of the shared files before writing next to them. co-op stopped 26 edits in the five runs; the eight that were not on the toolbar or its tests were all followed by a different edit, and those files merged. Other edits in files the other side was changing went through with the note that the trial merge said they merged, and they did. In one run an agent copied the other's new, unmerged hook byte for byte instead of writing its own, said so, and the two copies merged as one file.
-
-**What is left** is the toolbar, where no placement works: both features have to rewrite the same one-line parameter list, and one of them re-indents the markup the other inserts into. The agents were stopped there, said the two versions could not merge as text and how to resolve them, and went ahead. Avoiding that conflict takes one agent building on the other's version instead of beside it. co-op can do that now ([building on a teammate's unmerged work](#building-on-a-teammates-unmerged-work)), and the runner measures the merge made that way next to the plain one, but **none of the ten runs had it**: whether agents take that way out on this task, and what the merged result is worth, has not been measured.
-
-**The end-of-turn check** was added after an early run in which one agent had made its last tool call seconds before the other wrote the conflicting file. In the four runs that had it, it looked eight times and held no agent, rightly: each already knew everything that was true when it finished. So it has run without getting in the way, and without a case that shows what it is for. It also cannot do anything about the other gap these runs showed twice: a conflict written after the other session has ended.
-
-**The price** is about a third more in session cost than without co-op, and in every run with code sharing one of the two sessions running longer than any session without co-op, by 51 seconds to 2 minutes 37 seconds.
+`node bench/run.mjs --scenario <name>` gives each request of a pair to a headless Claude Code session in its own clone, at the same time. It then merges the two branches, builds and tests the result, and measures the conflict and what the sessions cost. When one branch was built on the other, it also measures the merge made with `coop restack`. The same runs without co-op are the baseline. [bench/README.md](../bench/README.md) has the method and every report. The current numbers, against the 1.0 targets, are in [#1](https://github.com/LeoBernazzoli/co-op/issues/1).
 
 ## Security model
 
