@@ -1,0 +1,126 @@
+
+> coop-bench-app@0.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 <workspace>/integration
+
+ ❯ src/lib/insights.test.ts (13 tests | 3 failed) 10ms
+   ❯ largestDocuments (4)
+     × returns the five largest, largest first 4ms
+     × returns them all when there are fewer than the limit 1ms
+     × breaks ties by title 1ms
+ ❯ src/pages/InsightsPage.test.tsx (7 tests | 7 failed) 22ms
+   ❯ InsightsPage (7)
+     × shows the summary cards 12ms
+     × lists every type by total size, including types with no documents 2ms
+     × lists the largest documents, largest first 2ms
+     × shows at most five of the largest documents 1ms
+     × lists documents updated in the last 30 days, newest first 2ms
+     × says so when nothing was updated in the last 30 days 1ms
+     × summarises the sample documents by default 1ms
+
+ Test Files  2 failed | 8 passed (10)
+      Tests  10 failed | 52 passed (62)
+   Start at  12:04:37
+   Duration  1.04s (environment 74%, setup 16%, tests 5%, transform 2%, import 2%)
+
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 10 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/lib/insights.test.ts > largestDocuments > returns the five largest, largest first
+AssertionError: expected [ 'a', 'b', 'c', 'd', 'e' ] to deeply equal [ 'b', 'd', 'f', 'c', 'e' ]
+
+- Expected
++ Received
+
+  [
++   "a",
+    "b",
+-   "d",
+-   "f",
+    "c",
++   "d",
+    "e",
+  ]
+
+ ❯ src/lib/insights.test.ts:80:58
+     78|
+     79|   it('returns the five largest, largest first', () => {
+     80|     expect(largestDocuments(documents).map((d) => d.id)).toEqual(['b',…
+       |                                                          ^
+     81|   });
+     82|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  src/lib/insights.test.ts > largestDocuments > returns them all when there are fewer than the limit
+AssertionError: expected [ 'a', 'b' ] to deeply equal [ 'b', 'a' ]
+
+- Expected
++ Received
+
+  [
+-   "b",
+    "a",
++   "b",
+  ]
+
+ ❯ src/lib/insights.test.ts:84:70
+     82|
+     83|   it('returns them all when there are fewer than the limit', () => {
+     84|     expect(largestDocuments(documents.slice(0, 2)).map((d) => d.id)).t…
+       |                                                                      ^
+     85|   });
+     86|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  src/lib/insights.test.ts > largestDocuments > breaks ties by title
+AssertionError: expected [ 'Zeta', 'Alpha' ] to deeply equal [ 'Alpha', 'Zeta' ]
+
+- Expected
++ Received
+
+  [
+-   "Alpha",
+    "Zeta",
++   "Alpha",
+  ]
+
+ ❯ src/lib/insights.test.ts:89:56
+     87|   it('breaks ties by title', () => {
+     88|     const tied = [doc({ id: 'x', title: 'Zeta', sizeBytes: 5 }), doc({…
+     89|     expect(largestDocuments(tied).map((d) => d.title)).toEqual(['Alpha…
+       |                                                        ^
+     90|   });
+     91|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > shows the summary cards
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists every type by total size, including types with no documents
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists the largest documents, largest first
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > shows at most five of the largest documents
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists documents updated in the last 30 days, newest first
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > says so when nothing was updated in the last 30 days
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > summarises the sample documents by default
+TypeError: kindLabel is not a function
+ ❯ src/pages/InsightsPage.tsx:59:67
+     57|               <tr key={total.kind}>
+     58|                 <th scope="row">
+     59|                   <span className={`badge badge--${total.kind}`}>{kind…
+       |                                                                   ^
+     60|                 </th>
+     61|                 <td className="data-table__number">{total.count}</td>
+ ❯ InsightsPage src/pages/InsightsPage.tsx:56:20
+ ❯ Object.react_stack_bottom_frame node_modules/react-dom/cjs/react-dom-client.development.js:28571:20
+ ❯ renderWithHooks node_modules/react-dom/cjs/react-dom-client.development.js:8030:22
+ ❯ updateFunctionComponent node_modules/react-dom/cjs/react-dom-client.development.js:10569:19
+ ❯ beginWork node_modules/react-dom/cjs/react-dom-client.development.js:12205:18
+ ❯ runWithFiberInDEV node_modules/react-dom/cjs/react-dom-client.development.js:1048:13
+ ❯ performUnitOfWork node_modules/react-dom/cjs/react-dom-client.development.js:19176:22
+ ❯ workLoopSync node_modules/react-dom/cjs/react-dom-client.development.js:19004:41
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
