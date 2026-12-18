@@ -1,0 +1,263 @@
+diff --cc src/components/Toolbar.test.tsx
+index e6871e2,81a56b2..0000000
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@@ -3,7 -3,7 +3,11 @@@ import userEvent from '@testing-library
+  import { useState } from 'react';
+  import { describe, expect, it, vi } from 'vitest';
+  import { EMPTY_FILTERS } from '../lib/filter';
+++<<<<<<< HEAD
+ +import type { DocumentFilters, ExportFormat, SortOrder } from '../types';
+++=======
++ import type { DocumentFilters, SortOrder } from '../types';
+++>>>>>>> origin/feature-b
+  import { Toolbar } from './Toolbar';
+  
+  interface RenderOptions {
+@@@ -166,53 -166,4 +170,56 @@@ describe('Toolbar', () => 
+        expect(onFiltersChange).toHaveBeenLastCalledWith({ ...EMPTY_FILTERS, kinds: ['note'] });
+      });
+    });
+++<<<<<<< HEAD
+ +});
+ +
+ +describe('Toolbar export', () => {
+ +  function renderWithExport({ count = 3, defaultExportFormat }: { count?: number; defaultExportFormat?: ExportFormat }) {
+ +    const onExport = vi.fn();
+ +    render(
+ +      <Toolbar
+ +        title="Documents"
+ +        count={count}
+ +        totalCount={count}
+ +        filters={EMPTY_FILTERS}
+ +        onFiltersChange={vi.fn()}
+ +        sort={{ key: 'updatedAt', direction: 'desc' }}
+ +        onSortChange={vi.fn()}
+ +        onNewDocument={vi.fn()}
+ +        defaultExportFormat={defaultExportFormat}
+ +        onExport={onExport}
+ +      />,
+ +    );
+ +    return { onExport };
+ +  }
+ +
+ +  it('puts Export right after New document', () => {
+ +    renderWithExport({});
+ +    const buttons = screen.getAllByRole('button').map((button) => button.textContent);
+ +    expect(buttons.indexOf('Export')).toBe(buttons.indexOf('New document') + 1);
+ +  });
+ +
+ +  it('has no Export button when the page does not offer exporting', () => {
+ +    renderToolbar();
+ +    expect(screen.queryByRole('button', { name: 'Export' })).not.toBeInTheDocument();
+ +  });
+ +
+ +  it('disables Export when nothing is listed', () => {
+ +    renderWithExport({ count: 0 });
+ +    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+ +  });
+ +
+ +  it('lists the default format first and exports the chosen one', async () => {
+ +    const { onExport } = renderWithExport({ defaultExportFormat: 'json' });
+ +    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+ +    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+ +      'JSON (default)',
+ +      'CSV',
+ +      'Markdown',
+ +    ]);
+ +    await userEvent.click(screen.getByRole('menuitem', { name: 'Markdown' }));
+ +    expect(onExport).toHaveBeenCalledWith('markdown');
+ +  });
+++=======
+++>>>>>>> origin/feature-b
+  });
+diff --cc src/components/Toolbar.tsx
+index 93834d1,540fc0a..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -1,9 -1,8 +1,14 @@@
+  import { isFiltering } from '../lib/filter';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { DocumentFilters, ExportFormat, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { DocumentFilters, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
+++>>>>>>> origin/feature-b
+  import { FiltersMenu } from './FiltersMenu';
+  import { SearchField } from './SearchField';
+  
+@@@ -33,8 -28,6 +38,11 @@@ export function Toolbar(
+    sort,
+    onSortChange,
+    onNewDocument,
+++<<<<<<< HEAD
+ +  defaultExportFormat = 'csv',
+ +  onExport,
+++=======
+++>>>>>>> origin/feature-b
+  }: ToolbarProps) {
+    const ascending = sort.direction === 'asc';
+  
+@@@ -79,9 -72,6 +87,12 @@@
+          <Button variant="primary" onClick={onNewDocument}>
+            New document
+          </Button>
+++<<<<<<< HEAD
+ +        {onExport ? (
+ +          <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+ +        ) : null}
+++=======
+++>>>>>>> origin/feature-b
+        </div>
+      </div>
+    );
+diff --cc src/pages/DocumentsPage.test.tsx
+index 706ba2a,138c1d9..0000000
+--- a/src/pages/DocumentsPage.test.tsx
++++ b/src/pages/DocumentsPage.test.tsx
+@@@ -121,74 -121,4 +121,77 @@@ describe('DocumentsPage', () => 
+      expect(screen.getByRole('searchbox', { name: 'Search documents' })).toHaveValue('');
+      expect(rowTitles()).toEqual(['Budget', 'Roadmap']);
+    });
+++<<<<<<< HEAD
+ +});
+ +
+ +describe('DocumentsPage export', () => {
+ +  // jsdom has no object URLs: capture what would be downloaded instead.
+ +  const { createObjectURL, revokeObjectURL } = URL;
+ +  let downloads: Array<{ name: string; blob: Blob }>;
+ +
+ +  beforeEach(() => {
+ +    downloads = [];
+ +    let pending: Blob | null = null;
+ +    URL.createObjectURL = vi.fn((blob: Blob) => {
+ +      pending = blob;
+ +      return 'blob:export';
+ +    });
+ +    URL.revokeObjectURL = vi.fn();
+ +    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+ +      if (pending) downloads.push({ name: this.download, blob: pending });
+ +    });
+ +  });
+ +
+ +  afterEach(() => {
+ +    URL.createObjectURL = createObjectURL;
+ +    URL.revokeObjectURL = revokeObjectURL;
+ +  });
+ +
+ +  function onlyDownload() {
+ +    expect(downloads).toHaveLength(1);
+ +    const [download] = downloads;
+ +    if (!download) throw new Error('nothing was downloaded');
+ +    return download;
+ +  }
+ +
+ +  it('downloads the listed documents in the listed order', async () => {
+ +    renderWithSettings(<DocumentsPage initialDocuments={documents} />);
+ +    await userEvent.selectOptions(screen.getByLabelText('Sort by'), 'title');
+ +
+ +    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+ +    await userEvent.click(screen.getByRole('menuitem', { name: /CSV/ }));
+ +
+ +    const download = onlyDownload();
+ +    expect(download.name).toBe('documents.csv');
+ +    const lines = (await download.blob.text()).trim().split('\r\n');
+ +    expect(lines.map((line) => line.split(',')[0])).toEqual(['Title', 'Budget', 'Roadmap']);
+ +  });
+ +
+ +  it('exports only what the search leaves listed', async () => {
+ +    renderWithSettings(<DocumentsPage initialDocuments={documents} />);
+ +    await userEvent.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'road');
+ +
+ +    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+ +    await userEvent.click(screen.getByRole('menuitem', { name: 'JSON' }));
+ +
+ +    const download = onlyDownload();
+ +    expect(download.name).toBe('documents.json');
+ +    expect(JSON.parse(await download.blob.text()).map((doc: { title: string }) => doc.title)).toEqual([
+ +      'Roadmap',
+ +    ]);
+ +  });
+ +
+ +  it('lists the saved default format first', async () => {
+ +    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ defaultExportFormat: 'markdown' }));
+ +    renderWithSettings(<DocumentsPage initialDocuments={documents} />);
+ +    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+ +    expect(screen.getAllByRole('menuitem')[0]).toHaveTextContent('Markdown (default)');
+ +  });
+ +
+ +  it('disables Export when there is nothing to list', () => {
+ +    renderWithSettings(<DocumentsPage initialDocuments={[]} />);
+ +    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+ +  });
+++=======
+++>>>>>>> origin/feature-b
+  });
+diff --cc src/pages/DocumentsPage.tsx
+index 4f33fd7,9c9f4fb..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -6,7 -6,6 +6,10 @@@ import { Toolbar } from '../components/
+  import { SEED_DOCUMENTS } from '../data/documents';
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+++<<<<<<< HEAD
+ +import { downloadDocuments } from '../lib/export';
+++=======
+++>>>>>>> origin/feature-b
+  import { EMPTY_FILTERS, filterDocuments, forgetFilters, loadFilters, saveFilters } from '../lib/filter';
+  import { defaultDirection, sortDocuments } from '../lib/sort';
+  import type { DocumentFilters, DocumentItem, SortOrder } from '../types';
+diff --cc src/styles/components.css
+index 862e7c9,d99c188..0000000
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@@ -221,41 -221,6 +221,44 @@@
+    justify-content: flex-end;
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--color-border);
+++<<<<<<< HEAD
+ +}
+ +
+ +/* A popover holding a list of actions (role="menu"), such as Export. */
+ +
+ +.popover--menu {
+ +  min-width: 160px;
+ +  gap: 0;
+ +  padding: var(--space-1);
+ +}
+ +
+ +.popover__item {
+ +  display: block;
+ +  width: 100%;
+ +  padding: var(--space-2) var(--space-3);
+ +  border: none;
+ +  border-radius: var(--radius-sm);
+ +  background: transparent;
+ +  text-align: left;
+ +  white-space: nowrap;
+ +  cursor: pointer;
+ +}
+ +
+ +.popover__item:hover,
+ +.popover__item:focus-visible {
+ +  background: var(--color-bg);
+ +  outline: none;
+ +}
+ +
+ +.popover__item:focus-visible {
+ +  box-shadow: inset 0 0 0 2px var(--color-accent);
+ +}
+ +
+ +.popover__hint {
+ +  color: var(--color-text-muted);
+ +  font-size: var(--font-size-sm);
+++=======
+++>>>>>>> origin/feature-b
+  }
+  
+  .toolbar__field {

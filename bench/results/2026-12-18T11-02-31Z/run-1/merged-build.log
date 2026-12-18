@@ -1,0 +1,45 @@
+
+> coop-bench-app@0.0.0 build
+> tsc --noEmit && vite build
+
+src/lib/insights.test.ts(8,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.
+src/lib/insights.test.ts(20,22): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(21,22): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(22,22): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(35,22): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(36,22): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(37,22): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(38,22): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(39,22): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(50,49): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(71,20): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(72,20): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(73,20): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(74,20): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(75,20): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(76,20): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(88,49): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(88,97): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(104,24): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(105,24): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(106,24): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(113,25): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(114,27): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(120,46): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.test.ts(124,46): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, "id">'.
+src/lib/insights.ts(1,29): error TS2305: Module '"../types"' has no exported member 'DocumentKind'.
+src/lib/insights.ts(26,44): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.
+src/lib/insights.ts(39,61): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.
+src/lib/insights.ts(42,29): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.
+src/lib/insights.ts(50,37): error TS2322: Type '"sizeBytes"' is not assignable to type 'SortKey'.
+src/lib/insights.ts(64,36): error TS2339: Property 'updatedAt' does not exist on type 'DocumentItem'.
+src/lib/insights.ts(68,31): error TS2339: Property 'updatedAt' does not exist on type 'DocumentItem'.
+src/lib/insights.ts(68,57): error TS2339: Property 'updatedAt' does not exist on type 'DocumentItem'.
+src/pages/InsightsPage.test.tsx(11,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.
+src/pages/InsightsPage.test.tsx(20,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.
+src/pages/InsightsPage.test.tsx(29,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.
+src/pages/InsightsPage.tsx(4,35): error TS2305: Module '"../lib/format"' has no exported member 'kindLabel'.
+src/pages/InsightsPage.tsx(81,56): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.
+src/pages/InsightsPage.tsx(81,79): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.
+src/pages/InsightsPage.tsx(82,73): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.
+src/pages/InsightsPage.tsx(101,72): error TS2339: Property 'updatedAt' does not exist on type 'DocumentItem'.

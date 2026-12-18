@@ -1,0 +1,49 @@
+
+> coop-bench-app@0.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 <workspace>/integration
+
+ ❯ src/pages/InsightsPage.test.tsx (7 tests | 6 failed) 27ms
+   ❯ InsightsPage (6)
+     × shows the totals in three cards 11ms
+     × lists every type, largest total first, with empty types at 0 2ms
+     × lists the five largest documents, largest first 2ms
+     × lists the documents updated in the last 30 days, newest first 1ms
+     × says so when nothing was updated in the last 30 days 2ms
+     × summarises the sample documents by default 8ms
+
+ Test Files  1 failed | 8 passed (9)
+      Tests  6 failed | 53 passed (59)
+   Start at  13:02:28
+   Duration  822ms (environment 73%, setup 16%, tests 7%, import 2%, transform 2%, worker 1%)
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 6 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > shows the totals in three cards
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists every type, largest total first, with empty types at 0
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists the five largest documents, largest first
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists the documents updated in the last 30 days, newest first
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > says so when nothing was updated in the last 30 days
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > summarises the sample documents by default
+TypeError: kindLabel is not a function
+ ❯ src/pages/InsightsPage.tsx:57:34
+     55|             {kinds.map((row) => (
+     56|               <tr key={row.kind}>
+     57|                 <th scope="row">{kindLabel(row.kind)}</th>
+       |                                  ^
+     58|                 <td className="insights-table__number">{row.count}</td>
+     59|                 <td className="insights-table__number">{formatBytes(ro…
+ ❯ InsightsPage src/pages/InsightsPage.tsx:55:20
+ ❯ Object.react_stack_bottom_frame node_modules/react-dom/cjs/react-dom-client.development.js:28571:20
+ ❯ renderWithHooks node_modules/react-dom/cjs/react-dom-client.development.js:8030:22
+ ❯ updateFunctionComponent node_modules/react-dom/cjs/react-dom-client.development.js:10569:19
+ ❯ beginWork node_modules/react-dom/cjs/react-dom-client.development.js:12205:18
+ ❯ runWithFiberInDEV node_modules/react-dom/cjs/react-dom-client.development.js:1048:13
+ ❯ performUnitOfWork node_modules/react-dom/cjs/react-dom-client.development.js:19176:22
+ ❯ workLoopSync node_modules/react-dom/cjs/react-dom-client.development.js:19004:41
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+

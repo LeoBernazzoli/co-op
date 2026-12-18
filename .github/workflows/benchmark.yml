@@ -4,9 +4,11 @@ name: benchmark
 # sessions build overlapping features, then their branches are merged.
 #
 # - On a pull request that is ready for review (not a draft) and changes what
-#   co-op does or how it is measured: three runs in parallel, then one comment
-#   on the pull request comparing them with main and with the baseline.
-#   About $3.50 of Claude usage and 5 to 7 minutes per run.
+#   co-op does or how it is measured: one run of each scenario (bench/tasks/),
+#   in parallel, then one comment on the pull request comparing each scenario
+#   with main and with that scenario's baseline. About $3.50 of Claude usage
+#   and 5 to 7 minutes per run. More runs of one scenario, when a result
+#   decides something: locally, `node bench/run.mjs --scenario <name> --runs <n>`.
 # - On a push to main: no run. The summary of the merged pull request's
 #   benchmark becomes main's reference.
 # - By hand: `gh workflow run benchmark.yml --ref <branch>`.
@@ -79,7 +81,7 @@ jobs:
           fi
 
   run:
-    name: benchmark run ${{ matrix.run }}
+    name: benchmark ${{ matrix.scenario }}
     needs: scope
     if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
@@ -87,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [1, 2, 3]
+        scenario: [toolbar, field-rename, module-split]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -101,12 +103,13 @@ jobs:
       - name: Two sessions, then the merge
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          SCENARIO: ${{ matrix.scenario }}
         run: |
           if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
             echo "::error::The repository secret CLAUDE_CODE_OAUTH_TOKEN is not set: run claude setup-token, then gh secret set CLAUDE_CODE_OAUTH_TOKEN."
             exit 1
           fi
-          node bench/run.mjs --with-coop --share-code --runs 1 --model "$BENCH_MODEL" --timeout-min 20
+          node bench/run.mjs --with-coop --share-code --scenario "$SCENARIO" --runs 1 --model "$BENCH_MODEL" --timeout-min 20
       - name: Collect the report
         if: always()
         run: |
@@ -117,7 +120,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: bench-run-${{ matrix.run }}
+          name: bench-run-${{ matrix.scenario }}
           path: out/
           if-no-files-found: warn
           retention-days: 30
@@ -153,7 +156,7 @@ jobs:
           done
       - name: Summary
         run: |
-          # runs/bench-run-<n>/bench/results/<stamp>.json, one report per run
+          # runs/bench-run-<scenario>/bench/results/<stamp>.json, one report per scenario
           reports=()
           while IFS= read -r file; do reports+=("$file"); done < <(find runs -maxdepth 4 -type f -path '*/bench/results/*.json' 2>/dev/null | sort)
           reference=()
@@ -165,7 +168,7 @@ jobs:
           else
             node bench/summarize.mjs "${reports[@]}" "${reference[@]}" \
               --json summary.json --markdown summary.md \
-              --title "Benchmark: co-op + code sharing, ${#reports[@]} of 3 runs reported" || status=$?
+              --title "Benchmark: co-op + code sharing, ${#reports[@]} of 3 scenarios reported" || status=$?
           fi
           cat summary.md >> "$GITHUB_STEP_SUMMARY"
           exit $status

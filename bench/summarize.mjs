@@ -5,11 +5,15 @@
 //   node bench/summarize.mjs <report.json>... [--reference <summary.json>]
 //        [--history <dir>] [--json <out.json>] [--markdown <out.md>] [--title <text>]
 //
-// <report.json>       reports written by `node bench/run.mjs` (any number of runs each)
+// <report.json>       reports written by `node bench/run.mjs` (any number of runs each,
+//                     of one or more scenarios: each scenario gets a table of its own)
 // --reference         main's numbers: a summary written earlier with --json, or
-//                     a report (the newest committed one of the same kind)
+//                     a report (the newest committed one of the same kind). Give it
+//                     once per file: a report holds one scenario, a summary all of
+//                     them; for a scenario in several files, the last one counts.
 // --history           directory of committed reports; its real runs without
-//                     co-op are the baseline (default: bench/results)
+//                     co-op, of the same scenario and model, are the baseline
+//                     (default: bench/results)
 //
 // Exits 1 when a run is invalid (a session failed, timed out or changed
 // nothing), when a run failed before it was measured (the runner recorded an
@@ -20,6 +24,22 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * The pair of tasks a report's sessions got (`bench/tasks/<scenario>/`). Reports from before
+ * there was more than one have no `scenario` field: they all ran the toolbar pair. Each
+ * scenario has its own overlap, cost and time, so runs of two scenarios are never averaged
+ * together. The same name as DEFAULT_SCENARIO in run.mjs.
+ */
+export const DEFAULT_SCENARIO = 'toolbar';
+export const scenarioOf = (report) => report.scenario ?? DEFAULT_SCENARIO;
+
+/** The order of the tables: the scenarios bench/README.md describes, then any other by name. */
+const SCENARIO_ORDER = ['toolbar', 'field-rename', 'module-split'];
+const scenarioRank = (name) => {
+  const rank = SCENARIO_ORDER.indexOf(name);
+  return rank === -1 ? SCENARIO_ORDER.length : rank;
+};
 
 /**
  * The outcome that counts for the goal. When one branch was built on the
@@ -71,6 +91,7 @@ export function summarize(reports) {
   const first = reports[0] ?? {};
   return {
     kind: kindOf(first),
+    scenario: scenarioOf(first),
     runs: runs.length,
     validRuns: valid.length,
     invalidRuns: runs.length - valid.length - failed,
@@ -99,13 +120,37 @@ function modelsOf(report) {
   return (report.runs ?? []).flatMap((run) => Object.values(run.sessions ?? {}).flatMap((session) => session.models ?? []));
 }
 
+/**
+ * The model a report's sessions ran on: the one the runner asked for, or, when they ran on
+ * the CLI's default, the ones they used. Null when no session got that far.
+ */
+function modelOf(report) {
+  const asked = report.sessionConfig?.model;
+  if (asked && asked !== 'default') return asked;
+  return [...new Set(modelsOf(report))].sort().join(' + ') || null;
+}
+
+/** Reports grouped by scenario, each group summarized; the scenarios in a fixed order. */
+export function summarizeByScenario(reports) {
+  const groups = new Map();
+  for (const report of reports) {
+    const name = scenarioOf(report);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(report);
+  }
+  return [...groups.keys()]
+    .sort((a, b) => scenarioRank(a) - scenarioRank(b) || a.localeCompare(b))
+    .map((scenario) => ({ scenario, reports: groups.get(scenario), summary: summarize(groups.get(scenario)) }));
+}
+
 /** The settings files a report's sessions read; null for reports from before the runner chose them. */
 const settingSourcesOf = (report) => report.sessionConfig?.settingSources ?? null;
 
 /**
  * The committed real runs without co-op: what the same work costs when nobody coordinates.
- * Given the reports under comparison, only the runs whose sessions read the same settings
- * files: an effort level or a plugin in the settings changes the cost as much as co-op does.
+ * Given the reports under comparison, only the runs like theirs: the same scenario, the same
+ * model, and sessions that read the same settings files (an effort level or a plugin in the
+ * settings changes the cost as much as co-op does). Without them, the default scenario's.
  */
 export function loadBaseline(dir, like = []) {
   let names;
@@ -115,20 +160,25 @@ export function loadBaseline(dir, like = []) {
     return null;
   }
   const sources = new Set(like.map(settingSourcesOf));
+  const scenarios = new Set(like.length > 0 ? like.map(scenarioOf) : [DEFAULT_SCENARIO]);
+  const models = new Set(like.map(modelOf).filter(Boolean));
   const reports = names
     .map((name) => JSON.parse(readFileSync(path.join(dir, name), 'utf8')))
     .filter((report) => report.mode === 'claude' && !report.withCoop)
+    .filter((report) => scenarios.has(scenarioOf(report)))
+    .filter((report) => models.size === 0 || models.has(modelOf(report)))
     .filter((report) => sources.size === 0 || sources.has(settingSourcesOf(report)));
   const baseline = summarize(reports);
   return baseline.validRuns > 0 ? baseline : null;
 }
 
 /**
- * main's numbers, from a summary written with --json (the benchmark workflow
- * keeps those) or from a report of bench/run.mjs (a local run committed to
- * bench/results). Null, with a warning, when the file cannot be used.
+ * main's numbers, scenario by scenario, from a summary written with --json (the
+ * benchmark workflow keeps those) or from a report of bench/run.mjs (a local run
+ * committed to bench/results). A scenario without a measured run is left out.
+ * Null, with a warning, when the file gives none.
  */
-export function loadReference(file) {
+export function readReference(file) {
   let data;
   try {
     data = JSON.parse(readFileSync(file, 'utf8'));
@@ -136,16 +186,31 @@ export function loadReference(file) {
     console.error(`summarize: no reference: ${error.message}`);
     return null;
   }
-  const summary = Array.isArray(data.runs) ? summarize([data]) : Array.isArray(data.perRun) ? data : null;
-  if (!summary) {
+  const isSummary = (value) => Array.isArray(value?.perRun);
+  let summaries = null;
+  if (Array.isArray(data.runs)) summaries = [summarize([data])];
+  // A summary written before there were scenarios: one, of the toolbar pair.
+  else if (isSummary(data)) summaries = [{ ...data, scenario: data.scenario ?? DEFAULT_SCENARIO }];
+  else if (data.scenarios && typeof data.scenarios === 'object') {
+    summaries = Object.entries(data.scenarios)
+      .filter(([, summary]) => isSummary(summary))
+      .map(([scenario, summary]) => ({ ...summary, scenario }));
+  }
+  if (!summaries) {
     console.error(`summarize: no reference: ${file} is neither a summary nor a report`);
     return null;
   }
-  if (!(summary.validRuns > 0)) {
+  const measured = summaries.filter((summary) => summary.validRuns > 0);
+  if (measured.length === 0) {
     console.error(`summarize: no reference: ${file} has no measured run`);
     return null;
   }
-  return summary;
+  return new Map(measured.map((summary) => [summary.scenario, summary]));
+}
+
+/** main's numbers for one scenario, or null. */
+export function loadReference(file, scenario = DEFAULT_SCENARIO) {
+  return readReference(file)?.get(scenario) ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -179,7 +244,7 @@ function percent(current, reference) {
   return `${diff >= 0 ? '+' : '−'}${Math.abs(diff).toFixed(0)}%`;
 }
 
-export function renderMarkdown({ current, reference, baseline, title }) {
+export function renderMarkdown({ current, reference, baseline, title, level = 2 }) {
   const columns = [
     ['Baseline, no co-op', baseline],
     ['main', reference],
@@ -195,7 +260,7 @@ export function renderMarkdown({ current, reference, baseline, title }) {
     ['**Slowest session**, mean', (s) => duration(s?.slowestSessionMs), (c, r) => delta(c.slowestSessionMs, r?.slowestSessionMs, duration)],
   ];
   const lines = [
-    `## ${title ?? `Benchmark: ${current.kind}`}`,
+    `${'#'.repeat(level)} ${title ?? `Benchmark: ${current.kind}, ${current.scenario} scenario`}`,
     '',
     header,
     `| --- | ${columns.map(() => '---').join(' | ')} | --- |`,
@@ -211,7 +276,7 @@ export function renderMarkdown({ current, reference, baseline, title }) {
       `| ${i + 1} | ${run.effectiveOutcome} | ${run.outcome} | ${run.builtOnOther ? 'yes' : 'no'} | ${run.conflictFiles} | ${run.conflictHunks} | ${run.conflictingLines} | ${money(run.costUsd)} | ${duration(run.slowestSessionMs)} |`),
     '',
     `Build ${current.builds.join(', ') || '–'}; model ${current.models.join(', ') || '–'}; Claude Code ${current.claude.map((v) => v.replace(/\s*\(Claude Code\)/, '')).join(', ') || 'unknown'}.`,
-    reference ? `main: build ${reference.builds.join(', ') || '–'}.` : 'No reference from main yet: the first benchmarked merge sets it.',
+    reference ? `main: build ${reference.builds.join(', ') || '–'}.` : `No reference from main yet for the ${current.scenario} scenario: the first benchmarked merge sets it.`,
     '',
     '</details>',
     '',
@@ -223,12 +288,26 @@ export function renderMarkdown({ current, reference, baseline, title }) {
   return lines.join('\n');
 }
 
+/**
+ * One table per scenario. With one, the table is the whole text; with several, they
+ * come under one heading, in the order of summarizeByScenario.
+ */
+export function renderScenarios(sections, title) {
+  if (sections.length === 1) return renderMarkdown({ ...sections[0], title });
+  const kind = sections[0]?.current.kind ?? 'benchmark';
+  return [
+    `## ${title ?? `Benchmark: ${kind}`}`,
+    '',
+    ...sections.map((section) => renderMarkdown({ ...section, title: `Scenario \`${section.current.scenario}\``, level: 3 })),
+  ].join('\n');
+}
+
 // ---------------------------------------------------------------------------
 // Command line
 // ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  const options = { files: [], history: path.join(HERE, 'results') };
+  const options = { files: [], references: [], history: path.join(HERE, 'results') };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const value = () => {
@@ -237,7 +316,7 @@ function parseArgs(argv) {
       i += 1;
       return next;
     };
-    if (arg === '--reference') options.reference = value();
+    if (arg === '--reference') options.references.push(value());
     else if (arg === '--history') options.history = value();
     else if (arg === '--json') options.json = value();
     else if (arg === '--markdown') options.markdown = value();
@@ -252,14 +331,22 @@ function parseArgs(argv) {
 function main() {
   const options = parseArgs(process.argv.slice(2));
   const reports = options.files.map((file) => JSON.parse(readFileSync(file, 'utf8')));
-  const current = summarize(reports);
-  const reference = options.reference ? loadReference(options.reference) : null;
-  const baseline = loadBaseline(options.history, reports);
-  const markdown = renderMarkdown({ current, reference, baseline, title: options.title });
-  if (options.json) writeFileSync(options.json, `${JSON.stringify(current, null, 2)}\n`);
+  const groups = summarizeByScenario(reports);
+  const references = new Map(options.references.flatMap((file) => [...(readReference(file) ?? [])]));
+  const sections = groups.map(({ scenario, reports: like, summary }) => ({
+    current: summary,
+    reference: references.get(scenario) ?? null,
+    baseline: loadBaseline(options.history, like),
+  }));
+  const markdown = renderScenarios(sections, options.title);
+  if (options.json) {
+    const scenarios = Object.fromEntries(groups.map(({ scenario, summary }) => [scenario, summary]));
+    writeFileSync(options.json, `${JSON.stringify({ scenarios }, null, 2)}\n`);
+  }
   if (options.markdown) writeFileSync(options.markdown, markdown);
   else process.stdout.write(markdown);
-  if (current.validRuns === 0 || current.invalidRuns > 0 || current.failedRuns > 0) process.exitCode = 1;
+  const unusable = (summary) => summary.validRuns === 0 || summary.invalidRuns > 0 || summary.failedRuns > 0;
+  if (groups.some(({ summary }) => unusable(summary))) process.exitCode = 1;
 }
 
 // Real paths on both sides: started through a symbolic link, it must still run.

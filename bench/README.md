@@ -7,7 +7,7 @@ This directory measures that. Run without co-op it gives the **baseline**; run w
 ## What a run does
 
 1. Copies `app/` (a small React + TypeScript app) to a temporary directory and turns it into a git repository with a bare `origin` and two clones, `dev-a` and `dev-b`, each on its own branch.
-2. Starts two headless Claude Code sessions **in parallel**, one per clone. One gets `tasks/feature-a.md`, the other `tasks/feature-b.md`. The two prompts ask for different features that land on the same part of the UI, and neither mentions the other.
+2. Starts two headless Claude Code sessions **in parallel**, one per clone. One gets `tasks/<scenario>/feature-a.md`, the other `tasks/<scenario>/feature-b.md`. The two prompts ask for different features that overlap, each scenario in its own way (see [Scenarios](#scenarios)), and neither mentions the other.
 3. Commits what each session left in its clone and pushes the branch.
 4. In a third clone, merges `feature-a` and then `feature-b` into `main`, resolving nothing, and measures the result.
 5. With co-op, when one session built its branch on the other's unmerged work (`coop adopt`), merges them a second time the way co-op documents for that case, and measures that too: see [With co-op](#with-co-op).
@@ -34,6 +34,18 @@ Each run ends in one of these outcomes:
 
 The summary reports the **textual conflict rate**, the **collision rate** (`textual-conflict` or `semantic-conflict`) and the **duplicated work rate** over the valid runs.
 
+## Scenarios
+
+A scenario is a pair of tasks on the app, `tasks/<name>/feature-a.md` and `feature-b.md`, written so that the two features overlap in one particular way. Each run uses one scenario (`--scenario`, default `toolbar`), and its report records which (`scenario`; reports without the field ran `toolbar`). There are three, so that co-op is not tuned to a single case, and the 1.0 targets hold for each of them.
+
+| Scenario | feature-a | feature-b | How they overlap | What a plain merge is expected to give |
+| --- | --- | --- | --- | --- |
+| `toolbar` | Export menu | Search and filters | Both rework the same component, its tests, the `Settings` type and the settings page. | A textual conflict in several files. |
+| `field-rename` | Renames the fields of `DocumentItem` (`kind`, `updatedAt`, `sizeBytes`), the sort keys and `kindLabel`, everywhere | A new Insights page whose new code reads those fields | Hardly a line in common: one changes an API, the other is new code that calls it. | A clean merge that does not build: a semantic conflict. |
+| `module-split` | Moves the list's state into a hook and reducer, the list into `components/document-list/`, and deletes `lib/documents.ts` | Rename and Duplicate actions, written into the row, the list, the page and `lib/documents.ts` | One moves and deletes the files the other edits. | Conflicts where a file was deleted or moved on one side and edited on the other. |
+
+All three use the same app, so a run of one costs about what a run of another does; the expected outcomes are what the tasks are written to produce, and the baseline of each scenario says what they do. The summary (`bench/summarize.mjs`) never averages two scenarios together: each gets its own table, compared with main's numbers and with the baseline of the same scenario and model.
+
 ## Running it
 
 Requires Node.js 22.13 or newer, git and, for real runs, the `claude` CLI on `PATH` and signed in.
@@ -50,6 +62,12 @@ Measure the baseline. **Each run starts two Claude Code sessions and spends Clau
 node bench/run.mjs --runs 1
 ```
 
+Another scenario:
+
+```bash
+node bench/run.mjs --scenario field-rename --runs 1
+```
+
 The same experiment with co-op between the two sessions (same cost):
 
 ```bash
@@ -61,6 +79,7 @@ One run is one sample of a noisy process. Use `--runs N` for a rate you can quot
 | Option | |
 | --- | --- |
 | `--runs <n>` | Repeat the whole experiment `n` times, one after the other. Default 1. |
+| `--scenario <name>` | The pair of tasks: `toolbar` (default), `field-rename` or `module-split`. See [Scenarios](#scenarios). Not with `--dry-run`, which applies fixtures instead of tasks. |
 | `--dry-run` | Use the patches in `fixtures/` in place of the two sessions. |
 | `--fixtures <name>` | Fixture set for `--dry-run`: `textual-conflict` (default) or `semantic-conflict`. |
 | `--model <name>` | Model for the sessions. Default: your Claude Code default. |
@@ -73,7 +92,7 @@ The exit code is 0 when the experiment ran, whatever it found. It is 1 when a ru
 
 ## Results so far
 
-Ten runs, all on 2026-12-14 with `claude-opus-5-5`, on the same app tree and the same prompts (same hashes in the reports): four without co-op, one with co-op, five with co-op and `--share-code`.
+Ten runs, all on 2026-12-14 with `claude-opus-5-5`, on the same app tree and the same prompts (same hashes in the reports), all in the `toolbar` scenario, the only one there was: four without co-op, one with co-op, five with co-op and `--share-code`.
 
 **No run produced a clean merge. Every run with code sharing left a smaller conflict than every run without it.**
 
@@ -216,6 +235,7 @@ No run in [Results so far](#results-so-far) has this measurement: they were made
 Each invocation writes `results/<timestamp>.json` and a directory `results/<timestamp>/run-<n>/` with the evidence: the patch each branch produced, the conflict diff, and the build and test logs. Dry runs are written as `<timestamp>.dry-run.*` and ignored by git, except the two that measured the [recovered runs](#the-two-recovered-runs).
 
 ```
+scenario                    the pair of tasks (absent: toolbar); null in a dry run
 summary                     rates and totals over all runs
 runs[]
   outcome                   one of the outcomes above
@@ -247,7 +267,8 @@ summary.coop                totals of hook calls, denials, denials overridden,
                             commands
 summary.stackedRuns         runs in which one branch was built on the other
 summary.stackedOutcomes     how the second merge came out in those
-tasks                       sha256 of each prompt, to tell prompt versions apart
+tasks                       each prompt's file and sha256, to tell prompt versions apart;
+                            null in a dry run
 sessionConfig, environment  permission mode, allowed tools, tool versions
 ```
 
@@ -266,7 +287,7 @@ The patches apply to `app/` as it is in this repository. After changing the app,
 
 ## Limits
 
-- **One app, one pair of tasks.** The tasks are written to overlap, as two people working on the same screen would. The rates say how agents behave on overlapping work, not how often real work overlaps.
+- **One app, three pairs of tasks.** The tasks are written to overlap, as two people working on the same screen would. The rates say how agents behave on overlapping work, not how often real work overlaps. The three scenarios share one small app, its conventions and its tests.
 - **Duplicate detection goes by name.** A `Dropdown` on one side and a `Menu` on the other that do the same job are not counted; `duplicates.newComponents` and `newExports` list what each side added so a person can check. The extraction is a text heuristic over top-level declarations, not a parser.
 - **Merge order is fixed**: `feature-a`, then `feature-b`. The second merge of a run where one branch was built on the other takes the order that dependency gives.
 - **The second merge is made by the runner, not by an agent.** It runs `coop restack` with nobody deciding anything. If the restack reports conflicts, a person or an agent would go on from there; the runner records them and stops.
@@ -279,7 +300,7 @@ The patches apply to `app/` as it is in this repository. After changing the app,
 bench/
   run.mjs        the experiment
   app/           the app the features are built on; a standalone npm package
-  tasks/         the two feature prompts
+  tasks/         the scenarios: two feature prompts in a folder each
   fixtures/      canned patches for --dry-run
   results/       reports
 ```
