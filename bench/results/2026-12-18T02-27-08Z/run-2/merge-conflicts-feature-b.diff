@@ -1,0 +1,202 @@
+diff --cc src/components/Toolbar.test.tsx
+index 718ba7d,5563482..0000000
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@@ -3,7 -3,7 +3,11 @@@ import userEvent from '@testing-library
+  import { useState } from 'react';
+  import { describe, expect, it, vi } from 'vitest';
+  import { EMPTY_FILTERS } from '../lib/filters';
+++<<<<<<< HEAD
+ +import type { DocumentFilters, ExportFormat, SortOrder } from '../types';
+++=======
++ import type { DocumentFilters, SortOrder } from '../types';
+++>>>>>>> origin/feature-b
+  import { Toolbar } from './Toolbar';
+  
+  interface Options {
+@@@ -11,7 -11,6 +15,10 @@@
+    filters?: DocumentFilters;
+    count?: number;
+    totalCount?: number;
+++<<<<<<< HEAD
+ +  defaultExportFormat?: ExportFormat;
+++=======
+++>>>>>>> origin/feature-b
+  }
+  
+  function renderToolbar({
+@@@ -19,9 -18,7 +26,13 @@@
+    filters = EMPTY_FILTERS,
+    count = 3,
+    totalCount = 3,
+++<<<<<<< HEAD
+ +  defaultExportFormat = 'csv',
+  }: Options = {}) {
+ +  const onExport = vi.fn();
+++=======
+++}: Options = {}) {
+++>>>>>>> origin/feature-b
+    const onSortChange = vi.fn();
+    const onNewDocument = vi.fn();
+    const onFiltersChange = vi.fn();
+@@@ -42,8 -39,6 +53,11 @@@
+          sort={sort}
+          onSortChange={onSortChange}
+          onNewDocument={onNewDocument}
+++<<<<<<< HEAD
+ +        defaultExportFormat={defaultExportFormat}
+ +        onExport={onExport}
+++=======
+++>>>>>>> origin/feature-b
+        />
+      );
+    }
+@@@ -54,7 -49,7 +68,11 @@@
+        <p>Outside</p>
+      </>,
+    );
+++<<<<<<< HEAD
+ +  return { onSortChange, onNewDocument, onFiltersChange, onExport };
+++=======
++   return { onSortChange, onNewDocument, onFiltersChange };
+++>>>>>>> origin/feature-b
+  }
+  
+  function filtersButton() {
+@@@ -91,35 -86,6 +109,38 @@@ describe('Toolbar', () => 
+      expect(onSortChange).toHaveBeenCalledWith({ key: 'sizeBytes', direction: 'asc' });
+    });
+  
+++<<<<<<< HEAD
+ +  describe('export', () => {
+ +    it('sits next to "New document" and exports in the chosen format', async () => {
+ +      const { onExport } = renderToolbar({ defaultExportFormat: 'json' });
+ +      const exportButton = screen.getByRole('button', { name: 'Export' });
+ +      expect(exportButton.parentElement?.nextElementSibling).toBe(screen.getByRole('button', { name: 'New document' }));
+ +
+ +      await userEvent.click(exportButton);
+ +      expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+ +        'JSON (default)',
+ +        'CSV',
+ +        'Markdown',
+ +      ]);
+ +      await userEvent.click(screen.getByRole('menuitem', { name: 'Markdown' }));
+ +
+ +      expect(onExport).toHaveBeenCalledWith('markdown');
+ +      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+ +    });
+ +
+ +    it('is disabled when no document is listed', () => {
+ +      renderToolbar({ count: 0, totalCount: 0 });
+ +      expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+ +    });
+ +
+ +    it('is disabled when the search and filters hide every document', () => {
+ +      renderToolbar({ filters: { ...EMPTY_FILTERS, query: 'zzz' }, count: 0, totalCount: 3 });
+ +      expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+ +    });
+ +  });
+ +
+++=======
+++>>>>>>> origin/feature-b
+    describe('search', () => {
+      it('reports the text as it is typed', async () => {
+        const { onFiltersChange } = renderToolbar();
+diff --cc src/components/Toolbar.tsx
+index 9d3ff94,cd360a0..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -1,9 -1,8 +1,14 @@@
+  import { isFiltering } from '../lib/filters';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { DocumentFilters, ExportFormat, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { DocumentFilters, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
+++>>>>>>> origin/feature-b
+  import { FiltersMenu } from './FiltersMenu';
+  import { SearchBox } from './SearchBox';
+  
+@@@ -33,8 -28,6 +38,11 @@@ export function Toolbar(
+    sort,
+    onSortChange,
+    onNewDocument,
+++<<<<<<< HEAD
+ +  defaultExportFormat,
+ +  onExport,
+++=======
+++>>>>>>> origin/feature-b
+  }: ToolbarProps) {
+    const ascending = sort.direction === 'asc';
+    const countLabel = isFiltering(filters)
+@@@ -81,7 -74,6 +89,10 @@@
+          >
+            {ascending ? '↑' : '↓'}
+          </Button>
+++<<<<<<< HEAD
+ +        <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+++=======
+++>>>>>>> origin/feature-b
+          <Button variant="primary" onClick={onNewDocument}>
+            New document
+          </Button>
+diff --cc src/pages/DocumentsPage.test.tsx
+index 625c832,8fbaf1d..0000000
+--- a/src/pages/DocumentsPage.test.tsx
++++ b/src/pages/DocumentsPage.test.tsx
+@@@ -131,33 -124,4 +131,36 @@@ describe('DocumentsPage', () => 
+      expect(screen.getByRole('button', { name: 'Filters (1)' })).toBeInTheDocument();
+      expect(rowTitles()).toEqual(['Budget']);
+    });
+++<<<<<<< HEAD
+ +
+ +  it('exports the documents shown, in the order shown', async () => {
+ +    renderWithSettings(<DocumentsPage initialDocuments={[...documents, { ...documents[0]!, id: 'doc-3', title: 'Notes' }]} />);
+ +    await userEvent.selectOptions(screen.getByLabelText('Sort by'), 'title');
+ +    await userEvent.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'o');
+ +    expect(rowTitles()).toEqual(['Notes', 'Roadmap']);
+ +
+ +    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+ +    await userEvent.click(screen.getByRole('menuitem', { name: 'CSV (default)' }));
+ +
+ +    expect(downloadDocuments).toHaveBeenCalledTimes(1);
+ +    const [exported, format] = vi.mocked(downloadDocuments).mock.calls[0]!;
+ +    expect(exported.map((document) => document.title)).toEqual(['Notes', 'Roadmap']);
+ +    expect(format).toBe('csv');
+ +  });
+ +
+ +  it('lists the default export format from the settings first', async () => {
+ +    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ defaultExportFormat: 'markdown' }));
+ +    renderWithSettings(<DocumentsPage initialDocuments={documents} />);
+ +    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+ +    expect(screen.getAllByRole('menuitem')[0]).toHaveTextContent('Markdown (default)');
+ +  });
+ +
+ +  it('disables Export when the list is empty', async () => {
+ +    renderWithSettings(<DocumentsPage initialDocuments={documents} />);
+ +    expect(screen.getByRole('button', { name: 'Export' })).toBeEnabled();
+ +    await userEvent.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'nothing like this');
+ +    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+ +  });
+++=======
+++>>>>>>> origin/feature-b
+  });
+diff --cc src/pages/DocumentsPage.tsx
+index 2e0ec76,cf6403a..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -6,7 -6,6 +6,10 @@@ import { Toolbar } from '../components/
+  import { SEED_DOCUMENTS } from '../data/documents';
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+++<<<<<<< HEAD
+ +import { downloadDocuments } from '../lib/export';
+++=======
+++>>>>>>> origin/feature-b
+  import { EMPTY_FILTERS, clearSavedFilters, filterDocuments, isFiltering, loadFilters, saveFilters } from '../lib/filters';
+  import { defaultDirection, sortDocuments } from '../lib/sort';
+  import type { DocumentFilters, DocumentItem, SortOrder } from '../types';
