@@ -11,7 +11,13 @@ const local = flow.replace('start()', 'localStart()');
 const extra = 'original()\n';
 const added = 'new/sub/task.ts';
 const files = ['flow.ts', added, 'extra.ts'];
+/**
+ * A file's permission bits. Windows keeps only one of them, read-only or not, and
+ * reports 0o444 or 0o666: there an expected mode is compared that way.
+ */
 const mode = (path) => statSync(path).mode & 0o777;
+const WINDOWS = process.platform === 'win32';
+const asWindows = (bits) => (bits & 0o200 ? 0o666 : 0o444);
 
 async function setup(t) {
   const world = await makeWorld({ 'flow.ts': flow, 'extra.ts': extra }, ['alice', 'bob']);
@@ -50,9 +56,9 @@ test('adopt rolls back a local merge and a new subdirectory when a later file is
   const failed = await take(...files);
   assert.equal(failed.code, 1);
   assert.equal(readFileSync(path('flow.ts'), 'utf8'), local);
-  assert.equal(mode(path('flow.ts')), 0o751);
+  assert.equal(mode(path('flow.ts')), WINDOWS ? asWindows(0o751) : 0o751);
   assert.equal(readFileSync(path('extra.ts'), 'utf8'), extra);
-  assert.equal(mode(path('extra.ts')), 0o444);
+  assert.equal(mode(path('extra.ts')), WINDOWS ? asWindows(0o444) : 0o444);
   assert.deepEqual(readdirSync(path()), before);
   assert.equal(await stack(), null);
   assert.match(failed.stderr, /extra\.ts/);
@@ -62,7 +68,7 @@ test('adopt rolls back a local merge and a new subdirectory when a later file is
   const retry = await take(...files);
   assert.equal(retry.code, 0, retry.stderr);
   assert.equal(readFileSync(path('flow.ts'), 'utf8'), local + 'logResult()\n');
-  assert.equal(mode(path('flow.ts')), 0o751);
+  assert.equal(mode(path('flow.ts')), WINDOWS ? asWindows(0o751) : 0o751);
   assert.equal(readFileSync(path(added), 'utf8'), 'task()\n');
   assert.equal(readFileSync(path('extra.ts'), 'utf8'), 'updated()\n');
   assert.equal((await stack()).files.length, files.length);
@@ -86,12 +92,12 @@ test('a failed stack save preserves the previous adoption in memory and on disk'
   assert.match(result.error, /stack\.json/);
   assert.deepEqual(result.files, []);
   assert.equal(readFileSync(path('flow.ts'), 'utf8'), local);
-  assert.equal(mode(path('flow.ts')), 0o751);
+  assert.equal(mode(path('flow.ts')), WINDOWS ? asWindows(0o751) : 0o751);
   assert.equal(existsSync(path('new')), false);
   assert.equal(readFileSync(path('extra.ts'), 'utf8'), 'updated()\n');
   assert.deepEqual((await stack()).files, before);
   assert.deepEqual(readFileSync(state), saved);
-  assert.equal(mode(state), 0o400);
+  assert.equal(mode(state), WINDOWS ? asWindows(0o400) : 0o400);
   assert.deepEqual(readdirSync(snapshots), names);
   assert.equal(readFileSync(join(snapshots, before[0].hash), 'utf8'), 'updated()\n');
   await checkGit();
@@ -127,8 +133,8 @@ test('failure to discard an unused snapshot does not undo a saved adoption', (t)
   assert.match(log.join('\n'), /could not remove old snapshots/);
   assert.equal(readFileSync(join(root, 'flow.ts'), 'utf8'), flow);
   assert.equal(stack.adopted('main')[0].hash, snapshotHash(flow));
-  assert.equal(mode(stack.snapshotPath(snapshotHash(flow))), 0o600);
-  assert.equal(mode(join(repo.gitDir, 'coop/stack.json')), 0o600);
+  assert.equal(mode(stack.snapshotPath(snapshotHash(flow))), WINDOWS ? asWindows(0o600) : 0o600);
+  assert.equal(mode(join(repo.gitDir, 'coop/stack.json')), WINDOWS ? asWindows(0o600) : 0o600);
 });
 
 test('failure to save the snapshot aligned to main restores both previous versions and the local edit', (t) => {

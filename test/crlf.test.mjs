@@ -70,6 +70,7 @@ test('an edit one unchanged line away from a teammate on the other line ends mer
   assert.match(context(asked), /A trial merge says this edit, as written, merges with their version\./);
   await applied(alice, 'alice-1', 'label="New"', 'label="Create"');
   assert.match(readFileSync(join(alice.clone, TOOLBAR), 'utf8'), /label="Create" \/>\r\n/, 'her file keeps its line ends');
+  await waitFor(async () => (await bob.who()).peers[0]?.lights.length === 1, { what: "alice's light" });
 
   for (const [dev, other] of [[alice, 'bob'], [bob, 'alice']]) {
     const check = await dev.coop('merge-check');
