@@ -73,7 +73,7 @@ npm install && npm run build
 COOP_TOKEN=<team-secret> node packages/server/dist/coop-server.cjs --host 0.0.0.0
 ```
 
-It listens on port 7667 and keeps the board in one SQLite file (`~/.coop/server.db`). Passing the token as `COOP_TOKEN` keeps it out of the process list. The relay speaks plain WebSocket: keep it inside your VPN, or put a TLS proxy in front of it.
+It listens on port 7667 and keeps the board in one SQLite file (`~/.coop/server.db`). Passing the token as `COOP_TOKEN` keeps it out of the process list. Give it a certificate with `--tls-cert <fullchain.pem> --tls-key <privkey.pem>` and it speaks `wss://`: then the address below starts with `wss://` and names a host the certificate is for. Without one it speaks plain WebSocket, and the token and any shared code cross the network unencrypted: keep it inside your VPN. [The guide](docs/guide.md#tls) has the details.
 
 **2. Install the plugin.** Everyone:
 

@@ -40,17 +40,22 @@ export async function waitFor(check, { timeoutMs = 8000, what = 'condition' } = 
   }
 }
 
-/** Start the relay on a free port. */
-export async function startRelay(dir, token) {
-  const child = spawn(process.execPath, [SERVER, '--port', '0', '--token', token, '--db', join(dir, 'relay.db')], {
+/** Start the relay on a free port; with `tls: { cert, key }` (two PEM files) it speaks wss:// on `localhost`. */
+export async function startRelay(dir, token, { tls } = {}) {
+  const extra = tls ? ['--tls-cert', tls.cert, '--tls-key', tls.key] : [];
+  const child = spawn(process.execPath, [SERVER, '--port', '0', '--token', token, '--db', join(dir, 'relay.db'), ...extra], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
   child.stdout.on('data', (chunk) => (output += chunk));
   child.stderr.on('data', (chunk) => (output += chunk));
-  const port = await waitFor(() => /listening on ws:\/\/[^:]+:(\d+)/.exec(output)?.[1], { what: `relay to start: ${output}` });
+  const port = await waitFor(() => /listening on wss?:\/\/[^:]+:(\d+)/.exec(output)?.[1], { what: `relay to start: ${output}` });
   return {
-    url: `ws://127.0.0.1:${port}`,
+    // A certificate names a host: the one the test certificates name.
+    url: tls ? `wss://localhost:${port}` : `ws://127.0.0.1:${port}`,
+    port,
+    output: () => output,
+    child,
     stop: () =>
       new Promise((resolve) => {
         if (child.exitCode !== null) return resolve();

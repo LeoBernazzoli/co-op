@@ -1,3 +1,5 @@
+import { isIP } from 'node:net';
+import { connect } from 'node:tls';
 import type { ClientMessage, ServerMessage } from '@coop/protocol';
 
 export interface RelayHandlers {
@@ -19,6 +21,67 @@ const REFUSALS: Record<string, string> = {
   client: 'it did not accept the checkout id',
   user: 'it did not accept the user name',
 };
+
+const UNREACHABLE = 'cannot reach it';
+
+/**
+ * Why a `wss://` relay could not be reached, in fixed words for the same reason as above.
+ * Node's WebSocket reports every failed handshake as a "network error", so a TLS
+ * handshake of our own finds out which one it was.
+ */
+const UNTRUSTED =
+  'its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment Claude Code starts with)';
+const TLS_PROBLEMS: Record<string, string> = {
+  DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
+  SELF_SIGNED_CERT_IN_CHAIN: UNTRUSTED,
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: UNTRUSTED,
+  UNABLE_TO_GET_ISSUER_CERT: UNTRUSTED,
+  UNABLE_TO_GET_ISSUER_CERT_LOCALLY: UNTRUSTED,
+  ERR_TLS_CERT_ALTNAME_INVALID: 'its TLS certificate is for another host name',
+  CERT_HAS_EXPIRED: 'its TLS certificate has expired',
+  CERT_NOT_YET_VALID: 'its TLS certificate is not valid yet (is the clock right?)',
+  ERR_SSL_WRONG_VERSION_NUMBER: 'it does not speak TLS: should the address start with ws:// instead of wss://?',
+  ERR_SSL_PACKET_LENGTH_TOO_LONG: 'it does not speak TLS: should the address start with ws:// instead of wss://?',
+};
+const SPEAKS_TLS = 'it speaks TLS: should the address start with wss:// instead of ws://?';
+const TLS_TEXTS = new Set([...Object.values(TLS_PROBLEMS), SPEAKS_TLS]);
+
+/**
+ * What a TLS handshake with a relay that could not be reached says about it, in fixed words:
+ * for a `wss://` address, what went wrong with the handshake; for a `ws://` one, that the relay
+ * speaks TLS. Null when there is nothing to say (no relay there, or it is something else).
+ */
+export function tlsProblem(url: string, timeoutMs = 5000): Promise<string | null> {
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    return Promise.resolve(null);
+  }
+  const secure = target.protocol === 'wss:';
+  if (!secure && target.protocol !== 'ws:') return Promise.resolve(null);
+  const host = target.hostname.replace(/^\[|\]$/g, '');
+  const port = Number(target.port || (secure ? 443 : 80));
+  return new Promise((resolve) => {
+    const socket = connect({
+      host,
+      port,
+      // A server name is sent for a host name only: TLS does not allow an IP address there.
+      servername: isIP(host) ? undefined : host,
+      ALPNProtocols: ['http/1.1'],
+      // Behind a ws:// address the question is only whether it speaks TLS at all.
+      rejectUnauthorized: secure,
+    });
+    const done = (problem: string | null) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(problem);
+    };
+    const timer = setTimeout(() => done(null), timeoutMs);
+    socket.once('secureConnect', () => done(secure ? null : SPEAKS_TLS));
+    socket.once('error', (error: NodeJS.ErrnoException) => done(secure ? (TLS_PROBLEMS[error.code ?? ''] ?? null) : null));
+  });
+}
 
 /** WebSocket link to the team's relay, reconnecting forever with backoff. Uses Node's built-in client. */
 export class Relay {
@@ -109,7 +172,16 @@ export class Relay {
       this.socket = null;
       const wasConnected = this.connected;
       this.connected = false;
-      if (!refused) this.problem = wasConnected ? 'the connection was lost' : opened ? 'it closed the connection before letting this checkout in' : 'cannot reach it';
+      if (!refused) {
+        if (wasConnected) this.problem = 'the connection was lost';
+        else if (opened) this.problem = 'it closed the connection before letting this checkout in';
+        else {
+          // A TLS problem found at the last attempt stands until this one's handshake says otherwise.
+          if (!TLS_TEXTS.has(this.problem ?? '')) this.problem = UNREACHABLE;
+          // Out of the socket's own event dispatch, which can be deep.
+          setImmediate(() => void this.explainUnreachable());
+        }
+      }
       if (wasConnected) {
         this.handlers.log('relay: connection lost');
         this.handlers.onDown();
@@ -117,14 +189,28 @@ export class Relay {
       this.retryLater();
     };
     socket.addEventListener('close', down);
+    let closing = false;
     socket.addEventListener('error', () => {
-      try {
-        socket.close();
-      } catch {
-        // Never opened.
+      // Closing a socket that failed to connect fires 'error' again: close it once.
+      if (!closing) {
+        closing = true;
+        try {
+          socket.close();
+        } catch {
+          // Never opened.
+        }
       }
       down();
     });
+  }
+
+  /** Replaces "cannot reach it" with the TLS problem behind it, when there is one. */
+  private async explainUnreachable(): Promise<void> {
+    const problem = await tlsProblem(this.url);
+    // Meanwhile the link may have come up, or a newer attempt may have been refused: that answer stands.
+    if (this.stopped || this.connected || !(this.problem === UNREACHABLE || TLS_TEXTS.has(this.problem ?? ''))) return;
+    if (problem && problem !== this.problem) this.handlers.log(`relay: ${problem}`);
+    this.problem = problem ?? UNREACHABLE;
   }
 
   private retryLater(): void {
