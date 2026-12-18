@@ -171,7 +171,8 @@ function run(command, args, { cwd, env = process.env, input = '', timeoutMs } = 
 // so commit signing, a custom conflict style or hooks cannot change the result.
 const GIT_ENV = {
   ...process.env,
-  GIT_CONFIG_GLOBAL: os.devNull,
+  // Not os.devNull: git for Windows cannot open \\.\nul, but reads /dev/null as its own empty file.
+  GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_TERMINAL_PROMPT: '0',
   LC_ALL: 'C',

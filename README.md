@@ -62,7 +62,7 @@ The method, every number and every raw report: [bench/README.md](bench/README.md
 
 ## Set it up in a few minutes
 
-You need Node.js 22.13 or newer and git on every machine (git 2.40 or newer for `coop restack`).
+You need Node.js 22.13 or newer and git on every machine (git 2.40 or newer for `coop restack`), on macOS, Linux or Windows.
 
 **1. Start a relay.** One person, once, on a machine your teammates can reach:
 

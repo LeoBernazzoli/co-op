@@ -362,7 +362,7 @@ async function view(args: string[]): Promise<void> {
   const [command, commandArgs] =
     process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
   try {
-    const child = spawn(command as string, commandArgs as string[], { stdio: 'ignore', detached: true });
+    const child = spawn(command as string, commandArgs as string[], { stdio: 'ignore', detached: true, windowsHide: true });
     child.on('error', () => {});
     child.unref();
   } catch {

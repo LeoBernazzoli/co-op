@@ -172,6 +172,8 @@ function git(root, args) {
       {
         maxBuffer: 32 * 1024 * 1024,
         timeout: 15e3,
+        // The daemon has no console on Windows: without this every git call would open a window of its own.
+        windowsHide: true,
         // This runs in the background while the developer and the agent use git:
         // never take the index lock out from under them.
         env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }
@@ -185,7 +187,7 @@ function gitResult(root, args, options = {}) {
     const child = execFile(
       "git",
       ["-C", root, "-c", "core.quotePath=false", ...args],
-      { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 3e4, env: { ...process.env, ...options.env } },
+      { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 3e4, windowsHide: true, env: { ...process.env, ...options.env } },
       (error, stdout, stderr) => resolve4({ code: error ? typeof error.code === "number" ? error.code : -1 : 0, stdout, stderr })
     );
     child.stdin?.on("error", () => {
@@ -448,7 +450,7 @@ async function hunksBetween(root, before, after) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+f14b82b699" : "dev";
+var BUILD = true ? "0.1.0+77319c1664" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -606,6 +608,8 @@ function spawnDaemon(repo, script, origin) {
   spawn(process.execPath, [script, "daemon", "--root", repo.root, "--origin", origin], {
     cwd: repo.root,
     detached: true,
+    // On Windows a detached process gets a console window of its own unless told otherwise.
+    windowsHide: true,
     stdio: ["ignore", out, out],
     env: process.env
   }).unref();
@@ -973,12 +977,34 @@ function parseMerged(merged, mine) {
   }
   return conflicts;
 }
-function mergeFile(mine, base, theirs) {
+function lineEnds(text2) {
+  const lf = (text2.match(/\n/g) ?? []).length;
+  if (lf === 0) return "none";
+  const crlf = (text2.match(/\r\n/g) ?? []).length;
+  return crlf === lf ? "crlf" : crlf === 0 ? "lf" : "mixed";
+}
+function alike(texts, mine) {
+  const kinds = texts.map((text2) => text2 === null ? "none" : lineEnds(text2));
+  const asIs = { texts, back: (text2) => text2 };
+  if (!kinds.includes("crlf") || kinds.includes("mixed")) return asIs;
+  const toLf = (text2) => text2.replace(/\r\n/g, "\n");
+  return {
+    texts: texts.map((text2) => text2 === null ? null : toLf(text2)),
+    back: mine !== null && lineEnds(mine) === "crlf" ? (text2) => text2.replace(/\n/g, "\r\n") : (text2) => text2
+  };
+}
+async function mergeFile(mine, base, theirs) {
+  const same = alike([mine, base, theirs], mine);
+  const [a, b, c] = same.texts;
+  const { conflicts, merged } = await mergeTexts(a, b, c);
+  return { conflicts, merged: same.back(merged) };
+}
+function mergeTexts(mine, base, theirs) {
   const dir = mkdtempSync(join4(tmpdir(), "coop-merge-"));
   const files = ["mine", "base", "theirs"].map((name) => join4(dir, name));
   [mine, base, theirs].forEach((text2, i) => writeFileSync(files[i], text2, { mode: 384 }));
   return new Promise((resolve4, reject) => {
-    execFile2("git", ["merge-file", "-p", `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+    execFile2("git", ["merge-file", "-p", `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
       rmSync(dir, { recursive: true, force: true });
       const status3 = error ? typeof error.code === "number" ? error.code : -1 : 0;
       if (status3 < 0 || status3 > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
@@ -987,10 +1013,13 @@ function mergeFile(mine, base, theirs) {
   });
 }
 async function trialMerge(mine, base, theirs) {
+  if ([mine, base, theirs].some((text2) => text2?.includes("\r\n"))) {
+    [mine, base, theirs] = [mine, base, theirs].map((text2) => text2?.replace(/\r\n/g, "\n") ?? null);
+  }
   if (mine === theirs || mine === base || theirs === base) return { conflicts: [] };
   if (mine === null) return { conflicts: [], whole: "deleted-here" };
   if (theirs === null) return { conflicts: [], whole: "deleted-there" };
-  const { conflicts, merged } = await mergeFile(mine, base ?? "", theirs);
+  const { conflicts, merged } = await mergeTexts(mine, base ?? "", theirs);
   return { conflicts: conflicts === 0 ? [] : parseMerged(merged, mine) };
 }
 
@@ -3890,7 +3919,7 @@ async function view(args) {
   if (!open) return;
   const [command, commandArgs] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
   try {
-    const child = spawn2(command, commandArgs, { stdio: "ignore", detached: true });
+    const child = spawn2(command, commandArgs, { stdio: "ignore", detached: true, windowsHide: true });
     child.on("error", () => {
     });
     child.unref();

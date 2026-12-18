@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { measureRestack } from '../bench/run.mjs';
-import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+import { CLONE, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'test-token';
 const TOOLBAR = 'src/Toolbar.tsx';
@@ -73,7 +73,7 @@ test('one branch built on the other: merged in that order with coop restack, whe
 
   // The plain merge, as the runner measures it first: one branch, then the other.
   const plain = join(world.dir, 'plain');
-  await git(world.dir, 'clone', '--quiet', join(world.dir, 'origin.git'), plain);
+  await git(world.dir, ...CLONE, join(world.dir, 'origin.git'), plain);
   const identity = ['-c', 'user.name=Integrator', '-c', 'user.email=integrator@example.invalid'];
   assert.equal((await run('git', [...identity, 'merge', '--no-ff', '--no-edit', 'origin/feat/alice'], { cwd: plain })).code, 0);
   assert.notEqual((await run('git', [...identity, 'merge', '--no-ff', '--no-edit', 'origin/feat/bob'], { cwd: plain })).code, 0);

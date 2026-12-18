@@ -1,7 +1,7 @@
 // Shared plumbing for the end-to-end tests: a relay, an origin repository and
 // clones of it, and a way to call the real hook binary as Claude Code would.
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +66,13 @@ export async function startRelay(dir, token, { tls } = {}) {
 }
 
 /**
+ * `git clone` with LF line ends whatever the machine's git says: git on Windows
+ * checks files out with CRLF by default, and the tests compare texts. What co-op
+ * does with CRLF checkouts has a test of its own.
+ */
+export const CLONE = ['clone', '--quiet', '-c', 'core.autocrlf=false'];
+
+/**
  * An origin with one commit on main, and one clone per name, each on its own
  * feature branch with its own git identity.
  */
@@ -75,7 +82,7 @@ export async function makeWorld(files, names) {
   await git(dir, 'init', '--quiet', '--bare', '--initial-branch=main', origin);
 
   const seed = join(dir, 'seed');
-  await git(dir, 'clone', '--quiet', origin, seed);
+  await git(dir, ...CLONE, origin, seed);
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(seed, path)), { recursive: true });
     writeFileSync(join(seed, path), content);
@@ -87,13 +94,47 @@ export async function makeWorld(files, names) {
   const clones = {};
   for (const name of names) {
     const clone = join(dir, name);
-    await git(dir, 'clone', '--quiet', origin, clone);
+    await git(dir, ...CLONE, origin, clone);
     await git(clone, 'config', 'user.name', name);
     await git(clone, 'config', 'user.email', `${name}@example.invalid`);
     await git(clone, 'checkout', '--quiet', '-b', `feat/${name}`);
     clones[name] = clone;
   }
-  return { dir, clones, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, clones, cleanup: () => removeTree(dir) };
+}
+
+/**
+ * Remove a test's folder. On Windows a folder cannot be removed while a process
+ * works in it, and rmSync does not retry that (EBUSY on a folder): a git that a
+ * stopped daemon started may still be finishing.
+ */
+function removeTree(dir) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch (error) {
+      if (attempt >= 100 || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
+
+/** The pid of a checkout's daemon, from its state file; null when none is running. */
+function daemonPid(clone) {
+  try {
+    return JSON.parse(readFileSync(join(clone, '.git', 'coop', 'daemon.json'), 'utf8')).pid ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
 }
 
 /** A developer's machine, as far as coop can tell: a clone plus the plugin's configuration. */
@@ -125,6 +166,12 @@ export function developer(name, clone, relay, token, extraEnv = {}) {
       return JSON.parse(result.stdout);
     },
     coop,
-    stop: () => coop('stop'),
+    /** Stop the checkout's daemon and wait until it is gone, so that its folder can be removed. */
+    async stop() {
+      const pid = daemonPid(clone);
+      const result = await coop('stop');
+      if (pid) await waitFor(() => !alive(pid), { timeoutMs: 10_000, what: `${name}'s daemon to exit` }).catch(() => {});
+      return result;
+    },
   };
 }

@@ -10,6 +10,8 @@ function git(root: string, args: string[]): Promise<string> {
       {
         maxBuffer: 32 * 1024 * 1024,
         timeout: 15_000,
+        // The daemon has no console on Windows: without this every git call would open a window of its own.
+        windowsHide: true,
         // This runs in the background while the developer and the agent use git:
         // never take the index lock out from under them.
         env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
@@ -35,7 +37,7 @@ export function gitResult(root: string, args: string[], options: { input?: strin
     const child = execFile(
       'git',
       ['-C', root, '-c', 'core.quotePath=false', ...args],
-      { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 30_000, env: { ...process.env, ...options.env } },
+      { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 30_000, windowsHide: true, env: { ...process.env, ...options.env } },
       (error, stdout, stderr) => resolve({ code: error ? (typeof error.code === 'number' ? error.code : -1) : 0, stdout, stderr }),
     );
     // git may exit before it reads what is sent (a command that fails at once, or one that never reads

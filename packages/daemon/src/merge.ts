@@ -69,13 +69,50 @@ export function parseMerged(merged: string, mine: string): TrialConflict[] {
   return conflicts;
 }
 
-/** `git merge-file` on three texts: how many conflicts, and the merged text (with markers where they are). */
-export function mergeFile(mine: string, base: string, theirs: string): Promise<{ conflicts: number; merged: string }> {
+/** How a text ends its lines: every line with CRLF, every line with LF, or a mix (no line end at all counts as either). */
+function lineEnds(text: string): 'crlf' | 'lf' | 'mixed' | 'none' {
+  const lf = (text.match(/\n/g) ?? []).length;
+  if (lf === 0) return 'none';
+  const crlf = (text.match(/\r\n/g) ?? []).length;
+  return crlf === lf ? 'crlf' : crlf === 0 ? 'lf' : 'mixed';
+}
+
+/**
+ * The texts with their line ends made alike, and how to give a result back in `mine`'s.
+ *
+ * On Windows git checks files out with CRLF by default (`core.autocrlf`), while what
+ * git stores, and a teammate's checkout on another system, has LF. Compared as they
+ * are, every line differs and every merge conflicts. Texts that each end their lines
+ * one way are compared with LF; a text that mixes both is left as it is, with the others.
+ */
+function alike(texts: (string | null)[], mine: string | null): { texts: (string | null)[]; back: (text: string) => string } {
+  const kinds = texts.map((text) => (text === null ? 'none' : lineEnds(text)));
+  const asIs = { texts, back: (text: string) => text };
+  if (!kinds.includes('crlf') || kinds.includes('mixed')) return asIs;
+  const toLf = (text: string) => text.replace(/\r\n/g, '\n');
+  return {
+    texts: texts.map((text) => (text === null ? null : toLf(text))),
+    back: mine !== null && lineEnds(mine) === 'crlf' ? (text: string) => text.replace(/\n/g, '\r\n') : (text: string) => text,
+  };
+}
+
+/**
+ * `git merge-file` on three texts: how many conflicts, and the merged text (with markers where they are),
+ * ending its lines as `mine` does.
+ */
+export async function mergeFile(mine: string, base: string, theirs: string): Promise<{ conflicts: number; merged: string }> {
+  const same = alike([mine, base, theirs], mine);
+  const [a, b, c] = same.texts as [string, string, string];
+  const { conflicts, merged } = await mergeTexts(a, b, c);
+  return { conflicts, merged: same.back(merged) };
+}
+
+function mergeTexts(mine: string, base: string, theirs: string): Promise<{ conflicts: number; merged: string }> {
   const dir = mkdtempSync(join(tmpdir(), 'coop-merge-'));
   const files = ['mine', 'base', 'theirs'].map((name) => join(dir, name));
   [mine, base, theirs].forEach((text, i) => writeFileSync(files[i] as string, text, { mode: 0o600 }));
   return new Promise((resolve, reject) => {
-    execFile('git', ['merge-file', '-p', `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+    execFile('git', ['merge-file', '-p', `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
       rmSync(dir, { recursive: true, force: true });
       // The exit status is the number of conflicts; anything else (a binary file, no git) is a failure.
       const status = error ? (typeof error.code === 'number' ? error.code : -1) : 0;
@@ -90,10 +127,15 @@ export function mergeFile(mine: string, base: string, theirs: string): Promise<{
  * common base, deleted here, or deleted there.
  */
 export async function trialMerge(mine: string | null, base: string | null, theirs: string | null): Promise<Trial> {
+  // Only conflicts are counted here, nothing is written: every CR goes, even from a text that mixes
+  // both line ends, as the file an Edit with `\n` in it is about to make of a CRLF one does.
+  if ([mine, base, theirs].some((text) => text?.includes('\r\n'))) {
+    [mine, base, theirs] = [mine, base, theirs].map((text) => text?.replace(/\r\n/g, '\n') ?? null) as [string | null, string | null, string | null];
+  }
   // The same on both sides, or changed on one side only: nothing to merge.
   if (mine === theirs || mine === base || theirs === base) return { conflicts: [] };
   if (mine === null) return { conflicts: [], whole: 'deleted-here' };
   if (theirs === null) return { conflicts: [], whole: 'deleted-there' };
-  const { conflicts, merged } = await mergeFile(mine, base ?? '', theirs);
+  const { conflicts, merged } = await mergeTexts(mine, base ?? '', theirs);
   return { conflicts: conflicts === 0 ? [] : parseMerged(merged, mine) };
 }

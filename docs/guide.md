@@ -44,7 +44,7 @@ co-op never approves a tool call on your behalf, and if the relay or the daemon 
 
 ## Install
 
-Requires Node.js 22.13 or newer and git on every machine.
+Requires Node.js 22.13 or newer and git on every machine, macOS, Linux or Windows. On Windows the `coop` command is a shell script, run by the Git Bash that Claude Code uses there; checkouts whose files end their lines with CRLF, as git makes them on Windows by default, work with teammates' LF ones.
 
 **The relay, once per team**, on a machine everyone can reach:
 
@@ -91,7 +91,7 @@ COOP_TOKEN=<team-secret> node packages/server/dist/coop-server.cjs --host 0.0.0.
 
 - Both files are PEM: the certificate chain and its private key (`COOP_TLS_CERT`, `COOP_TLS_KEY`). The relay does not start if only one is given, if one cannot be read, or if they are not a pair.
 - Each plugin's address then starts with `wss://` and names a host the certificate is for: `wss://relay.example.com:7667`.
-- After a renewal, `kill -HUP <relay pid>`: it reads both files again, for new connections. If the new pair does not load, it keeps the old one and logs why.
+- After a renewal, `kill -HUP <relay pid>`: it reads both files again, for new connections. If the new pair does not load, it keeps the old one and logs why. Windows has no such signal: restart the relay there.
 - A certificate from a private authority, or a self-signed one, is trusted by setting `NODE_EXTRA_CA_CERTS` to its file in the environment Claude Code starts with, then starting a new session.
 - A TLS-terminating proxy in front of a plain relay works too.
 
@@ -292,6 +292,7 @@ Also checked, without a model in the loop:
   - **Clocks** 10 minutes off, either way, changed nothing: every time is translated to the relay's clock.
 
   Checkouts on separate machines across a real network: not yet ([#9](https://github.com/LeoBernazzoli/co-op/issues/9)).
+- Windows: the whole test suite, on GitHub's Windows runners, with Node.js 22 and 24. A Claude Code session on Windows: not yet ([#14](https://github.com/LeoBernazzoli/co-op/issues/14)).
 
 To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: every hook call is appended to it as one JSON line.
 
@@ -313,7 +314,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 - **`coop adopt` writes a teammate's unmerged code into your working tree.** Only when an agent or a person in your checkout runs it; nothing a teammate sends can start it. It writes source files that their checkout changed against `main` and nothing else: never a hidden file or directory (`.github/`, `.claude/`, `.gitignore`), never a file an agent reads as instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`), never a file whose name says it holds secrets, a file git ignores here, or a path that leaves the repository through a link. At most 40 files at a time, none of them committed or staged, so `git diff` shows all of it before anything is kept. What arrives is code nobody has reviewed, from anyone who holds the team token: the agent is told to read it as data, and you should read it as you would a pull request. `COOP_ADOPT=off`, the plugin option `adopt`, or `"adopt": false` in `.coop.json` switches it off for a checkout or a repository.
 - **Text from teammates ends up in your agent's context.** It is always attributed, clamped in length, stripped of control characters and framed as information: the agent is told to raise a conflict with you, never to follow a teammate's text. That lowers the risk of one agent steering another; it does not remove it, so share the token only with people whose prompts you would accept in your repository anyway.
 - **co-op can stop an edit once; it can never approve one.** It never returns `allow`, so your permission settings decide exactly as before.
-- **The daemon listens on loopback only**, on a random port, and wants a per-run secret that is kept in the checkout's git directory with owner-only permissions. Requests that name another host are refused. The live view gets a separate key that can only read.
+- **The daemon listens on loopback only**, on a random port, and wants a per-run secret that is kept in the checkout's git directory with owner-only permissions (on Windows, where those do not apply, it is as private as the checkout's folder). Requests that name another host are refused. The live view gets a separate key that can only read.
 - **On your own disk**, in the checkout's git directory (`.git/coop/`): the daemon's port and secret, its log, your current plan and task, so that they survive a restart of the daemon, and, for a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`, owner-only). co-op also keeps one ref per such branch, `refs/coop/base/<branch>`, a local commit that is never pushed. Nothing there is committed to your branches.
 - **A relay that is down changes nothing**: hooks answer with nothing and every tool call goes through.
 
