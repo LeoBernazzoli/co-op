@@ -99,17 +99,26 @@ function modelsOf(report) {
   return (report.runs ?? []).flatMap((run) => Object.values(run.sessions ?? {}).flatMap((session) => session.models ?? []));
 }
 
-/** The committed real runs without co-op: what the same work costs when nobody coordinates. */
-export function loadBaseline(dir) {
+/** The settings files a report's sessions read; null for reports from before the runner chose them. */
+const settingSourcesOf = (report) => report.sessionConfig?.settingSources ?? null;
+
+/**
+ * The committed real runs without co-op: what the same work costs when nobody coordinates.
+ * Given the reports under comparison, only the runs whose sessions read the same settings
+ * files: an effort level or a plugin in the settings changes the cost as much as co-op does.
+ */
+export function loadBaseline(dir, like = []) {
   let names;
   try {
     names = readdirSync(dir).filter((name) => name.endsWith('.json') && !name.includes('dry-run'));
   } catch {
     return null;
   }
+  const sources = new Set(like.map(settingSourcesOf));
   const reports = names
     .map((name) => JSON.parse(readFileSync(path.join(dir, name), 'utf8')))
-    .filter((report) => report.mode === 'claude' && !report.withCoop);
+    .filter((report) => report.mode === 'claude' && !report.withCoop)
+    .filter((report) => sources.size === 0 || sources.has(settingSourcesOf(report)));
   const baseline = summarize(reports);
   return baseline.validRuns > 0 ? baseline : null;
 }
@@ -242,9 +251,10 @@ function parseArgs(argv) {
 
 function main() {
   const options = parseArgs(process.argv.slice(2));
-  const current = summarize(options.files.map((file) => JSON.parse(readFileSync(file, 'utf8'))));
+  const reports = options.files.map((file) => JSON.parse(readFileSync(file, 'utf8')));
+  const current = summarize(reports);
   const reference = options.reference ? loadReference(options.reference) : null;
-  const baseline = loadBaseline(options.history);
+  const baseline = loadBaseline(options.history, reports);
   const markdown = renderMarkdown({ current, reference, baseline, title: options.title });
   if (options.json) writeFileSync(options.json, `${JSON.stringify(current, null, 2)}\n`);
   if (options.markdown) writeFileSync(options.markdown, markdown);

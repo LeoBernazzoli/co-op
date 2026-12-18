@@ -60,11 +60,32 @@ test('the committed runs with code sharing give the numbers bench/README.md repo
 });
 
 test('the baseline is the committed real runs without co-op', () => {
-  const baseline = loadBaseline(RESULTS);
+  const baseline = loadBaseline(RESULTS, SHARING.map(report));
   assert.equal(baseline.kind, 'baseline');
   assert.equal(baseline.validRuns, 3);
   assert.equal(baseline.costUsd.toFixed(2), '2.62');
   assert.equal(loadBaseline(join(RESULTS, 'no-such-dir')), null);
+});
+
+test('the baseline only counts runs whose sessions read the same settings files', () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-baseline-'));
+  try {
+    const shaped = (cost, settingSources) => ({
+      mode: 'claude',
+      withCoop: false,
+      sessionConfig: settingSources ? { settingSources } : { model: 'default' },
+      runs: [{ index: 1, outcome: 'textual-conflict', sessions: { 'feature-a': session(cost, 1000), 'feature-b': session(cost, 1000) }, merge: { conflictFiles: 1, conflictHunks: 1, steps: [] } }],
+    });
+    writeFileSync(join(dir, 'old.json'), JSON.stringify(shaped(1, null)));
+    writeFileSync(join(dir, 'isolated.json'), JSON.stringify(shaped(2, 'project,local')));
+    const under = { ...shaped(5, 'project,local'), withCoop: true };
+    assert.equal(loadBaseline(dir, [under]).costUsd, 4);
+    assert.equal(loadBaseline(dir, [{ ...under, sessionConfig: {} }]).costUsd, 2);
+    assert.equal(loadBaseline(dir, [{ ...under, sessionConfig: { settingSources: 'user,project,local' } }]), null);
+    assert.equal(loadBaseline(dir).validRuns, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('an invalid run is counted apart and announced', () => {
@@ -82,7 +103,7 @@ test('an invalid run is counted apart and announced', () => {
 test('the table compares the change with main', () => {
   const current = summarize(SHARING.slice(0, 2).map(report));
   const reference = summarize(SHARING.slice(2).map(report));
-  const markdown = renderMarkdown({ current, reference, baseline: loadBaseline(RESULTS) });
+  const markdown = renderMarkdown({ current, reference, baseline: loadBaseline(RESULTS, SHARING.map(report)) });
   assert.match(markdown, /\| \*\*Clean merges\*\* \| 0\/3 \| 0\/2 \| 0\/2 \| = \|/);
   assert.match(markdown, /Conflict files, mean \| 8 \| 2 \| 1 \| −1 \|/);
 });
