@@ -448,7 +448,7 @@ async function hunksBetween(root, before, after) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+de868a6ae7" : "dev";
+var BUILD = true ? "0.1.0+f14b82b699" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1727,6 +1727,7 @@ function noteTrial(report, before) {
 // packages/daemon/src/relay.ts
 import { isIP } from "node:net";
 import { connect } from "node:tls";
+var LIVENESS = { pingAfterMs: 2e4, pongWithinMs: 1e4, openWithinMs: 15e3 };
 var REFUSALS = {
   auth: "wrong team token",
   version: "it speaks another protocol version (update the plugin, or the relay)",
@@ -1792,10 +1793,13 @@ var Relay = class {
   attempts = 0;
   timer = null;
   stopped = false;
-  constructor(url, hello, handlers) {
+  liveness;
+  watchdog = null;
+  constructor(url, hello, handlers, liveness = LIVENESS) {
     this.url = url;
     this.hello = hello;
     this.handlers = handlers;
+    this.liveness = liveness;
   }
   start() {
     this.open();
@@ -1809,6 +1813,7 @@ var Relay = class {
   stop() {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
+    if (this.watchdog) clearInterval(this.watchdog);
     try {
       this.socket?.close();
     } catch {
@@ -1826,15 +1831,34 @@ var Relay = class {
     this.socket = socket;
     let opened = false;
     let refused = false;
+    let heard = Date.now();
+    let answers = false;
+    let asked = null;
+    const opening = setTimeout(() => {
+      if (opened || this.socket !== socket) return;
+      try {
+        socket.close();
+      } catch {
+        down();
+      }
+    }, this.liveness.openWithinMs);
+    opening.unref?.();
     socket.addEventListener("open", () => {
+      clearTimeout(opening);
       opened = true;
       socket.send(JSON.stringify(this.hello));
     });
     socket.addEventListener("message", (event) => {
+      heard = Date.now();
+      asked = null;
       let message;
       try {
         message = JSON.parse(String(event.data));
       } catch {
+        return;
+      }
+      if (message.t === "pong") {
+        answers = true;
         return;
       }
       if (message.t === "welcome") {
@@ -1842,6 +1866,18 @@ var Relay = class {
         this.problem = null;
         this.attempts = 0;
         this.handlers.log(`relay: connected to ${this.url}`);
+        this.watch(socket, () => {
+          if (this.socket !== socket || !this.connected) return "gone";
+          const now = Date.now();
+          if (asked !== null && answers && now - asked >= this.liveness.pongWithinMs) return "dead";
+          if (asked === null && now - heard >= this.liveness.pingAfterMs) {
+            asked = now;
+            socket.send(JSON.stringify({ t: "ping" }));
+          }
+          return "alive";
+        });
+        asked = Date.now();
+        socket.send(JSON.stringify({ t: "ping" }));
       } else if (message.t === "error") {
         if (!this.connected) {
           refused = true;
@@ -1852,13 +1888,17 @@ var Relay = class {
       }
       this.handlers.onMessage(message);
     });
-    const down = () => {
+    const down = (silent = false) => {
+      clearTimeout(opening);
       if (this.socket !== socket) return;
       this.socket = null;
+      if (this.watchdog) clearInterval(this.watchdog);
+      this.watchdog = null;
       const wasConnected = this.connected;
       this.connected = false;
       if (!refused) {
-        if (wasConnected) this.problem = "the connection was lost";
+        if (silent) this.problem = "it stopped answering: the network may have changed, or this machine slept";
+        else if (wasConnected) this.problem = "the connection was lost";
         else if (opened) this.problem = "it closed the connection before letting this checkout in";
         else {
           if (!TLS_TEXTS.has(this.problem ?? "")) this.problem = UNREACHABLE;
@@ -1866,12 +1906,19 @@ var Relay = class {
         }
       }
       if (wasConnected) {
-        this.handlers.log("relay: connection lost");
+        this.handlers.log(silent ? "relay: no answer to a ping, dropping the link" : "relay: connection lost");
         this.handlers.onDown();
       }
       this.retryLater();
     };
-    socket.addEventListener("close", down);
+    this.dropSilent = () => {
+      down(true);
+      try {
+        socket.close();
+      } catch {
+      }
+    };
+    socket.addEventListener("close", () => down());
     let closing = false;
     socket.addEventListener("error", () => {
       if (!closing) {
@@ -1883,6 +1930,23 @@ var Relay = class {
       }
       down();
     });
+  }
+  /** Drops the current link as dead; set for each socket by open(). */
+  dropSilent = () => {
+  };
+  /** Checks the link every so often; `check` says whether it is alive, dead, or already gone. */
+  watch(socket, check) {
+    if (this.watchdog) clearInterval(this.watchdog);
+    const every = Math.max(50, Math.min(this.liveness.pingAfterMs, this.liveness.pongWithinMs) / 4);
+    this.watchdog = setInterval(() => {
+      const state = check();
+      if (state === "dead" && this.socket === socket) this.dropSilent();
+      else if (state === "gone" && this.watchdog) {
+        clearInterval(this.watchdog);
+        this.watchdog = null;
+      }
+    }, every);
+    this.watchdog.unref?.();
   }
   /** Replaces "cannot reach it" with the TLS problem behind it, when there is one. */
   async explainUnreachable() {
