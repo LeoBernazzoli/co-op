@@ -448,7 +448,7 @@ async function hunksBetween(root, before, after) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+f75aa24555" : "dev";
+var BUILD = true ? "0.1.0+de868a6ae7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();

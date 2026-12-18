@@ -275,12 +275,17 @@ With Claude Code 2.1.332, in headless sessions (`claude -p`) in two clones:
 - building on top: in one clone a scripted change rewrote a toolbar's signature, wrapped its buttons in a new element, added a component it imports and changed the call in the app. In the other, an agent was asked for a new prop and a button in the same toolbar. It read the other version on its own, was stopped on both files, ran `coop adopt` for both (three files came, the new component among them), made its change inside the other's lines, and told its user that the working tree now held the teammate's work, which parts were theirs, that their branch had to be merged first, and to commit, `git fetch` and `coop restack` after that. A plain `git merge` of the two branches then conflicted in both files; after `coop restack` it was clean, with both changes in it. That session cost $0.13;
 - the end of a turn, in a headless session: an agent made its one edit, and before it answered, a scripted change in the other clone put a button in the same place. It was held, ran `coop merge-check`, and went on from there. Asked for a button "right after New", it left it where its user wanted it and reported the conflict with the ways out; asked only for a button in the toolbar, it moved it, checked again, and the two branches merged. The second end of turn was not held.
 
+With Claude Code 2.1.341, in an interactive session in plan mode, in one clone, while a scripted change in the other clone edited the toolbar:
+
+- the agent read the toolbar with the heads-up, loaded the `coop:board` skill and ran `coop who` by itself, and wrote a plan with a section on how it would handle the overlap. The plan file was captured, and the other clone was told that the plan named its file. Presenting the plan was not stopped, rightly: each overlap is told once, and this one had been told at the read;
+- the other clone then changed `src/App.tsx`, which the plan also named. Asked to present the plan again, the agent was stopped once, with the file and the teammate named. It ran `coop plan` for the teammate, added how it would handle that file to the plan, and presented it again. That went through to the approval prompt.
+
+With the same version, in a headless session given the task tools by name (`--tools TaskCreate,TaskUpdate,...`): an agent created a task list of three, moved them through their states and deleted one. The other clone's `coop plan` followed each change, and the hook inputs had the shapes co-op reads. This version no longer offers `TodoWrite`: its handling is covered by the test suite only.
+
 Also checked, without a model in the loop:
 
 - the live view in a browser, in the light and the dark scheme: the picture, selection, search and a plan, on a two-clone playground;
 - `claude plugin marketplace add` and `claude plugin install coop@coop --config ...` against this repository, in a separate Claude Code configuration directory: the plugin is copied with its runtime, its hooks fire, and the options arrive as `CLAUDE_PLUGIN_OPTION_SERVER_URL` and `CLAUDE_PLUGIN_OPTION_DISPLAY_NAME`.
-
-The stop when a plan is presented (`ExitPlanMode`) and the task-list tools (`TodoWrite`, `TaskCreate`, `TaskUpdate`) are not in headless sessions, so their handling is covered by the test suite only ([#15](https://github.com/LeoBernazzoli/co-op/issues/15)).
 
 To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: every hook call is appended to it as one JSON line.
 
