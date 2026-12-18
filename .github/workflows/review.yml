@@ -33,7 +33,7 @@ jobs:
         if: env.HAS_TOKEN != 'true'
         run: |
           echo "No CLAUDE_CODE_OAUTH_TOKEN secret yet: no automatic review." >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: env.HAS_TOKEN == 'true'
         with:
           fetch-depth: 1

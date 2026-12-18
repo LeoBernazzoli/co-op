@@ -46,7 +46,7 @@ jobs:
     outputs:
       run: ${{ steps.decide.outputs.run }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: decide
@@ -91,8 +91,8 @@ jobs:
       matrix:
         scenario: [toolbar, field-rename, module-split]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -117,7 +117,7 @@ jobs:
           git ls-files --others --exclude-standard -- bench/results | while read -r file; do
             mkdir -p "out/$(dirname "$file")" && cp "$file" "out/$file"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: bench-run-${{ matrix.scenario }}
@@ -136,11 +136,11 @@ jobs:
       actions: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: bench-run-*
           path: runs
@@ -156,7 +156,8 @@ jobs:
           done
       - name: Summary
         run: |
-          # runs/bench-run-<scenario>/bench/results/<stamp>.json, one report per scenario
+          # runs/bench-run-<scenario>/bench/results/<stamp>.json, one report per scenario; when only
+          # one artifact matches, download-artifact puts it straight in runs/, without its name.
           reports=()
           while IFS= read -r file; do reports+=("$file"); done < <(find runs -maxdepth 4 -type f -path '*/bench/results/*.json' 2>/dev/null | sort)
           reference=()
@@ -172,7 +173,7 @@ jobs:
           fi
           cat summary.md >> "$GITHUB_STEP_SUMMARY"
           exit $status
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && hashFiles('summary.json') != ''
         with:
           name: bench-summary
@@ -222,7 +223,7 @@ jobs:
             fi
           done
           echo "$branch was not benchmarked: main keeps its reference." >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.find.outputs.found == 'true'
         with:
           name: bench-summary
