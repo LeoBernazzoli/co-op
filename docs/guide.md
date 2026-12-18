@@ -286,6 +286,12 @@ Also checked, without a model in the loop:
 
 - the live view in a browser, in the light and the dark scheme: the picture, selection, search and a plan, on a two-clone playground;
 - `claude plugin marketplace add` and `claude plugin install coop@coop --config ...` against this repository, in a separate Claude Code configuration directory: the plugin is copied with its runtime, its hooks fire, and the options arrive as `CLAUDE_PLUGIN_OPTION_SERVER_URL` and `CLAUDE_PLUGIN_OPTION_DISPLAY_NAME`.
+- the network, simulated on one machine by a proxy between the checkouts and the relay that delays everything, or swallows everything without closing anything:
+  - **Latency.** With 100 ms each way, a teammate's change reached the other checkout in under half a second, and an edit tried against their version took 0.6 s. From 250 ms each way that trial did not come back within its 1.2 s, and the edit was stopped as overlapping work without it ([#43](https://github.com/LeoBernazzoli/co-op/issues/43)). Hooks that need nothing from the relay, a read among them, took 50 ms at every delay.
+  - **A link that goes silent,** as when a machine sleeps or changes network. The relay noticed within a minute, and the teammate saw the checkout offline. The checkout itself noticed within half a minute, said so in `coop status`, and opened the link again as soon as the network was back, with what had changed meanwhile.
+  - **Clocks** 10 minutes off, either way, changed nothing: every time is translated to the relay's clock.
+
+  Checkouts on separate machines across a real network: not yet ([#9](https://github.com/LeoBernazzoli/co-op/issues/9)).
 
 To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: every hook call is appended to it as one JSON line.
 

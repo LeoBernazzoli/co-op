@@ -2,6 +2,25 @@ import { isIP } from 'node:net';
 import { connect } from 'node:tls';
 import type { ClientMessage, ServerMessage } from '@coop/protocol';
 
+/**
+ * How a dead link is told from a quiet one: after `pingAfterMs` without a word from the relay it is
+ * asked, and has `pongWithinMs` to answer. A link being opened has `openWithinMs` to complete its
+ * handshake: Node's WebSocket sets no limit, and over a network that swallows packets it waits forever.
+ */
+export interface Liveness {
+  pingAfterMs: number;
+  pongWithinMs: number;
+  openWithinMs: number;
+}
+
+/**
+ * A link can die without a word: a network change or a laptop that slept leaves the socket open on
+ * this side, and Node's WebSocket reports nothing until TCP gives up, minutes later or never. Until
+ * then the checkout believes it is connected while its edits reach nobody. So a quiet link is asked,
+ * and one that does not answer is dropped and opened again: noticed within half a minute.
+ */
+const LIVENESS: Liveness = { pingAfterMs: 20_000, pongWithinMs: 10_000, openWithinMs: 15_000 };
+
 export interface RelayHandlers {
   onMessage(message: ServerMessage): void;
   /** The connection was up and is now lost: whatever we knew about peers is stale. */
@@ -95,11 +114,14 @@ export class Relay {
   private attempts = 0;
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
+  private readonly liveness: Liveness;
+  private watchdog: NodeJS.Timeout | null = null;
 
-  constructor(url: string, hello: ClientMessage, handlers: RelayHandlers) {
+  constructor(url: string, hello: ClientMessage, handlers: RelayHandlers, liveness: Liveness = LIVENESS) {
     this.url = url;
     this.hello = hello;
     this.handlers = handlers;
+    this.liveness = liveness;
   }
 
   start(): void {
@@ -116,6 +138,7 @@ export class Relay {
   stop(): void {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
+    if (this.watchdog) clearInterval(this.watchdog);
     try {
       this.socket?.close();
     } catch {
@@ -135,17 +158,39 @@ export class Relay {
     this.socket = socket;
     let opened = false;
     let refused = false;
+    // When the relay last said anything; whether it has ever answered a ping (a relay from before
+    // pings never does, and must not be taken for dead); when the unanswered ping went out.
+    let heard = Date.now();
+    let answers = false;
+    let asked: number | null = null;
+    const opening = setTimeout(() => {
+      if (opened || this.socket !== socket) return;
+      // Closing a socket that is still connecting fails it: 'error' and 'close' follow, and down() with them.
+      try {
+        socket.close();
+      } catch {
+        down();
+      }
+    }, this.liveness.openWithinMs);
+    opening.unref?.();
 
     socket.addEventListener('open', () => {
+      clearTimeout(opening);
       opened = true;
       socket.send(JSON.stringify(this.hello));
     });
 
     socket.addEventListener('message', (event) => {
+      heard = Date.now();
+      asked = null;
       let message: ServerMessage;
       try {
         message = JSON.parse(String(event.data));
       } catch {
+        return;
+      }
+      if (message.t === 'pong') {
+        answers = true;
         return;
       }
       if (message.t === 'welcome') {
@@ -153,6 +198,19 @@ export class Relay {
         this.problem = null;
         this.attempts = 0;
         this.handlers.log(`relay: connected to ${this.url}`);
+        this.watch(socket, () => {
+          if (this.socket !== socket || !this.connected) return 'gone';
+          const now = Date.now();
+          if (asked !== null && answers && now - asked >= this.liveness.pongWithinMs) return 'dead';
+          if (asked === null && now - heard >= this.liveness.pingAfterMs) {
+            asked = now;
+            socket.send(JSON.stringify({ t: 'ping' } satisfies ClientMessage));
+          }
+          return 'alive';
+        });
+        // The first ping goes out at once: it tells whether this relay answers them.
+        asked = Date.now();
+        socket.send(JSON.stringify({ t: 'ping' } satisfies ClientMessage));
       } else if (message.t === 'error') {
         if (!this.connected) {
           refused = true;
@@ -167,13 +225,17 @@ export class Relay {
       this.handlers.onMessage(message);
     });
 
-    const down = () => {
+    const down = (silent = false) => {
+      clearTimeout(opening);
       if (this.socket !== socket) return;
       this.socket = null;
+      if (this.watchdog) clearInterval(this.watchdog);
+      this.watchdog = null;
       const wasConnected = this.connected;
       this.connected = false;
       if (!refused) {
-        if (wasConnected) this.problem = 'the connection was lost';
+        if (silent) this.problem = 'it stopped answering: the network may have changed, or this machine slept';
+        else if (wasConnected) this.problem = 'the connection was lost';
         else if (opened) this.problem = 'it closed the connection before letting this checkout in';
         else {
           // A TLS problem found at the last attempt stands until this one's handshake says otherwise.
@@ -183,12 +245,20 @@ export class Relay {
         }
       }
       if (wasConnected) {
-        this.handlers.log('relay: connection lost');
+        this.handlers.log(silent ? 'relay: no answer to a ping, dropping the link' : 'relay: connection lost');
         this.handlers.onDown();
       }
       this.retryLater();
     };
-    socket.addEventListener('close', down);
+    this.dropSilent = () => {
+      down(true);
+      try {
+        socket.close();
+      } catch {
+        // Already closing.
+      }
+    };
+    socket.addEventListener('close', () => down());
     let closing = false;
     socket.addEventListener('error', () => {
       // Closing a socket that failed to connect fires 'error' again: close it once.
@@ -202,6 +272,24 @@ export class Relay {
       }
       down();
     });
+  }
+
+  /** Drops the current link as dead; set for each socket by open(). */
+  private dropSilent: () => void = () => {};
+
+  /** Checks the link every so often; `check` says whether it is alive, dead, or already gone. */
+  private watch(socket: WebSocket, check: () => 'alive' | 'dead' | 'gone'): void {
+    if (this.watchdog) clearInterval(this.watchdog);
+    const every = Math.max(50, Math.min(this.liveness.pingAfterMs, this.liveness.pongWithinMs) / 4);
+    this.watchdog = setInterval(() => {
+      const state = check();
+      if (state === 'dead' && this.socket === socket) this.dropSilent();
+      else if (state === 'gone' && this.watchdog) {
+        clearInterval(this.watchdog);
+        this.watchdog = null;
+      }
+    }, every);
+    this.watchdog.unref?.();
   }
 
   /** Replaces "cannot reach it" with the TLS problem behind it, when there is one. */

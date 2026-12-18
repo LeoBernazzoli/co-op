@@ -196,7 +196,13 @@ export type ClientMessage =
   /** Ask the checkout `to` for its unmerged code. */
   | ({ t: 'code-request'; to: string } & CodeRequest)
   /** Answer the checkout `to`, which asked. */
-  | ({ t: 'code-reply'; to: string } & CodeReply);
+  | ({ t: 'code-reply'; to: string } & CodeReply)
+  /**
+   * "Are you still there?", sent by a checkout that has heard nothing for a while: a link that died
+   * without a word (a network change, a laptop that slept) shows only by an answer that never comes.
+   * A relay from before it ignores the message, as it ignores any type it does not know.
+   */
+  | { t: 'ping' };
 
 export type ServerMessage =
   /** `now` is the server clock, so clients can translate timestamps between machines. */
@@ -216,6 +222,8 @@ export type ServerMessage =
   | { t: 'decided'; id: string; error?: string }
   | ({ t: 'code-request'; from: string; user: string } & CodeRequest)
   | ({ t: 'code-reply'; from: string; user: string } & CodeReply)
+  /** Answer to `ping`. */
+  | { t: 'pong' }
   | { t: 'error'; code: string; message: string };
 
 function text(value: unknown, max: number): string {

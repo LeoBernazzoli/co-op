@@ -512,6 +512,9 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
           } else send(ws, { t: 'decided', id, error: 'no such decision' });
           break;
         }
+        case 'ping':
+          send(ws, { t: 'pong' });
+          break;
         case 'ack':
           if (Array.isArray(msg.ids)) {
             store.ack(member.room, member.clientId, msg.ids.filter((id): id is string => typeof id === 'string').slice(0, 200));
