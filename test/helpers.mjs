@@ -1,7 +1,7 @@
 // Shared plumbing for the end-to-end tests: a relay, an origin repository and
 // clones of it, and a way to call the real hook binary as Claude Code would.
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,8 +100,41 @@ export async function makeWorld(files, names) {
     await git(clone, 'checkout', '--quiet', '-b', `feat/${name}`);
     clones[name] = clone;
   }
-  // On Windows a folder cannot be removed while a process works in it: a daemon told to stop takes a moment to go.
-  return { dir, clones, cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 }) };
+  return { dir, clones, cleanup: () => removeTree(dir) };
+}
+
+/**
+ * Remove a test's folder. On Windows a folder cannot be removed while a process
+ * works in it, and rmSync does not retry that (EBUSY on a folder): a git that a
+ * stopped daemon started may still be finishing.
+ */
+function removeTree(dir) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch (error) {
+      if (attempt >= 100 || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
+
+/** The pid of a checkout's daemon, from its state file; null when none is running. */
+function daemonPid(clone) {
+  try {
+    return JSON.parse(readFileSync(join(clone, '.git', 'coop', 'daemon.json'), 'utf8')).pid ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
 }
 
 /** A developer's machine, as far as coop can tell: a clone plus the plugin's configuration. */
@@ -133,6 +166,12 @@ export function developer(name, clone, relay, token, extraEnv = {}) {
       return JSON.parse(result.stdout);
     },
     coop,
-    stop: () => coop('stop'),
+    /** Stop the checkout's daemon and wait until it is gone, so that its folder can be removed. */
+    async stop() {
+      const pid = daemonPid(clone);
+      const result = await coop('stop');
+      if (pid) await waitFor(() => !alive(pid), { timeoutMs: 10_000, what: `${name}'s daemon to exit` }).catch(() => {});
+      return result;
+    },
   };
 }
