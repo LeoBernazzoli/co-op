@@ -17,6 +17,7 @@ import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 
 import { join, posix } from 'node:path';
 import type { Aliases } from '@coop/graph';
 import { LIMITS, isSnapshotHash } from '@coop/protocol';
+import { writeBatch, type FileWrite } from './file-batch.ts';
 import { commitWithFiles, setRef } from './git.ts';
 import { stateDir, type Repo } from './repo.ts';
 
@@ -121,12 +122,24 @@ export class Stack {
 
   private save(): void {
     try {
-      const cutoff = Date.now() - SERVED_TTL_MS;
-      for (const [branch, entry] of this.branches) {
-        entry.served = entry.served.filter((served) => served.at >= cutoff).slice(-MAX_SERVED);
-        if (!entry.adopted.length && !entry.served.length) this.branches.delete(branch);
-      }
-      writeFileSync(this.file, JSON.stringify({ v: 1, branches: Object.fromEntries(this.branches) }), { mode: 0o600 });
+      this.persist(new Map(this.branches), []);
+    } catch (error) {
+      this.log(`could not save what this branch builds on: ${String(error)}`);
+    }
+  }
+
+  private persist(branches: Map<string, BranchStack>, changes: FileWrite[]): void {
+    const cutoff = Date.now() - SERVED_TTL_MS;
+    for (const [branch, entry] of branches) {
+      const served = entry.served.filter((item) => item.at >= cutoff).slice(-MAX_SERVED);
+      if (entry.adopted.length || served.length) branches.set(branch, { ...entry, served });
+      else branches.delete(branch);
+    }
+    changes.push({ file: this.file, text: JSON.stringify({ v: 1, branches: Object.fromEntries(branches) }), mode: 0o600 });
+    writeBatch(this.repo.root, changes, this.log);
+    this.branches = branches;
+    // The stack is committed. A cleanup failure must never undo the working tree.
+    try {
       // A snapshot nothing refers to any more is only someone's old code on this disk.
       const used = new Set<string>();
       for (const entry of this.branches.values()) {
@@ -138,7 +151,7 @@ export class Stack {
       }
       for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync(join(this.snapshots, name));
     } catch (error) {
-      this.log(`could not save what this branch builds on: ${String(error)}`);
+      this.log(`could not remove old snapshots: ${String(error)}`);
     }
   }
 
@@ -173,10 +186,16 @@ export class Stack {
     }
   }
 
-  private keep(text: string): string {
+  private keep(text: string, changes?: FileWrite[]): string {
     const hash = snapshotHash(text);
-    mkdirSync(this.snapshots, { recursive: true, mode: 0o700 });
-    writeFileSync(this.snapshotPath(hash), text, { mode: 0o600 });
+    if (this.snapshot(hash) !== null) return hash;
+    const file = this.snapshotPath(hash);
+    if (changes) {
+      if (!changes.some((change) => change.file === file)) changes.push({ file, text, mode: 0o600 });
+    } else {
+      mkdirSync(this.snapshots, { recursive: true, mode: 0o700 });
+      writeFileSync(file, text, { mode: 0o600 });
+    }
     return hash;
   }
 
@@ -186,18 +205,20 @@ export class Stack {
     return this.branches.get(branch)?.adopted ?? [];
   }
 
-  /** Take these versions as what the branch builds on: each replaces an earlier version of the same file. */
-  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; snapshot: string; onFork: string; added: boolean }[]): void {
-    const entry = this.branch(branch);
+  /** Install the merged files and their snapshots together. Publish the new stack only after all writes succeed. */
+  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; snapshot: string; onFork: string; added: boolean }[]): void {
+    const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
+    const changes: FileWrite[] = [];
+    for (const { path, text } of files) if (text !== null) changes.push({ file: join(this.repo.root, path), text });
     const paths = new Set(files.map((file) => file.path));
     const at = Date.now();
     const taken = files.map(({ path, snapshot, onFork, added }) => {
-      const hash = this.keep(snapshot);
-      const baseHash = onFork === snapshot ? hash : this.keep(onFork);
+      const hash = this.keep(snapshot, changes);
+      const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
       return { path, hash, baseHash, from, user, at, added, fork };
     });
-    entry.adopted = [...entry.adopted.filter((item) => !paths.has(item.path)), ...taken].sort((a, b) => a.path.localeCompare(b.path));
-    this.save();
+    const adopted = [...entry.adopted.filter((item) => !paths.has(item.path)), ...taken].sort((a, b) => a.path.localeCompare(b.path));
+    this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
   }
 
   /** Stop treating these files as someone else's: from here on they count as this branch's own changes. */

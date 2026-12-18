@@ -448,7 +448,7 @@ async function hunksBetween(root, before, after) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+c421f9271f" : "dev";
+var BUILD = true ? "0.1.0+1f9270dac7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -675,9 +675,9 @@ function symbolsAt(info, ranges, limit = 24) {
 
 // packages/daemon/src/daemon.ts
 import { createHash as createHash4, randomBytes } from "node:crypto";
-import { appendFileSync, lstatSync, mkdirSync as mkdirSync3, readFileSync as readFileSync6, statSync as statSync3, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { appendFileSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync6, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { createServer } from "node:http";
-import { basename as basename2, dirname as dirname2, join as join6 } from "node:path";
+import { basename as basename2, join as join7 } from "node:path";
 
 // packages/daemon/src/codegraph.ts
 import { readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
@@ -995,8 +995,78 @@ async function trialMerge(mine, base, theirs) {
 
 // packages/daemon/src/stack.ts
 import { createHash as createHash3 } from "node:crypto";
-import { mkdirSync as mkdirSync2, readFileSync as readFileSync5, readdirSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { join as join5, posix as posix2 } from "node:path";
+import { mkdirSync as mkdirSync3, readFileSync as readFileSync5, readdirSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join6, posix as posix2 } from "node:path";
+
+// packages/daemon/src/file-batch.ts
+import { accessSync, chmodSync, constants, linkSync, lstatSync, mkdirSync as mkdirSync2, mkdtempSync as mkdtempSync2, renameSync, rmdirSync, rmSync as rmSync2, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { dirname as dirname2, join as join5, relative as relative2 } from "node:path";
+function writeBatch(root, files, log) {
+  const cleanup = [];
+  const ensureDirectory = (dir, mode) => {
+    if (lstatSync(dir, { throwIfNoEntry: false })) return;
+    ensureDirectory(dirname2(dir), mode);
+    mkdirSync2(dir, { mode });
+    cleanup.push((rollback) => {
+      if (rollback) rmdirSync(dir);
+    });
+  };
+  const write = ({ file, text: text2, mode }) => {
+    const parent = dirname2(file);
+    ensureDirectory(parent, mode === void 0 ? 511 : 448);
+    const original = lstatSync(file, { throwIfNoEntry: false });
+    if (original) {
+      if (!original.isFile()) throw new Error("not a regular file");
+      if (!(original.mode & 146)) throw new Error("read-only file");
+      accessSync(file, constants.W_OK);
+    }
+    const dir = mkdtempSync2(join5(parent, ".coop-"));
+    const next = join5(dir, "next");
+    const backup = join5(dir, "original");
+    let installed = false;
+    cleanup.push((rollback) => {
+      if (rollback && installed) {
+        if (original) renameSync(backup, file);
+        else unlinkSync(file);
+      }
+      rmSync2(dir, { recursive: true, force: true });
+    });
+    writeFileSync2(next, text2, { mode: mode ?? 438, flag: "wx" });
+    if (original) {
+      if (mode === void 0) chmodSync(next, original.mode & 511);
+      linkSync(file, backup);
+      renameSync(next, file);
+    } else {
+      linkSync(next, file);
+    }
+    installed = true;
+  };
+  const finish = (rollback) => {
+    const errors = [];
+    for (const action of cleanup.reverse()) {
+      try {
+        action(rollback);
+      } catch (error) {
+        errors.push(String(error));
+      }
+    }
+    return errors;
+  };
+  for (const change of files) {
+    try {
+      write(change);
+    } catch (error) {
+      const errors = finish(true);
+      const reason = error.code ?? error.message;
+      const retry = reason === "ENOSPC" ? "Free some disk space and try again." : "Check the path and permissions, then try again.";
+      const recovery = errors.length ? `Could not restore all files: ${errors.join(", ")}` : retry;
+      throw new Error(`could not write ${relative2(root, change.file)} (${reason}). ${recovery}`);
+    }
+  }
+  for (const error of finish(false)) log(`could not remove temporary files: ${error}`);
+}
+
+// packages/daemon/src/stack.ts
 var snapshotHash = (text2) => createHash3("sha256").update(text2).digest("hex").slice(0, 32);
 var MAX_SERVED_VERSIONS = 4;
 var MAX_SERVED = 400;
@@ -1014,8 +1084,8 @@ var Stack = class {
   constructor(repo, log) {
     this.repo = repo;
     this.log = log;
-    this.file = join5(stateDir(repo), "stack.json");
-    this.snapshots = join5(stateDir(repo), "snapshots");
+    this.file = join6(stateDir(repo), "stack.json");
+    this.snapshots = join6(stateDir(repo), "snapshots");
     this.load();
   }
   load() {
@@ -1054,12 +1124,22 @@ var Stack = class {
   }
   save() {
     try {
-      const cutoff = Date.now() - SERVED_TTL_MS;
-      for (const [branch, entry] of this.branches) {
-        entry.served = entry.served.filter((served) => served.at >= cutoff).slice(-MAX_SERVED);
-        if (!entry.adopted.length && !entry.served.length) this.branches.delete(branch);
-      }
-      writeFileSync2(this.file, JSON.stringify({ v: 1, branches: Object.fromEntries(this.branches) }), { mode: 384 });
+      this.persist(new Map(this.branches), []);
+    } catch (error) {
+      this.log(`could not save what this branch builds on: ${String(error)}`);
+    }
+  }
+  persist(branches, changes) {
+    const cutoff = Date.now() - SERVED_TTL_MS;
+    for (const [branch, entry] of branches) {
+      const served = entry.served.filter((item) => item.at >= cutoff).slice(-MAX_SERVED);
+      if (entry.adopted.length || served.length) branches.set(branch, { ...entry, served });
+      else branches.delete(branch);
+    }
+    changes.push({ file: this.file, text: JSON.stringify({ v: 1, branches: Object.fromEntries(branches) }), mode: 384 });
+    writeBatch(this.repo.root, changes, this.log);
+    this.branches = branches;
+    try {
       const used = /* @__PURE__ */ new Set();
       for (const entry of this.branches.values()) {
         for (const item of entry.adopted) {
@@ -1068,9 +1148,9 @@ var Stack = class {
         }
         for (const item of entry.served) used.add(item.hash);
       }
-      for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync(join5(this.snapshots, name));
+      for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync2(join6(this.snapshots, name));
     } catch (error) {
-      this.log(`could not save what this branch builds on: ${String(error)}`);
+      this.log(`could not remove old snapshots: ${String(error)}`);
     }
   }
   listSnapshots() {
@@ -1088,7 +1168,7 @@ var Stack = class {
   // ---- the texts ------------------------------------------------------------------------------
   /** Where a snapshot is kept on disk: a plain file, readable by this user only. */
   snapshotPath(hash) {
-    return join5(this.snapshots, isSnapshotHash(hash) ? hash : "none");
+    return join6(this.snapshots, isSnapshotHash(hash) ? hash : "none");
   }
   /** The exact text a hash names; null when this checkout does not hold it. */
   snapshot(hash) {
@@ -1099,28 +1179,36 @@ var Stack = class {
       return null;
     }
   }
-  keep(text2) {
+  keep(text2, changes) {
     const hash = snapshotHash(text2);
-    mkdirSync2(this.snapshots, { recursive: true, mode: 448 });
-    writeFileSync2(this.snapshotPath(hash), text2, { mode: 384 });
+    if (this.snapshot(hash) !== null) return hash;
+    const file = this.snapshotPath(hash);
+    if (changes) {
+      if (!changes.some((change) => change.file === file)) changes.push({ file, text: text2, mode: 384 });
+    } else {
+      mkdirSync3(this.snapshots, { recursive: true, mode: 448 });
+      writeFileSync3(file, text2, { mode: 384 });
+    }
     return hash;
   }
   // ---- what this branch took -------------------------------------------------------------------
   adopted(branch) {
     return this.branches.get(branch)?.adopted ?? [];
   }
-  /** Take these versions as what the branch builds on: each replaces an earlier version of the same file. */
+  /** Install the merged files and their snapshots together. Publish the new stack only after all writes succeed. */
   adopt(branch, from, user, fork, files) {
-    const entry = this.branch(branch);
+    const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
+    const changes = [];
+    for (const { path, text: text2 } of files) if (text2 !== null) changes.push({ file: join6(this.repo.root, path), text: text2 });
     const paths = new Set(files.map((file) => file.path));
     const at = Date.now();
     const taken = files.map(({ path, snapshot, onFork, added }) => {
-      const hash = this.keep(snapshot);
-      const baseHash = onFork === snapshot ? hash : this.keep(onFork);
+      const hash = this.keep(snapshot, changes);
+      const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
       return { path, hash, baseHash, from, user, at, added, fork };
     });
-    entry.adopted = [...entry.adopted.filter((item) => !paths.has(item.path)), ...taken].sort((a, b) => a.path.localeCompare(b.path));
-    this.save();
+    const adopted = [...entry.adopted.filter((item) => !paths.has(item.path)), ...taken].sort((a, b) => a.path.localeCompare(b.path));
+    this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
   }
   /** Stop treating these files as someone else's: from here on they count as this branch's own changes. */
   drop(branch, paths) {
@@ -1211,7 +1299,7 @@ var Stack = class {
       if (text2 !== null) files.set(item.path, text2);
       else this.log(`the version of ${item.path} taken from ${item.user} is gone from this checkout: it counts as your own change now`);
     }
-    const commit = await commitWithFiles(this.repo.root, fork, files, `coop: what ${branch} is built on (main, with ${files.size} file(s) of a teammate's unmerged work)`, join5(stateDir(this.repo), "base.index"));
+    const commit = await commitWithFiles(this.repo.root, fork, files, `coop: what ${branch} is built on (main, with ${files.size} file(s) of a teammate's unmerged work)`, join6(stateDir(this.repo), "base.index"));
     if (!commit) {
       this.log(`could not write the base of ${branch}: its changes are measured against main`);
       return fork;
@@ -1846,14 +1934,14 @@ var EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "Noteboo
 function acquireLock(repo) {
   const path = lockPath(repo);
   try {
-    writeFileSync3(path, String(process.pid), { flag: "wx" });
+    writeFileSync4(path, String(process.pid), { flag: "wx" });
     return true;
   } catch {
     try {
       if (Date.now() - statSync3(path).mtimeMs < LOCK_GRACE_MS) return false;
     } catch {
     }
-    writeFileSync3(path, String(process.pid));
+    writeFileSync4(path, String(process.pid));
     return true;
   }
 }
@@ -1865,7 +1953,7 @@ function loadClientId(repo) {
   } catch {
   }
   const id = randomBytes(12).toString("hex");
-  writeFileSync3(path, id);
+  writeFileSync4(path, id);
   return id;
 }
 function readBody(req) {
@@ -1885,7 +1973,7 @@ function readBody(req) {
 }
 var isSystemPrompt = (prompt) => /^\s*<[a-z]+(-[a-z]+)+>/.test(prompt);
 async function runDaemon(repo, origin) {
-  mkdirSync3(stateDir(repo), { recursive: true });
+  mkdirSync4(stateDir(repo), { recursive: true });
   if (await ping(repo, 500)) return;
   if (!acquireLock(repo)) return;
   const log = (line) => {
@@ -1896,7 +1984,7 @@ async function runDaemon(repo, origin) {
     }
   };
   try {
-    if (statSync3(logPath(repo)).size > MAX_LOG_BYTES) writeFileSync3(logPath(repo), "");
+    if (statSync3(logPath(repo)).size > MAX_LOG_BYTES) writeFileSync4(logPath(repo), "");
   } catch {
   }
   const secret = randomBytes(24).toString("hex");
@@ -1947,14 +2035,14 @@ async function runDaemon(repo, origin) {
   let lastPlanPublished = "";
   let lastActivity = Date.now();
   const serverNow = () => Date.now() + clockOffset;
-  const memoryPath = join6(stateDir(repo), "memory.json");
+  const memoryPath = join7(stateDir(repo), "memory.json");
   const remember = () => {
     try {
       const saved = {
         plan: ownPlan ? { ...ownPlan, symbols: [...ownPlan.symbols] } : null,
         sessions: [...sessions].filter(([, s]) => s.prompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen }))
       };
-      writeFileSync3(memoryPath, JSON.stringify(saved), { mode: 384 });
+      writeFileSync4(memoryPath, JSON.stringify(saved), { mode: 384 });
     } catch (error) {
       log(`could not save the plan: ${String(error)}`);
     }
@@ -2051,7 +2139,7 @@ async function runDaemon(repo, origin) {
           hunks.delete(item.path);
           if (snapshotHash(disk.text) === item.baseHash) files = files.filter((path) => path !== item.path);
           else {
-            const changed = await hunksBetween(repo.root, stack.snapshotPath(item.baseHash), join6(repo.root, item.path));
+            const changed = await hunksBetween(repo.root, stack.snapshotPath(item.baseHash), join7(repo.root, item.path));
             if (changed) hunks.set(item.path, changed);
           }
         }
@@ -2073,7 +2161,7 @@ async function runDaemon(repo, origin) {
       const lights = files.map((path) => {
         let modified;
         try {
-          modified = statSync3(join6(repo.root, path)).mtimeMs;
+          modified = statSync3(join7(repo.root, path)).mtimeMs;
           deletedAt.delete(path);
         } catch {
           modified = deletedAt.get(path) ?? now;
@@ -2555,9 +2643,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const sleep2 = (ms) => new Promise((resolve4) => setTimeout(resolve4, ms));
   const digest = (text2) => createHash4("sha1").update(text2).digest("base64url");
   const readOwn = (path) => {
-    const full = join6(repo.root, path);
+    const full = join7(repo.root, path);
     try {
-      const stat = lstatSync(full);
+      const stat = lstatSync2(full);
       if (!stat.isFile()) return { error: "not a regular file" };
       if (stat.size > LIMITS.maxCodeBytes) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
       const text2 = readFileSync6(full, "utf8");
@@ -2835,9 +2923,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!path || path.startsWith("/") || path.includes("\\") || path.split("/").some((part) => part === "" || part === "." || part === "..")) return "is not a path inside this repository";
     if (NEVER_ADOPTED.test(path)) return "is a hidden file or one an agent reads as instructions: coop never writes those from another machine";
     if (SECRET_FILE.test(path)) return "looks like it holds secrets: coop never writes it";
-    if (repoRelative(repo, join6(repo.root, path)) !== path) return "leads out of this repository through a link";
+    if (repoRelative(repo, join7(repo.root, path)) !== path) return "leads out of this repository through a link";
     try {
-      if (!lstatSync(join6(repo.root, path)).isFile()) return "is not a regular file here";
+      if (!lstatSync2(join7(repo.root, path)).isFile()) return "is not a regular file here";
     } catch {
     }
     return null;
@@ -2992,7 +3080,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const before = stack.adopted(branch).find((item) => item.path === path);
         const base = before ? stack.snapshot(before.baseHash) : atFork;
         if (before && base === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who3);
-        const entry = { path, snapshot: reply2.text, onFork, added: atFork === null, because };
+        const entry = { path, original: mine.text, snapshot: reply2.text, onFork, added: atFork === null, because };
         if (mine.text === onFork) writes.push({ ...entry, text: null, state: "same" });
         else if (mine.text === base) writes.push({ ...entry, text: onFork, state: onFork === reply2.text ? "taken" : "merged" });
         else if (mine.text === null) conflicts.push({ path, count: 1 });
@@ -3006,13 +3094,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (conflicts.length > 0) {
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(", ")} does not merge with ${peer.user}'s`, { ...who3, conflicts, skipped });
       }
-      for (const write of writes) {
-        if (write.text === null) continue;
-        const full = join6(repo.root, write.path);
-        mkdirSync3(dirname2(full), { recursive: true });
-        writeFileSync3(full, write.text);
+      for (const { path, original } of writes) {
+        const problem = unsafeToWrite(path);
+        if (problem) return fail(`${path} ${problem}`, who3);
+        const current = readOwn(path);
+        if ("error" in current || current.text !== original) return fail(`${path} changed during adoption. Check your changes and try again.`, who3);
       }
-      stack.adopt(branch, peer.clientId, peer.user, fork, writes);
+      try {
+        stack.adopt(branch, peer.clientId, peer.user, fork, writes);
+      } catch (error) {
+        return fail(error.message, { ...who3, skipped });
+      }
       log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(", ")}`);
       lastPublished = "";
       await rescan();
@@ -3104,7 +3196,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (bases.size === 0) {
       return result({ status: "waiting", files, error: `none of the work this branch shares with ${[...new Set(known.map((item) => item.user))].join(", ")} is on ${name} yet` });
     }
-    const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join6(stateDir(repo), "restack.index"));
+    const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join7(stateDir(repo), "restack.index"));
     if (!base) return refuse("could not write the merge base (see the daemon log)", { onto: name, files });
     const merged = await gitResult(repo.root, ["merge-tree", "--write-tree", `--merge-base=${base}`, head2, theirs], { timeoutMs: 6e4 });
     const tree = merged.stdout.split("\n")[0]?.trim() ?? "";
@@ -3332,7 +3424,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${users}'s were built 
     if (!keepFiles) {
       for (const path of [statePath(repo), lockPath(repo)]) {
         try {
-          unlinkSync2(path);
+          unlinkSync3(path);
         } catch {
         }
       }
@@ -3351,7 +3443,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${users}'s were built 
     http.listen(0, "127.0.0.1", () => resolve4());
   });
   const state = { pid: process.pid, port: http.address().port, secret, build: BUILD };
-  writeFileSync3(statePath(repo), JSON.stringify(state), { mode: 384 });
+  writeFileSync4(statePath(repo), JSON.stringify(state), { mode: 384 });
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === "start" ? "a session starting" : `a ${origin}`})`);
   recall();
   config = await resolveConfig(repo);

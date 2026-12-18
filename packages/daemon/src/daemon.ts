@@ -12,7 +12,7 @@ import { appendFileSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSyn
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   LIMITS,
   PROTOCOL_VERSION,
@@ -1778,7 +1778,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const common = await commonBase(repo.root, fork, peerFork);
       if (!common) return fail(`cannot find a common base with ${peer.user}: git fetch and try again`, who);
 
-      const writes: (AdoptResult['files'][number] & { text: string | null; snapshot: string; onFork: string })[] = [];
+      const writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; snapshot: string; onFork: string })[] = [];
       const conflicts: AdoptResult['conflicts'] = [];
       for (const [path, { reply, because }] of got) {
         const mine = readOwn(path);
@@ -1808,7 +1808,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const before = stack.adopted(branch).find((item) => item.path === path);
         const base = before ? stack.snapshot(before.baseHash) : atFork;
         if (before && base === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who);
-        const entry = { path, snapshot: reply.text, onFork, added: atFork === null, because };
+        const entry = { path, original: mine.text, snapshot: reply.text, onFork, added: atFork === null, because };
         if (mine.text === onFork) writes.push({ ...entry, text: null, state: 'same' });
         else if (mine.text === base) writes.push({ ...entry, text: onFork, state: onFork === reply.text ? 'taken' : 'merged' });
         else if (mine.text === null) conflicts.push({ path, count: 1 });
@@ -1823,13 +1823,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(', ')} does not merge with ${peer.user}'s`, { ...who, conflicts, skipped });
       }
 
-      for (const write of writes) {
-        if (write.text === null) continue;
-        const full = join(repo.root, write.path);
-        mkdirSync(dirname(full), { recursive: true });
-        writeFileSync(full, write.text);
+      // Merging and asking for files can take time. Check again before the
+      // synchronous batch so a local edit made while waiting is not lost.
+      for (const { path, original } of writes) {
+        const problem = unsafeToWrite(path);
+        if (problem) return fail(`${path} ${problem}`, who);
+        const current = readOwn(path);
+        if ('error' in current || current.text !== original) return fail(`${path} changed during adoption. Check your changes and try again.`, who);
       }
-      stack.adopt(branch, peer.clientId, peer.user, fork, writes);
+      try {
+        stack.adopt(branch, peer.clientId, peer.user, fork, writes);
+      } catch (error) {
+        return fail((error as Error).message, { ...who, skipped });
+      }
       log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(', ')}`);
       lastPublished = '';
       await rescan();
