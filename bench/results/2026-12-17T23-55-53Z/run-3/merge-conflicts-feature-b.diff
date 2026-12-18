@@ -1,0 +1,290 @@
+diff --cc src/components/Toolbar.test.tsx
+index e2c70d6,5ae7f81..0000000
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@@ -11,7 -11,6 +11,10 @@@ function renderToolbar(sort: SortOrder 
+    const onNewDocument = vi.fn();
+    const onSearchChange = vi.fn();
+    const onFiltersChange = vi.fn();
+++<<<<<<< HEAD
+ +  const onExport = vi.fn();
+++=======
+++>>>>>>> origin/feature-b
+    render(
+      <Toolbar
+        title="Documents"
+@@@ -23,13 -22,11 +26,20 @@@
+        onFiltersChange={onFiltersChange}
+        sort={sort}
+        onSortChange={onSortChange}
+++<<<<<<< HEAD
+ +      defaultExportFormat="csv"
+ +      onExport={onExport}
+++=======
+++>>>>>>> origin/feature-b
+        onNewDocument={onNewDocument}
+        {...props}
+      />,
+    );
+++<<<<<<< HEAD
+ +  return { onSortChange, onNewDocument, onSearchChange, onFiltersChange, onExport };
+++=======
++   return { onSortChange, onNewDocument, onSearchChange, onFiltersChange };
+++>>>>>>> origin/feature-b
+  }
+  
+  /** A toolbar that keeps its own search and filters, the way the page does. */
+@@@ -48,8 -45,6 +58,11 @@@ function StatefulToolbar({ initialFilte
+          onFiltersChange={setFilters}
+          sort={{ key: 'updatedAt', direction: 'desc' }}
+          onSortChange={() => {}}
+++<<<<<<< HEAD
+ +        defaultExportFormat="csv"
+ +        onExport={() => {}}
+++=======
+++>>>>>>> origin/feature-b
+          onNewDocument={() => {}}
+        />
+        <p>Outside the toolbar</p>
+@@@ -92,44 -87,6 +105,47 @@@ describe('Toolbar', () => 
+    });
+  });
+  
+++<<<<<<< HEAD
+ +describe('Toolbar export', () => {
+ +  function exportButton(): HTMLElement {
+ +    return screen.getByRole('button', { name: 'Export' });
+ +  }
+ +
+ +  it('puts Export right before New document', () => {
+ +    renderToolbar();
+ +    const names = within(screen.getByRole('toolbar')).getAllByRole('button').map((button) => button.textContent);
+ +    expect(names.slice(-2)).toEqual(['Export', 'New document']);
+ +    expect(exportButton()).toHaveAttribute('aria-haspopup', 'menu');
+ +    expect(exportButton()).toHaveAttribute('aria-expanded', 'false');
+ +  });
+ +
+ +  it('exports the format picked from the menu', async () => {
+ +    const { onExport } = renderToolbar();
+ +    await userEvent.click(exportButton());
+ +    await userEvent.click(screen.getByRole('menuitem', { name: 'Markdown' }));
+ +    expect(onExport).toHaveBeenCalledExactlyOnceWith('markdown');
+ +    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+ +  });
+ +
+ +  it('lists the default format first', async () => {
+ +    renderToolbar(undefined, { defaultExportFormat: 'json' });
+ +    await userEvent.click(exportButton());
+ +    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['JSON (default)', 'CSV', 'Markdown']);
+ +  });
+ +
+ +  it('is disabled while the list is empty', () => {
+ +    renderToolbar(undefined, { count: 0, total: 0 });
+ +    expect(exportButton()).toBeDisabled();
+ +  });
+ +
+ +  it('is disabled when the search and filters leave nothing listed', () => {
+ +    renderToolbar(undefined, { count: 0, total: 5, search: 'nothing' });
+ +    expect(exportButton()).toBeDisabled();
+ +  });
+ +});
+ +
+++=======
+++>>>>>>> origin/feature-b
+  describe('Toolbar count', () => {
+    it('shows the total when nothing narrows the list', () => {
+      renderToolbar(undefined, { count: 10, total: 10 });
+diff --cc src/components/Toolbar.tsx
+index 5bfe695,947a232..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -2,9 -2,8 +2,14 @@@ import type { Ref } from 'react'
+  import { isQueryActive } from '../lib/filter';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { DocumentFilters, ExportFormat, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { DocumentFilters, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
+++>>>>>>> origin/feature-b
+  import { FilterMenu } from './FilterMenu';
+  import { SearchBox } from './SearchBox';
+  
+@@@ -40,8 -35,6 +45,11 @@@ export function Toolbar(
+    onFiltersChange,
+    sort,
+    onSortChange,
+++<<<<<<< HEAD
+ +  defaultExportFormat,
+ +  onExport,
+++=======
+++>>>>>>> origin/feature-b
+    onNewDocument,
+  }: ToolbarProps) {
+    const ascending = sort.direction === 'asc';
+@@@ -93,7 -86,6 +101,10 @@@
+          >
+            {ascending ? '↑' : '↓'}
+          </Button>
+++<<<<<<< HEAD
+ +        <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+++=======
+++>>>>>>> origin/feature-b
+          <Button variant="primary" onClick={onNewDocument}>
+            New document
+          </Button>
+diff --cc src/pages/DocumentsPage.test.tsx
+index e374a12,c6a0ca2..0000000
+--- a/src/pages/DocumentsPage.test.tsx
++++ b/src/pages/DocumentsPage.test.tsx
+@@@ -1,7 -1,6 +1,11 @@@
+  import { screen, within } from '@testing-library/react';
+  import userEvent from '@testing-library/user-event';
+++<<<<<<< HEAD
+ +import { beforeEach, describe, expect, it, vi } from 'vitest';
+ +import { downloadFile } from '../lib/download';
+++=======
++ import { describe, expect, it } from 'vitest';
+++>>>>>>> origin/feature-b
+  import { QUERY_STORAGE_KEY } from '../lib/filter';
+  import { SETTINGS_STORAGE_KEY } from '../lib/settings';
+  import { renderWithSettings } from '../test/render';
+@@@ -76,69 -72,6 +80,72 @@@ describe('DocumentsPage', () => 
+    });
+  });
+  
+++<<<<<<< HEAD
+ +describe('DocumentsPage export', () => {
+ +  const download = vi.mocked(downloadFile);
+ +
+ +  beforeEach(() => {
+ +    download.mockClear();
+ +  });
+ +
+ +  async function exportAs(name: string): Promise<{ fileName: string; content: string; mimeType: string }> {
+ +    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+ +    await userEvent.click(screen.getByRole('menuitem', { name }));
+ +    expect(download).toHaveBeenCalledTimes(1);
+ +    const [fileName, content, mimeType] = download.mock.calls[0]!;
+ +    return { fileName, content, mimeType };
+ +  }
+ +
+ +  it('downloads the listed documents in the order they are shown', async () => {
+ +    renderWithSettings(<DocumentsPage initialDocuments={documents} />);
+ +    await userEvent.selectOptions(screen.getByLabelText('Sort by'), 'sizeBytes');
+ +    expect(rowTitles()).toEqual(['Roadmap', 'Budget']);
+ +
+ +    const { fileName, content, mimeType } = await exportAs('JSON');
+ +
+ +    expect(fileName).toBe('documents.json');
+ +    expect(mimeType).toBe('application/json;charset=utf-8');
+ +    expect((JSON.parse(content) as Array<{ title: string }>).map((row) => row.title)).toEqual(['Roadmap', 'Budget']);
+ +  });
+ +
+ +  it('leaves out the documents the search hides', async () => {
+ +    renderWithSettings(<DocumentsPage initialDocuments={documents} />);
+ +    await userEvent.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'road');
+ +
+ +    const { fileName, content } = await exportAs('CSV (default)');
+ +
+ +    expect(fileName).toBe('documents.csv');
+ +    expect(content).toBe(
+ +      'Title,Type,Owner,Last updated,Size (bytes),Starred\r\nRoadmap,presentation,Ada,2026-03-01T00:00:00.000Z,2048,false\r\n',
+ +    );
+ +  });
+ +
+ +  it('offers the default format from the settings first', async () => {
+ +    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ defaultExportFormat: 'markdown' }));
+ +    renderWithSettings(<DocumentsPage initialDocuments={documents} />);
+ +
+ +    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+ +    expect(screen.getAllByRole('menuitem')[0]).toHaveAccessibleName('Markdown (default)');
+ +    await userEvent.keyboard('{Escape}');
+ +
+ +    const { fileName, content } = await exportAs('Markdown (default)');
+ +    expect(fileName).toBe('documents.md');
+ +    expect(content.split('\n')[0]).toBe('| Title | Type | Owner | Last updated | Size (bytes) | Starred |');
+ +  });
+ +
+ +  it('disables Export when nothing is listed', async () => {
+ +    const { unmount } = renderWithSettings(<DocumentsPage initialDocuments={[]} />);
+ +    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+ +    unmount();
+ +
+ +    renderWithSettings(<DocumentsPage initialDocuments={documents} />);
+ +    await userEvent.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'no such title');
+ +    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+ +  });
+ +});
+ +
+++=======
+++>>>>>>> origin/feature-b
+  describe('DocumentsPage search and filters', () => {
+    function searchBox(): HTMLElement {
+      return screen.getByRole('searchbox', { name: 'Search documents' });
+diff --cc src/pages/DocumentsPage.tsx
+index 05b4f92,879f2c5..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -6,8 -6,6 +6,11 @@@ import { Toolbar } from '../components/
+  import { SEED_DOCUMENTS } from '../data/documents';
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+++<<<<<<< HEAD
+ +import { downloadFile } from '../lib/download';
+ +import { EXPORT_FORMATS, exportFileName, serializeDocuments } from '../lib/export';
+++=======
+++>>>>>>> origin/feature-b
+  import { EMPTY_QUERY, clearQuery, filterDocuments, loadQuery, saveQuery } from '../lib/filter';
+  import { defaultDirection, sortDocuments } from '../lib/sort';
+  import type { DocumentItem, SortOrder } from '../types';
+diff --cc src/styles/components.css
+index f8ffb8d,ee02e8f..0000000
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@@ -229,39 -229,6 +229,42 @@@
+    border-top: 1px solid var(--color-border);
+  }
+  
+++<<<<<<< HEAD
+ +/* Export menu: a .dropdown__panel holding a list of menu items */
+ +
+ +.export-menu {
+ +  display: flex;
+ +  flex-direction: column;
+ +  min-width: 160px;
+ +  padding: var(--space-1);
+ +}
+ +
+ +.export-menu__item {
+ +  padding: var(--space-2) var(--space-3);
+ +  border: none;
+ +  border-radius: var(--radius-sm);
+ +  background: none;
+ +  text-align: left;
+ +  white-space: nowrap;
+ +  cursor: pointer;
+ +}
+ +
+ +.export-menu__item:hover,
+ +.export-menu__item:focus-visible {
+ +  background: var(--color-bg);
+ +}
+ +
+ +.export-menu__item:focus-visible {
+ +  outline-offset: -2px;
+ +}
+ +
+ +.export-menu__default {
+ +  color: var(--color-text-muted);
+ +  font-size: var(--font-size-sm);
+ +}
+ +
+++=======
+++>>>>>>> origin/feature-b
+  /* Document list */
+  
+  .document-list {
