@@ -1,0 +1,16 @@
+# Keeps the GitHub Actions in .github/workflows/ on their current versions: one pull
+# request a month at most, with every update in it. Read the release notes of a new
+# major before merging it (see #8 for what to check).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
+    labels: ['ci/cd']
+    assignees: ['LeoBernazzoli']
+    commit-message:
+      prefix: ci
