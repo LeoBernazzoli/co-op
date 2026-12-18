@@ -7,7 +7,7 @@ This directory measures that. Run without co-op it gives the **baseline**; run w
 ## What a run does
 
 1. Copies `app/` (a small React + TypeScript app) to a temporary directory and turns it into a git repository with a bare `origin` and two clones, `dev-a` and `dev-b`, each on its own branch.
-2. Starts two headless Claude Code sessions **in parallel**, one per clone. One gets `tasks/<scenario>/feature-a.md`, the other `tasks/<scenario>/feature-b.md`. The two prompts ask for different features that overlap, each scenario in its own way (see [Scenarios](#scenarios)), and neither mentions the other.
+2. Starts two headless Claude Code sessions **in parallel**, one per clone, at the same moment unless `--stagger` delays the second. One gets `tasks/<scenario>/feature-a.md`, the other `tasks/<scenario>/feature-b.md`. The two prompts ask for different features that overlap, each scenario in its own way (see [Scenarios](#scenarios)), and neither mentions the other.
 3. Commits what each session left in its clone and pushes the branch.
 4. In a third clone, merges `feature-a` and then `feature-b` into `main`, resolving nothing, and measures the result.
 5. With co-op, when one session built its branch on the other's unmerged work (`coop adopt`), merges them a second time the way co-op documents for that case, and measures that too: see [With co-op](#with-co-op).
@@ -84,6 +84,7 @@ One run is one sample of a noisy process. Use `--runs N` for a rate you can quot
 | `--fixtures <name>` | Fixture set for `--dry-run`: `textual-conflict` (default) or `semantic-conflict`. |
 | `--model <name>` | Model for the sessions. Default: your Claude Code default. |
 | `--timeout-min <n>` | Give up on a session after `n` minutes. Default 45. |
+| `--stagger <s>` | Start `feature-b`'s session `s` whole seconds after `feature-a`'s, as when one developer starts while the other is already at work: the second agent's first prompt then meets unmerged work on the other side. Default 0, both at once. Recorded as `stagger`. A run is compared only with baselines and with main's numbers whose second session started as late: the summary gives it a table of its own (`field-rename, second session 60 s later`, written as `field-rename@60s` in a summary's JSON). |
 | `--keep` | Keep the temporary directory with the clones, to inspect them. |
 | `--with-coop` | Load the co-op plugin in both sessions, with a relay between them. See [With co-op](#with-co-op). With `--dry-run` it only tests that the relay starts and stops. |
 | `--share-code` | With `--with-coop`: both checkouts also share their unmerged code (`COOP_SHARE_CODE=true`), so each agent can read the other's version and co-op tries every edit against it. Without it the variable is set to `false`, whatever the caller's shell holds. Recorded in the report as `coop.shareCode`. |
@@ -236,6 +237,8 @@ Each invocation writes `results/<timestamp>.json` and a directory `results/<time
 
 ```
 scenario                    the pair of tasks (absent: toolbar); null in a dry run
+stagger                     { feature, seconds }: how much later that session started;
+                            null when both started together (absent: together)
 summary                     rates and totals over all runs
 runs[]
   outcome                   one of the outcomes above

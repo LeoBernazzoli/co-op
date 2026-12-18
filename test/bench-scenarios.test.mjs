@@ -67,3 +67,13 @@ test('the command line refuses an unknown scenario, and a scenario with a dry ru
   assert.equal(dry.code, 2);
   assert.match(dry.stderr, /a dry run has none/);
 });
+
+test('the command line takes --stagger in whole seconds, and refuses anything else before starting', async () => {
+  const script = join(BENCH, 'run.mjs');
+  for (const value of ['1.5', '-3', 'soon', '3601']) {
+    const refused = await run(process.execPath, [script, '--stagger', value]);
+    assert.equal(refused.code, 2, value);
+  }
+  assert.match((await run(process.execPath, [script, '--stagger', '1.5'])).stderr, /--stagger takes a whole number of seconds, from 0 to 3600/);
+  assert.match((await run(process.execPath, [script, '--help'])).stdout, /--stagger <s>/);
+});
