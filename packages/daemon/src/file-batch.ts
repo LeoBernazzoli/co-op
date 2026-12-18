@@ -3,7 +3,8 @@ import { dirname, join, relative } from 'node:path';
 
 export interface FileWrite {
   file: string;
-  text: string;
+  /** null removes the file. */
+  text: string | null;
   /** Omit for a working tree file, whose current permissions should survive. */
   mode?: number;
 }
@@ -25,8 +26,10 @@ export function writeBatch(root: string, files: FileWrite[], log: (line: string)
   };
   const write = ({ file, text, mode }: FileWrite) => {
     const parent = dirname(file);
+    if (text === null && !lstatSync(parent, { throwIfNoEntry: false })) return;
     ensureDirectory(parent, mode === undefined ? 0o777 : 0o700);
     const original = lstatSync(file, { throwIfNoEntry: false });
+    if (text === null && !original) return;
     if (original) {
       if (!original.isFile()) throw new Error('not a regular file');
       // rename alone would silently replace even a read-only file.
@@ -45,6 +48,12 @@ export function writeBatch(root: string, files: FileWrite[], log: (line: string)
       }
       rmSync(dir, { recursive: true, force: true });
     });
+    if (text === null) {
+      // Moved aside, not unlinked: it comes back if a later write fails.
+      renameSync(file, backup);
+      installed = true;
+      return;
+    }
     writeFileSync(next, text, { mode: mode ?? 0o666, flag: 'wx' });
     if (original) {
       if (mode === undefined) chmodSync(next, original.mode & 0o777);

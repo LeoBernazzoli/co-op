@@ -24,6 +24,15 @@ import { stateDir, type Repo } from './repo.ts';
 /** The name of an exact text: what both sides quote to say "this version". */
 export const snapshotHash = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 32);
 
+/**
+ * The snapshot of a file that does not exist in the version taken: the teammate
+ * deleted it. No text coop shares contains a NUL, so it is no file's content.
+ */
+export const GONE = '\0coop: deleted in that version\n';
+export const GONE_HASH = snapshotHash(GONE);
+/** A snapshot as a file: null when it stands for "deleted". */
+export const asFile = (snapshot: string): string | null => (snapshot === GONE ? null : snapshot);
+
 /** A file of this branch that is a teammate's unmerged version, with this checkout's changes on top. */
 export interface Adopted {
   path: string;
@@ -205,11 +214,17 @@ export class Stack {
     return this.branches.get(branch)?.adopted ?? [];
   }
 
-  /** Install the merged files and their snapshots together. Publish the new stack only after all writes succeed. */
-  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; snapshot: string; onFork: string; added: boolean }[]): void {
+  /**
+   * Install the merged files and their snapshots together. Publish the new stack only after all writes succeed.
+   * `text` null leaves the file as it is; `remove` deletes it (their version has no such file: `snapshot` is GONE).
+   */
+  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; added: boolean }[]): void {
     const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
     const changes: FileWrite[] = [];
-    for (const { path, text } of files) if (text !== null) changes.push({ file: join(this.repo.root, path), text });
+    for (const { path, text, remove } of files) {
+      if (remove) changes.push({ file: join(this.repo.root, path), text: null });
+      else if (text !== null) changes.push({ file: join(this.repo.root, path), text });
+    }
     const paths = new Set(files.map((file) => file.path));
     const at = Date.now();
     const taken = files.map(({ path, snapshot, onFork, added }) => {
@@ -314,10 +329,10 @@ export class Stack {
     const key = `${fork}|${taken.map((item) => `${item.path}:${item.baseHash}`).join('|')}`;
     const cached = this.bases.get(branch);
     if (cached?.key === key) return cached.commit;
-    const files = new Map<string, string>();
+    const files = new Map<string, string | null>();
     for (const item of taken) {
       const text = this.snapshot(item.baseHash);
-      if (text !== null) files.set(item.path, text);
+      if (text !== null) files.set(item.path, asFile(text));
       else this.log(`the version of ${item.path} taken from ${item.user} is gone from this checkout: it counts as your own change now`);
     }
     const commit = await commitWithFiles(this.repo.root, fork, files, `coop: what ${branch} is built on (main, with ${files.size} file(s) of a teammate's unmerged work)`, join(stateDir(this.repo), 'base.index'));
@@ -365,6 +380,8 @@ const shared = (a: Map<string, number>, b: Map<string, number>): number => [...a
  * way to main. `null` stands for "the file does not exist there".
  */
 export function landedScore(fork: string | null, snapshot: string, target: string | null): number {
+  // A deletion landed when the file is gone, and only then.
+  if (snapshot === GONE) return target === null ? 1 : 0;
   if (target === snapshot) return 1;
   if (target === null || target === fork) return 0;
   const [before, taken, now] = [lineCounts(fork), lineCounts(snapshot), lineCounts(target)];

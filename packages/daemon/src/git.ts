@@ -406,10 +406,15 @@ const COOP_IDENTITY = {
  * A commit whose tree is `parent`'s with some files replaced, written without
  * touching the working tree or the index. Null when git refuses.
  */
-export async function commitWithFiles(root: string, parent: string, files: ReadonlyMap<string, string>, message: string, indexFile: string): Promise<string | null> {
+export async function commitWithFiles(root: string, parent: string, files: ReadonlyMap<string, string | null>, message: string, indexFile: string): Promise<string | null> {
   const env = { GIT_INDEX_FILE: indexFile };
   if ((await gitResult(root, ['read-tree', parent], { env })).code !== 0) return null;
   for (const [path, text] of files) {
+    if (text === null) {
+      // The file does not exist in that version.
+      if ((await gitResult(root, ['update-index', '--force-remove', '--', path], { env })).code !== 0) return null;
+      continue;
+    }
     const blob = await gitResult(root, ['hash-object', '-w', '--stdin'], { input: text });
     if (blob.code !== 0) return null;
     // An executable stays one; anything else is a plain file.

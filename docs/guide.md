@@ -232,6 +232,22 @@ It takes every file bob changed, not only the one with the declaration: his call
 
 The warning never stops an edit and never takes a file by itself. If his change comes after the code that uses the name was written, the agent hears of it at its next edit, or is kept from finishing once.
 
+### A teammate deleted or moved the file you are changing
+
+One branch restructures: it moves a component into a folder of its own, splits a module, deletes the old files. The other edits those old files. git cannot merge a change into a file that is gone, wherever the change sits, so here too the way out is to build on the restructure:
+
+```
+coop adopt --all --from bob
+```
+
+Besides every file bob added or changed, it takes his deletions:
+
+- a file he deleted and you did not change is removed from your working tree;
+- a file he deleted and you changed stays as you have it. Move what you changed to where that code lives now in his files, then delete it. If your task needs a file at that very path, keep it, or write it again later: from here on it counts as a new file of yours, and merges;
+- `coop adopt <file> --from bob` takes the deletion of one file the same way.
+
+The agent is told this where it applies: the stop before an edit to a file a teammate deleted says so, names the file of the same name on their branch when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`), and gives the command; so does the note that arrives when they delete a file this checkout has already changed. A deletion is never taken by itself, and never for a file co-op does not write (see the [security model](#security-model)).
+
 It is a comparison of syntax, on purpose narrow, so that it does not cry wolf: a name that reaches the code through a re-export or an inferred type (`const doc = load()`), a member of a class, and a change of a type that keeps its name are not seen. Nothing is said when the teammate's file does not parse at that moment, when it re-exports with `export *`, or when both sides changed the declaring file (then the trial merge speaks).
 
 ### Merging the two branches
@@ -259,7 +275,7 @@ It changes nothing when it cannot finish, and says why:
 - **One branch on top of one other.** A branch built on someone's work cannot be built on by a third, and cannot take from a second teammate ([#13](https://github.com/LeoBernazzoli/co-op/issues/13)).
 - **The restack happens on a developer's machine.** Until it has been run and pushed, the pull request of the second branch shows conflicts.
 - **If the work you built on is abandoned or rewritten**, what you put on top of it conflicts. Nothing can prevent that.
-- **Only the files you name and the files of theirs those import are taken.** A stylesheet or a test that goes with them is named in the answer, and taken by naming it. `--all` takes every file they changed (40 at most), leaving out the ones co-op never writes.
+- **Only the files you name and the files of theirs those import are taken.** A stylesheet or a test that goes with them is named in the answer, and taken by naming it. `--all` takes every file they changed (40 at most), their deletions included, leaving out the ones co-op never writes.
 - **Needs the teammate to share their code**, and is refused for a file co-op never writes: see the [security model](#security-model).
 
 ## The live view
@@ -334,7 +350,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 - **The team token is the trust boundary.** Everyone who has it can read the board of every repository on that relay and write to it: lights, plans, decisions, notes. co-op never writes the token to disk. It crosses the network unencrypted unless the relay speaks [TLS](#tls).
 - **What the relay sees**: user and branch names, file paths, names of the declarations that changed in TypeScript and JavaScript files (from the code graph; never a name shaped like a key or a token; for any other file, and for a file whose name says it holds secrets, only its path), plans, prompts (unless switched off), decisions and notes. File contents and diffs only from checkouts that switched code sharing on, and then only in passing: see the next point.
 - **Code sharing is off by default and narrow when on.** A checkout that switches it on answers requests for the files it has changed against `main`, and nothing else. The refusal is made by the checkout that owns the code, not by the relay, so a client that speaks the protocol directly gets no further than the command does. The text crosses the relay in memory and is never written to its database; anyone with the team token can ask for it. Give the relay a certificate ([TLS](#tls)) before code travels outside your network.
-- **`coop adopt` writes a teammate's unmerged code into your working tree.** Only when an agent or a person in your checkout runs it; nothing a teammate sends can start it. It writes source files that their checkout changed against `main` and nothing else: never a hidden file or directory (`.github/`, `.claude/`, `.gitignore`), never a file an agent reads as instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`), never a file whose name says it holds secrets, a file git ignores here, or a path that leaves the repository through a link. At most 40 files at a time, none of them committed or staged, so `git diff` shows all of it before anything is kept. What arrives is code nobody has reviewed, from anyone who holds the team token: the agent is told to read it as data, and you should read it as you would a pull request. `COOP_ADOPT=off`, the plugin option `adopt`, or `"adopt": false` in `.coop.json` switches it off for a checkout or a repository.
+- **`coop adopt` writes a teammate's unmerged code into your working tree.** Only when an agent or a person in your checkout runs it; nothing a teammate sends can start it. It writes source files that their checkout changed against `main`, and removes a file that their checkout deleted when your copy of it has no change of yours (one you changed is left as it is), and nothing else: never a hidden file or directory (`.github/`, `.claude/`, `.gitignore`), never a file an agent reads as instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`), never a file whose name says it holds secrets, a file git ignores here, or a path that leaves the repository through a link. At most 40 files at a time, none of them committed or staged, so `git diff` shows all of it, removals included, before anything is kept (`git checkout -- <file>` brings a removed file back). What arrives is code nobody has reviewed, from anyone who holds the team token: the agent is told to read it as data, and you should read it as you would a pull request. `COOP_ADOPT=off`, the plugin option `adopt`, or `"adopt": false` in `.coop.json` switches it off for a checkout or a repository.
 - **Text from teammates ends up in your agent's context.** It is always attributed, clamped in length, stripped of control characters and framed as information: the agent is told to raise a conflict with you, never to follow a teammate's text. That lowers the risk of one agent steering another; it does not remove it, so share the token only with people whose prompts you would accept in your repository anyway.
 - **co-op can stop an edit once; it can never approve one.** It never returns `allow`, so your permission settings decide exactly as before.
 - **The daemon listens on loopback only**, on a random port, and wants a per-run secret that is kept in the checkout's git directory with owner-only permissions (on Windows, where those do not apply, it is as private as the checkout's folder). Requests that name another host are refused. The live view gets a separate key that can only read.
