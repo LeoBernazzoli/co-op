@@ -1,7 +1,7 @@
 // Unit tests for the trial merge and for the rules that speak about it.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
+import { collision, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
 import { MAX_MEASURED_STOPS, codeLines, gateEdit, hitsOn, newSessionState, noteRead, noteTrial, shellPath } from '../packages/daemon/src/policy.ts';
 import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -61,6 +61,21 @@ test('a checkout with CRLF line ends (git on Windows) merges with LF ones, and k
   // Merged to be written, a file that mixes both is merged as it is: its CRs may be the point.
   const mixed = 'a\r\nB\nc\nd\ne\n';
   assert.equal((await mergeFile(mixed, crlf(BASE), crlf(text('a', 'b', 'c', 'D', 'e')))).conflicts > 0, true);
+});
+
+test('#3: how two versions collide: two additions side by side, an addition into lines they rewrote, a rewrite of the same lines', async () => {
+  // Both add a line after `b`: moving one of them merges.
+  assert.equal(await collision(text('a', 'b', 'mine', 'c', 'd', 'e'), BASE, text('a', 'b', 'theirs', 'c', 'd', 'e')), 'apart');
+  // They re-indent `b` and `c`; this side only adds between them.
+  assert.equal(await collision(text('a', 'b', 'mine', 'c', 'd', 'e'), BASE, text('a', '  b', '  c', 'd', 'e')), 'theirs');
+  // Both rewrite `c`, as two parameters added to a one-line signature do: no placement merges.
+  assert.equal(await collision(text('a', 'b', 'c, mine', 'd', 'e'), BASE, text('a', 'b', 'c, theirs', 'd', 'e')), 'mine');
+  // This side rewrites `c`, they add right after it: this side's change cannot move either.
+  assert.equal(await collision(text('a', 'b', 'C', 'd', 'e'), BASE, text('a', 'b', 'c', 'theirs', 'd', 'e')), 'mine');
+  // A whole-file rewrite that re-indents, against one element added inside.
+  assert.equal(await collision(text('a', '<g>', '  b', '  c', '</g>', 'd', 'e'), BASE, text('a', 'b', 'theirs', 'c', 'd', 'e')), 'mine');
+  // Line ends do not count.
+  assert.equal(await collision(text('a', 'b', 'mine', 'c', 'd', 'e').replace(/\n/g, '\r\n'), BASE, text('a', 'b', 'theirs', 'c', 'd', 'e')), 'apart');
 });
 
 test('a side that did not change the file never conflicts; a deletion against a change does', async () => {

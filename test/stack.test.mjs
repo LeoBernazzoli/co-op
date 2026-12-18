@@ -160,7 +160,53 @@ test('a stop names the way out only when building on their version is possible',
   const without = gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts, editKey: 'k' });
   assert.match(without.deny, /would not merge/);
   assert.doesNotMatch(without.deny, /coop adopt/);
+  // How the two collide is not known: the placement advice, and the way out in one line.
   const withIt = gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts, editKey: 'k', adoptable: new Set(['client-bob']) });
-  assert.match(withIt.deny, /no placement merges: build on their version instead\. coop adopt a\.ts --from bob puts their unmerged version of the file in your working tree/);
-  assert.match(withIt.deny, /Your branch then contains that work of theirs and is merged after theirs: say so in your final answer\.\nIf this edit is still needed as it is, retry it/);
+  assert.match(withIt.deny, /Rewrite the edit so that it leaves their lines alone/);
+  assert.match(withIt.deny, /\nIf no placement can merge \(they rewrote or re-indented the lines yours goes into\), build on their version: coop adopt --all --from bob, then make the edit inside their lines; `coop diff` still shows your change alone\.\nIf this edit is still needed as it is, retry it/);
+});
+
+test('#3: an edit that rewrites the lines a teammate rewrote is told to build on their version, at once and as the thing to do', () => {
+  const NOW = 1_800_000_000_000;
+  const bob = { clientId: 'client-bob', user: 'bob', branch: 'feat/b', what: 'Add search and filters', online: true, code: true, updatedAt: NOW, version: 1, lights: [{ nodeId: 'a.ts', path: 'a.ts', kind: 'edit', areas: [], symbols: ['Toolbar'], touchedAt: NOW - 60_000 }] };
+  const hits = hitsOn('a.ts', [bob], NOW);
+  const adoptable = new Set(['client-bob']);
+  const forecast = (rewrite, before = 0) => new Map([['client-bob', { before, after: before + 1, theirs: ['  filters,'], rewrite }]]);
+  const session = newSessionState();
+
+  const first = gateEdit(session, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine'), editKey: 'k1', adoptable }).deny;
+  assert.match(first, /their task, in their words: "Add search and filters"/);
+  assert.match(first, /\nBoth of you rewrite the same lines here, so no placement of this edit merges, and retrying it leaves a conflict that a person resolves by hand\. Build on their version instead, now, before you write more of this file:\n {4}coop adopt --all --from bob\n/);
+  // What kept agents from doing it, in the recorded runs: whose turn it is, the user's review of the diff, the order of the merge.
+  assert.match(first, /You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead\./);
+  assert.match(first, /Your user still reviews your change alone: `coop diff` shows it without their work\./);
+  assert.match(first, /their branch is merged first, and yours after it with `coop restack`\./);
+  assert.match(first, /this one, as written, would undo theirs/);
+  // Going on without it is still possible, and said last, with what it costs.
+  assert.match(first, /\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time\.$/);
+  assert.doesNotMatch(first, /Rewrite the edit so that it leaves their lines alone|If this edit is still needed as it is/);
+
+  // The second time it is one line, and their task is not quoted again.
+  const second = gateEdit(session, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine', 1), editKey: 'k2', adoptable }).deny;
+  assert.match(second, /\nSame lines again, and the same way out: coop adopt --all --from bob, then write this edit inside their lines\.\nOnly if you cannot/);
+  assert.doesNotMatch(second, /their task|Both of you rewrite/);
+
+  // Two additions at the same place: moving one is all it takes. Nothing about building on anyone.
+  const apart = gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Settings'], { forecasts: forecast('apart'), editKey: 'k', adoptable }).deny;
+  assert.match(apart, /Rewrite the edit so that it leaves their lines alone/);
+  assert.doesNotMatch(apart, /coop adopt|coop diff/);
+
+  // An import line both changed: an import of one's own, on its own line, merges.
+  const imports = gateEdit(newSessionState(), 'a.ts', hits, NOW, ['(top level)'], { forecasts: forecast('mine'), editKey: 'k', adoptable }).deny;
+  assert.match(imports, /Rewrite the edit so that it leaves their lines alone/);
+  assert.match(imports, /If no placement can merge/);
+
+  // An addition into lines they rewrote: a placement may do, once. Stopped there again, or with the file conflicting already, it will not.
+  const into = newSessionState();
+  assert.match(gateEdit(into, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs'), editKey: 'k1', adoptable }).deny, /Rewrite the edit[\s\S]*If no placement can merge/);
+  assert.match(gateEdit(into, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs'), editKey: 'k2', adoptable }).deny, /Both of you rewrite the same lines here/);
+  assert.match(gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs', 1), editKey: 'k', adoptable }).deny, /Both of you rewrite the same lines here/);
+
+  // Where their version cannot be taken, the command is not named.
+  assert.doesNotMatch(gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine'), editKey: 'k' }).deny, /coop adopt|coop diff/);
 });

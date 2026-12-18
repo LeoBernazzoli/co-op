@@ -30,7 +30,7 @@ What an agent is told, and when:
 | No overlap | nothing | zero |
 | Its plan names files others are changing or plan to change | one note as soon as the plan is written, with who and what; if it could not be told then, the plan is stopped once when presented | short |
 | It edits a declaration someone else edited in the last 15 minutes | the edit is denied once; the retry passes and the other side is told | short |
-| The same, when that teammate shares their code | the edit is tried against their version first, and denied only if it would add a merge conflict, with their lines; the same edit sent again passes and they are told | short |
+| The same, when that teammate shares their code | the edit is tried against their version first, and denied only if it would add a merge conflict, with their lines; the same edit sent again passes and they are told. Where both rewrite the same lines, so that no placement merges, the stop says to build on their version instead (`coop adopt --all`), in full once per teammate | short |
 | Its file stops merging with a sharing teammate's version, by its change or theirs | one line: how many conflicts and in which declarations; one more when it merges again | minimal |
 | It writes or edits code that imports a name, or reads a field of an imported type, that a sharing teammate's unmerged version of the file no longer has | which names, in which file of theirs, that the merge will not build, and the way out (`coop adopt --all`); once per name and teammate. If their change came after the code was written, it is told at its next edit or before it finishes | short |
 | It edits another declaration of a file someone is changing | one line, once | minimal |
@@ -109,7 +109,7 @@ Agents run `coop` through their shell tool. Allow it once, or Claude Code asks (
 That rule lets the agent run every command below without asking, including the ones that change something: `coop adopt` writes a teammate's unmerged code into your working tree, `coop restack` makes a merge commit on your branch, and `coop decide` and `coop decisions forget` change the team's board. To approve those yourself, allow only the commands that read and talk:
 
 ```json
-{ "permissions": { "allow": ["Bash(coop who:*)", "Bash(coop plan:*)", "Bash(coop graph:*)", "Bash(coop show:*)", "Bash(coop merge-check:*)", "Bash(coop stack:*)", "Bash(coop msg:*)", "Bash(coop status:*)", "Bash(coop view:*)"] } }
+{ "permissions": { "allow": ["Bash(coop who:*)", "Bash(coop plan:*)", "Bash(coop graph:*)", "Bash(coop show:*)", "Bash(coop merge-check:*)", "Bash(coop diff:*)", "Bash(coop stack:*)", "Bash(coop msg:*)", "Bash(coop status:*)", "Bash(coop view:*)"] } }
 ```
 
 `adopt=false` (below) takes `coop adopt` away altogether.
@@ -130,6 +130,7 @@ coop merge-check [file] [--from user]  a trial merge of your changed files with 
 coop adopt <file>... --from <user> build on their unmerged version of those files (and the files of theirs they import)
 coop adopt --all --from <user>     build on their unmerged version of every file they changed
 coop adopt --drop <file>... | --drop --all   stop treating a file as theirs
+coop diff [--stat]                 what this branch changes, without the teammate's work it is built on
 coop stack [--json]                what this branch is built on, and whose branch is built on it
 coop restack [--onto <ref>] [--landed] once the other branch is on main: merge main in, on top of what was shared
 coop decide <file|file#Symbol|Symbol> <text>   record one, for whoever works on that code next
@@ -200,18 +201,25 @@ Limits worth knowing:
 Some pairs of changes cannot be placed apart. Both need the one line that holds a parameter list, or one of them wraps a block in a new element, which re-indents every line the other inserts into. Then the only merge that works is one change made **on top of** the other, and that is something a checkout can do before either branch is merged:
 
 ```
-coop adopt src/Toolbar.tsx --from bob
+coop adopt --all --from bob
 ```
 
-It asks bob's checkout for his unmerged version of the file and of the files he changed that it imports (a component he added and uses there comes with it), merges each of them with what was changed here, and writes the result to the working tree. Nothing is committed or staged. If one file does not merge with the local changes, nothing is written at all.
+It asks bob's checkout for his unmerged version of every file he changed, merges each of them with what was changed here, and writes the result to the working tree. Nothing is committed or staged. If one file does not merge with the local changes, nothing is written at all. `coop adopt src/Toolbar.tsx --from bob` takes less: that file and the files he changed that it imports (a component he added and uses there comes with it), but not the callers and tests he changed with it.
 
 co-op remembers the exact text it took. From then on:
 
 - **What counts as your change is the difference from his version**, not from `main`: the board, `coop show --diff`, the trial merges and the end-of-turn check all compare against what was taken. An edit inside his lines is no longer stopped for touching them; it is stopped only if it collides with what he wrote since.
+- **Your own change can still be reviewed alone.** The working tree now holds his work too, and `git diff` shows both. `coop diff` shows what your branch changes without it (`--stat` for the summary), and lists your new files that git does not track yet.
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. His agent is told, once, that his branch is the one to merge first; yours is told to say in its final answer that the branch now depends on his.
 - **When his version moves**, the one who built on it is told whether it still merges, and `coop adopt` again takes the new version, merged with what was changed since.
 
-An agent is offered this only where it applies: the stop that says an edit would not merge names the command when the teammate's version can be taken. It is a shell command like the others: your permission settings decide whether the agent may run it, and `COOP_ADOPT=off` takes the option away altogether.
+An agent is offered this only where it applies, and then as the thing to do. co-op looks at how the edit collides with the teammate's version:
+
+- two additions at the same place (each adds a field at the end of the same type): the stop asks for another placement, one unchanged line away, and says nothing else;
+- the edit adds into lines the teammate rewrote: the same, with the command in one line in case no placement works; stopped there a second time, it is the next case;
+- the edit rewrites lines the teammate rewrote too, an import line aside: no placement merges. The stop says so, gives the command, and tells the agent to run it now, before it writes more of the file, and to write its edit again inside the teammate's lines. It is the agent whose edit is stopped that builds on the other: its lines are not written yet. It is also told what that means for its user, to be repeated in its final answer: the tree then holds the teammate's work, `coop diff` shows its own change alone, and the teammate's branch is merged first.
+
+The edit can still be sent again and goes through; the stop says that this leaves the conflict for merge time. The command is named only when the teammate's version can be taken. It is a shell command like the others: your permission settings decide whether the agent may run it, and `COOP_ADOPT=off` takes the option away altogether.
 
 ### A merge that is clean and does not build
 

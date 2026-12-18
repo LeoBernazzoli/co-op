@@ -442,3 +442,20 @@ export async function hunksBetween(root: string, before: string, after: string):
   if (diff.code !== 0 && diff.code !== 1) return undefined;
   return [...parseHunks(diff.stdout, LIMITS.maxAreas, LIMITS.maxAreaLength).values()][0] ?? { areas: [], oldRanges: [], newRanges: [] };
 }
+
+/**
+ * The working tree against a commit, as `git diff` prints it, leaving `without` out; `stat` for the summary only.
+ * Null when git cannot tell.
+ */
+export async function treeDiff(root: string, commit: string, without: string[], stat: boolean): Promise<string | null> {
+  const diff = await gitResult(root, ['diff', '--no-color', '--no-ext-diff', ...(stat ? ['--stat'] : []), commit, '--', '.', ...without.map((path) => `:(exclude,literal)${path}`)]);
+  return diff.code === 0 ? diff.stdout : null;
+}
+
+/** The difference between two files on disk, printed as a change to `path`; empty when they are alike. */
+export async function diffBetween(root: string, before: string, after: string, path: string): Promise<string> {
+  const diff = await gitResult(root, ['diff', '--no-index', '--no-color', '--no-ext-diff', '--', before, after]);
+  if (diff.code !== 1) return '';
+  const at = diff.stdout.indexOf('\n@@');
+  return at < 0 ? '' : `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}${diff.stdout.slice(at)}`;
+}
