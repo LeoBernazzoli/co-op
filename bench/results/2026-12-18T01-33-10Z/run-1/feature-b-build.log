@@ -1,0 +1,10 @@
+
+> coop-bench-app@0.0.0 build
+> tsc --noEmit && vite build
+
+src/lib/filter.test.ts(73,21): error TS2322: Type '{ kinds: ("pdf" | "spreadsheet")[]; }' is not assignable to type 'DocumentFilters & Partial<DocumentFilters>'.
+  Property 'starredOnly' is missing in type '{ kinds: ("pdf" | "spreadsheet")[]; }' but required in type 'DocumentFilters'.
+src/lib/filter.test.ts(77,21): error TS2322: Type '{ starredOnly: true; }' is not assignable to type 'DocumentFilters & Partial<DocumentFilters>'.
+  Property 'kinds' is missing in type '{ starredOnly: true; }' but required in type 'DocumentFilters'.
+src/lib/filter.test.ts(81,37): error TS2322: Type '{ kinds: "spreadsheet"[]; }' is not assignable to type 'DocumentFilters & Partial<DocumentFilters>'.
+  Property 'starredOnly' is missing in type '{ kinds: "spreadsheet"[]; }' but required in type 'DocumentFilters'.

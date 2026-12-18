@@ -1,0 +1,943 @@
+diff --git a/src/components/Button.tsx b/src/components/Button.tsx
+index e0c921e..5c4b6a7 100644
+--- a/src/components/Button.tsx
++++ b/src/components/Button.tsx
+@@ -1,8 +1,9 @@
+-import type { ButtonHTMLAttributes } from 'react';
++import type { ComponentProps } from 'react';
+ 
+ export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
+ 
+-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
++/** Includes `ref`, which React 19 passes to function components as a regular prop. */
++export interface ButtonProps extends ComponentProps<'button'> {
+   variant?: ButtonVariant;
+ }
+ 
+diff --git a/src/components/ExportMenu.test.tsx b/src/components/ExportMenu.test.tsx
+new file mode 100644
+index 0000000..7be75a2
+--- /dev/null
++++ b/src/components/ExportMenu.test.tsx
+@@ -0,0 +1,125 @@
++import { render, screen } from '@testing-library/react';
++import userEvent from '@testing-library/user-event';
++import { describe, expect, it, vi } from 'vitest';
++import type { ExportFormat } from '../types';
++import { ExportMenu } from './ExportMenu';
++
++function renderMenu(defaultFormat: ExportFormat = 'csv', disabled = false) {
++  const onExport = vi.fn();
++  render(
++    <div>
++      <ExportMenu defaultFormat={defaultFormat} disabled={disabled} onExport={onExport} />
++      <button type="button">Elsewhere</button>
++    </div>,
++  );
++  return { onExport, button: screen.getByRole('button', { name: 'Export' }) };
++}
++
++function itemNames(): string[] {
++  return screen.getAllByRole('menuitem').map((item) => item.textContent ?? '');
++}
++
++describe('ExportMenu', () => {
++  it('is a collapsed menu button until clicked', async () => {
++    const { button } = renderMenu();
++    expect(button).toHaveAttribute('aria-haspopup', 'menu');
++    expect(button).toHaveAttribute('aria-expanded', 'false');
++    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
++
++    await userEvent.click(button);
++
++    expect(button).toHaveAttribute('aria-expanded', 'true');
++    expect(screen.getByRole('menu', { name: 'Export' })).toBeInTheDocument();
++    expect(itemNames()).toEqual(['CSV (default)', 'JSON', 'Markdown']);
++  });
++
++  it('lists the default format first and labels it', async () => {
++    const { button } = renderMenu('markdown');
++    await userEvent.click(button);
++    expect(itemNames()).toEqual(['Markdown (default)', 'CSV', 'JSON']);
++  });
++
++  it('exports the chosen format and closes', async () => {
++    const { button, onExport } = renderMenu();
++    await userEvent.click(button);
++    await userEvent.click(screen.getByRole('menuitem', { name: 'JSON' }));
++
++    expect(onExport).toHaveBeenCalledExactlyOnceWith('json');
++    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
++    expect(button).toHaveAttribute('aria-expanded', 'false');
++    expect(button).toHaveFocus();
++  });
++
++  it('closes when the button is clicked again', async () => {
++    const { button } = renderMenu();
++    await userEvent.click(button);
++    await userEvent.click(button);
++    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
++  });
++
++  it('closes on a click outside without exporting', async () => {
++    const { onExport } = renderMenu();
++    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
++    await userEvent.click(screen.getByRole('button', { name: 'Elsewhere' }));
++    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
++    expect(onExport).not.toHaveBeenCalled();
++  });
++
++  it('closes on Escape and gives focus back to the button', async () => {
++    const { button, onExport } = renderMenu();
++    await userEvent.click(button);
++    await userEvent.keyboard('{Escape}');
++    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
++    expect(button).toHaveFocus();
++    expect(onExport).not.toHaveBeenCalled();
++  });
++
++  it('works from the keyboard alone', async () => {
++    const { button, onExport } = renderMenu();
++    await userEvent.tab();
++    expect(button).toHaveFocus();
++
++    await userEvent.keyboard('{Enter}');
++    expect(screen.getByRole('menuitem', { name: 'CSV (default)' })).toHaveFocus();
++
++    await userEvent.keyboard('{ArrowDown}');
++    expect(screen.getByRole('menuitem', { name: 'JSON' })).toHaveFocus();
++    await userEvent.keyboard('{ArrowDown}{ArrowDown}');
++    expect(screen.getByRole('menuitem', { name: 'CSV (default)' })).toHaveFocus();
++    await userEvent.keyboard('{ArrowUp}');
++    expect(screen.getByRole('menuitem', { name: 'Markdown' })).toHaveFocus();
++    await userEvent.keyboard('{Home}');
++    expect(screen.getByRole('menuitem', { name: 'CSV (default)' })).toHaveFocus();
++    await userEvent.keyboard('{End}');
++    expect(screen.getByRole('menuitem', { name: 'Markdown' })).toHaveFocus();
++
++    await userEvent.keyboard(' ');
++    expect(onExport).toHaveBeenCalledExactlyOnceWith('markdown');
++    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
++    expect(button).toHaveFocus();
++  });
++
++  it('opens on the first item with ArrowDown and on the last with ArrowUp', async () => {
++    const { button } = renderMenu();
++    button.focus();
++    await userEvent.keyboard('{ArrowDown}');
++    expect(screen.getByRole('menuitem', { name: 'CSV (default)' })).toHaveFocus();
++
++    await userEvent.keyboard('{Escape}{ArrowUp}');
++    expect(screen.getByRole('menuitem', { name: 'Markdown' })).toHaveFocus();
++  });
++
++  it('closes when Tab moves focus away', async () => {
++    renderMenu();
++    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
++    await userEvent.tab();
++    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
++  });
++
++  it('cannot be opened while disabled', async () => {
++    const { button } = renderMenu('csv', true);
++    expect(button).toBeDisabled();
++    await userEvent.click(button);
++    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
++  });
++});
+diff --git a/src/components/ExportMenu.tsx b/src/components/ExportMenu.tsx
+new file mode 100644
+index 0000000..13fe3d1
+--- /dev/null
++++ b/src/components/ExportMenu.tsx
+@@ -0,0 +1,143 @@
++import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
++import { EXPORT_FORMAT_LABELS, orderedExportFormats } from '../lib/export';
++import type { ExportFormat } from '../types';
++import { Button } from './Button';
++
++export interface ExportMenuProps {
++  /** Listed first and labelled "(default)". */
++  defaultFormat: ExportFormat;
++  disabled?: boolean;
++  onExport: (format: ExportFormat) => void;
++}
++
++/**
++ * A menu button (WAI-ARIA "menu button" pattern): Enter, Space or ArrowDown on the button opens the
++ * menu on its first item, ArrowUp on its last; arrows, Home and End move between items; Escape closes
++ * and returns focus to the button; Tab or a click outside closes it.
++ */
++export function ExportMenu({ defaultFormat, disabled = false, onExport }: ExportMenuProps) {
++  const [open, setOpen] = useState(false);
++  /** Item to focus once the menu has rendered. */
++  const [focusIndex, setFocusIndex] = useState(0);
++  const containerRef = useRef<HTMLDivElement>(null);
++  const buttonRef = useRef<HTMLButtonElement>(null);
++  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
++  const menuId = useId();
++  const buttonId = useId();
++
++  const formats = orderedExportFormats(defaultFormat);
++
++  const openMenu = (index: number) => {
++    setFocusIndex(index);
++    setOpen(true);
++  };
++
++  const closeMenu = (restoreFocus: boolean) => {
++    setOpen(false);
++    if (restoreFocus) buttonRef.current?.focus();
++  };
++
++  useEffect(() => {
++    if (open) itemRefs.current[focusIndex]?.focus();
++  }, [open, focusIndex]);
++
++  // Close on a pointer press anywhere outside the button and its menu.
++  useEffect(() => {
++    if (!open) return;
++    const onPointerDown = (event: PointerEvent) => {
++      if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
++    };
++    document.addEventListener('pointerdown', onPointerDown);
++    return () => document.removeEventListener('pointerdown', onPointerDown);
++  }, [open]);
++
++  // The list can empty out while the menu is open (the last document deleted, for example).
++  useEffect(() => {
++    if (disabled) setOpen(false);
++  }, [disabled]);
++
++  const onButtonKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
++    if (event.key === 'ArrowDown') {
++      event.preventDefault();
++      openMenu(0);
++    } else if (event.key === 'ArrowUp') {
++      event.preventDefault();
++      openMenu(formats.length - 1);
++    }
++  };
++
++  const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
++    const current = itemRefs.current.findIndex((item) => item === document.activeElement);
++    const last = formats.length - 1;
++    let next: number | null = null;
++    switch (event.key) {
++      case 'ArrowDown':
++        next = current >= last ? 0 : current + 1;
++        break;
++      case 'ArrowUp':
++        next = current <= 0 ? last : current - 1;
++        break;
++      case 'Home':
++        next = 0;
++        break;
++      case 'End':
++        next = last;
++        break;
++      case 'Escape':
++        event.preventDefault();
++        closeMenu(true);
++        return;
++      case 'Tab':
++        // Let focus move on naturally; just close behind it.
++        setOpen(false);
++        return;
++      default:
++        return;
++    }
++    event.preventDefault();
++    setFocusIndex(next);
++    itemRefs.current[next]?.focus();
++  };
++
++  const choose = (format: ExportFormat) => {
++    closeMenu(true);
++    onExport(format);
++  };
++
++  return (
++    <div className="menu" ref={containerRef}>
++      <Button
++        ref={buttonRef}
++        id={buttonId}
++        variant="secondary"
++        aria-haspopup="menu"
++        aria-expanded={open}
++        aria-controls={open ? menuId : undefined}
++        disabled={disabled}
++        onClick={() => (open ? closeMenu(false) : openMenu(0))}
++        onKeyDown={onButtonKeyDown}
++      >
++        Export <span aria-hidden="true">▾</span>
++      </Button>
++      {open ? (
++        <div id={menuId} className="menu__list" role="menu" aria-labelledby={buttonId} onKeyDown={onMenuKeyDown}>
++          {formats.map((format, index) => (
++            <button
++              key={format}
++              ref={(element) => {
++                itemRefs.current[index] = element;
++              }}
++              type="button"
++              role="menuitem"
++              className="menu__item"
++              tabIndex={index === focusIndex ? 0 : -1}
++              onClick={() => choose(format)}
++            >
++              {format === defaultFormat ? `${EXPORT_FORMAT_LABELS[format]} (default)` : EXPORT_FORMAT_LABELS[format]}
++            </button>
++          ))}
++        </div>
++      ) : null}
++    </div>
++  );
++}
+diff --git a/src/components/Toolbar.test.tsx b/src/components/Toolbar.test.tsx
+index a709cee..d10ffa3 100644
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@ -4,13 +4,22 @@ import { describe, expect, it, vi } from 'vitest';
+ import type { SortOrder } from '../types';
+ import { Toolbar } from './Toolbar';
+ 
+-function renderToolbar(sort: SortOrder = { key: 'updatedAt', direction: 'desc' }) {
++function renderToolbar(sort: SortOrder = { key: 'updatedAt', direction: 'desc' }, count = 3) {
+   const onSortChange = vi.fn();
+   const onNewDocument = vi.fn();
++  const onExport = vi.fn();
+   render(
+-    <Toolbar title="Documents" count={3} sort={sort} onSortChange={onSortChange} onNewDocument={onNewDocument} />,
++    <Toolbar
++      title="Documents"
++      count={count}
++      sort={sort}
++      onSortChange={onSortChange}
++      onNewDocument={onNewDocument}
++      defaultExportFormat="json"
++      onExport={onExport}
++    />,
+   );
+-  return { onSortChange, onNewDocument };
++  return { onSortChange, onNewDocument, onExport };
+ }
+ 
+ describe('Toolbar', () => {
+@@ -37,4 +46,23 @@ describe('Toolbar', () => {
+     await userEvent.click(screen.getByRole('button', { name: 'Sort ascending' }));
+     expect(onSortChange).toHaveBeenCalledWith({ key: 'sizeBytes', direction: 'asc' });
+   });
++
++  it('puts Export just before New document', () => {
++    renderToolbar();
++    const names = screen.getAllByRole('button').map((button) => button.textContent);
++    const newIndex = names.indexOf('New document');
++    expect(names[newIndex - 1]).toMatch(/^Export/);
++  });
++
++  it('exports in the chosen format', async () => {
++    const { onExport } = renderToolbar();
++    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
++    await userEvent.click(screen.getByRole('menuitem', { name: 'Markdown' }));
++    expect(onExport).toHaveBeenCalledWith('markdown');
++  });
++
++  it('disables Export when the list is empty', () => {
++    renderToolbar(undefined, 0);
++    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
++  });
+ });
+diff --git a/src/components/Toolbar.tsx b/src/components/Toolbar.tsx
+index b31e085..3453d1a 100644
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@ -1,7 +1,8 @@
+ import { pluralize } from '../lib/format';
+ import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+-import type { SortKey, SortOrder } from '../types';
++import type { ExportFormat, SortKey, SortOrder } from '../types';
+ import { Button } from './Button';
++import { ExportMenu } from './ExportMenu';
+ 
+ export interface ToolbarProps {
+   title: string;
+@@ -10,9 +11,21 @@ export interface ToolbarProps {
+   sort: SortOrder;
+   onSortChange: (sort: SortOrder) => void;
+   onNewDocument: () => void;
++  /** Listed first in the Export menu. */
++  defaultExportFormat: ExportFormat;
++  /** Called with the chosen format; the Export button is disabled while `count` is 0. */
++  onExport: (format: ExportFormat) => void;
+ }
+ 
+-export function Toolbar({ title, count, sort, onSortChange, onNewDocument }: ToolbarProps) {
++export function Toolbar({
++  title,
++  count,
++  sort,
++  onSortChange,
++  onNewDocument,
++  defaultExportFormat,
++  onExport,
++}: ToolbarProps) {
+   const ascending = sort.direction === 'asc';
+ 
+   return (
+@@ -45,6 +58,7 @@ export function Toolbar({ title, count, sort, onSortChange, onNewDocument }: Too
+       >
+         {ascending ? '↑' : '↓'}
+       </Button>
++      <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+       <Button variant="primary" onClick={onNewDocument}>
+         New document
+       </Button>
+diff --git a/src/lib/export.test.ts b/src/lib/export.test.ts
+new file mode 100644
+index 0000000..de28385
+--- /dev/null
++++ b/src/lib/export.test.ts
+@@ -0,0 +1,134 @@
++import { describe, expect, it } from 'vitest';
++import type { DocumentItem } from '../types';
++import {
++  escapeCsvField,
++  escapeMarkdownCell,
++  exportDocuments,
++  orderedExportFormats,
++  toCsv,
++  toJson,
++  toMarkdown,
++} from './export';
++
++const documents: DocumentItem[] = [
++  {
++    id: 'doc-2',
++    title: 'Budget, Q3',
++    kind: 'spreadsheet',
++    owner: 'Grace',
++    updatedAt: '2026-03-05T00:00:00.000Z',
++    sizeBytes: 1024,
++    starred: true,
++  },
++  {
++    id: 'doc-1',
++    title: 'Roadmap',
++    kind: 'presentation',
++    owner: 'Ada',
++    updatedAt: '2026-03-01T12:30:00.000Z',
++    sizeBytes: 2048,
++    starred: false,
++  },
++];
++
++describe('escapeCsvField', () => {
++  it('leaves plain values alone', () => {
++    expect(escapeCsvField('Roadmap')).toBe('Roadmap');
++    expect(escapeCsvField('')).toBe('');
++  });
++
++  it('quotes values with a comma, a double quote or a line break', () => {
++    expect(escapeCsvField('a,b')).toBe('"a,b"');
++    expect(escapeCsvField('say "hi"')).toBe('"say ""hi"""');
++    expect(escapeCsvField('line 1\nline 2')).toBe('"line 1\nline 2"');
++    expect(escapeCsvField('line 1\r\nline 2')).toBe('"line 1\r\nline 2"');
++  });
++});
++
++describe('toCsv', () => {
++  it('writes a header row and one row per document, in the given order', () => {
++    expect(toCsv(documents)).toBe(
++      [
++        'Title,Type,Owner,Last updated,Size (bytes),Starred',
++        '"Budget, Q3",spreadsheet,Grace,2026-03-05T00:00:00.000Z,1024,true',
++        'Roadmap,presentation,Ada,2026-03-01T12:30:00.000Z,2048,false',
++        '',
++      ].join('\r\n'),
++    );
++  });
++
++  it('writes just the header for an empty list', () => {
++    expect(toCsv([])).toBe('Title,Type,Owner,Last updated,Size (bytes),Starred\r\n');
++  });
++});
++
++describe('toJson', () => {
++  it('writes an array of rows with the fields in column order', () => {
++    const parsed = JSON.parse(toJson(documents)) as Array<Record<string, unknown>>;
++    expect(parsed).toEqual([
++      {
++        title: 'Budget, Q3',
++        type: 'spreadsheet',
++        owner: 'Grace',
++        lastUpdated: '2026-03-05T00:00:00.000Z',
++        sizeBytes: 1024,
++        starred: true,
++      },
++      {
++        title: 'Roadmap',
++        type: 'presentation',
++        owner: 'Ada',
++        lastUpdated: '2026-03-01T12:30:00.000Z',
++        sizeBytes: 2048,
++        starred: false,
++      },
++    ]);
++    expect(Object.keys(parsed[0] ?? {})).toEqual(['title', 'type', 'owner', 'lastUpdated', 'sizeBytes', 'starred']);
++  });
++});
++
++describe('escapeMarkdownCell', () => {
++  it('escapes pipes and backslashes and turns line breaks into <br>', () => {
++    expect(escapeMarkdownCell('a | b')).toBe('a \\| b');
++    expect(escapeMarkdownCell('C:\\docs')).toBe('C:\\\\docs');
++    expect(escapeMarkdownCell('one\ntwo\r\nthree')).toBe('one<br>two<br>three');
++  });
++});
++
++describe('toMarkdown', () => {
++  it('writes a table with the same columns', () => {
++    expect(toMarkdown(documents)).toBe(
++      [
++        '| Title | Type | Owner | Last updated | Size (bytes) | Starred |',
++        '| --- | --- | --- | --- | ---: | --- |',
++        '| Budget, Q3 | spreadsheet | Grace | 2026-03-05T00:00:00.000Z | 1024 | true |',
++        '| Roadmap | presentation | Ada | 2026-03-01T12:30:00.000Z | 2048 | false |',
++        '',
++      ].join('\n'),
++    );
++  });
++
++  it('keeps a title with a pipe inside its cell', () => {
++    const [row] = toMarkdown([{ ...documents[1]!, title: 'A | B' }]).split('\n').slice(2);
++    expect(row).toBe('| A \\| B | presentation | Ada | 2026-03-01T12:30:00.000Z | 2048 | false |');
++  });
++});
++
++describe('exportDocuments', () => {
++  it('names the file after the format', () => {
++    expect(exportDocuments(documents, 'csv')).toMatchObject({ filename: 'documents.csv', mimeType: expect.stringContaining('text/csv') });
++    expect(exportDocuments(documents, 'json')).toMatchObject({ filename: 'documents.json', content: toJson(documents) });
++    expect(exportDocuments(documents, 'markdown')).toMatchObject({
++      filename: 'documents.md',
++      content: toMarkdown(documents),
++    });
++  });
++});
++
++describe('orderedExportFormats', () => {
++  it('puts the default first and keeps the others in order', () => {
++    expect(orderedExportFormats('csv')).toEqual(['csv', 'json', 'markdown']);
++    expect(orderedExportFormats('json')).toEqual(['json', 'csv', 'markdown']);
++    expect(orderedExportFormats('markdown')).toEqual(['markdown', 'csv', 'json']);
++  });
++});
+diff --git a/src/lib/export.ts b/src/lib/export.ts
+new file mode 100644
+index 0000000..bab007e
+--- /dev/null
++++ b/src/lib/export.ts
+@@ -0,0 +1,126 @@
++import type { DocumentItem, ExportFormat } from '../types';
++
++export const EXPORT_FORMATS: readonly ExportFormat[] = ['csv', 'json', 'markdown'];
++
++export const EXPORT_FORMAT_LABELS: Record<ExportFormat, string> = {
++  csv: 'CSV',
++  json: 'JSON',
++  markdown: 'Markdown',
++};
++
++const FILE_EXTENSIONS: Record<ExportFormat, string> = {
++  csv: 'csv',
++  json: 'json',
++  markdown: 'md',
++};
++
++const MIME_TYPES: Record<ExportFormat, string> = {
++  csv: 'text/csv;charset=utf-8',
++  json: 'application/json;charset=utf-8',
++  markdown: 'text/markdown;charset=utf-8',
++};
++
++/** One exported document. Keys are in column order. */
++export interface ExportRow {
++  title: string;
++  type: string;
++  owner: string;
++  lastUpdated: string;
++  sizeBytes: number;
++  starred: boolean;
++}
++
++/** Column headers for CSV and Markdown, in the same order as the keys of `ExportRow`. */
++export const EXPORT_COLUMNS: ReadonlyArray<{ key: keyof ExportRow; header: string }> = [
++  { key: 'title', header: 'Title' },
++  { key: 'type', header: 'Type' },
++  { key: 'owner', header: 'Owner' },
++  { key: 'lastUpdated', header: 'Last updated' },
++  { key: 'sizeBytes', header: 'Size (bytes)' },
++  { key: 'starred', header: 'Starred' },
++];
++
++export function toExportRow(document: DocumentItem): ExportRow {
++  return {
++    title: document.title,
++    type: document.kind,
++    owner: document.owner,
++    lastUpdated: document.updatedAt,
++    sizeBytes: document.sizeBytes,
++    starred: document.starred,
++  };
++}
++
++/** Quotes a CSV field when it contains a comma, a double quote or a line break (RFC 4180). */
++export function escapeCsvField(value: string): string {
++  return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
++}
++
++/** Makes a value safe inside a Markdown table cell: pipes are escaped, line breaks become <br>. */
++export function escapeMarkdownCell(value: string): string {
++  return value
++    .replace(/\\/g, '\\\\')
++    .replace(/\|/g, '\\|')
++    .replace(/\r\n|\r|\n/g, '<br>');
++}
++
++function cells(row: ExportRow): string[] {
++  return EXPORT_COLUMNS.map(({ key }) => String(row[key]));
++}
++
++export function toCsv(documents: readonly DocumentItem[]): string {
++  const lines = [
++    EXPORT_COLUMNS.map(({ header }) => header),
++    ...documents.map((document) => cells(toExportRow(document))),
++  ].map((fields) => fields.map(escapeCsvField).join(','));
++  return `${lines.join('\r\n')}\r\n`;
++}
++
++export function toJson(documents: readonly DocumentItem[]): string {
++  return `${JSON.stringify(documents.map(toExportRow), null, 2)}\n`;
++}
++
++export function toMarkdown(documents: readonly DocumentItem[]): string {
++  const row = (fields: readonly string[]) => `| ${fields.map(escapeMarkdownCell).join(' | ')} |`;
++  const lines = [
++    row(EXPORT_COLUMNS.map(({ header }) => header)),
++    `|${EXPORT_COLUMNS.map(({ key }) => (key === 'sizeBytes' ? ' ---: ' : ' --- ')).join('|')}|`,
++    ...documents.map((document) => row(cells(toExportRow(document)))),
++  ];
++  return `${lines.join('\n')}\n`;
++}
++
++export interface ExportFile {
++  filename: string;
++  mimeType: string;
++  content: string;
++}
++
++/** Serialises documents, keeping their order, into the file the browser should download. */
++export function exportDocuments(documents: readonly DocumentItem[], format: ExportFormat): ExportFile {
++  const serialize = { csv: toCsv, json: toJson, markdown: toMarkdown }[format];
++  return {
++    filename: `documents.${FILE_EXTENSIONS[format]}`,
++    mimeType: MIME_TYPES[format],
++    content: serialize(documents),
++  };
++}
++
++/** The menu order: the default format first, the others in their usual order. */
++export function orderedExportFormats(defaultFormat: ExportFormat): ExportFormat[] {
++  return [defaultFormat, ...EXPORT_FORMATS.filter((format) => format !== defaultFormat)];
++}
++
++/** Hands a file to the browser as a download. */
++export function downloadFile({ filename, mimeType, content }: ExportFile): void {
++  const url = URL.createObjectURL(new Blob([content], { type: mimeType }));
++  const link = document.createElement('a');
++  link.href = url;
++  link.download = filename;
++  link.style.display = 'none';
++  document.body.append(link);
++  link.click();
++  link.remove();
++  // Revoke on the next task so the browser has started the download first.
++  setTimeout(() => URL.revokeObjectURL(url), 0);
++}
+diff --git a/src/lib/settings.test.ts b/src/lib/settings.test.ts
+index 03e0ca3..7f35508 100644
+--- a/src/lib/settings.test.ts
++++ b/src/lib/settings.test.ts
+@@ -22,6 +22,13 @@ describe('normalizeSettings', () => {
+     });
+   });
+ 
++  it('accepts a known export format and ignores an unknown one', () => {
++    expect(normalizeSettings({ defaultExportFormat: 'markdown' }).defaultExportFormat).toBe('markdown');
++    expect(normalizeSettings({ defaultExportFormat: 'xlsx' }).defaultExportFormat).toBe(
++      DEFAULT_SETTINGS.defaultExportFormat,
++    );
++  });
++
+   it('trims the display name and ignores an empty one', () => {
+     expect(normalizeSettings({ displayName: '  Ada  ' }).displayName).toBe('Ada');
+     expect(normalizeSettings({ displayName: '   ' }).displayName).toBe(DEFAULT_SETTINGS.displayName);
+diff --git a/src/lib/settings.ts b/src/lib/settings.ts
+index 98e08ef..3a16f55 100644
+--- a/src/lib/settings.ts
++++ b/src/lib/settings.ts
+@@ -1,4 +1,5 @@
+-import type { Density, Settings, SortKey } from '../types';
++import type { Density, ExportFormat, Settings, SortKey } from '../types';
++import { EXPORT_FORMATS } from './export';
+ 
+ export const SETTINGS_STORAGE_KEY = 'folio.settings';
+ 
+@@ -7,6 +8,7 @@ export const DEFAULT_SETTINGS: Settings = {
+   density: 'comfortable',
+   defaultSort: 'updatedAt',
+   showOwner: true,
++  defaultExportFormat: 'csv',
+ };
+ 
+ const DENSITIES: readonly Density[] = ['comfortable', 'compact'];
+@@ -32,6 +34,9 @@ export function normalizeSettings(value: unknown): Settings {
+   if (typeof value.showOwner === 'boolean') {
+     settings.showOwner = value.showOwner;
+   }
++  if (EXPORT_FORMATS.includes(value.defaultExportFormat as ExportFormat)) {
++    settings.defaultExportFormat = value.defaultExportFormat as ExportFormat;
++  }
+   return settings;
+ }
+ 
+diff --git a/src/pages/DocumentsPage.test.tsx b/src/pages/DocumentsPage.test.tsx
+index 6013257..2c370af 100644
+--- a/src/pages/DocumentsPage.test.tsx
++++ b/src/pages/DocumentsPage.test.tsx
+@@ -1,6 +1,7 @@
+ import { screen, within } from '@testing-library/react';
+ import userEvent from '@testing-library/user-event';
+-import { describe, expect, it } from 'vitest';
++import { describe, expect, it, vi } from 'vitest';
++import type { ExportFile } from '../lib/export';
+ import { SETTINGS_STORAGE_KEY } from '../lib/settings';
+ import { renderWithSettings } from '../test/render';
+ import type { DocumentItem } from '../types';
+@@ -68,5 +69,54 @@ describe('DocumentsPage', () => {
+   it('shows an empty state when there is nothing to list', () => {
+     renderWithSettings(<DocumentsPage initialDocuments={[]} />);
+     expect(screen.getByText('No documents yet')).toBeInTheDocument();
++    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
++  });
++
++  it('exports the documents in the order they are shown', async () => {
++    const download = vi.fn();
++    renderWithSettings(<DocumentsPage initialDocuments={documents} download={download} />);
++    await userEvent.selectOptions(screen.getByLabelText('Sort by'), 'title');
++
++    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
++    await userEvent.click(screen.getByRole('menuitem', { name: 'JSON' }));
++
++    expect(download).toHaveBeenCalledTimes(1);
++    const file = download.mock.calls[0]?.[0] as ExportFile;
++    expect(file.filename).toBe('documents.json');
++    expect((JSON.parse(file.content) as Array<{ title: string }>).map((row) => row.title)).toEqual([
++      'Budget',
++      'Roadmap',
++    ]);
++  });
++
++  it('lists the default export format from the settings first', async () => {
++    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ defaultExportFormat: 'json' }));
++    renderWithSettings(<DocumentsPage initialDocuments={documents} download={vi.fn()} />);
++    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
++    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
++      'JSON (default)',
++      'CSV',
++      'Markdown',
++    ]);
++  });
++
++  it('downloads the file through the browser by default', async () => {
++    // jsdom has no object URLs; give URL stand-ins for this test only (restoreMocks puts them back).
++    URL.createObjectURL ??= () => '';
++    URL.revokeObjectURL ??= () => {};
++    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:export');
++    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
++    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
++      expect(this.download).toBe('documents.csv');
++      expect(this.href).toBe('blob:export');
++    });
++
++    renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
++    await userEvent.click(screen.getByRole('menuitem', { name: 'CSV (default)' }));
++
++    expect(click).toHaveBeenCalledTimes(1);
++    const blob = createObjectURL.mock.calls[0]?.[0] as unknown as Blob;
++    expect(await blob.text()).toContain('Title,Type,Owner,Last updated,Size (bytes),Starred');
+   });
+ });
+diff --git a/src/pages/DocumentsPage.tsx b/src/pages/DocumentsPage.tsx
+index 3037671..4eba2e7 100644
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@ -4,15 +4,18 @@ import { Toolbar } from '../components/Toolbar';
+ import { SEED_DOCUMENTS } from '../data/documents';
+ import { useSettings } from '../hooks/useSettings';
+ import { createDocument, removeDocument, toggleStar } from '../lib/documents';
++import { downloadFile, exportDocuments, type ExportFile } from '../lib/export';
+ import { defaultDirection, sortDocuments } from '../lib/sort';
+ import type { DocumentItem, SortOrder } from '../types';
+ 
+ interface DocumentsPageProps {
+   /** Documents to start with. Defaults to the bundled sample data. */
+   initialDocuments?: readonly DocumentItem[];
++  /** Saves an exported file. Defaults to a browser download; tests pass their own. */
++  download?: (file: ExportFile) => void;
+ }
+ 
+-export function DocumentsPage({ initialDocuments = SEED_DOCUMENTS }: DocumentsPageProps) {
++export function DocumentsPage({ initialDocuments = SEED_DOCUMENTS, download = downloadFile }: DocumentsPageProps) {
+   const { settings } = useSettings();
+   const [documents, setDocuments] = useState<DocumentItem[]>(() => [...initialDocuments]);
+   const [sort, setSort] = useState<SortOrder>(() => ({
+@@ -32,6 +35,8 @@ export function DocumentsPage({ initialDocuments = SEED_DOCUMENTS }: DocumentsPa
+         onNewDocument={() =>
+           setDocuments((current) => [...current, createDocument(current, settings.displayName)])
+         }
++        defaultExportFormat={settings.defaultExportFormat}
++        onExport={(format) => download(exportDocuments(visibleDocuments, format))}
+       />
+       <DocumentList
+         documents={visibleDocuments}
+diff --git a/src/pages/SettingsPage.test.tsx b/src/pages/SettingsPage.test.tsx
+index 616e48d..9818897 100644
+--- a/src/pages/SettingsPage.test.tsx
++++ b/src/pages/SettingsPage.test.tsx
+@@ -32,6 +32,18 @@ describe('SettingsPage', () => {
+     });
+   });
+ 
++  it('saves the default export format and keeps it after a reload', async () => {
++    const first = renderWithSettings(<SettingsPage />);
++    expect(screen.getByLabelText('Default export format')).toHaveValue('csv');
++
++    await userEvent.selectOptions(screen.getByLabelText('Default export format'), 'markdown');
++    expect(storedSettings()).toEqual({ ...DEFAULT_SETTINGS, defaultExportFormat: 'markdown' });
++
++    first.unmount();
++    renderWithSettings(<SettingsPage />);
++    expect(screen.getByLabelText('Default export format')).toHaveValue('markdown');
++  });
++
+   it('resets to the defaults', async () => {
+     window.localStorage.setItem(
+       SETTINGS_STORAGE_KEY,
+diff --git a/src/pages/SettingsPage.tsx b/src/pages/SettingsPage.tsx
+index 2fd2006..512b344 100644
+--- a/src/pages/SettingsPage.tsx
++++ b/src/pages/SettingsPage.tsx
+@@ -1,7 +1,8 @@
+ import { Button } from '../components/Button';
+ import { useSettings } from '../hooks/useSettings';
++import { EXPORT_FORMATS, EXPORT_FORMAT_LABELS } from '../lib/export';
+ import { SORT_KEYS, SORT_LABELS } from '../lib/sort';
+-import type { Density, SortKey } from '../types';
++import type { Density, ExportFormat, SortKey } from '../types';
+ 
+ const DENSITY_OPTIONS: ReadonlyArray<{ value: Density; label: string }> = [
+   { value: 'comfortable', label: 'Comfortable' },
+@@ -77,6 +78,21 @@ export function SettingsPage() {
+             />
+             Show the owner column
+           </label>
++
++          <label className="form__field">
++            <span className="form__label">Default export format</span>
++            <select
++              className="select"
++              value={settings.defaultExportFormat}
++              onChange={(event) => updateSettings({ defaultExportFormat: event.target.value as ExportFormat })}
++            >
++              {EXPORT_FORMATS.map((format) => (
++                <option key={format} value={format}>
++                  {EXPORT_FORMAT_LABELS[format]}
++                </option>
++              ))}
++            </select>
++          </label>
+         </fieldset>
+ 
+         <div className="form__actions">
+diff --git a/src/styles/components.css b/src/styles/components.css
+index 099f3c4..33dac9c 100644
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@ -124,6 +124,45 @@
+   font-size: var(--font-size-sm);
+ }
+ 
++/* Menu button (Export) */
++
++.menu {
++  position: relative;
++}
++
++.menu__list {
++  position: absolute;
++  top: calc(100% + var(--space-1));
++  right: 0;
++  z-index: 10;
++  display: flex;
++  flex-direction: column;
++  min-width: 100%;
++  padding: var(--space-1) 0;
++  background: var(--color-surface);
++  border: 1px solid var(--color-border);
++  border-radius: var(--radius-sm);
++  box-shadow: var(--shadow-popover);
++}
++
++.menu__item {
++  padding: var(--space-2) var(--space-3);
++  border: none;
++  background: none;
++  text-align: left;
++  white-space: nowrap;
++  cursor: pointer;
++}
++
++.menu__item:hover,
++.menu__item:focus-visible {
++  background: var(--color-bg);
++}
++
++.menu__item:focus-visible {
++  outline-offset: -2px;
++}
++
+ /* Document list */
+ 
+ .document-list {
+diff --git a/src/types.ts b/src/types.ts
+index 909e756..bf3137c 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -21,10 +21,14 @@ export interface SortOrder {
+ 
+ export type Density = 'comfortable' | 'compact';
+ 
++export type ExportFormat = 'csv' | 'json' | 'markdown';
++
+ export interface Settings {
+   /** Used as the owner of documents created in this browser. */
+   displayName: string;
+   density: Density;
+   defaultSort: SortKey;
+   showOwner: boolean;
++  /** Listed first, and marked "(default)", in the Export menu. */
++  defaultExportFormat: ExportFormat;
+ }

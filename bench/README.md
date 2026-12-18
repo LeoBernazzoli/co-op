@@ -169,7 +169,7 @@ In the baseline the "none" for duplicated work already showed the limit of count
 ## How the sessions are started
 
 ```
-claude -p --output-format json --permission-mode acceptEdits --allowedTools <rules>
+claude -p --output-format json --permission-mode acceptEdits --setting-sources project,local --allowedTools <rules>
 ```
 
 with the prompt on standard input and the clone as working directory.
@@ -177,7 +177,7 @@ with the prompt on standard input and the clone as working directory.
 - **Never `--bare`.** It skips hooks, and hooks are how co-op takes part in a session.
 - **`acceptEdits`** lets a session create and edit files inside its own clone. Writing anywhere else needs a permission prompt, and with nobody to answer in `-p` mode a prompt is a denial.
 - **The allowed Bash commands** are the project's own: `npm run build`, `npm test`, `npm run typecheck`, `npx tsc` and `npx vitest`. No installs and no git writes; the harness makes the commits.
-- Your own Claude Code settings, hooks, plugins and `CLAUDE.md` files apply, as they would if you ran `claude` yourself. A baseline is only a baseline if co-op is not installed there.
+- **`--setting-sources project,local`**: your own Claude Code settings (`~/.claude/settings.json`) do not apply, and neither do the plugins and skills they enable. An effort level, a plugin or a permission there changes what a session costs and does, so results from two machines, or from one machine before and after a change of settings, would not compare. Reports from before this rule (December 14, 2026) ran with the settings of the machine that made them.
 - When the benchmark is itself started from inside a Claude Code session, that session's environment variables are removed for the sessions under test.
 
 ## With co-op

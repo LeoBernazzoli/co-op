@@ -1,0 +1,64 @@
+
+> coop-bench-app@0.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 <workspace>/integration
+
+ ❯ src/components/ExportMenu.test.tsx (14 tests | 1 failed) 18164ms
+   ❯ ExportMenu (7)
+     × closes when it becomes disabled while open, and stays closed once enabled again 5992ms
+ ❯ src/components/Toolbar.test.tsx (25 tests | 1 failed) 19751ms
+   ❯ Toolbar search (3)
+     × shows the clear button only when there is text, and clearing returns to the field 8641ms
+ ❯ src/pages/DocumentsPage.test.tsx (17 tests | 1 failed) 21015ms
+   ❯ DocumentsPage (5)
+     × re-sorts when another sort key is chosen 8586ms
+
+ Test Files  3 failed | 9 passed (12)
+      Tests  3 failed | 116 passed (119)
+   Start at  01:09:31
+   Duration  50.42s (environment 67%, tests 17%, setup 11%, transform 5%, import 1%)
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/components/ExportMenu.test.tsx > ExportMenu > closes when it becomes disabled while open, and stays closed once enabled again
+TestTimeoutError: Test timed out in 5000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
+ ❯ src/components/ExportMenu.test.tsx:91:3
+     89|   });
+     90|
+     91|   it('closes when it becomes disabled while open, and stays closed onc…
+       |   ^
+     92|     const { rerender } = renderMenu();
+     93|     await userEvent.click(exportButton());
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+ FAIL  src/components/Toolbar.test.tsx > Toolbar search > shows the clear button only when there is text, and clearing returns to the field
+TestTimeoutError: Test timed out in 5000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
+ ❯ src/components/Toolbar.test.tsx:122:3
+    120|   });
+    121|
+    122|   it('shows the clear button only when there is text, and clearing ret…
+       |   ^
+    123|     render(<StatefulToolbar />);
+    124|     const search = screen.getByRole('searchbox', { name: 'Search docum…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯
+
+ FAIL  src/pages/DocumentsPage.test.tsx > DocumentsPage > re-sorts when another sort key is chosen
+TestTimeoutError: Test timed out in 5000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
+ ❯ src/pages/DocumentsPage.test.tsx:46:3
+     44|   });
+     45|
+     46|   it('re-sorts when another sort key is chosen', async () => {
+       |   ^
+     47|     renderWithSettings(<DocumentsPage initialDocuments={documents} />);
+     48|     await userEvent.selectOptions(screen.getByLabelText('Sort by'), 's…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯
+

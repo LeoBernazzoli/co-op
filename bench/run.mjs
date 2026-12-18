@@ -82,6 +82,15 @@ const ALLOWED_TOOLS = [
 /** Added with --with-coop: the `coop` command the plugin's notes point to, and the plugin's skill. */
 const COOP_ALLOWED_TOOLS = ['Bash(coop:*)', 'Skill'];
 
+/**
+ * The settings files the sessions read: the clone's own, never those of whoever runs the
+ * benchmark. User settings carry an effort level, plugins, skills, permissions and
+ * environment variables, and each of those changes what a session costs and does, so two
+ * machines, or one machine before and after a change of settings, would measure different
+ * things.
+ */
+const SETTING_SOURCES = 'project,local';
+
 const HELP = `co-op benchmark: collisions between two agents working in parallel
 
 Usage: node bench/run.mjs [options]
@@ -204,12 +213,30 @@ const intersect = (a, b) => {
   return [...new Set(a)].filter((item) => inB.has(item)).sort();
 };
 
-/** Replaces the temporary workspace path, which differs on every run and machine, with a placeholder. */
-async function makeScrubber(root) {
+function currentUser() {
+  try {
+    return os.userInfo().username;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Replaces what identifies the machine in text the sessions produced: the temporary workspace
+ * path, which differs on every run and machine, and the account name, which `ls -l` prints as
+ * each file's owner and, on Linux, often as its group too.
+ */
+export async function makeScrubber(root, user = currentUser()) {
   const paths = [...new Set([await fs.realpath(root), root])];
   // Claude Code names its per-project folders after the path, with every other character turned into a dash.
   const targets = [...paths, ...paths.map((target) => target.replace(/[^A-Za-z0-9]/g, '-'))].sort((a, b) => b.length - a.length);
-  return (text) => targets.reduce((result, target) => result.replaceAll(target, '<workspace>'), text);
+  const name = user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // A long listing's line: mode, link count, owner, group.
+  const owner = name ? new RegExp(`([-bcdlps][-rwxsStT]{9}[@+.]?\\s+\\d+\\s+)${name}(\\s+)(${name}(?=\\s))?`, 'g') : null;
+  return (text) => {
+    const scrubbed = targets.reduce((result, target) => result.replaceAll(target, '<workspace>'), text);
+    return owner ? scrubbed.replace(owner, (_, lead, gap, group) => `${lead}<user>${gap}${group ? '<user>' : ''}`) : scrubbed;
+  };
 }
 
 async function pathExists(target) {
@@ -324,7 +351,7 @@ function parseClaudeResult(stdout) {
  * Never `--bare`: that would skip hooks, and hooks are how co-op will take part.
  */
 export async function runClaudeSession(cwd, prompt, { model, timeoutMs, coop } = {}) {
-  const args = ['-p', '--output-format', 'json', '--permission-mode', PERMISSION_MODE];
+  const args = ['-p', '--output-format', 'json', '--permission-mode', PERMISSION_MODE, '--setting-sources', SETTING_SOURCES];
   if (model) args.push('--model', model);
   if (coop) args.push('--plugin-dir', COOP_PLUGIN_DIR);
   // Last, because the option takes a list and would swallow anything after it.
@@ -1365,6 +1392,7 @@ async function main() {
       ? null
       : {
           permissionMode: PERMISSION_MODE,
+          settingSources: SETTING_SOURCES,
           allowedTools: [...ALLOWED_TOOLS, ...(options.withCoop ? COOP_ALLOWED_TOOLS : [])],
           model: options.model ?? 'default',
           timeoutMin: options.timeoutMs / 60_000,
