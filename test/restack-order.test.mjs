@@ -1,0 +1,88 @@
+// A change on main outside the adopted file must not settle the dependency,
+// whether we ask for a restack or merge main ourselves and let the daemon rescan.
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+
+async function setup(t, file, original, snapshot) {
+  const world = await makeWorld({ [file]: original }, ['alice', 'bob', 'maintainer']);
+  const { alice, bob, maintainer } = world.clones;
+  const token = 'restack-test';
+  const devs = [];
+  let relay;
+  t.after(async () => {
+    for (const dev of devs) await dev.stop();
+    await relay?.stop();
+    world.cleanup();
+  });
+
+  relay = await startRelay(world.dir, token);
+  for (const name of ['alice', 'bob']) {
+    const dev = developer(name, world.clones[name], relay, token, { COOP_SHARE_CODE: 'true' });
+    devs.push(dev);
+    await dev.hook('SessionStart');
+  }
+  const [recipient, owner] = devs;
+  writeFileSync(join(bob, file), snapshot);
+  await owner.hook('PostToolUse', { tool: 'Write', file, toolInput: { content: snapshot } });
+  await waitFor(async () => (await recipient.who()).peers.some((peer) => peer.lights.some((l) => l.path === file)), { what: 'the shared file' });
+  const result = await recipient.coop('adopt', file, '--from', 'bob');
+  assert.equal(result.code, 0, result.stderr);
+  writeFileSync(join(alice, 'feature.ts'), 'export const feature = true\n');
+  await git(alice, 'add', '-A');
+  await git(alice, 'commit', '-qm', 'build on bob');
+  const stack = async () => JSON.parse((await recipient.coop('stack', '--json')).stdout).builtOn;
+  const hash = (await stack()).files[0].hash;
+  const assertRetained = async () => {
+    assert.equal((await stack())?.files[0]?.hash, hash);
+    assert.equal(readFileSync(join(alice, '.git', 'coop', 'snapshots', hash), 'utf8'), snapshot);
+    assert.equal(readFileSync(join(alice, file), 'utf8'), snapshot);
+    assert.equal(await git(alice, 'status', '--porcelain'), '');
+  };
+
+  // Commit directly on the integration branch, as a squash merge would.
+  const advance = async (path, content) => {
+    writeFileSync(join(maintainer, path), content);
+    await git(maintainer, 'add', path);
+    await git(maintainer, 'commit', '-qm', 'update ' + path);
+    await git(maintainer, 'push', '-q', 'origin', 'HEAD:main');
+    await git(alice, 'fetch', '-q', 'origin');
+  };
+  await advance('README.md', 'unrelated change\n');
+  return { alice, recipient, assertRetained, stack, land: () => advance(file, snapshot) };
+}
+
+test('restack waits for the reorder and accepts it once it lands', async (t) => {
+  const reordered = 'validate()\nprepare()\nfinish()\n';
+  const { alice, recipient, assertRetained, stack, land } = await setup(t, 'flow.ts', 'prepare()\nvalidate()\nfinish()\n', reordered);
+  const head = await git(alice, 'rev-parse', 'HEAD');
+  const early = await recipient.coop('restack', '--json');
+  const result = JSON.parse(early.stdout);
+  assert.equal(result.status, 'waiting');
+  assert.equal(early.code, 1);
+  assert.equal(result.files[0].share, 0);
+  assert.equal(result.files[0].landed, false);
+  assert.equal(await git(alice, 'rev-parse', 'HEAD'), head);
+  await assertRetained();
+
+  await land();
+  const done = await recipient.coop('restack', '--json');
+  assert.equal(done.code, 0, done.stderr || done.stdout);
+  assert.equal(JSON.parse(done.stdout).status, 'done');
+  assert.equal(await git(alice, 'show', 'HEAD:flow.ts'), reordered);
+  assert.equal(await stack(), null);
+});
+
+test('a rescan after merging main keeps an indentation change until it lands', async (t) => {
+  const indented = 'if ready:\n    prepare()\n    run()\n';
+  const { alice, assertRetained, stack, land } = await setup(t, 'flow.py', 'if ready:\n    prepare()\nrun()\n', indented);
+  await git(alice, 'merge', '--no-edit', 'origin/main');
+  await assertRetained();
+
+  await land();
+  await git(alice, 'merge', '--no-edit', 'origin/main');
+  assert.equal(await stack(), null);
+  assert.equal(await git(alice, 'show', 'HEAD:flow.py'), indented);
+});

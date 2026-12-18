@@ -448,7 +448,7 @@ async function hunksBetween(root, before, after) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+15fd1c1c03" : "dev";
+var BUILD = true ? "0.1.0+ba4613f643" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1221,12 +1221,13 @@ var more = (from, to) => {
 var size = (counts) => [...counts.values()].reduce((sum, count2) => sum + count2, 0);
 var shared = (a, b) => [...a].reduce((sum, [line, count2]) => sum + Math.min(count2, b.get(line) ?? 0), 0);
 function landedScore(fork, snapshot, target) {
-  if (target === null) return 0;
+  if (target === snapshot) return 1;
+  if (target === null || target === fork) return 0;
   const [before, taken, now] = [lineCounts(fork), lineCounts(snapshot), lineCounts(target)];
   const added = more(before, taken);
   const removed = more(taken, before);
   const total = size(added) + size(removed);
-  if (total === 0) return 1;
+  if (total === 0) return 0;
   return (shared(added, more(before, now)) + shared(removed, more(now, before))) / total;
 }
 var LANDED = 0.6;
