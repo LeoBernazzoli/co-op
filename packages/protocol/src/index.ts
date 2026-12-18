@@ -161,6 +161,8 @@ export interface CodeRequest {
   /** Empty for the whole file. */
   symbol: string;
   want: 'text' | 'diff' | 'symbol' | 'adopt';
+  /** With `adopt`: the asker can also take a deletion (a file that is gone in that version). */
+  gone?: boolean;
 }
 
 /** The answer. The relay passes it on and keeps nothing of it. */
@@ -348,7 +350,7 @@ export function sanitizeCodeRequest(raw: unknown): CodeRequest | null {
   const id = requestId(r.id);
   const path = text(r.path, LIMITS.maxPathLength);
   if (!id || !path) return null;
-  return { id, path, symbol: text(r.symbol, LIMITS.maxSymbolLength), want: r.want === 'diff' || r.want === 'symbol' || r.want === 'adopt' ? r.want : 'text' };
+  return { id, path, symbol: text(r.symbol, LIMITS.maxSymbolLength), want: r.want === 'diff' || r.want === 'symbol' || r.want === 'adopt' ? r.want : 'text', ...(r.gone === true ? { gone: true } : {}) };
 }
 
 export function sanitizeCodeReply(raw: unknown): CodeReply | null {

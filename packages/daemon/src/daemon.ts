@@ -61,7 +61,7 @@ import {
   type FileHunks,
 } from './git.ts';
 import { mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
-import { LANDED, Stack, importSpecifiers, landedScore, resolveAmong, siblingsOf, snapshotHash } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, asFile, importSpecifiers, landedScore, resolveAmong, siblingsOf, snapshotHash } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   describeNote,
@@ -331,7 +331,8 @@ export interface AdoptResult {
   files: {
     path: string;
     /** `taken`: their version as it is. `merged`: with this checkout's changes. `same`: it was that already. `kept`: they have nothing newer. */
-    state: 'taken' | 'merged' | 'same' | 'kept';
+    /** `deleted`: they deleted it, and so it is here now. `orphan`: they deleted it, this checkout changed it: left as it is. */
+    state: 'taken' | 'merged' | 'same' | 'kept' | 'deleted' | 'orphan';
     /** Not on main: a file of theirs. */
     added: boolean;
     /** The file taken that imports it; empty for a file that was named. */
@@ -512,6 +513,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** When a teammate last took a file of this checkout to build on, by their checkout. */
   const gaveAt = new Map<string, number>();
   const adoptedChecks = new Map<string, NodeJS.Timeout>();
+  /** Teammates whose deletions this checkout was already told how to build on. */
+  const toldRestructure = new Set<string>();
   let version = 0;
   let lastPublished = '';
   let ownPlan: (OwnPlan & { at: number; sessionId: string; symbols: Map<string, string[]> }) | null = null;
@@ -656,7 +659,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // A file of theirs that git does not track here yet: git would call it deleted, so it is compared by hand.
         const untracked = new Set(await untrackedFiles(repo.root));
         for (const item of taken) {
-          if (!untracked.has(item.path)) continue;
+          if (!untracked.has(item.path) || item.baseHash === GONE_HASH) continue;
           const disk = readOwn(item.path);
           if ('error' in disk || disk.text === null) continue;
           hunks.delete(item.path);
@@ -1320,15 +1323,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
     if (request.want === 'adopt') {
       // They are going to build on this version: one branch on top of one other, never a chain or a ring.
-      if (disk.text === null) return send({ error: `${me} deleted ${request.path}: there is nothing to build on` });
+      // A deletion is given only to a checkout that says it can take one: an older one would write an empty file.
+      if (disk.text === null && !request.gone) return send({ error: `${me} deleted ${request.path}: there is nothing to build on` });
       const taken = stack.adopted(own.branch)[0];
       if (taken) return send({ error: `${me}'s branch is itself built on ${taken.user}'s unmerged work: coop does not stack on a stack` });
       if (adopting !== null && (adopting !== from || clientId < from)) {
         return send({ error: `${me}'s checkout is taking a teammate's version at this very moment: only one of two branches can be built on the other. Try again in a moment, or settle who goes first with coop msg send` });
       }
       gaveAt.set(from, Date.now());
-      stack.serve(own.branch, from, user, request.path, disk.text);
-      return send({ ok: true, status, base, text: disk.text });
+      stack.serve(own.branch, from, user, request.path, disk.text ?? GONE);
+      return send({ ok: true, status, base, text: disk.text ?? '' });
     }
 
     if (request.want === 'symbol') {
@@ -1363,7 +1367,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!peer.code) return Promise.resolve(failed(`${peer.user} has not switched on code sharing for their checkout`));
     if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
     if ((quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
-    if (!relay?.send({ t: 'code-request', to: peer.clientId, id, path, symbol, want })) return Promise.resolve(failed('not connected to the relay'));
+    if (!relay?.send({ t: 'code-request', to: peer.clientId, id, path, symbol, want, ...(want === 'adopt' ? { gone: true } : {}) })) return Promise.resolve(failed('not connected to the relay'));
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         awaitingCode.delete(id);
@@ -1408,18 +1412,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /**
    * The text both sides' versions of `path` come from, when one branch is built
-   * on the other's version of it: the version that was taken. Null when neither is.
+   * on the other's version of it: the version that was taken. Null when that
+   * version is "the file is deleted"; undefined when neither branch is.
    */
-  const sharedSnapshot = (path: string, peer: Presence): string | null => {
+  const sharedSnapshot = (path: string, peer: Presence): string | null | undefined => {
     const taken = stack.adopted(own.branch).find((item) => item.path === path && item.from === peer.clientId);
-    if (taken) return stack.snapshot(taken.hash);
-    const given = peer.builtOn?.clientId === clientId ? peer.builtOn.files.find((file) => file.path === path) : undefined;
-    return given ? stack.snapshot(given.hash) : null;
+    const given = taken || peer.builtOn?.clientId !== clientId ? undefined : peer.builtOn.files.find((file) => file.path === path);
+    const hash = taken?.hash ?? given?.hash;
+    if (!hash) return undefined;
+    if (hash === GONE_HASH) return null;
+    return stack.snapshot(hash) ?? undefined;
   };
 
   const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence): Promise<Trial> => {
     const snapshot = sharedSnapshot(path, peer);
-    if (snapshot !== null) return trialMerge(mine, snapshot, theirs.status === 'deleted' ? null : theirs.text);
+    if (snapshot !== undefined) return trialMerge(mine, snapshot, theirs.status === 'deleted' ? null : theirs.text);
     // The commit both sides' work started from. Their branch may have left main at a commit
     // this checkout has not fetched: then this checkout's own base is the best guess.
     const ours = await baseCommit(repo.root);
@@ -1449,7 +1456,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if ('error' in mine) continue;
       const theirs = await theirVersion(peer, light);
       if (!theirs.ok) continue;
-      const state = `${digest(mine.text ?? '\0')}|${theirs.status}|${digest(theirs.text)}|${digest(sharedSnapshot(path, peer) ?? '\0')}`;
+      const shared = sharedSnapshot(path, peer);
+      const state = `${digest(mine.text ?? '\0')}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}`;
       if (triedAt.get(key) === state) continue;
       const trial = await tryMerge(path, mine.text, theirs, peer);
       triedAt.set(key, state);
@@ -1467,7 +1475,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         forewarned.delete(key);
         if (warned && Date.now() - warned.at < FOREWARNED_MS && count > 0 && count <= warned.count && (before ?? 0) < count) before = count;
       }
-      const note = noteTrial(report, before);
+      // The way out of a deletion is to build on their restructure: said in full once per teammate.
+      const restructure = report.whole === 'deleted-there' && canAdoptFrom(peer);
+      const note = noteTrial(report, before, { movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure ? (toldRestructure.has(peer.clientId) ? 'again' : 'first') : 'no' });
+      if (note && restructure) toldRestructure.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, count);
       if (note) {
@@ -1550,7 +1561,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if ('error' in here || here.text === null) continue;
         const local = here.text;
         for (const { peer, light } of sharingOn(source)) {
-          if (sharedSnapshot(source, peer) !== null) continue;
+          if (sharedSnapshot(source, peer) !== undefined) continue;
           const key = `${peer.clientId}|${source}`;
           let version = pending.get(key);
           if (!version) {
@@ -1608,6 +1619,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           before: conflictCount(before),
           after: conflictCount(after),
           theirs: added.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
+          ...(after.whole === 'deleted-there' ? { gone: true, movedTo: movedTo(peer, path) } : {}),
         });
       }),
     );
@@ -1704,6 +1716,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return null;
   };
 
+  /**
+   * Where the code of a file that teammate deleted probably lives now: a file
+   * of the same name they are changing elsewhere. Null when there is none, or several.
+   */
+  const movedTo = (peer: Presence, path: string): string | null => {
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    const same = peer.lights.filter((light) => light.kind === 'edit' && light.path !== path && light.path.slice(light.path.lastIndexOf('/') + 1) === name);
+    return same.length === 1 ? (same[0] as Light).path : null;
+  };
+  const movedNote = (peer: Presence, path: string): string => {
+    const place = movedTo(peer, path);
+    return place ? ` Their branch has ${place}.` : '';
+  };
+
   /** Whether this checkout could build on that teammate's version of a file right now. */
   const canAdoptFrom = (peer: Presence): boolean =>
     config?.adopt === true &&
@@ -1765,7 +1791,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
     const theirs = await theirVersion(peer, light);
     if (!theirs.ok) return;
-    if (theirs.status === 'deleted') return say('deleted', `coop: ${peer.user} deleted ${path}, which your branch is built on. Ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`);
+    if (theirs.status === 'deleted') {
+      // The deletion is what was taken: nothing moved.
+      if (item.hash === GONE_HASH) return;
+      return say(
+        'deleted',
+        `coop: ${peer.user} deleted ${path}, which your branch is built on.${movedNote(peer, path)} To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(peer.user)} ` +
+          `(your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`,
+      );
+    }
     const hash = snapshotHash(theirs.text);
     if (hash === item.hash) return;
     const mine = readOwn(path);
@@ -1867,7 +1901,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const common = await commonBase(repo.root, fork, peerFork);
       if (!common) return fail(`cannot find a common base with ${peer.user}: git fetch and try again`, who);
 
-      const writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; snapshot: string; onFork: string })[] = [];
+      const writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string })[] = [];
       const conflicts: AdoptResult['conflicts'] = [];
       for (const [path, { reply, because }] of got) {
         const mine = readOwn(path);
@@ -1875,6 +1909,27 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const atFork = await adoptionFile(fork, path);
         const ancestor = common === fork ? atFork : await adoptionFile(common, path);
         if (atFork === undefined || ancestor === undefined) return fail(`cannot read the base of ${path}: git fetch and try again`, who);
+        // What this checkout's own edits are measured from: the previous adoption if there was one.
+        const before = stack.adopted(branch).find((item) => item.path === path);
+        const previous = before ? stack.snapshot(before.baseHash) : null;
+        if (before && previous === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who);
+        const base = before ? asFile(previous as string) : atFork;
+
+        if (reply.status === 'deleted') {
+          // Their version has no such file. Here it goes too, unless this checkout changed it:
+          // then it stays, and from now on all of it counts as this checkout's own.
+          if (!before && atFork !== ancestor && atFork !== null) {
+            conflicts.push({ path, count: 1, upstream: true });
+            continue;
+          }
+          // Not on this checkout's main either: nothing of theirs to take.
+          if (!before && atFork === null) continue;
+          const gone = { path, original: mine.text, snapshot: GONE, onFork: GONE, added: false, because, text: null };
+          if (mine.text === null) writes.push({ ...gone, state: 'same' });
+          else if (mine.text === base) writes.push({ ...gone, remove: true, state: 'deleted' });
+          else writes.push({ ...gone, state: 'orphan' });
+          continue;
+        }
 
         // First put their work on our fork, preserving changes already on main.
         // The board should attribute only the edits made on top of that result.
@@ -1892,11 +1947,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           onFork = aligned.merged;
         }
 
-        // Now replay only this checkout's edits, relative to the previous
-        // adoption if there was one. Keep the original text for the peer.
-        const before = stack.adopted(branch).find((item) => item.path === path);
-        const base = before ? stack.snapshot(before.baseHash) : atFork;
-        if (before && base === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who);
+        // Now replay only this checkout's edits. Keep the original text for the peer.
         const entry = { path, original: mine.text, snapshot: reply.text, onFork, added: atFork === null, because };
         if (mine.text === onFork) writes.push({ ...entry, text: null, state: 'same' });
         else if (mine.text === base) writes.push({ ...entry, text: onFork, state: onFork === reply.text ? 'taken' : 'merged' });
@@ -1908,6 +1959,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           else writes.push({ ...entry, text: merged.merged, state: 'merged' });
         }
       }
+      if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who, skipped });
       if (conflicts.length > 0) {
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(', ')} does not merge with ${peer.user}'s`, { ...who, conflicts, skipped });
       }
@@ -2016,7 +2068,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
     // Which of the versions taken or given are part of the target by now.
     const files: RestackResult['files'] = [];
-    const bases = new Map<string, string>();
+    const bases = new Map<string, string | null>();
     const landed: { path: string; hash: string }[] = [];
     for (const item of known) {
       const text = stack.snapshot(item.baseHash);
@@ -2025,7 +2077,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const there = force || share >= LANDED;
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
-        bases.set(item.path, text);
+        bases.set(item.path, asFile(text));
         landed.push(item);
       }
     }

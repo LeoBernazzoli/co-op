@@ -50,7 +50,7 @@ Never copy their file into yours by hand to "have it": git would then see two di
 ```
 coop adopt <file>... --from <user>   their unmerged version of those files in your working tree, merged with what you changed
                                      in them, plus the files of theirs those import
-coop adopt --all --from <user>       the same for every file they changed
+coop adopt --all --from <user>       the same for every file they changed, with their deletions
 coop stack                           what your branch is built on, and whose branch is built on yours
 coop restack                         once their branch is on main: merge main into yours on top of what was shared
 coop adopt --drop <file>             stop treating a file as theirs: what is in it counts as your change from here on
@@ -63,6 +63,13 @@ Use `coop adopt --all` when coop tells you that your code uses a name their bran
 1. Read their names: `coop show <file> --from <user> --diff`. Write your code against them.
 2. When the rest of your change is done, run `coop adopt --all --from <user>`. It takes every file they changed, the callers and tests they updated included, so your branch builds on its own. Taking only the file with the declaration would leave their old callers in your tree, and your build broken.
 3. Build and test. A failure inside their files means they are still mid-change: run the command again a little later. Do not fix their files yourself.
+
+Use `coop adopt --all` also when coop tells you that they deleted or moved a file you are changing (a restructure: a module split, components moved to a folder). No edit to a file that is gone on their side merges, however it is written, and retrying it only records the conflict. Instead:
+
+1. Run `coop adopt --all --from <user>` as soon as coop says so; the earlier, the less there is to move. It takes their new and changed files and their deletions: a deleted file you did not change is removed here, one you changed stays.
+2. Make your change where the code lives now, in their new files. Move what you had changed in a file that stayed, then delete that file.
+3. If your task names a file they deleted ("put the helpers in `src/lib/x.ts`"), you can still have it: keep or write that file with your own additions only, and import what they moved from its new place. It counts as a new file of yours and merges. Say in your final answer that they removed that file and you added it back, and why.
+4. Build and test.
 
 After adoption:
 

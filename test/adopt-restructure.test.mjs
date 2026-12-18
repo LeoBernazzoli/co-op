@@ -1,0 +1,229 @@
+// One side moves and deletes the files the other edits. The other builds on that
+// restructure: `coop adopt` takes the new files and the deletions, and the merge
+// after `coop restack` is clean.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { writeBatch } from '../packages/daemon/src/file-batch.ts';
+import { gateEdit, hitsOn, newSessionState, noteTrial } from '../packages/daemon/src/policy.ts';
+import { GONE, landedScore } from '../packages/daemon/src/stack.ts';
+import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+
+const helpers = "export const create = (title: string) => ({ title });\nexport const remove = (id: string) => id;\n";
+const row = "export const Row = ({ title }: { title: string }) => <tr>\n  <td>{title}</td>\n  <td><button>Delete</button></td>\n</tr>;\n";
+const list = "import { Row } from './Row';\nexport const List = ({ titles }: { titles: string[] }) => <table>\n  {titles.map((title) => <Row title={title} />)}\n</table>;\n";
+const page = "import { List } from './components/List';\nimport { create } from './lib/documents';\nexport const Page = () => <List titles={[create('a').title]} />;\n";
+const world0 = { 'src/lib/documents.ts': helpers, 'src/components/Row.tsx': row, 'src/components/List.tsx': list, 'src/Page.tsx': page, 'AGENTS.md': 'Be kind.\n', 'README.md': 'app\n' };
+
+// bob's restructure: the helpers go to a reducer, the list to a folder of its own.
+const restructured = {
+  'src/lib/reducer.ts': helpers.replace('create', 'createDocument'),
+  'src/components/list/Row.tsx': row.replace('<button>Delete</button>', '<Actions />').replace('export', "import { Actions } from './Actions';\nexport"),
+  'src/components/list/Actions.tsx': "export const Actions = () => (\n  <button>Delete</button>\n);\n\nexport const label = 'Actions';\n",
+  'src/components/list/List.tsx': list,
+  'src/Page.tsx': page.replace('./components/List', './components/list/List').replace("{ create } from './lib/documents'", "{ createDocument as create } from './lib/reducer'"),
+};
+const deleted = ['src/lib/documents.ts', 'src/components/Row.tsx', 'src/components/List.tsx', 'AGENTS.md'];
+
+const put = (clone, path, text) => {
+  mkdirSync(dirname(join(clone, path)), { recursive: true });
+  writeFileSync(join(clone, path), text);
+};
+
+async function setup(t) {
+  const world = await makeWorld(world0, ['alice', 'bob']);
+  const token = 'restructure';
+  const relay = await startRelay(world.dir, token);
+  const alice = developer('alice', world.clones.alice, relay, token, { COOP_SHARE_CODE: 'true' });
+  const bob = developer('bob', world.clones.bob, relay, token, { COOP_SHARE_CODE: 'true' });
+  t.after(async () => {
+    await Promise.allSettled([alice.stop(), bob.stop()]);
+    await relay.stop();
+    world.cleanup();
+  });
+  await Promise.all([alice.hook('SessionStart'), bob.hook('SessionStart')]);
+  const sees = (who, other, paths) =>
+    waitFor(async () => (await who.who()).peers.some((p) => p.user === other.name && paths.every((path) => p.lights.some((l) => l.kind === 'edit' && l.path === path))), { what: `${other.name}'s changes on the board` });
+  /** Everything said to an agent at its next tool calls, until `pattern` shows up. */
+  const heard = async (dev, pattern) => {
+    let said = '';
+    await waitFor(
+      async () => {
+        said += (await dev.hook('PostToolUse', { tool: 'Bash' })).json?.hookSpecificOutput?.additionalContext ?? '';
+        return pattern.test(said);
+      },
+      { what: `${dev.name} to hear ${pattern}` },
+    );
+    return said;
+  };
+  const adopt = async (dev, ...args) => {
+    const result = await dev.coop('adopt', ...args, '--json');
+    return { code: result.code, ...JSON.parse(result.stdout) };
+  };
+  const states = (result) => Object.fromEntries(result.files.map((file) => [file.path, file.state]));
+  /** bob's branch lands on main; alice restacks; her branch then merges into main the plain way. */
+  const land = async () => {
+    await git(bob.clone, 'add', '-A');
+    await git(bob.clone, 'commit', '-qm', 'restructure');
+    await git(bob.clone, 'push', '-q', 'origin', 'HEAD:main');
+    await git(alice.clone, 'add', '-A');
+    await git(alice.clone, 'commit', '-qm', 'feature on top of the restructure');
+    await git(alice.clone, 'fetch', '-q', 'origin');
+    const restack = await alice.coop('restack', '--json');
+    assert.equal(JSON.parse(restack.stdout).status, 'done', restack.stdout + restack.stderr);
+    assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
+    // What a pull request of her branch would do: a plain merge into main, without a conflict.
+    await git(alice.clone, 'checkout', '-q', '--detach', 'origin/main');
+    await git(alice.clone, 'merge', '-q', '--no-ff', '-m', 'merge alice', 'feat/alice');
+    return (await git(alice.clone, 'ls-files')).split('\n').filter(Boolean).sort();
+  };
+  return { alice, bob, sees, heard, adopt, states, land };
+}
+
+test('the other side deleted the file: the stop and the note offer its restructure, adopt takes it, restack merges', async (t) => {
+  const { alice, bob, sees, heard, adopt, states, land } = await setup(t);
+  // alice adds a helper where her task says, before bob has touched anything.
+  const mine = helpers + "export const rename = (title: string) => title.trim();\n";
+  put(alice.clone, 'src/lib/documents.ts', mine);
+  await alice.hook('PostToolUse', { tool: 'Edit', file: 'src/lib/documents.ts' });
+
+  for (const [path, text] of Object.entries(restructured)) put(bob.clone, path, text);
+  for (const path of deleted) rmSync(join(bob.clone, path));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, [...Object.keys(restructured), ...deleted]);
+
+  // The note about the file she changed and he deleted names the way to build on his work.
+  const note = await heard(alice, /bob deleted src\/lib\/documents\.ts/);
+  assert.match(note, /coop adopt --all --from bob/);
+  assert.match(note, /their deletions/);
+
+  // An edit to a file he moved is stopped, with the new place and the same way out.
+  const edit = { old_string: '<button>Delete</button>', new_string: '<button>Rename</button><button>Delete</button>' };
+  const stop = (await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/components/Row.tsx', toolInput: edit })).json?.hookSpecificOutput;
+  assert.equal(stop?.permissionDecision, 'deny');
+  assert.match(stop.permissionDecisionReason, /bob \(branch feat\/bob\) deleted this file/);
+  assert.match(stop.permissionDecisionReason, /their branch has src\/components\/list\/Row\.tsx/);
+  assert.match(stop.permissionDecisionReason, /coop adopt --all --from bob/);
+  assert.doesNotMatch(stop.permissionDecisionReason, /coop adopt src\/components\/Row\.tsx/, 'not the file that is gone');
+
+  const taken = await adopt(alice, '--all', '--from', 'bob');
+  assert.equal(taken.code, 0, JSON.stringify(taken));
+  assert.deepEqual(states(taken), {
+    'src/Page.tsx': 'taken',
+    'src/components/List.tsx': 'deleted',
+    'src/components/Row.tsx': 'deleted',
+    'src/components/list/Actions.tsx': 'taken',
+    'src/components/list/List.tsx': 'taken',
+    'src/components/list/Row.tsx': 'taken',
+    'src/lib/documents.ts': 'orphan',
+    'src/lib/reducer.ts': 'taken',
+  });
+  assert.ok(!existsSync(join(alice.clone, 'src/components/Row.tsx')), 'a file he deleted and she did not change is gone');
+  assert.ok(!existsSync(join(alice.clone, 'src/components/List.tsx')));
+  assert.equal(readFileSync(join(alice.clone, 'src/lib/documents.ts'), 'utf8'), mine, 'the one she changed stays as she has it');
+  assert.equal(readFileSync(join(alice.clone, 'src/components/list/Row.tsx'), 'utf8'), restructured['src/components/list/Row.tsx']);
+  // A file an agent reads as instructions is never removed on a teammate's word.
+  assert.equal(readFileSync(join(alice.clone, 'AGENTS.md'), 'utf8'), 'Be kind.\n');
+  assert.ok(taken.skipped.some((item) => item.path === 'AGENTS.md'));
+  assert.deepEqual((await git(alice.clone, 'diff', '--cached', '--name-only')), '', 'nothing is staged');
+  const text = (await alice.coop('adopt', '--all', '--from', 'bob')).stdout;
+  assert.match(text, /src\/lib\/documents\.ts: deleted on their side, changed on yours, so still here/);
+
+  // Her change, in the new place: the button in his Actions, the helper alone at the path her task names.
+  const actions = { old_string: '<button>Delete</button>', new_string: '<><button>Rename</button><button>Delete</button></>' };
+  const go = (await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/components/list/Actions.tsx', toolInput: actions })).json?.hookSpecificOutput;
+  assert.notEqual(go?.permissionDecision, 'deny', 'an edit inside what was taken is hers to make');
+  put(alice.clone, 'src/components/list/Actions.tsx', restructured['src/components/list/Actions.tsx'].replace(actions.old_string, actions.new_string));
+  const own = "export const rename = (title: string) => title.trim();\n";
+  const keep = (await alice.hook('PreToolUse', { tool: 'Write', file: 'src/lib/documents.ts', toolInput: { content: own } })).json?.hookSpecificOutput;
+  assert.notEqual(keep?.permissionDecision, 'deny', 'the file he deleted is hers alone now');
+  put(alice.clone, 'src/lib/documents.ts', own);
+  await alice.hook('PostToolUse', { tool: 'Write', file: 'src/lib/documents.ts' });
+  const check = JSON.parse((await alice.coop('merge-check', '--json')).stdout);
+  assert.deepEqual((check.files ?? []).filter((file) => file.conflicts?.length || file.whole), [], 'nothing of hers conflicts with his version');
+
+  // bob finishes after she took his work: one more line in a file she changed, away from her line.
+  put(bob.clone, 'src/components/list/Actions.tsx', restructured['src/components/list/Actions.tsx'] + 'export const count = 1;\n');
+  const files = await land();
+  assert.deepEqual(files, ['README.md', 'src/Page.tsx', 'src/components/list/Actions.tsx', 'src/components/list/List.tsx', 'src/components/list/Row.tsx', 'src/lib/documents.ts', 'src/lib/reducer.ts']);
+  assert.equal(readFileSync(join(alice.clone, 'src/lib/documents.ts'), 'utf8'), own);
+  assert.equal(
+    readFileSync(join(alice.clone, 'src/components/list/Actions.tsx'), 'utf8'),
+    "export const Actions = () => (\n  <><button>Rename</button><button>Delete</button></>\n);\n\nexport const label = 'Actions';\nexport const count = 1;\n",
+  );
+});
+
+test('taken in the middle of a restructure: a file deleted afterwards is taken as a deletion too', async (t) => {
+  const { alice, bob, sees, heard, adopt, states, land } = await setup(t);
+  // bob has written the new files and still has the old ones, one of them changed.
+  for (const [path, text] of Object.entries(restructured)) put(bob.clone, path, text);
+  put(bob.clone, 'src/components/Row.tsx', '// moving to list/\n' + row);
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, [...Object.keys(restructured), 'src/components/Row.tsx']);
+  const first = await adopt(alice, '--all', '--from', 'bob');
+  assert.equal(first.code, 0, JSON.stringify(first));
+  assert.equal(states(first)['src/components/Row.tsx'], 'taken');
+
+  for (const path of deleted) rmSync(join(bob.clone, path));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  const note = await heard(alice, /bob deleted src\/components\/Row\.tsx, which your branch is built on/);
+  assert.match(note, /Their branch has src\/components\/list\/Row\.tsx/);
+  assert.match(note, /coop adopt src\/components\/Row\.tsx --from bob/);
+  await sees(alice, bob, deleted);
+  const second = await adopt(alice, '--all', '--from', 'bob');
+  assert.equal(second.code, 0, JSON.stringify(second));
+  assert.equal(states(second)['src/components/Row.tsx'], 'deleted');
+  assert.equal(states(second)['src/lib/documents.ts'], 'deleted');
+  assert.ok(!existsSync(join(alice.clone, 'src/components/Row.tsx')));
+
+  // Her task wants a helper at the path he deleted: written again, on top of the deletion.
+  const own = "export const rename = (title: string) => title.trim();\n";
+  put(alice.clone, 'src/lib/documents.ts', own);
+  await alice.hook('PostToolUse', { tool: 'Write', file: 'src/lib/documents.ts' });
+  const files = await land();
+  assert.ok(files.includes('src/lib/documents.ts') && !files.includes('src/components/Row.tsx') && !files.includes('src/components/List.tsx'));
+  assert.equal(readFileSync(join(alice.clone, 'src/lib/documents.ts'), 'utf8'), own);
+});
+
+test('what is said about a deleted file, with and without a way to build on it', () => {
+  const report = { path: 'src/Row.tsx', user: 'bob', conflicts: [], whole: 'deleted-there' };
+  assert.match(noteTrial(report, undefined), /bob deleted src\/Row\.tsx, which you are changing: that is a conflict at merge time\. Tell your user/);
+  const first = noteTrial(report, undefined, { movedTo: 'src/list/Row.tsx', adopt: 'first' });
+  assert.match(first, /\(their branch has src\/list\/Row\.tsx\)/);
+  assert.match(first, /coop adopt --all --from bob takes every file they added or changed/);
+  assert.equal(noteTrial(report, undefined, { adopt: 'again' }), 'coop: bob deleted src/Row.tsx, which you are changing: that is a conflict at merge time. Same way out: coop adopt --all --from bob.');
+
+  const peer = { clientId: 'b', user: 'bob', branch: 'feat/bob', what: '', online: true, code: true, lights: [{ nodeId: 'src/Row.tsx', path: 'src/Row.tsx', kind: 'edit', areas: [], touchedAt: 1000 }], updatedAt: 1000 };
+  const hits = hitsOn('src/Row.tsx', [peer], 2000);
+  const forecasts = new Map([['b', { before: 0, after: 1, theirs: [], gone: true, movedTo: null }]]);
+  const alone = gateEdit(newSessionState(), 'src/Row.tsx', hits, 2000, null, { forecasts, editKey: 'k' });
+  assert.match(alone.deny, /deleted this file in their unmerged work\./);
+  assert.match(alone.deny, /Ask them where that code lives now/);
+  assert.doesNotMatch(alone.deny, /coop adopt/, 'not offered where it cannot be done');
+  const session = newSessionState();
+  assert.match(gateEdit(session, 'src/Row.tsx', hits, 2000, null, { forecasts, editKey: 'k', adoptable: new Set(['b']) }).deny, /coop adopt --all --from bob/);
+  assert.equal(gateEdit(session, 'src/Row.tsx', hits, 2000, null, { forecasts, editKey: 'k', adoptable: new Set(['b']) }).deny, undefined, 'the same edit again goes through');
+});
+
+test('a deletion counts as landed only when the file is gone from main', () => {
+  assert.equal(landedScore('old\n', GONE, null), 1);
+  assert.equal(landedScore('old\n', GONE, 'old\n'), 0);
+  assert.equal(landedScore('old\n', GONE, 'new\n'), 0);
+});
+
+test('a batch that removes a file puts it back when a later write fails', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-batch-'));
+  try {
+    writeFileSync(join(dir, 'gone.ts'), 'old\n');
+    mkdirSync(join(dir, 'blocked'));
+    assert.throws(() => writeBatch(dir, [{ file: join(dir, 'gone.ts'), text: null }, { file: join(dir, 'blocked'), text: 'x' }], () => {}), /could not write blocked/);
+    assert.equal(readFileSync(join(dir, 'gone.ts'), 'utf8'), 'old\n');
+    writeBatch(dir, [{ file: join(dir, 'gone.ts'), text: null }, { file: join(dir, 'never-there.ts'), text: null }, { file: join(dir, 'new.ts'), text: 'new\n' }], () => {});
+    assert.ok(!existsSync(join(dir, 'gone.ts')));
+    assert.equal(readFileSync(join(dir, 'new.ts'), 'utf8'), 'new\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

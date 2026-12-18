@@ -132,6 +132,10 @@ export interface EditForecast {
   after: number;
   /** Their side of the conflicts the edit would add: their code, to be shown as data. */
   theirs: string[];
+  /** Their version has no such file: they deleted or moved it. No placement of the edit merges. */
+  gone?: boolean;
+  /** With `gone`: the file of the same name they have elsewhere, when there is exactly one. */
+  movedTo?: string | null;
 }
 
 const MAX_CODE_LINES = 14;
@@ -151,6 +155,15 @@ export const buildOnTop = (path: string, user: string): string =>
   `If both changes need the same lines (one signature, one import line, markup one of you re-indents), no placement merges: build on their version instead. ` +
   `coop adopt ${shellPath(path)} --from ${shellName(user)} puts their unmerged version of the file in your working tree, merged with what you changed in it, ` +
   `along with the files of theirs it imports; then make this edit inside their lines. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.`;
+
+/**
+ * The way out when a teammate deleted or moved the file an agent changes: take
+ * their whole restructure, and make the change where the code lives now.
+ */
+export const buildOnRestructure = (user: string): string =>
+  `To build on their restructure instead: coop adopt --all --from ${shellName(user)} takes every file they added or changed, merged with your changes, and their deletions ` +
+  `(a file they deleted is removed here if you have not changed it; one you changed stays, for you to move that change to where the code lives now and then delete the file). ` +
+  `Then make your change in their new files. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.`;
 
 /** What git needs for two changes to merge: said wherever an agent is about to write next to someone. */
 export const MERGE_RULE = 'Two changes to a file merge only when they are identical or at least one unchanged line apart.';
@@ -204,6 +217,21 @@ export function gateEdit(
       session.seen.add(key('note', path, hit));
       session.pendingAck.add(pair(hit));
       if (forecast(hit)) session.stops.set(pair(hit), (session.stops.get(pair(hit)) ?? 0) + 1);
+    }
+    const gone = measured.find((hit) => forecast(hit)?.gone);
+    if (gone) {
+      const { peer } = gone;
+      const place = forecast(gone)?.movedTo;
+      return {
+        deny:
+          `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; their branch has ${place}` : ''}. ` +
+          `A change to it here conflicts at merge time, however it is written.\n` +
+          (adoptable.has(peer.clientId)
+            ? buildOnRestructure(peer.user)
+            : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.`) +
+          `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.`,
+        overlapWith: [],
+      };
     }
     const who = measured
       .map((hit) => {
@@ -531,13 +559,25 @@ export const trialCount = (report: TrialReport): number => (report.whole ? 1 : r
  * in more places than before, and when it stops: `before` is the count the
  * agents here were last told, undefined when they were told nothing yet.
  */
-export function noteTrial(report: TrialReport, before: number | undefined): string | undefined {
+export function noteTrial(
+  report: TrialReport,
+  before: number | undefined,
+  /**
+   * For a file they deleted: where a file of that name is on their branch, and
+   * whether this checkout can build on their work (`first`: say how; `again`: it was said).
+   */
+  { movedTo = null, adopt = 'no' }: { movedTo?: string | null; adopt?: 'no' | 'first' | 'again' } = {},
+): string | undefined {
   const count = trialCount(report);
   const { path, user } = report;
   if (count === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version.` : undefined;
   if (before !== undefined && count <= before) return undefined;
   if (report.whole === 'deleted-here') return `coop: you deleted ${path}, which ${user} is changing: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
-  if (report.whole === 'deleted-there') return `coop: ${user} deleted ${path}, which you are changing: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
+  if (report.whole === 'deleted-there') {
+    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (their branch has ${movedTo})` : ''}: that is a conflict at merge time.`;
+    if (adopt === 'again') return `${said} Same way out: coop adopt --all --from ${shellName(user)}.`;
+    return `${said} ${adopt === 'first' ? `${buildOnRestructure(user)} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
+  }
   const where = report.conflicts.slice(0, 4).map((conflict) => {
     const lines = conflict.lines ? (conflict.lines[0] === conflict.lines[1] ? `line ${conflict.lines[0]}` : `lines ${conflict.lines[0]}-${conflict.lines[1]}`) : '';
     const names = conflict.symbols.length ? nameList(conflict.symbols.slice(0, 3)) : '';
