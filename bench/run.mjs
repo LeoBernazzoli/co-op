@@ -477,11 +477,15 @@ const emptyCoopBlock = (user) => ({
   hookCallsByEvent: {},
   denials: [],
   denialsOverridden: 0,
+  denialsRepeated: 0,
   notes: [],
   agentCommands: [],
   daemonStopped: null,
   strayFiles: [],
 });
+
+// The tools that change a file. The plugin also hears reads, searches and commands, which edit nothing.
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
 // `coop` in command position: at the start, or after a separator, and not as part of a path or another word.
 const COOP_COMMAND = /(?:^|[\s;&|(`])coop\s+[a-z]/;
@@ -505,15 +509,18 @@ export function summarizeCoopTrace(text, user, clone = '') {
     }
     const input = entry?.input ?? {};
     const event = input.hook_event_name ?? 'unknown';
-    const where = { at: entry.at ?? null, event, tool: input.tool_name ?? null, file: relative(input.tool_input?.file_path) };
+    const where = { at: entry.at ?? null, event, tool: input.tool_name ?? null, file: relative(input.tool_input?.file_path ?? input.tool_input?.notebook_path) };
+    // The same tool with the same input: the change itself, not only its file.
+    const change = JSON.stringify([input.tool_name ?? null, input.tool_input ?? null]);
     block.hookCalls += 1;
     block.hookCallsByEvent[event] = (block.hookCallsByEvent[event] ?? 0) + 1;
 
     const answer = entry.output?.hookSpecificOutput;
     if (answer?.permissionDecision === 'deny') {
-      block.denials.push({ ...where, reason: answer.permissionDecisionReason ?? null, overridden: false, call: block.hookCalls });
+      block.denials.push({ ...where, reason: answer.permissionDecisionReason ?? null, overridden: false, repeated: false, call: block.hookCalls, change });
     }
-    if (event === 'PostToolUse' && where.file) editsDone.push({ file: where.file, call: block.hookCalls });
+    // PostToolUse comes only after a tool call that succeeded.
+    if (event === 'PostToolUse' && EDIT_TOOLS.has(input.tool_name) && where.file) editsDone.push({ file: where.file, call: block.hookCalls, change });
     if (typeof answer?.additionalContext === 'string' && answer.additionalContext !== '') {
       block.notes.push({ ...where, text: answer.additionalContext });
     }
@@ -522,12 +529,17 @@ export function summarizeCoopTrace(text, user, clone = '') {
       block.agentCommands.push({ at: entry.at ?? null, command });
     }
   }
-  // co-op denies an edit once and lets the retry through: did the agent go ahead on that file anyway?
+  // co-op denies an edit once and lets the retry through: did the agent go on to edit that file anyway
+  // (overridden), and did it make the very change it was stopped on (repeated)?
   for (const denial of block.denials) {
-    denial.overridden = editsDone.some((edit) => edit.file === denial.file && edit.call > denial.call);
+    const later = editsDone.filter((edit) => edit.file === denial.file && edit.call > denial.call);
+    denial.overridden = later.length > 0;
+    denial.repeated = later.some((edit) => edit.change === denial.change);
     delete denial.call;
+    delete denial.change;
   }
   block.denialsOverridden = block.denials.filter((denial) => denial.overridden).length;
+  block.denialsRepeated = block.denials.filter((denial) => denial.repeated).length;
   return block;
 }
 
@@ -951,7 +963,7 @@ async function runOnce(index, options, artifactsDir) {
         sessionList[i].coop = await finishCoopSession(clones[i], feature, coopEnvs[i], traceFiles[i], scrub);
         const { coop } = sessionList[i];
         if (!options.dryRun) {
-          say(`${feature.name}: co-op answered ${coop.hookCalls} hook calls with ${coop.denials.length} denials (${coop.denialsOverridden} edited anyway) and ${coop.notes.length} notes`);
+          say(`${feature.name}: co-op answered ${coop.hookCalls} hook calls with ${coop.denials.length} denials (${coop.denialsOverridden} edited anyway, ${coop.denialsRepeated} with the same change) and ${coop.notes.length} notes`);
         }
         if (coop.strayFiles.length > 0) say(`WARNING ${feature.name}: co-op files in the working tree: ${coop.strayFiles.join(', ')}`);
       }
@@ -1106,6 +1118,7 @@ function summarize(runs, withCoop) {
           hookCalls: coopTotal((coop) => coop.hookCalls),
           denials: coopTotal((coop) => coop.denials.length),
           denialsOverridden: coopTotal((coop) => coop.denialsOverridden),
+          denialsRepeated: coopTotal((coop) => coop.denialsRepeated ?? 0),
           notes: coopTotal((coop) => coop.notes.length),
           agentCommands: coopTotal((coop) => coop.agentCommands.length),
         }
@@ -1139,7 +1152,7 @@ function printRun(run) {
     out(`  ${feature.name}: ${changes.files.length} files, +${changes.insertions} -${changes.deletions}  [${extra.join(', ')}]${session.ok ? '' : '  SESSION FAILED'}`);
     if (session.coop) {
       const { coop } = session;
-      out(`    co-op: ${coop.hookCalls} hook calls, ${coop.denials.length} denials (${coop.denialsOverridden} edited anyway), ${coop.notes.length} notes, ${coop.agentCommands.length} coop commands run by the agent`);
+      out(`    co-op: ${coop.hookCalls} hook calls, ${coop.denials.length} denials (${coop.denialsOverridden} edited anyway, ${coop.denialsRepeated} with the same change), ${coop.notes.length} notes, ${coop.agentCommands.length} coop commands run by the agent`);
     }
   }
   out(`  files touched by both: ${run.filesTouchedByBoth.length}${run.filesTouchedByBoth.length ? ` (${run.filesTouchedByBoth.join(', ')})` : ''}`);
@@ -1185,7 +1198,7 @@ function printSummary(report, reportFile) {
   if (summary.stackedRuns > 0) {
     out(`one branch built on the other in ${summary.stackedRuns} run${summary.stackedRuns === 1 ? '' : 's'}; merged the documented way: ${Object.entries(summary.stackedOutcomes).filter(([, n]) => n > 0).map(([outcome, n]) => `${n} ${outcome}`).join(', ')}`);
   }
-  if (summary.coop) out(`co-op: ${summary.coop.hookCalls} hook calls, ${summary.coop.denials} denials (${summary.coop.denialsOverridden} edited anyway), ${summary.coop.notes} notes, ${summary.coop.agentCommands} coop commands run by the agents`);
+  if (summary.coop) out(`co-op: ${summary.coop.hookCalls} hook calls, ${summary.coop.denials} denials (${summary.coop.denialsOverridden} edited anyway, ${summary.coop.denialsRepeated ?? 0} with the same change), ${summary.coop.notes} notes, ${summary.coop.agentCommands} coop commands run by the agents`);
   if (summary.sessionCostUsd != null) out(`session cost reported by Claude Code: $${summary.sessionCostUsd.toFixed(2)}`);
   out(`report: ${path.relative(process.cwd(), reportFile)}`);
 }
