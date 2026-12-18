@@ -107,12 +107,12 @@ export async function mergeFile(mine: string, base: string, theirs: string): Pro
   return { conflicts, merged: same.back(merged) };
 }
 
-function mergeTexts(mine: string, base: string, theirs: string): Promise<{ conflicts: number; merged: string }> {
+function mergeTexts(mine: string, base: string, theirs: string, flags: string[] = []): Promise<{ conflicts: number; merged: string }> {
   const dir = mkdtempSync(join(tmpdir(), 'coop-merge-'));
   const files = ['mine', 'base', 'theirs'].map((name) => join(dir, name));
   [mine, base, theirs].forEach((text, i) => writeFileSync(files[i] as string, text, { mode: 0o600 }));
   return new Promise((resolve, reject) => {
-    execFile('git', ['merge-file', '-p', `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+    execFile('git', ['merge-file', '-p', ...flags, `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
       rmSync(dir, { recursive: true, force: true });
       // The exit status is the number of conflicts; anything else (a binary file, no git) is a failure.
       const status = error ? (typeof error.code === 'number' ? error.code : -1) : 0;
@@ -138,4 +138,57 @@ export async function trialMerge(mine: string | null, base: string | null, their
   if (theirs === null) return { conflicts: [], whole: 'deleted-there' };
   const { conflicts, merged } = await mergeTexts(mine, base ?? '', theirs);
   return { conflicts: conflicts === 0 ? [] : parseMerged(merged, mine) };
+}
+
+/**
+ * How the two sides collide, which decides what can be done about it:
+ * - `apart`: both only added lines, at the same place. Moving one addition a line away merges.
+ * - `theirs`: this side only adds; the other side rewrote the lines it adds next to.
+ * - `mine`: this side changes or removes lines the other side changed too, or added next to.
+ *   No placement of such a change merges: one has to be made on top of the other.
+ */
+export type Collision = 'apart' | 'theirs' | 'mine';
+
+/** Whether every line of `base` that is not blank is still in `side`, in order. */
+function keeps(side: string[], base: string[]): boolean {
+  let at = 0;
+  for (const line of base) {
+    if (!line.trim()) continue;
+    at = side.indexOf(line, at) + 1;
+    if (at === 0) return false;
+  }
+  return true;
+}
+
+/** The strongest kind of collision among the conflicts of a merge with `git merge-file --diff3` markers. */
+export function parseCollision(merged: string): Collision {
+  const BASE = `${'|'.repeat(MARKER)} `;
+  let found: Collision = 'apart';
+  let side: 'none' | 'ours' | 'base' | 'theirs' = 'none';
+  let ours: string[] = [];
+  let base: string[] = [];
+  let theirs: string[] = [];
+  for (const line of merged.split('\n')) {
+    if (side === 'none' && line.startsWith(OURS)) {
+      side = 'ours';
+      ours = [];
+      base = [];
+      theirs = [];
+    } else if (side === 'ours' && line.startsWith(BASE)) side = 'base';
+    else if (side === 'base' && line === SPLIT) side = 'theirs';
+    else if (side === 'theirs' && line.startsWith(THEIRS)) {
+      side = 'none';
+      if (!keeps(ours, base)) return 'mine';
+      if (!keeps(theirs, base)) found = 'theirs';
+    } else if (side === 'ours') ours.push(line);
+    else if (side === 'base') base.push(line);
+    else if (side === 'theirs') theirs.push(line);
+  }
+  return found;
+}
+
+/** How `mine` and `theirs` collide, when they do not merge: see `Collision`. */
+export async function collision(mine: string, base: string, theirs: string): Promise<Collision> {
+  const [a, b, c] = [mine, base, theirs].map((text) => text.replace(/\r\n/g, '\n')) as [string, string, string];
+  return parseCollision((await mergeTexts(a, b, c, ['--diff3'])).merged);
 }

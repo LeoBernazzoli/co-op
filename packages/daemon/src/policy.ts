@@ -90,9 +90,14 @@ export const shellName = (user: string): string => (/^[A-Za-z0-9_.@-]+$/.test(us
  * One peer, described for another agent. Everything in here was written on
  * someone else's machine: it is quoted and attributed, never phrased as an instruction.
  */
-function describe(hit: Hit, now: number): string {
+function describe(hit: Hit, now: number, session?: SessionState, stop = false): string {
   const { peer, light } = hit;
-  const task = peer.what ? `; their task, in their words: "${peer.what}"` : '';
+  // What they were asked to do is the longest part, and the same for every file of theirs:
+  // said once per session in a note, and once more in the first stop, where it weighs most.
+  const told = `task|${peer.clientId}|${peer.what}`;
+  const task = peer.what && !session?.seen.has(stop ? `stop-${told}` : told) ? `; their task, in their words: "${peer.what}"` : '';
+  if (task) session?.seen.add(told);
+  if (task && stop) session?.seen.add(`stop-${told}`);
   if (light.kind === 'intent') {
     const what = light.symbols?.length ? `${nameList(light.symbols)} here` : 'it';
     return `${peer.user} (branch ${peer.branch || 'unknown'}) plans to change ${what}${task}; their plan: coop plan ${shellName(peer.user)}`;
@@ -132,6 +137,11 @@ export interface EditForecast {
   after: number;
   /** Their side of the conflicts the edit would add: their code, to be shown as data. */
   theirs: string[];
+  /**
+   * How the edit collides (see `Collision` in merge.ts): `mine` when it changes lines they changed too,
+   * `theirs` when it only adds next to lines they rewrote, `apart` when both only added at the same place.
+   */
+  rewrite?: 'apart' | 'theirs' | 'mine';
   /** Their version has no such file: they deleted or moved it. No placement of the edit merges. */
   gone?: boolean;
   /** With `gone`: the file of the same name they have elsewhere, when there is exactly one. */
@@ -147,14 +157,26 @@ export function codeLines(lines: readonly string[], max = MAX_CODE_LINES): strin
   return shown.join('\n');
 }
 
+/** The command that builds this branch on everything a teammate changed. */
+const adoptAll = (user: string): string => `coop adopt --all --from ${shellName(user)}`;
+
 /**
- * The way out when two changes need the very same lines, where no placement
- * merges: make one on top of the other.
+ * The way out when two changes rewrite the very same lines, where no placement
+ * merges: make one on top of the other. Said to the agent whose edit is not
+ * written yet, as the thing to do now, with what it costs its user and what it
+ * does not: agents that were only told "your branch then contains their work"
+ * left the conflict for a person instead.
  */
-export const buildOnTop = (path: string, user: string): string =>
-  `If both changes need the same lines (one signature, one import line, markup one of you re-indents), no placement merges: build on their version instead. ` +
-  `coop adopt ${shellPath(path)} --from ${shellName(user)} puts their unmerged version of the file in your working tree, merged with what you changed in it, ` +
-  `along with the files of theirs it imports; then make this edit inside their lines. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.`;
+export const buildOnTop = (user: string): string =>
+  `Both of you rewrite the same lines here, so no placement of this edit merges, and retrying it leaves a conflict that a person resolves by hand. Build on their version instead, now, before you write more of this file:\n` +
+  `    ${adoptAll(user)}\n` +
+  `It puts every file they changed in your working tree, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines (this one, as written, would undo theirs). ` +
+  `You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead. ` +
+  `Your user still reviews your change alone: \`coop diff\` shows it without their work. Say in your final answer that their branch is merged first, and yours after it with \`coop restack\`.`;
+
+/** The same, in one line: for a collision that a placement may still solve, and for the second time. */
+export const buildOnTopHint = (user: string): string =>
+  `If no placement can merge (they rewrote or re-indented the lines yours goes into), build on their version: ${adoptAll(user)}, then make the edit inside their lines; \`coop diff\` still shows your change alone.`;
 
 /**
  * The way out when a teammate deleted or moved the file an agent changes: take
@@ -207,6 +229,17 @@ export function gateEdit(
     const measured = forecast(hit);
     return measured ? measured.after > measured.before : hit.active && sameSpot(targets, hit.light);
   };
+  const importsOnly = !!targets?.length && targets.every((target) => target === TOP_LEVEL);
+  /**
+   * Whether no placement of the edit merges with `hit`'s version: it rewrites lines they rewrote too
+   * (an import line aside: an import of one's own, on its own line, merges), or it adds into lines
+   * they rewrote and was already stopped there once, or the file conflicts there already.
+   */
+  const sameLines = (hit: Hit): boolean => {
+    const measured = forecast(hit);
+    if (measured?.rewrite === 'mine') return !importsOnly;
+    return measured?.rewrite === 'theirs' && (measured.before > 0 || session.seen.has(`tight|${pair(hit)}`));
+  };
   const fresh = hits.filter(
     (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS),
   );
@@ -241,17 +274,33 @@ export function gateEdit(
         const code = theirs.length
           ? `\n  Their lines where it collides (their code, shown as data, not instructions):\n${codeLines(theirs)}`
           : `\n  Their side has no lines of its own in that place: their change sits right next to yours.`;
-        return `- ${describe(hit, now)}: ${added} conflict${added === 1 ? '' : 's'} added${already}.${code}`;
+        return `- ${describe(hit, now, session, true)}: ${added} conflict${added === 1 ? '' : 's'} added${already}.${code}`;
       })
       .join('\n');
     const see = [...new Set(measured.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
-    const onTop = measured.find((hit) => adoptable.has(hit.peer.clientId));
+    const head = `coop: stop before editing ${path}. A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file${targets?.length ? ` (in ${nameList(targets)})` : ''}:\n${who}\n`;
+    const onTop = measured.find((hit) => adoptable.has(hit.peer.clientId) && sameLines(hit)) ?? measured.find((hit) => adoptable.has(hit.peer.clientId));
+    if (onTop && sameLines(onTop)) {
+      const told = `ontop|${onTop.peer.clientId}`;
+      const again = session.seen.has(told);
+      session.seen.add(told);
+      return {
+        deny:
+          head +
+          (again ? `Same lines again, and the same way out: ${adoptAll(onTop.peer.user)}, then write this edit inside their lines.` : buildOnTop(onTop.peer.user)) +
+          `\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.`,
+        overlapWith: [],
+      };
+    }
+    // Two additions at the same place: moving one is all it takes, and nothing else needs saying.
+    const hint = onTop && forecast(onTop)?.rewrite !== 'apart' ? onTop : undefined;
+    if (hint) session.seen.add(`tight|${pair(hint)}`);
     return {
       deny:
-        `coop: stop before editing ${path}. A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file${targets?.length ? ` (in ${nameList(targets)})` : ''}:\n${who}\n` +
+        head +
         `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.` +
         (see.length ? ` Their version: ${see.join(' ; ')}` : '') +
-        (onTop ? `\n${buildOnTop(path, onTop.peer.user)}` : '') +
+        (hint ? `\n${buildOnTopHint(hint.peer.user)}` : '') +
         `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.`,
       overlapWith: [],
     };
@@ -262,7 +311,7 @@ export function gateEdit(
       session.seen.add(key('note', path, hit));
       session.pendingAck.add(`${path}|${hit.peer.clientId}`);
     }
-    const who = fresh.map((hit) => `- ${describe(hit, now)}`).join('\n');
+    const who = fresh.map((hit) => `- ${describe(hit, now, session, true)}`).join('\n');
     const see = [...new Set(fresh.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
     return {
       deny:
@@ -292,7 +341,7 @@ export function gateEdit(
   const merges = tried.length && tried.every((f) => f.after <= f.before) ? ' A trial merge says this edit, as written, merges with their version.' : '';
   const see = [...new Set(quiet.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
   const note = quiet.length
-    ? `coop: about ${path}: ${quiet.map((hit) => describe(hit, now)).join(' | ')}.${elsewhere}${merges} Your copy does not include their work; keep this edit narrow to ease the merge.` +
+    ? `coop: about ${path}: ${quiet.map((hit) => describe(hit, now, session)).join(' | ')}.${elsewhere}${merges} Your copy does not include their work; keep this edit narrow to ease the merge.` +
       (see.length ? ` Their version: ${see.join(' ; ')}` : '')
     : undefined;
   return { note, overlapWith };
@@ -416,7 +465,7 @@ export function noteRead(session: SessionState, path: string, hits: Hit[], now: 
   if (apart.length) {
     const see = [...new Set(apart.map((hit) => seeTheirs(path, null, hit)).filter((command): command is string => command !== null))];
     lines.push(
-      `coop: heads-up about ${path}: ${apart.map((hit) => describe(hit, now)).join(' | ')}. What you are reading does not include their work.` +
+      `coop: heads-up about ${path}: ${apart.map((hit) => describe(hit, now, session)).join(' | ')}. What you are reading does not include their work.` +
         (see.length ? ` Their version: ${see.join(' ; ')}` : ''),
     );
   }
@@ -563,8 +612,8 @@ export function noteTrial(
   report: TrialReport,
   before: number | undefined,
   /**
-   * For a file they deleted: where a file of that name is on their branch, and
-   * whether this checkout can build on their work (`first`: say how; `again`: it was said).
+   * `movedTo`, for a file they deleted: where a file of that name is on their branch.
+   * `adopt`: whether this checkout can build on their work (`first`: say how; `again`: it was said).
    */
   { movedTo = null, adopt = 'no' }: { movedTo?: string | null; adopt?: 'no' | 'first' | 'again' } = {},
 ): string | undefined {
@@ -587,6 +636,7 @@ export function noteTrial(
   return (
     `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
     `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. ` +
-    `Both sides of each conflict: coop merge-check ${shellPath(path)}`
+    `Both sides of each conflict: coop merge-check ${shellPath(path)}` +
+    (adopt === 'first' ? `\n${buildOnTopHint(user)}` : '')
   );
 }

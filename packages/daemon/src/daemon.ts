@@ -43,6 +43,7 @@ import {
   commitsSince,
   commonBase,
   currentBranch,
+  diffBetween,
   fileAt,
   fileDiff,
   fileHunks,
@@ -57,10 +58,11 @@ import {
   repoKey,
   resolveCommit,
   roomFor,
+  treeDiff,
   untrackedFiles,
   type FileHunks,
 } from './git.ts';
-import { mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
+import { collision, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
 import { GONE, GONE_HASH, LANDED, Stack, asFile, importSpecifiers, landedScore, resolveAmong, siblingsOf, snapshotHash } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
@@ -346,6 +348,18 @@ export interface AdoptResult {
   related: string[];
 }
 
+/** What `coop diff` prints: this branch's own change, without the teammate's work it is built on. */
+export interface OwnDiff {
+  ok: boolean;
+  error?: string;
+  branch: string;
+  /** Whose unmerged work the branch is built on, and how many files of it; null when nobody's. */
+  builtOn: { user: string; files: number } | null;
+  diff: string;
+  /** Files of this checkout that git does not track yet: `git diff` never shows those. */
+  added: string[];
+}
+
 /** What `coop stack` prints: what this branch is built on, and who builds on it. */
 export interface StackReport {
   branch: string;
@@ -515,6 +529,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const adoptedChecks = new Map<string, NodeJS.Timeout>();
   /** Teammates whose deletions this checkout was already told how to build on. */
   const toldRestructure = new Set<string>();
+  /** The same for two rewrites of the same lines. */
+  const toldOnTop = new Set<string>();
   let version = 0;
   let lastPublished = '';
   let ownPlan: (OwnPlan & { at: number; sessionId: string; symbols: Map<string, string[]> }) | null = null;
@@ -1424,15 +1440,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return stack.snapshot(hash) ?? undefined;
   };
 
-  const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence): Promise<Trial> => {
+  /** The text of `path` that both this checkout's version and a teammate's come from; null when there was no such file. */
+  const sharedBase = async (path: string, theirs: CodeReply, peer: Presence): Promise<string | null> => {
     const snapshot = sharedSnapshot(path, peer);
-    if (snapshot !== undefined) return trialMerge(mine, snapshot, theirs.status === 'deleted' ? null : theirs.text);
+    if (snapshot !== undefined) return snapshot;
     // The commit both sides' work started from. Their branch may have left main at a commit
     // this checkout has not fetched: then this checkout's own base is the best guess.
     const ours = await baseCommit(repo.root);
     const base = ours && theirs.base && ours !== theirs.base ? ((await commonBase(repo.root, ours, theirs.base)) ?? ours) : ours;
-    return trialMerge(mine, base ? await fileAt(repo.root, base, path) : null, theirs.status === 'deleted' ? null : theirs.text);
+    return base ? fileAt(repo.root, base, path) : null;
   };
+
+  const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence): Promise<Trial> =>
+    trialMerge(mine, await sharedBase(path, theirs, peer), theirs.status === 'deleted' ? null : theirs.text);
 
   const conflictCount = (trial: Trial): number => (trial.whole ? 1 : trial.conflicts.length);
 
@@ -1477,8 +1497,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       // The way out of a deletion is to build on their restructure: said in full once per teammate.
       const restructure = report.whole === 'deleted-there' && canAdoptFrom(peer);
-      const note = noteTrial(report, before, { movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure ? (toldRestructure.has(peer.clientId) ? 'again' : 'first') : 'no' });
-      if (note && restructure) toldRestructure.add(peer.clientId);
+      // So is the way out of two rewrites of the same lines, for the side whose lines are already written.
+      const onTop = !report.whole && count > 0 && canAdoptFrom(peer);
+      const said = restructure ? toldRestructure : toldOnTop;
+      const note = noteTrial(report, before, { movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no' });
+      if (note && (restructure || onTop)) said.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, count);
       if (note) {
@@ -1615,9 +1638,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Their side of the conflicts that were not there before the edit.
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join('\n')));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join('\n')));
+        // Two additions side by side can be moved apart; a rewrite of the same lines cannot.
+        let rewrite: EditForecast['rewrite'];
+        if (!after.whole && after.conflicts.length > before.conflicts.length && theirs.status !== 'deleted') {
+          rewrite = await collision(next, (await sharedBase(path, theirs, peer)) ?? '', theirs.text).catch(() => undefined);
+        }
         forecasts.set(peer.clientId, {
           before: conflictCount(before),
           after: conflictCount(after),
+          ...(rewrite ? { rewrite } : {}),
           theirs: added.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
           ...(after.whole === 'deleted-there' ? { gone: true, movedTo: movedTo(peer, path) } : {}),
         });
@@ -2000,6 +2029,33 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return { dropped };
   };
 
+  /**
+   * This branch's own change: the working tree against main, or against main with the teammate's
+   * files it is built on. What a developer reviews when the tree also holds a teammate's work.
+   */
+  const ownDiff = async (stat: boolean): Promise<OwnDiff> => {
+    await rescan();
+    const taken = stack.adopted(own.branch);
+    const first = taken[0];
+    const blank: OwnDiff = { ok: false, branch: own.branch, builtOn: first ? { user: first.user, files: taken.length } : null, diff: '', added: [] };
+    if (!ownBase) return { ...blank, error: 'no main branch found to compare with' };
+    const theirs = new Map(taken.map((item) => [item.path, item]));
+    const untracked = await untrackedFiles(repo.root);
+    // A file of theirs that git does not track here: git would call it deleted. It is compared with what was taken.
+    const loose = untracked.filter((path) => theirs.has(path));
+    const tracked = await treeDiff(repo.root, ownBase, loose, stat);
+    if (tracked === null) return { ...blank, error: 'git could not compare the working tree with what this branch is built on' };
+    const parts = [tracked];
+    for (const path of loose) {
+      const item = theirs.get(path);
+      const disk = readOwn(path);
+      if (!item || 'error' in disk || disk.text === null || snapshotHash(disk.text) === item.baseHash) continue;
+      const changed = await diffBetween(repo.root, stack.snapshotPath(item.baseHash), join(repo.root, path), path);
+      if (changed) parts.push(stat ? ` ${path} (a new file of ${item.user}'s, changed here)\n` : changed);
+    }
+    return { ...blank, ok: true, diff: parts.join(''), added: untracked.filter((path) => !theirs.has(path)).slice(0, LIMITS.maxLights) };
+  };
+
   const stackReport = async (): Promise<StackReport> => {
     await rescan();
     const taken = stack.adopted(own.branch);
@@ -2315,6 +2371,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         } else if (route === 'POST /restack') {
           const body = JSON.parse(await readBody(req)) as { onto?: unknown; landed?: unknown };
           reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true));
+        } else if (route === 'GET /diff') {
+          reply(res, await ownDiff(url.searchParams.get('stat') === '1'));
         } else if (route === 'GET /stack') {
           reply(res, await stackReport());
         } else if (route === 'POST /rescan') {
