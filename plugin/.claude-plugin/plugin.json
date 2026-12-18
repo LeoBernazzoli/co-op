@@ -18,7 +18,7 @@
     "server_url": {
       "type": "string",
       "title": "Relay server URL",
-      "description": "WebSocket URL of your team's coop-server, for example ws://192.168.1.20:7667. Leave empty to read it from .coop.json in the repository.",
+      "description": "WebSocket URL of your team's coop-server, for example wss://relay.example.com:7667, or ws://192.168.1.20:7667 inside a VPN. Leave empty to read it from .coop.json in the repository.",
       "required": false
     },
     "team_token": {

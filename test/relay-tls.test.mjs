@@ -1,0 +1,174 @@
+// The relay over TLS, end to end without Claude: two checkouts meet through a
+// wss:// relay whose private certificate they trust, and `coop status` says
+// in fixed words why a checkout cannot reach a relay over TLS.
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { connect } from 'node:tls';
+import { SERVER, developer, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+
+const TOKEN = 'tls-token';
+const hasOpenssl = spawnSync('openssl', ['version']).status === 0;
+
+let world;
+let relay;
+let alice;
+let bob;
+let pki;
+
+/** A self-signed certificate for `names` (for example DNS:localhost), written to dir/<stem>.{cert,key}.pem. */
+function certificate(dir, stem, commonName, names) {
+  const cert = join(dir, `${stem}.cert.pem`);
+  const key = join(dir, `${stem}.key.pem`);
+  const made = spawnSync('openssl', [
+    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '2',
+    '-subj', `/CN=${commonName}`, '-addext', `subjectAltName=${names}`, '-keyout', key, '-out', cert,
+  ]);
+  assert.equal(made.status, 0, String(made.stderr));
+  return { cert, key };
+}
+
+/** The common name of the certificate a TLS server presents now. */
+function presented(port) {
+  return new Promise((resolve, reject) => {
+    const socket = connect({ host: '127.0.0.1', port, rejectUnauthorized: false }, () => {
+      resolve(socket.getPeerCertificate().subject.CN);
+      socket.destroy();
+    });
+    socket.once('error', reject);
+  });
+}
+
+const relayLine = async (dev) => /^relay: +(.*)$/m.exec((await dev.coop('status')).stdout)?.[1] ?? '';
+
+before(async () => {
+  if (!hasOpenssl) return;
+  world = await makeWorld({ 'README.md': '# x\n', 'src/a.ts': 'export const a = 1;\n' }, ['alice', 'bob']);
+  pki = {
+    relay: certificate(world.dir, 'relay', 'relay', 'DNS:localhost,IP:127.0.0.1'),
+    renewed: certificate(world.dir, 'renewed', 'renewed', 'DNS:localhost,IP:127.0.0.1'),
+    elsewhere: certificate(world.dir, 'elsewhere', 'elsewhere', 'DNS:relay.example.invalid'),
+  };
+  // The files the relay reads; replaced by the renewed pair in the SIGHUP test.
+  pki.live = { cert: join(world.dir, 'live.cert.pem'), key: join(world.dir, 'live.key.pem') };
+  copyFileSync(pki.relay.cert, pki.live.cert);
+  copyFileSync(pki.relay.key, pki.live.key);
+  relay = await startRelay(world.dir, TOKEN, { tls: pki.live });
+  // Trusting the relay's certificate takes nothing from co-op: the environment Claude Code starts with.
+  alice = developer('alice', world.clones.alice, relay, TOKEN, { NODE_EXTRA_CA_CERTS: pki.relay.cert });
+  bob = developer('bob', world.clones.bob, relay, TOKEN, { NODE_EXTRA_CA_CERTS: pki.relay.cert });
+});
+
+after(async () => {
+  await alice?.stop();
+  await bob?.stop();
+  await relay?.stop();
+  world?.cleanup();
+});
+
+test('two checkouts meet through a wss:// relay whose certificate they trust', { skip: !hasOpenssl && 'needs openssl' }, async () => {
+  assert.match(relay.output(), /listening on wss:\/\//);
+  assert.doesNotMatch(relay.output(), /warning: plain WebSocket/);
+  await alice.hook('SessionStart');
+  await bob.hook('SessionStart');
+  writeFileSync(join(alice.clone, 'src/a.ts'), 'export const a = 2;\n');
+  await alice.hook('PostToolUse', { tool: 'Edit', file: 'src/a.ts' });
+  await waitFor(async () => (await bob.who()).peers.find((p) => p.user === 'alice')?.lights.some((l) => l.path === 'src/a.ts'), {
+    what: "alice's light to reach bob over TLS",
+  });
+  assert.equal(await relayLine(bob), `connected to ${relay.url}`);
+});
+
+test('status says why a wss:// relay cannot be reached, in fixed words', { skip: !hasOpenssl && 'needs openssl' }, async () => {
+  // Bob's next session starts without trusting the certificate: it replaces his daemon, which then cannot get in.
+  const untrusting = developer('bob', world.clones.bob, relay, TOKEN);
+  await untrusting.hook('SessionStart');
+  await waitFor(async () => /not trusted/.test(await relayLine(untrusting)), { what: 'the untrusted certificate to be reported' });
+  assert.equal(
+    await relayLine(untrusting),
+    `NOT connected to ${relay.url}: its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment Claude Code starts with) (retrying)`,
+  );
+
+  // A trusted certificate, for another name.
+  const other = await startRelay(world.dir, TOKEN, { tls: pki.elsewhere });
+  try {
+    const misnamed = developer('bob', world.clones.bob, other, TOKEN, { NODE_EXTRA_CA_CERTS: pki.elsewhere.cert });
+    await misnamed.hook('SessionStart');
+    await waitFor(async () => /another host name/.test(await relayLine(misnamed)), { what: 'the wrong host name to be reported' });
+    assert.equal(await relayLine(misnamed), `NOT connected to ${other.url}: its TLS certificate is for another host name (retrying)`);
+  } finally {
+    await other.stop();
+  }
+
+  // The scheme the other way round, both ways.
+  const plain = developer('bob', world.clones.bob, { url: `ws://127.0.0.1:${relay.port}` }, TOKEN, { NODE_EXTRA_CA_CERTS: pki.relay.cert });
+  await plain.hook('SessionStart');
+  await waitFor(async () => /speaks TLS/.test(await relayLine(plain)), { what: 'a ws:// address to a TLS relay to be reported' });
+  assert.equal(await relayLine(plain), `NOT connected to ws://127.0.0.1:${relay.port}: it speaks TLS: should the address start with wss:// instead of ws://? (retrying)`);
+
+  const cleartext = await startRelay(world.dir, TOKEN);
+  try {
+    const secure = developer('bob', world.clones.bob, { url: `wss://localhost:${cleartext.port}` }, TOKEN, { NODE_EXTRA_CA_CERTS: pki.relay.cert });
+    await secure.hook('SessionStart');
+    await waitFor(async () => /does not speak TLS/.test(await relayLine(secure)), { what: 'a wss:// address to a plain relay to be reported' });
+    assert.equal(
+      await relayLine(secure),
+      `NOT connected to wss://localhost:${cleartext.port}: it does not speak TLS: should the address start with ws:// instead of wss://? (retrying)`,
+    );
+  } finally {
+    await cleartext.stop();
+  }
+
+  // Trusting it again brings bob back.
+  await bob.hook('SessionStart');
+  await waitFor(async () => (await relayLine(bob)) === `connected to ${relay.url}`, { what: 'bob to connect again' });
+});
+
+test('on SIGHUP the relay reads a renewed certificate; a pair that does not load leaves the old one', { skip: !hasOpenssl && 'needs openssl' }, async () => {
+  assert.equal(await presented(relay.port), 'relay');
+  copyFileSync(pki.renewed.cert, pki.live.cert);
+  copyFileSync(pki.relay.key, pki.live.key); // the new certificate with the old key: not a pair
+  relay.child.kill('SIGHUP');
+  await waitFor(() => /not reloaded, the old pair stays/.test(relay.output()), { what: 'the bad pair to be refused' });
+  assert.equal(await presented(relay.port), 'relay');
+
+  copyFileSync(pki.renewed.key, pki.live.key);
+  relay.child.kill('SIGHUP');
+  await waitFor(() => /TLS certificate and key read again/.test(relay.output()), { what: 'the renewed pair to be read' });
+  assert.equal(await presented(relay.port), 'renewed');
+  // Connections open before the renewal carry on.
+  assert.equal(await relayLine(alice), `connected to ${relay.url}`);
+});
+
+test('the relay refuses half a TLS setup and a pair that does not match, before it listens', { skip: !hasOpenssl && 'needs openssl' }, async () => {
+  const db = ['--port', '0', '--token', TOKEN, '--db', ':memory:'];
+  const half = await run(process.execPath, [SERVER, ...db, '--tls-cert', pki.relay.cert]);
+  assert.equal(half.code, 1);
+  assert.match(half.stderr, /--tls-cert and --tls-key go together/);
+
+  const missing = await run(process.execPath, [SERVER, ...db, '--tls-cert', pki.relay.cert, '--tls-key', join(world.dir, 'nope.pem')]);
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /cannot read the TLS key .*nope\.pem/);
+
+  const mismatched = await run(process.execPath, [SERVER, ...db, '--tls-cert', pki.relay.cert, '--tls-key', pki.renewed.key]);
+  assert.equal(mismatched.code, 1);
+  assert.match(mismatched.stderr, /do not load as a pair/);
+  assert.doesNotMatch(mismatched.stdout, /listening/);
+});
+
+test('a plain relay on a network interface warns that the token and code travel unencrypted', async () => {
+  const child = spawn(process.execPath, [SERVER, '--host', '0.0.0.0', '--port', '0', '--token', TOKEN, '--db', ':memory:'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  child.stderr.on('data', (chunk) => (output += chunk));
+  try {
+    await waitFor(() => /warning: plain WebSocket on a network interface/.test(output), { what: `the warning: ${output}` });
+  } finally {
+    await new Promise((resolve) => {
+      child.once('exit', resolve);
+      child.kill('SIGTERM');
+    });
+  }
+});

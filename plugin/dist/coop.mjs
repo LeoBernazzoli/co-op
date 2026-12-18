@@ -448,7 +448,7 @@ async function hunksBetween(root, before, after) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+1f9270dac7" : "dev";
+var BUILD = true ? "0.1.0+f75aa24555" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -485,7 +485,8 @@ async function resolveConfig(repo) {
 }
 function settingsDigest(config) {
   const graph2 = process.env.COOP_GRAPH?.trim() ?? "";
-  return createHash2("sha256").update(JSON.stringify({ ...config, graph: graph2 })).digest("hex").slice(0, 24);
+  const ca = process.env.NODE_EXTRA_CA_CERTS?.trim() ?? "";
+  return createHash2("sha256").update(JSON.stringify({ ...config, graph: graph2, ...ca ? { ca } : {} })).digest("hex").slice(0, 24);
 }
 
 // packages/daemon/src/repo.ts
@@ -1724,6 +1725,8 @@ function noteTrial(report, before) {
 }
 
 // packages/daemon/src/relay.ts
+import { isIP } from "node:net";
+import { connect } from "node:tls";
 var REFUSALS = {
   auth: "wrong team token",
   version: "it speaks another protocol version (update the plugin, or the relay)",
@@ -1731,6 +1734,53 @@ var REFUSALS = {
   client: "it did not accept the checkout id",
   user: "it did not accept the user name"
 };
+var UNREACHABLE = "cannot reach it";
+var UNTRUSTED = "its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment Claude Code starts with)";
+var TLS_PROBLEMS = {
+  DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
+  SELF_SIGNED_CERT_IN_CHAIN: UNTRUSTED,
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: UNTRUSTED,
+  UNABLE_TO_GET_ISSUER_CERT: UNTRUSTED,
+  UNABLE_TO_GET_ISSUER_CERT_LOCALLY: UNTRUSTED,
+  ERR_TLS_CERT_ALTNAME_INVALID: "its TLS certificate is for another host name",
+  CERT_HAS_EXPIRED: "its TLS certificate has expired",
+  CERT_NOT_YET_VALID: "its TLS certificate is not valid yet (is the clock right?)",
+  ERR_SSL_WRONG_VERSION_NUMBER: "it does not speak TLS: should the address start with ws:// instead of wss://?",
+  ERR_SSL_PACKET_LENGTH_TOO_LONG: "it does not speak TLS: should the address start with ws:// instead of wss://?"
+};
+var SPEAKS_TLS = "it speaks TLS: should the address start with wss:// instead of ws://?";
+var TLS_TEXTS = /* @__PURE__ */ new Set([...Object.values(TLS_PROBLEMS), SPEAKS_TLS]);
+function tlsProblem(url, timeoutMs = 5e3) {
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    return Promise.resolve(null);
+  }
+  const secure = target.protocol === "wss:";
+  if (!secure && target.protocol !== "ws:") return Promise.resolve(null);
+  const host = target.hostname.replace(/^\[|\]$/g, "");
+  const port = Number(target.port || (secure ? 443 : 80));
+  return new Promise((resolve4) => {
+    const socket = connect({
+      host,
+      port,
+      // A server name is sent for a host name only: TLS does not allow an IP address there.
+      servername: isIP(host) ? void 0 : host,
+      ALPNProtocols: ["http/1.1"],
+      // Behind a ws:// address the question is only whether it speaks TLS at all.
+      rejectUnauthorized: secure
+    });
+    const done = (problem) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve4(problem);
+    };
+    const timer = setTimeout(() => done(null), timeoutMs);
+    socket.once("secureConnect", () => done(secure ? null : SPEAKS_TLS));
+    socket.once("error", (error) => done(secure ? TLS_PROBLEMS[error.code ?? ""] ?? null : null));
+  });
+}
 var Relay = class {
   connected = false;
   /** While not connected: why, when known ("it refused the connection: wrong team token"). */
@@ -1807,7 +1857,14 @@ var Relay = class {
       this.socket = null;
       const wasConnected = this.connected;
       this.connected = false;
-      if (!refused) this.problem = wasConnected ? "the connection was lost" : opened ? "it closed the connection before letting this checkout in" : "cannot reach it";
+      if (!refused) {
+        if (wasConnected) this.problem = "the connection was lost";
+        else if (opened) this.problem = "it closed the connection before letting this checkout in";
+        else {
+          if (!TLS_TEXTS.has(this.problem ?? "")) this.problem = UNREACHABLE;
+          setImmediate(() => void this.explainUnreachable());
+        }
+      }
       if (wasConnected) {
         this.handlers.log("relay: connection lost");
         this.handlers.onDown();
@@ -1815,13 +1872,24 @@ var Relay = class {
       this.retryLater();
     };
     socket.addEventListener("close", down);
+    let closing = false;
     socket.addEventListener("error", () => {
-      try {
-        socket.close();
-      } catch {
+      if (!closing) {
+        closing = true;
+        try {
+          socket.close();
+        } catch {
+        }
       }
       down();
     });
+  }
+  /** Replaces "cannot reach it" with the TLS problem behind it, when there is one. */
+  async explainUnreachable() {
+    const problem = await tlsProblem(this.url);
+    if (this.stopped || this.connected || !(this.problem === UNREACHABLE || TLS_TEXTS.has(this.problem ?? ""))) return;
+    if (problem && problem !== this.problem) this.handlers.log(`relay: ${problem}`);
+    this.problem = problem ?? UNREACHABLE;
   }
   retryLater() {
     if (this.stopped || this.timer) return;

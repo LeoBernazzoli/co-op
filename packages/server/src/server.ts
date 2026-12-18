@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -30,11 +31,25 @@ export interface ServerOptions {
   dbPath: string;
   /** How long the lights of a disconnected checkout are kept: its changes are still unmerged. */
   offlineTtlMs: number;
+  /** Certificate chain and private key, PEM: the relay then speaks `wss://`. Without them, plain `ws://`. */
+  tls?: TlsFiles;
   log?: (line: string) => void;
+}
+
+export interface TlsFiles {
+  cert: string | Buffer;
+  key: string | Buffer;
 }
 
 export interface RunningServer {
   port: number;
+  /** Whether it speaks `wss://`. */
+  tls: boolean;
+  /**
+   * Swaps in a renewed certificate and key for new connections; open ones keep theirs.
+   * Throws, keeping the old pair, when the pair does not load. Only on a relay started with TLS.
+   */
+  reloadTls(tls: TlsFiles): void;
   close(): Promise<void>;
 }
 
@@ -284,6 +299,16 @@ interface Member {
 
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
   const log = options.log ?? (() => {});
+  const respond = (req: IncomingMessage, res: ServerResponse) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
+    } else {
+      res.writeHead(426, { 'content-type': 'text/plain' }).end('coop-server speaks WebSocket');
+    }
+  };
+  // A certificate or key that does not load fails here, before anything is opened or listens.
+  const secure = options.tls ? createTlsServer({ cert: options.tls.cert, key: options.tls.key }, respond) : null;
+  const http = secure ?? createServer(respond);
   const store = new Store(options.dbPath);
   /** room -> clientId -> live connection */
   const rooms = new Map<string, Map<string, { ws: WebSocket; user: string }>>();
@@ -300,13 +325,6 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     for (const [clientId, peer] of rooms.get(room) ?? []) if (clientId !== exceptClientId) send(peer.ws, msg);
   };
 
-  const http = createServer((req, res) => {
-    if (req.url === '/health') {
-      res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
-    } else {
-      res.writeHead(426, { 'content-type': 'text/plain' }).end('coop-server speaks WebSocket');
-    }
-  });
   const wss = new WebSocketServer({ server: http, maxPayload: LIMITS.maxMessageBytes });
 
   wss.on('connection', (ws) => {
@@ -550,6 +568,11 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
   return {
     port: (http.address() as AddressInfo).port,
+    tls: secure !== null,
+    reloadTls: (tls) => {
+      if (!secure) throw new Error('this relay was started without TLS');
+      secure.setSecureContext({ cert: tls.cert, key: tls.key });
+    },
     close: async () => {
       clearInterval(liveness);
       clearInterval(sweep);
