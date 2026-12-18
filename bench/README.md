@@ -144,7 +144,7 @@ What the sessions left was measured afterwards by the same pipeline: their two p
 **The merge still conflicted, in one file instead of six or seven.** Of the nine files both agents changed, eight merged cleanly: the `Settings` type and its defaults, both pages, their tests, the toolbar's tests and the shared stylesheet. The toolbar component did not. It cost about 12% more than the run without code sharing and 34% more than the baseline, and the second session ran almost three minutes longer than the first.
 
 - **The agents read each other's code before writing next to it.** One of them ran `coop show --diff` on every file the other had changed, eleven times in all, and `coop merge-check` three times, the last one as its final check next to the build.
-- **A stop that was acted on.** The first stop was on `src/types.ts`: an edit to `Settings` that would have collided with the other side's new field, shown in the stop. The agent read the other side's diff, placed its fields elsewhere in two smaller edits, and `coop merge-check` said "merges cleanly", which the real merge confirmed. The runner counts this stop as "made anyway", because it counts any later edit of the same file; that measure was written for the older stop and overstates here.
+- **A stop that was acted on.** The first stop was on `src/types.ts`: an edit to `Settings` that would have collided with the other side's new field, shown in the stop. The agent read the other side's diff, placed its fields elsewhere in two smaller edits, and `coop merge-check` said "merges cleanly", which the real merge confirmed. The runner counts this stop as "made anyway", because it counts any later edit of the same file; that measure was written for the older stop and overstates here. Reports now also count, apart, the stops followed by the very change that was denied.
 - **Edits that were let through.** In eight files the other side was changing, an agent's edit came with the note that the trial merge said it merged, instead of a stop. All eight merged.
 - **The file that still conflicts is one where no placement merges.** Both features changed the same import line and the same one-line signature of `Toolbar`, and the Search agent wrapped the toolbar's JSX in groups, re-indenting the lines the Export agent had inserted next to. It was stopped twice on that file (it rewrote it once in between), then sent the same file again, which goes through by design. It told the other side that the two versions cannot merge as text, how to resolve it, and recorded the toolbar's new structure as a decision.
 - **Nobody was left on the other side.** The Export agent had made its last tool call four seconds before that file was written and was composing its final answer; its session ended seven seconds later. co-op speaks through tool calls, so nothing could reach it. Its checkout answered for its code to the end. Since this run co-op also looks once more when an agent is about to finish, and holds it if a file stopped merging; the later runs have it.
@@ -221,9 +221,10 @@ runs[]
   outcome                   one of the outcomes above
   sessions.<feature>        duration, turns, cost, models, denied tool calls,
                             the session's final message, files changed
-  sessions.<feature>.coop   with --with-coop: hook calls, denials (and how many
-                            were edited anyway), notes, coop commands the agent
-                            ran, the trace file
+  sessions.<feature>.coop   with --with-coop: hook calls, denials (how many were
+                            followed by an edit of the same file, and how many
+                            by the very change denied), notes, coop commands the
+                            agent ran, the trace file
   filesTouchedByBoth
   merge.steps[].conflicts   path, type, hunks, conflicting lines
   checks.<feature>          build and test of the branch alone
@@ -242,7 +243,8 @@ runs[]
   duplicates.newComponents  built twice under different names
 withCoop, coop.build        whether co-op was on, and which plugin build
 summary.coop                totals of hook calls, denials, denials overridden,
-                            notes, agent-run commands
+                            denials repeated as they were, notes, agent-run
+                            commands
 summary.stackedRuns         runs in which one branch was built on the other
 summary.stackedOutcomes     how the second merge came out in those
 tasks                       sha256 of each prompt, to tell prompt versions apart
