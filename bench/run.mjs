@@ -81,6 +81,15 @@ const ALLOWED_TOOLS = [
   'Bash(npx vitest:*)',
 ];
 
+/**
+ * What a team pays when the two branches do not merge clean: a third session, the integrator,
+ * finishes the merge. Its cost and time count, so that both sides are measured to the same
+ * result, a merge that builds and passes its tests (#59).
+ */
+// The conflicts are listed because the session may run npm but not git.
+const resolvePrompt = (conflicts) =>
+  `The branches ${FEATURES.map((feature) => feature.name).join(' and ')} have been merged into main, in that order, and the merge is not finished. ${conflicts.length > 0 ? `These files conflict: ${conflicts.map((conflict) => `${conflict.path} (${conflict.type})`).join(', ')}.` : 'git merged it without a conflict, but it does not build or pass its tests.'} Finish the merge: resolve every conflict, keep what both branches do, and make \`npm run build\` and \`npm test\` pass.`;
+
 /** Added with --with-coop: the `coop` command the plugin's notes point to, and the plugin's skill. */
 const COOP_ALLOWED_TOOLS = ['Bash(coop:*)', 'Skill'];
 
@@ -823,6 +832,19 @@ async function mergeInOrder(repo, artifactsDir) {
   };
 }
 
+/** Redoes the merge that `mergeInOrder` stopped, leaves it as git left it, and lets a session finish it. */
+async function resolveMerge(repo, merge, options, artifactsDir, scrub) {
+  await git(repo, ['checkout', '--quiet', 'main']);
+  const merged = new Set(merge.steps.filter((step) => step.clean).map((step) => step.branch));
+  for (const feature of FEATURES.filter((feature) => !merged.has(feature.name))) {
+    if ((await git(repo, ['merge', '--no-ff', '--no-edit', `origin/${feature.name}`], { allowFailure: true })).code !== 0) break;
+  }
+  const session = await runClaudeSession(repo, resolvePrompt(merge.steps.flatMap((step) => step.conflicts)), { ...options, coop: null });
+  for (const key of ['finalMessage', 'error']) if (typeof session[key] === 'string') session[key] = scrub(session[key]);
+  for (const denial of session.permissionDenials) if (denial.target) denial.target = scrub(denial.target);
+  return { ...session, check: await checkTree(repo, 'resolved', { artifactsDir, scrub }) };
+}
+
 export function parseVitestSummary(output) {
   const line = stripAnsi(output)
     .split('\n')
@@ -1104,6 +1126,14 @@ async function runOnce(index, options, artifactsDir) {
       }
     }
 
+    // shortcut: a restacked merge that is not clean gets no integrator (it already fails the clean-merge target); give it one if such runs start to count for cost.
+    let resolution = null;
+    if (!options.dryRun && !restack?.merge && !(merge.clean && checks.merged?.ok)) {
+      say('the merge is not done: a third session finishes it');
+      resolution = await resolveMerge(integration, merge, options, artifactsDir, scrub);
+      say(`integrator: ${resolution.ok ? 'finished' : 'FAILED'} in ${formatDuration(resolution.durationMs)}, ${describeCheck(resolution.check)}`);
+    }
+
     const result = {
       index,
       appTree,
@@ -1114,6 +1144,7 @@ async function runOnce(index, options, artifactsDir) {
       checks,
       duplicates,
       ...(restack ? { restack } : {}),
+      ...(resolution ? { resolution } : {}),
     };
     result.outcome = classify(result);
     if (restack?.merge) result.restack.outcome = classifyRestacked(result);
@@ -1176,6 +1207,9 @@ function summarize(runs, withCoop) {
     sessionCostUsd: costs.some((cost) => typeof cost === 'number')
       ? Number(costs.reduce((sum, cost) => sum + (cost ?? 0), 0).toFixed(4))
       : null,
+    // The third session that finished a merge that was not clean, over all runs.
+    resolvedRuns: count((run) => Boolean(run.resolution?.check?.ok)),
+    resolutionCostUsd: Number(total((run) => run.resolution?.costUsd ?? 0).toFixed(4)),
     // What co-op did over all sessions. Null for a baseline.
     coop: withCoop
       ? {
@@ -1245,6 +1279,8 @@ function printRun(run) {
   }
   const duplicates = run.duplicates;
   out(`  duplicated work: ${duplicates.names.length ? duplicates.names.join(', ') : 'none'}${duplicates.files.length ? `  (same new file: ${duplicates.files.join(', ')})` : ''}`);
+  const { resolution } = run;
+  if (resolution) out(`  integrator: ${formatDuration(resolution.durationMs)}${resolution.costUsd != null ? `, $${resolution.costUsd.toFixed(2)}` : ''}; ${describeCheck(resolution.check)}${resolution.ok ? '' : '  SESSION FAILED'}`);
 }
 
 function printSummary(report, reportFile) {
@@ -1264,6 +1300,7 @@ function printSummary(report, reportFile) {
   }
   if (summary.coop) out(`co-op: ${summary.coop.hookCalls} hook calls, ${summary.coop.denials} denials (${summary.coop.denialsOverridden} edited anyway, ${summary.coop.denialsRepeated ?? 0} with the same change), ${summary.coop.notes} notes, ${summary.coop.agentCommands} coop commands run by the agents`);
   if (summary.sessionCostUsd != null) out(`session cost reported by Claude Code: $${summary.sessionCostUsd.toFixed(2)}`);
+  if (summary.resolutionCostUsd > 0) out(`integrator sessions: $${summary.resolutionCostUsd.toFixed(2)}, ${summary.resolvedRuns} merge${summary.resolvedRuns === 1 ? '' : 's'} finished that build and pass their tests`);
   out(`report: ${path.relative(process.cwd(), reportFile)}`);
 }
 
