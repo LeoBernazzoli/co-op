@@ -121,6 +121,7 @@ export function summarize(reports) {
     costUsd: mean(valid.map((run) => run.costUsd)),
     slowestSessionMs: mean(valid.map((run) => run.slowestSessionMs)),
     mergedCostUsd: mean(valid.map((run) => run.mergedCostUsd)),
+    mergedRuns: valid.filter((run) => run.mergedCostUsd != null).length,
     toMergedMs: mean(valid.map((run) => run.toMergedMs)),
     builds: [...new Set(reports.map((report) => report.coop?.build).filter(Boolean))],
     models: [...new Set(runs.flatMap(({ report }) => modelsOf(report)))],
@@ -270,6 +271,9 @@ function percent(current, reference) {
   return `${diff >= 0 ? '+' : '−'}${Math.abs(diff).toFixed(0)}%`;
 }
 
+// A mean to a merged result that leaves out runs without an integrator says how many it counts.
+const counted = (s, text) => (s && s.mergedRuns > 0 && s.mergedRuns < s.validRuns ? `${text} (${s.mergedRuns} of ${s.validRuns} runs)` : text);
+
 export function renderMarkdown({ current, reference, baseline, title, level = 2 }) {
   const columns = [
     ['Baseline, no co-op', baseline],
@@ -283,9 +287,9 @@ export function renderMarkdown({ current, reference, baseline, title, level = 2 
     ['Conflict hunks, mean', (s) => count(s?.conflictHunks), (c, r) => delta(c.conflictHunks, r?.conflictHunks, count)],
     ['Conflicting lines, mean', (s) => count(s?.conflictingLines), (c, r) => delta(c.conflictingLines, r?.conflictingLines, count)],
     ['Cost of the two sessions, mean', (s) => money(s?.costUsd), (c, r) => percent(c.costUsd, r?.costUsd)],
-    ['**Cost to a merged result**, mean', (s) => money(s?.mergedCostUsd), (c, r) => percent(c.mergedCostUsd, r?.mergedCostUsd)],
+    ['**Cost to a merged result**, mean', (s) => counted(s, money(s?.mergedCostUsd)), (c, r) => percent(c.mergedCostUsd, r?.mergedCostUsd)],
     ['**Slowest session**, mean', (s) => duration(s?.slowestSessionMs), (c, r) => delta(c.slowestSessionMs, r?.slowestSessionMs, duration)],
-    ['Time to a merged result, mean', (s) => duration(s?.toMergedMs), (c, r) => delta(c.toMergedMs, r?.toMergedMs, duration)],
+    ['Time to a merged result, mean', (s) => counted(s, duration(s?.toMergedMs)), (c, r) => delta(c.toMergedMs, r?.toMergedMs, duration)],
   ];
   const lines = [
     `${'#'.repeat(level)} ${title ?? `Benchmark: ${current.kind}, ${current.scenario} scenario${later(current)}`}`,

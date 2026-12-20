@@ -77,6 +77,8 @@ test('a merge that is not clean costs what the integrator spent to finish it, an
   assert.equal(resolved.integratorResolved, false);
   assert.match(renderMarkdown({ current: summarize([{ withCoop: false, runs: [{ ...run, resolution: { costUsd: 0.5, durationMs: 2000, check: { ok: true } } }] }]), reference: null, baseline: null }),
     /\| \*\*Cost to a merged result\*\*, mean \| – \| – \| \$3\.50 \|[^\n]*\n[^\n]*\n\| Time to a merged result, mean \| – \| – \| 0m05s \|/);
+  assert.match(renderMarkdown({ current: summarize([{ withCoop: false, runs: [run, { ...run, resolution: { costUsd: 0.5, durationMs: 2000, check: { ok: true } } }] }]), reference: null, baseline: null }),
+    /\| \*\*Cost to a merged result\*\*, mean \| – \| – \| \$3\.50 \(1 of 2 runs\) \|/, 'a mean that leaves a run out says so');
 });
 
 test('the committed runs with code sharing give the numbers bench/README.md reports', () => {

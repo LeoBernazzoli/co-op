@@ -1128,7 +1128,8 @@ async function runOnce(index, options, artifactsDir) {
 
     // shortcut: a restacked merge that is not clean gets no integrator (it already fails the clean-merge target); give it one if such runs start to count for cost.
     let resolution = null;
-    if (!options.dryRun && !restack?.merge && !(merge.clean && checks.merged?.ok)) {
+    const valid = FEATURES.every((feature) => sessions[feature.name].ok && sessions[feature.name].hasChanges);
+    if (!options.dryRun && valid && !restack?.merge && !(merge.clean && checks.merged?.ok)) {
       say('the merge is not done: a third session finishes it');
       resolution = await resolveMerge(integration, merge, options, artifactsDir, scrub);
       say(`integrator: ${resolution.ok ? 'finished' : 'FAILED'} in ${formatDuration(resolution.durationMs)}, ${describeCheck(resolution.check)}`);
@@ -1207,9 +1208,6 @@ function summarize(runs, withCoop) {
     sessionCostUsd: costs.some((cost) => typeof cost === 'number')
       ? Number(costs.reduce((sum, cost) => sum + (cost ?? 0), 0).toFixed(4))
       : null,
-    // The third session that finished a merge that was not clean, over all runs.
-    resolvedRuns: count((run) => Boolean(run.resolution?.check?.ok)),
-    resolutionCostUsd: Number(total((run) => run.resolution?.costUsd ?? 0).toFixed(4)),
     // What co-op did over all sessions. Null for a baseline.
     coop: withCoop
       ? {
@@ -1300,7 +1298,6 @@ function printSummary(report, reportFile) {
   }
   if (summary.coop) out(`co-op: ${summary.coop.hookCalls} hook calls, ${summary.coop.denials} denials (${summary.coop.denialsOverridden} edited anyway, ${summary.coop.denialsRepeated ?? 0} with the same change), ${summary.coop.notes} notes, ${summary.coop.agentCommands} coop commands run by the agents`);
   if (summary.sessionCostUsd != null) out(`session cost reported by Claude Code: $${summary.sessionCostUsd.toFixed(2)}`);
-  if (summary.resolutionCostUsd > 0) out(`integrator sessions: $${summary.resolutionCostUsd.toFixed(2)}, ${summary.resolvedRuns} merge${summary.resolvedRuns === 1 ? '' : 's'} finished that build and pass their tests`);
   out(`report: ${path.relative(process.cwd(), reportFile)}`);
 }
 
