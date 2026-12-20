@@ -1,0 +1,301 @@
+diff --cc src/components/Toolbar.tsx
+index e4ac235,eeb2c36..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -1,8 -1,11 +1,17 @@@
++ import { EMPTY_FILTERS, isFiltering } from '../lib/filters';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { ExportFormat, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { DocumentFilters, ExportFormat, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
++ import { ExportMenu } from './ExportMenu';
++ import { FiltersMenu } from './FiltersMenu';
++ import { SearchBox } from './SearchBox';
+++>>>>>>> origin/feature-b
+  
+  export interface ToolbarProps {
+    title: string;
+@@@ -14,8 -17,15 +23,20 @@@
+    /** Listed first in the Export menu. */
+    defaultExportFormat: ExportFormat;
+    onExport: (format: ExportFormat) => void;
+++<<<<<<< HEAD
+ +}
+ +
+++=======
++   /** Number of documents before the search and filters apply. Defaults to `count`. */
++   total?: number;
++   /** The search text and filters. Defaults to none. */
++   filters?: DocumentFilters;
++   onFiltersChange?: (filters: DocumentFilters) => void;
++ }
++ 
++ function noop() {}
++ 
+++>>>>>>> origin/feature-b
+  export function Toolbar({
+    title,
+    count,
+@@@ -24,43 -34,56 +45,81 @@@
+    onNewDocument,
+    defaultExportFormat,
+    onExport,
+++<<<<<<< HEAD
+++=======
++   total = count,
++   filters = EMPTY_FILTERS,
++   onFiltersChange = noop,
+++>>>>>>> origin/feature-b
+  }: ToolbarProps) {
+    const ascending = sort.direction === 'asc';
++   const countText = isFiltering(filters) ? `${count} of ${pluralize(total, 'document')}` : pluralize(count, 'document');
+  
+    return (
+      <div className="toolbar" role="toolbar" aria-label="Document actions">
+-       <h1 className="toolbar__title">{title}</h1>
+-       <span className="toolbar__count">{pluralize(count, 'document')}</span>
+-       <span className="toolbar__spacer" />
+-       <label className="toolbar__field">
+-         <span className="toolbar__label">Sort by</span>
+-         <select
+-           className="select"
+-           value={sort.key}
+-           onChange={(event) => {
+-             const key = event.target.value as SortKey;
+-             onSortChange({ key, direction: defaultDirection(key) });
+-           }}
++       <div className="toolbar__group toolbar__group--start">
++         <h1 className="toolbar__title">{title}</h1>
++         <span className="toolbar__count" aria-live="polite">
++           {countText}
++         </span>
++       </div>
++       <div className="toolbar__group toolbar__group--middle">
++         <SearchBox value={filters.query} onChange={(query) => onFiltersChange({ ...filters, query })} />
++         <FiltersMenu filters={filters} onChange={onFiltersChange} />
++       </div>
++       <div className="toolbar__group toolbar__group--end">
++         <label className="toolbar__field">
++           <span className="toolbar__label">Sort by</span>
++           <select
++             className="select"
++             value={sort.key}
++             onChange={(event) => {
++               const key = event.target.value as SortKey;
++               onSortChange({ key, direction: defaultDirection(key) });
++             }}
++           >
++             {SORT_KEYS.map((key) => (
++               <option key={key} value={key}>
++                 {SORT_LABELS[key]}
++               </option>
++             ))}
++           </select>
++         </label>
++         <Button
++           variant="ghost"
++           aria-label={ascending ? 'Sort descending' : 'Sort ascending'}
++           title={ascending ? 'Ascending' : 'Descending'}
++           onClick={() => onSortChange({ key: sort.key, direction: ascending ? 'desc' : 'asc' })}
+          >
+++<<<<<<< HEAD
+ +          {SORT_KEYS.map((key) => (
+ +            <option key={key} value={key}>
+ +              {SORT_LABELS[key]}
+ +            </option>
+ +          ))}
+ +        </select>
+ +      </label>
+ +      <Button
+ +        variant="ghost"
+ +        aria-label={ascending ? 'Sort descending' : 'Sort ascending'}
+ +        title={ascending ? 'Ascending' : 'Descending'}
+ +        onClick={() => onSortChange({ key: sort.key, direction: ascending ? 'desc' : 'asc' })}
+ +      >
+ +        {ascending ? '↑' : '↓'}
+ +      </Button>
+ +      <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+ +      <Button variant="primary" onClick={onNewDocument}>
+ +        New document
+ +      </Button>
+++=======
++           {ascending ? '↑' : '↓'}
++         </Button>
++         <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
++         <Button variant="primary" onClick={onNewDocument}>
++           New document
++         </Button>
++       </div>
+++>>>>>>> origin/feature-b
+      </div>
+    );
+  }
+diff --cc src/pages/DocumentsPage.tsx
+index 0414607,e3628f0..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -5,8 -7,9 +7,12 @@@ import { SEED_DOCUMENTS } from '../data
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+  import { exportDocuments } from '../lib/export';
+++<<<<<<< HEAD
+++=======
++ import { EMPTY_FILTERS, filterDocuments, loadFilters, saveFilters } from '../lib/filters';
+++>>>>>>> origin/feature-b
+  import { defaultDirection, sortDocuments } from '../lib/sort';
+- import type { DocumentItem, SortOrder } from '../types';
++ import type { DocumentFilters, DocumentItem, SortOrder } from '../types';
+  
+  interface DocumentsPageProps {
+    /** Documents to start with. Defaults to the bundled sample data. */
+@@@ -35,14 -49,30 +52,33 @@@ export function DocumentsPage({ initial
+          }
+          defaultExportFormat={settings.defaultExportFormat}
+          onExport={(format) => exportDocuments(visibleDocuments, format)}
+++<<<<<<< HEAD
+++=======
++         total={documents.length}
++         filters={filters}
++         onFiltersChange={changeFilters}
+++>>>>>>> origin/feature-b
+        />
+-       <DocumentList
+-         documents={visibleDocuments}
+-         density={settings.density}
+-         showOwner={settings.showOwner}
+-         onToggleStar={(id) => setDocuments((current) => toggleStar(current, id))}
+-         onDelete={(id) => setDocuments((current) => removeDocument(current, id))}
+-       />
++       {documents.length > 0 && visibleDocuments.length === 0 ? (
++         <EmptyState
++           title="No matching documents"
++           action={
++             <Button variant="secondary" onClick={() => changeFilters(EMPTY_FILTERS)}>
++               Clear search and filters
++             </Button>
++           }
++         >
++           No document matches the current search and filters.
++         </EmptyState>
++       ) : (
++         <DocumentList
++           documents={visibleDocuments}
++           density={settings.density}
++           showOwner={settings.showOwner}
++           onToggleStar={(id) => setDocuments((current) => toggleStar(current, id))}
++           onDelete={(id) => setDocuments((current) => removeDocument(current, id))}
++         />
++       )}
+      </section>
+    );
+  }
+diff --cc src/styles/components.css
+index bfcdcc2,1bacb9e..0000000
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@@ -171,6 -203,97 +203,100 @@@
+    font-size: var(--font-size-sm);
+  }
+  
+++<<<<<<< HEAD
+++=======
++ /* Search box */
++ 
++ .search-box {
++   position: relative;
++   display: flex;
++   align-items: center;
++   flex: 1;
++   min-width: 0;
++ }
++ 
++ .search-box__icon {
++   position: absolute;
++   left: var(--space-2);
++   color: var(--color-text-muted);
++   pointer-events: none;
++ }
++ 
++ .search-box__input {
++   width: 100%;
++   padding-left: calc(var(--space-2) + var(--space-4));
++   padding-right: calc(var(--space-2) + var(--space-6));
++ }
++ 
++ /* The clear button below replaces the browser's own. */
++ .search-box__input::-webkit-search-cancel-button {
++   appearance: none;
++ }
++ 
++ .search-box__clear {
++   position: absolute;
++   right: var(--space-1);
++   width: var(--space-6);
++   height: var(--space-6);
++   border: none;
++   border-radius: var(--radius-sm);
++   background: none;
++   color: var(--color-text-muted);
++   font-size: var(--font-size-lg);
++   line-height: 1;
++   cursor: pointer;
++ }
++ 
++ .search-box__clear:hover {
++   background: var(--color-bg);
++   color: var(--color-text);
++ }
++ 
++ /* Filters dropdown: opens to the left edge, unlike the Export menu. */
++ 
++ .filters-menu {
++   left: 0;
++   right: auto;
++   gap: var(--space-2);
++   min-width: 200px;
++   padding: var(--space-3);
++ }
++ 
++ .filters-menu__group {
++   display: flex;
++   flex-direction: column;
++   gap: var(--space-2);
++   margin: 0;
++   padding: 0;
++   border: none;
++ }
++ 
++ .filters-menu__legend {
++   margin-bottom: var(--space-1);
++   padding: 0;
++   color: var(--color-text-muted);
++   font-size: var(--font-size-sm);
++   font-weight: 600;
++ }
++ 
++ .filters-menu__choice {
++   display: flex;
++   align-items: center;
++   gap: var(--space-2);
++   white-space: nowrap;
++ }
++ 
++ .filters-menu__starred {
++   padding-top: var(--space-2);
++   border-top: 1px solid var(--color-border);
++ }
++ 
++ .filters-menu__actions {
++   display: flex;
++   justify-content: flex-end;
++ }
++ 
+++>>>>>>> origin/feature-b
+  /* Document list */
+  
+  .document-list {
