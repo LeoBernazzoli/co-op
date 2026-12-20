@@ -1,0 +1,415 @@
+diff --cc src/components/Toolbar.test.tsx
+index 46e05dd,8bdf91d..0000000
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@@ -68,4 -70,118 +70,121 @@@ describe('Toolbar', () => 
+      renderToolbar(undefined, 0);
+      expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+    });
+++<<<<<<< HEAD
+++=======
++ });
++ 
++ /** Renders the toolbar with its query held in state, as DocumentsPage does. */
++ function renderSearchableToolbar(initialQuery: DocumentQuery = EMPTY_QUERY, count = 3, totalCount = 10) {
++   const onQueryChange = vi.fn();
++   function Harness() {
++     const [query, setQuery] = useState(initialQuery);
++     return (
++       <>
++         <Toolbar
++           title="Documents"
++           count={count}
++           totalCount={totalCount}
++           sort={{ key: 'updatedAt', direction: 'desc' }}
++           onSortChange={vi.fn()}
++           onNewDocument={vi.fn()}
++           defaultExportFormat="csv"
++           onExport={vi.fn()}
++           query={query}
++           onQueryChange={(next) => {
++             onQueryChange(next);
++             setQuery(next);
++           }}
++         />
++         <button type="button">Outside</button>
++       </>
++     );
++   }
++   render(<Harness />);
++   return { onQueryChange, lastQuery: () => onQueryChange.mock.lastCall?.[0] as DocumentQuery };
++ }
++ 
++ describe('Toolbar search and filters', () => {
++   it('reports search text as it is typed and offers a clear button only when not empty', async () => {
++     const { lastQuery } = renderSearchableToolbar();
++     expect(screen.queryByRole('button', { name: 'Clear search' })).not.toBeInTheDocument();
++ 
++     await userEvent.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'plan');
++     expect(lastQuery().search).toBe('plan');
++ 
++     await userEvent.click(screen.getByRole('button', { name: 'Clear search' }));
++     expect(lastQuery().search).toBe('');
++     expect(screen.getByRole('searchbox', { name: 'Search documents' })).toHaveValue('');
++     expect(screen.getByRole('searchbox', { name: 'Search documents' })).toHaveFocus();
++     expect(screen.queryByRole('button', { name: 'Clear search' })).not.toBeInTheDocument();
++   });
++ 
++   it('shows "N of M documents" only while a search or filter is active', () => {
++     renderSearchableToolbar(EMPTY_QUERY, 10, 10);
++     expect(screen.getByText('10 documents')).toBeInTheDocument();
++     cleanup();
++ 
++     renderSearchableToolbar({ search: 'q', filters: EMPTY_FILTERS }, 3, 10);
++     expect(screen.getByText('3 of 10 documents')).toBeInTheDocument();
++     cleanup();
++ 
++     renderSearchableToolbar({ search: '', filters: { kinds: [], starredOnly: true } }, 1, 1);
++     expect(screen.getByText('1 of 1 document')).toBeInTheDocument();
++   });
++ 
++   it('opens the filters dropdown, toggles filters and counts them on the button', async () => {
++     const { lastQuery } = renderSearchableToolbar();
++     const button = screen.getByRole('button', { name: 'Filters' });
++     expect(button).toHaveAttribute('aria-haspopup');
++     expect(button).toHaveAttribute('aria-expanded', 'false');
++ 
++     await userEvent.click(button);
++     expect(button).toHaveAttribute('aria-expanded', 'true');
++     const panel = screen.getByRole('dialog', { name: 'Filters' });
++     expect(within(panel).getAllByRole('checkbox').map((box) => box.parentElement?.textContent)).toEqual([
++       'Note',
++       'Spreadsheet',
++       'Presentation',
++       'PDF',
++       'Starred only',
++     ]);
++ 
++     await userEvent.click(within(panel).getByLabelText('PDF'));
++     await userEvent.click(within(panel).getByLabelText('Starred only'));
++     expect(lastQuery().filters).toEqual({ kinds: ['pdf'], starredOnly: true });
++     expect(screen.getByRole('button', { name: 'Filters (2)' })).toBeInTheDocument();
++ 
++     await userEvent.click(within(panel).getByRole('button', { name: 'Clear filters' }));
++     expect(lastQuery().filters).toEqual(EMPTY_FILTERS);
++     expect(screen.getByRole('button', { name: 'Filters' })).toBeInTheDocument();
++   });
++ 
++   it('works from the keyboard and closes on Escape, giving focus back to the button', async () => {
++     const { lastQuery } = renderSearchableToolbar();
++     const button = screen.getByRole('button', { name: 'Filters' });
++     button.focus();
++ 
++     await userEvent.keyboard('{Enter}');
++     expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument();
++     expect(screen.getByLabelText('Note')).toHaveFocus();
++ 
++     await userEvent.keyboard(' ');
++     expect(lastQuery().filters.kinds).toEqual(['note']);
++ 
++     await userEvent.keyboard('{Escape}');
++     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
++     expect(button).toHaveAttribute('aria-expanded', 'false');
++     expect(button).toHaveFocus();
++   });
++ 
++   it('closes on a click outside but not on a click inside', async () => {
++     renderSearchableToolbar();
++     await userEvent.click(screen.getByRole('button', { name: 'Filters' }));
++     await userEvent.click(screen.getByLabelText('Spreadsheet'));
++     expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument();
++ 
++     await userEvent.click(screen.getByRole('button', { name: 'Outside' }));
++     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
++   });
+++>>>>>>> origin/feature-b
+  });
+diff --cc src/components/Toolbar.tsx
+index 46a6dc5,fc32bf3..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -1,8 -1,11 +1,17 @@@
++ import { EMPTY_QUERY, isQueryActive } from '../lib/filter';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { ExportFormat, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { DocumentQuery, ExportFormat, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
++ import { ExportMenu } from './ExportMenu';
++ import { FilterMenu } from './FilterMenu';
++ import { SearchBox } from './SearchBox';
+++>>>>>>> origin/feature-b
+  
+  export interface ToolbarProps {
+    title: string;
+@@@ -15,53 -20,73 +26,104 @@@
+    defaultExportFormat: ExportFormat;
+    /** Export the documents currently listed. Not offered while `count` is 0. */
+    onExport: (format: ExportFormat) => void;
+++<<<<<<< HEAD
+++=======
++   /** Search text and filters. Defaults to nothing filtered. */
++   query?: DocumentQuery;
++   onQueryChange?: (query: DocumentQuery) => void;
+++>>>>>>> origin/feature-b
+  }
+  
+  export function Toolbar({
+    title,
+    count,
+++<<<<<<< HEAD
+++=======
++   totalCount = count,
+++>>>>>>> origin/feature-b
+    sort,
+    onSortChange,
+    onNewDocument,
+    defaultExportFormat,
+    onExport,
+++<<<<<<< HEAD
+++=======
++   query = EMPTY_QUERY,
++   onQueryChange = () => {},
+++>>>>>>> origin/feature-b
+  }: ToolbarProps) {
+    const ascending = sort.direction === 'asc';
++   const countLabel = isQueryActive(query)
++     ? `${count} of ${pluralize(totalCount, 'document')}`
++     : pluralize(totalCount, 'document');
+  
+    return (
+      <div className="toolbar" role="toolbar" aria-label="Document actions">
+-       <h1 className="toolbar__title">{title}</h1>
+-       <span className="toolbar__count">{pluralize(count, 'document')}</span>
+-       <span className="toolbar__spacer" />
+-       <label className="toolbar__field">
+-         <span className="toolbar__label">Sort by</span>
+-         <select
+-           className="select"
+-           value={sort.key}
+-           onChange={(event) => {
+-             const key = event.target.value as SortKey;
+-             onSortChange({ key, direction: defaultDirection(key) });
+-           }}
++       <div className="toolbar__group toolbar__group--heading">
++         <h1 className="toolbar__title">{title}</h1>
++         <span className="toolbar__count" aria-live="polite">
++           {countLabel}
++         </span>
++       </div>
++ 
++       <div className="toolbar__group toolbar__group--search">
++         <SearchBox value={query.search} onChange={(search) => onQueryChange({ ...query, search })} />
++         <FilterMenu filters={query.filters} onChange={(filters) => onQueryChange({ ...query, filters })} />
++       </div>
++ 
++       <div className="toolbar__group toolbar__group--actions">
++         <label className="toolbar__field">
++           <span className="toolbar__label">Sort by</span>
++           <select
++             className="select"
++             value={sort.key}
++             onChange={(event) => {
++               const key = event.target.value as SortKey;
++               onSortChange({ key, direction: defaultDirection(key) });
++             }}
++           >
++             {SORT_KEYS.map((key) => (
++               <option key={key} value={key}>
++                 {SORT_LABELS[key]}
++               </option>
++             ))}
++           </select>
++         </label>
++         <Button
++           variant="ghost"
++           aria-label={ascending ? 'Sort descending' : 'Sort ascending'}
++           title={ascending ? 'Ascending' : 'Descending'}
++           onClick={() => onSortChange({ key: sort.key, direction: ascending ? 'desc' : 'asc' })}
+          >
+++<<<<<<< HEAD
+ +          {SORT_KEYS.map((key) => (
+ +            <option key={key} value={key}>
+ +              {SORT_LABELS[key]}
+ +            </option>
+ +          ))}
+ +        </select>
+ +      </label>
+ +      <Button
+ +        variant="ghost"
+ +        aria-label={ascending ? 'Sort descending' : 'Sort ascending'}
+ +        title={ascending ? 'Ascending' : 'Descending'}
+ +        onClick={() => onSortChange({ key: sort.key, direction: ascending ? 'desc' : 'asc' })}
+ +      >
+ +        {ascending ? '↑' : '↓'}
+ +      </Button>
+ +      <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+ +      <Button variant="primary" onClick={onNewDocument}>
+ +        New document
+ +      </Button>
+++=======
++           {ascending ? '↑' : '↓'}
++         </Button>
++         <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
++         <Button variant="primary" onClick={onNewDocument}>
++           New document
++         </Button>
++       </div>
+++>>>>>>> origin/feature-b
+      </div>
+    );
+  }
+diff --cc src/pages/DocumentsPage.tsx
+index 0414607,c6f933c..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -5,8 -7,9 +7,12 @@@ import { SEED_DOCUMENTS } from '../data
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+  import { exportDocuments } from '../lib/export';
+++<<<<<<< HEAD
+++=======
++ import { EMPTY_QUERY, clearStoredQuery, filterDocuments, loadQuery, saveQuery } from '../lib/filter';
+++>>>>>>> origin/feature-b
+  import { defaultDirection, sortDocuments } from '../lib/sort';
+- import type { DocumentItem, SortOrder } from '../types';
++ import type { DocumentItem, DocumentQuery, SortOrder } from '../types';
+  
+  interface DocumentsPageProps {
+    /** Documents to start with. Defaults to the bundled sample data. */
+@@@ -35,14 -52,27 +55,30 @@@ export function DocumentsPage({ initial
+          }
+          defaultExportFormat={settings.defaultExportFormat}
+          onExport={(format) => exportDocuments(visibleDocuments, format)}
+++<<<<<<< HEAD
+++=======
++         query={query}
++         onQueryChange={setQuery}
+++>>>>>>> origin/feature-b
+        />
+-       <DocumentList
+-         documents={visibleDocuments}
+-         density={settings.density}
+-         showOwner={settings.showOwner}
+-         onToggleStar={(id) => setDocuments((current) => toggleStar(current, id))}
+-         onDelete={(id) => setDocuments((current) => removeDocument(current, id))}
+-       />
++       {documents.length > 0 && visibleDocuments.length === 0 ? (
++         <EmptyState
++           title="No documents match your search and filters"
++           action={
++             <Button onClick={() => setQuery(EMPTY_QUERY)}>Clear search and filters</Button>
++           }
++         >
++           Try a different title, or show more types.
++         </EmptyState>
++       ) : (
++         <DocumentList
++           documents={visibleDocuments}
++           density={settings.density}
++           showOwner={settings.showOwner}
++           onToggleStar={(id) => setDocuments((current) => toggleStar(current, id))}
++           onDelete={(id) => setDocuments((current) => removeDocument(current, id))}
++         />
++       )}
+      </section>
+    );
+  }
+diff --cc src/styles/components.css
+index 724c4cc,da23533..0000000
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@@ -172,6 -191,86 +191,89 @@@
+    font-size: var(--font-size-sm);
+  }
+  
+++<<<<<<< HEAD
+++=======
++ /* Search box */
++ 
++ .search {
++   position: relative;
++   display: flex;
++   align-items: center;
++   flex: 1;
++   min-width: 0;
++ }
++ 
++ .search__input {
++   width: 100%;
++   padding-right: calc(var(--control-height) + var(--space-1));
++ }
++ 
++ /* The clear button below replaces the browser's own. */
++ .search__input::-webkit-search-cancel-button {
++   appearance: none;
++ }
++ 
++ .search__clear {
++   position: absolute;
++   right: var(--space-1);
++   height: calc(var(--control-height) - 2 * var(--space-1));
++   padding: 0 var(--space-2);
++   color: var(--color-text-muted);
++   line-height: 1;
++ }
++ 
++ /* Filters dropdown */
++ 
++ .filter-menu {
++   position: relative;
++ }
++ 
++ .filter-menu__button--active {
++   border-color: var(--color-accent);
++   color: var(--color-accent);
++ }
++ 
++ .filter-menu__panel {
++   position: absolute;
++   top: calc(100% + var(--space-1));
++   right: 0;
++   z-index: 10;
++   display: flex;
++   flex-direction: column;
++   gap: var(--space-3);
++   min-width: 200px;
++   padding: var(--space-3);
++   background: var(--color-surface);
++   border: 1px solid var(--color-border);
++   border-radius: var(--radius-md);
++   box-shadow: var(--shadow-popover);
++ }
++ 
++ .filter-menu__group {
++   display: flex;
++   flex-direction: column;
++   gap: var(--space-2);
++   margin: 0;
++   padding: 0;
++   border: none;
++ }
++ 
++ .filter-menu__legend {
++   margin-bottom: var(--space-2);
++   padding: 0;
++   color: var(--color-text-muted);
++   font-size: var(--font-size-sm);
++   font-weight: 600;
++ }
++ 
++ .filter-menu__actions {
++   display: flex;
++   justify-content: flex-end;
++   padding-top: var(--space-2);
++   border-top: 1px solid var(--color-border);
++ }
++ 
+++>>>>>>> origin/feature-b
+  /* Document list */
+  
+  .document-list {

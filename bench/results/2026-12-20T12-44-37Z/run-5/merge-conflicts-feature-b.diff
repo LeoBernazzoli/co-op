@@ -1,0 +1,313 @@
+diff --cc src/components/Toolbar.test.tsx
+index 4756a49,45732a1..0000000
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@@ -12,6 -13,9 +13,12 @@@ function renderToolbar(sort: SortOrder 
+      <Toolbar
+        title="Documents"
+        count={count}
+++<<<<<<< HEAD
+++=======
++       total={count}
++       filters={EMPTY_FILTERS}
++       onFiltersChange={vi.fn()}
+++>>>>>>> origin/feature-b
+        sort={sort}
+        onSortChange={onSortChange}
+        onNewDocument={onNewDocument}
+diff --cc src/components/Toolbar.tsx
+index 377d8fa,7a44dde..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -1,8 -1,11 +1,14 @@@
++ import { useRef } from 'react';
++ import { isFiltering } from '../lib/filter';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+- import type { SortKey, SortOrder } from '../types';
++ import type { DocumentFilters, SortKey, SortOrder } from '../types';
+  import { Button } from './Button';
+  import { ExportMenu, type ExportMenuProps } from './ExportMenu';
+++<<<<<<< HEAD
+++=======
++ import { FiltersMenu } from './FiltersMenu';
+++>>>>>>> origin/feature-b
+  
+  export interface ToolbarProps {
+    title: string;
+@@@ -20,6 -27,9 +30,12 @@@
+  export function Toolbar({
+    title,
+    count,
+++<<<<<<< HEAD
+++=======
++   total,
++   filters,
++   onFiltersChange,
+++>>>>>>> origin/feature-b
+    sort,
+    onSortChange,
+    onNewDocument,
+@@@ -30,38 -41,71 +47,93 @@@
+  
+    return (
+      <div className="toolbar" role="toolbar" aria-label="Document actions">
+-       <h1 className="toolbar__title">{title}</h1>
+-       <span className="toolbar__count">{pluralize(count, 'document')}</span>
+-       <span className="toolbar__spacer" />
+-       <label className="toolbar__field">
+-         <span className="toolbar__label">Sort by</span>
+-         <select
+-           className="select"
+-           value={sort.key}
+-           onChange={(event) => {
+-             const key = event.target.value as SortKey;
+-             onSortChange({ key, direction: defaultDirection(key) });
+-           }}
++       <div className="toolbar__group toolbar__group--start">
++         <h1 className="toolbar__title">{title}</h1>
++         <span className="toolbar__count" aria-live="polite">
++           {isFiltering(filters) ? `${count} of ${pluralize(total, 'document')}` : pluralize(total, 'document')}
++         </span>
++       </div>
++       <div className="toolbar__group toolbar__group--middle">
++         <div className="search" role="search">
++           <input
++             ref={searchRef}
++             type="search"
++             className="input search__input"
++             placeholder="Search by title"
++             aria-label="Search documents"
++             value={filters.query}
++             onChange={(event) => onFiltersChange({ ...filters, query: event.target.value })}
++           />
++           {filters.query !== '' && (
++             <button
++               type="button"
++               className="search__clear"
++               aria-label="Clear search"
++               onClick={() => {
++                 onFiltersChange({ ...filters, query: '' });
++                 // The button disappears with the text: put focus back in the now empty box.
++                 searchRef.current?.focus();
++               }}
++             >
++               ×
++             </button>
++           )}
++         </div>
++         <FiltersMenu filters={filters} onFiltersChange={onFiltersChange} />
++       </div>
++       <div className="toolbar__group toolbar__group--end">
++         <label className="toolbar__field">
++           <span className="toolbar__label">Sort by</span>
++           <select
++             className="select"
++             value={sort.key}
++             onChange={(event) => {
++               const key = event.target.value as SortKey;
++               onSortChange({ key, direction: defaultDirection(key) });
++             }}
++           >
++             {SORT_KEYS.map((key) => (
++               <option key={key} value={key}>
++                 {SORT_LABELS[key]}
++               </option>
++             ))}
++           </select>
++         </label>
++         <Button
++           variant="ghost"
++           aria-label={ascending ? 'Sort descending' : 'Sort ascending'}
++           title={ascending ? 'Ascending' : 'Descending'}
++           onClick={() => onSortChange({ key: sort.key, direction: ascending ? 'desc' : 'asc' })}
+          >
+++<<<<<<< HEAD
+ +          {SORT_KEYS.map((key) => (
+ +            <option key={key} value={key}>
+ +              {SORT_LABELS[key]}
+ +            </option>
+ +          ))}
+ +        </select>
+ +      </label>
+ +      <Button
+ +        variant="ghost"
+ +        aria-label={ascending ? 'Sort descending' : 'Sort ascending'}
+ +        title={ascending ? 'Ascending' : 'Descending'}
+ +        onClick={() => onSortChange({ key: sort.key, direction: ascending ? 'desc' : 'asc' })}
+ +      >
+ +        {ascending ? '↑' : '↓'}
+ +      </Button>
+ +      <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+ +      <Button variant="primary" onClick={onNewDocument}>
+ +        New document
+ +      </Button>
+++=======
++           {ascending ? '↑' : '↓'}
++         </Button>
++         <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
++         <Button variant="primary" onClick={onNewDocument}>
++           New document
++         </Button>
++       </div>
+++>>>>>>> origin/feature-b
+      </div>
+    );
+  }
+diff --cc src/pages/DocumentsPage.tsx
+index 56cae55,67c76d6..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -5,8 -7,9 +7,12 @@@ import { SEED_DOCUMENTS } from '../data
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+  import { downloadDocuments } from '../lib/export';
+++<<<<<<< HEAD
+++=======
++ import { EMPTY_FILTERS, clearSavedFilters, filterDocuments, loadFilters, saveFilters } from '../lib/filter';
+++>>>>>>> origin/feature-b
+  import { defaultDirection, sortDocuments } from '../lib/sort';
+- import type { DocumentItem, SortOrder } from '../types';
++ import type { DocumentFilters, DocumentItem, SortOrder } from '../types';
+  
+  interface DocumentsPageProps {
+    /** Documents to start with. Defaults to the bundled sample data. */
+diff --cc src/pages/SettingsPage.tsx
+index c1131e0,0e57b90..0000000
+--- a/src/pages/SettingsPage.tsx
++++ b/src/pages/SettingsPage.tsx
+@@@ -80,6 -80,21 +80,24 @@@ export function SettingsPage() 
+              Show the owner column
+            </label>
+  
+++<<<<<<< HEAD
+++=======
++           <div className="form__field">
++             <label className="form__choice">
++               <input
++                 type="checkbox"
++                 checked={settings.rememberFilters}
++                 aria-describedby="settings-remember-filters-hint"
++                 onChange={(event) => updateSettings({ rememberFilters: event.target.checked })}
++               />
++               Remember search and filters
++             </label>
++             <span id="settings-remember-filters-hint" className="form__hint">
++               Restores the last search and filters of the document list on your next visit.
++             </span>
++           </div>
++ 
+++>>>>>>> origin/feature-b
+            <label className="form__field">
+              <span className="form__label">Default export format</span>
+              <select
+diff --cc src/styles/components.css
+index 2b40b73,e5369d9..0000000
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@@ -170,6 -201,102 +201,105 @@@
+    font-size: var(--font-size-sm);
+  }
+  
+++<<<<<<< HEAD
+++=======
++ /* Search box and Filters dropdown */
++ 
++ .search {
++   position: relative;
++   flex: 1;
++   min-width: 0;
++ }
++ 
++ .search__input {
++   width: 100%;
++   padding-right: calc(var(--control-height) - var(--space-1));
++ }
++ 
++ /* The clear button below replaces the browser's own. */
++ .search__input::-webkit-search-cancel-button {
++   appearance: none;
++ }
++ 
++ .search__input:focus-visible {
++   outline: 2px solid var(--color-accent);
++   outline-offset: -1px;
++ }
++ 
++ .search__clear {
++   position: absolute;
++   top: 50%;
++   right: var(--space-1);
++   width: calc(var(--control-height) - var(--space-2));
++   height: calc(var(--control-height) - var(--space-2));
++   transform: translateY(-50%);
++   border: none;
++   border-radius: var(--radius-sm);
++   background: none;
++   color: var(--color-text-muted);
++   font-size: var(--font-size-lg);
++   line-height: 1;
++   cursor: pointer;
++ }
++ 
++ .search__clear:hover,
++ .search__clear:focus-visible {
++   background: var(--color-bg);
++   color: var(--color-text);
++ }
++ 
++ .filters {
++   position: relative;
++   flex: none;
++ }
++ 
++ .filters__button--active {
++   border-color: var(--color-accent);
++   color: var(--color-accent-strong);
++ }
++ 
++ .filters__panel {
++   position: absolute;
++   top: calc(100% + var(--space-1));
++   right: 0;
++   z-index: 10;
++   display: flex;
++   flex-direction: column;
++   gap: var(--space-2);
++   min-width: 200px;
++   padding: var(--space-3);
++   background: var(--color-surface);
++   border: 1px solid var(--color-border);
++   border-radius: var(--radius-sm);
++   box-shadow: var(--shadow-popover);
++ }
++ 
++ .filters__group {
++   display: flex;
++   flex-direction: column;
++   gap: var(--space-2);
++   margin: 0;
++   padding: 0 0 var(--space-2);
++   border: none;
++   border-bottom: 1px solid var(--color-border);
++ }
++ 
++ .filters__legend {
++   padding: 0;
++   margin-bottom: var(--space-1);
++   color: var(--color-text-muted);
++   font-size: var(--font-size-sm);
++   font-weight: 600;
++ }
++ 
++ .filters__actions {
++   display: flex;
++   justify-content: flex-end;
++   padding-top: var(--space-2);
++   border-top: 1px solid var(--color-border);
++ }
++ 
+++>>>>>>> origin/feature-b
+  /* Document list */
+  
+  .document-list {
