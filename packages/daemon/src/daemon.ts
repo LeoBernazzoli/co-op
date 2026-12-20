@@ -502,6 +502,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const unanswered = new WeakSet<CodeReply>();
   /** A teammate's version of a file, kept until their light on it says it changed. Key: `clientId|path`. */
   const theirVersions = new Map<string, { touchedAt: number; reply: CodeReply }>();
+  const fetching = new Map<string, Promise<CodeReply>>();
   const quietUntil = new Map<string, number>();
   /** How many conflicts the agents here were last told about, by `clientId|path`. */
   const toldTrial = new Map<string, number>();
@@ -1244,6 +1245,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const hits = hitsOn(path, peers.values(), now);
         const builtOn = new Set(stack.adopted(own.branch).filter((item) => item.path === path).map((item) => item.from));
         if (tool === 'Read') {
+          // An edit follows a read: their version is asked for now, so that the trial at the edit does not wait for the link (#43).
+          for (const { peer, light } of sharingOn(path)) void theirVersion(peer, light);
           return context('PreToolUse', [...takeMail(s), noteRead(s, path, hits, now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
         if (!EDIT_TOOLS.has(tool)) return null;
@@ -1422,13 +1425,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const key = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key);
     if (kept?.touchedAt === light.touchedAt) return kept.reply;
-    const answer = await askCode(peer, light.path, '', 'text');
-    if (!unanswered.has(answer)) {
-      theirVersions.delete(key);
-      if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value as string);
-      theirVersions.set(key, { touchedAt: light.touchedAt, reply: answer });
-    }
-    return answer;
+    // The edit that follows a read joins the request the read started, instead of asking again.
+    const flight = `${key}|${light.touchedAt}`;
+    const asked = fetching.get(flight);
+    if (asked) return asked;
+    const asking = askCode(peer, light.path, '', 'text').then((answer) => {
+      fetching.delete(flight);
+      if (!unanswered.has(answer)) {
+        theirVersions.delete(key);
+        if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value as string);
+        theirVersions.set(key, { touchedAt: light.touchedAt, reply: answer });
+      }
+      return answer;
+    });
+    fetching.set(flight, asking);
+    return asking;
   };
 
   /** Teammates who are changing `path` and whose checkout can be asked for its version. */

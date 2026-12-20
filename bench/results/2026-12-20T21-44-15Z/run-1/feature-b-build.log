@@ -1,0 +1,27 @@
+
+> coop-bench-app@0.0.0 build
+> tsc --noEmit && vite build
+
+src/lib/documents.test.ts(54,26): error TS2345: Argument of type '{ kind?: DocumentKind | undefined; owner?: string | undefined; updatedAt?: string | undefined; sizeBytes?: number | undefined; starred?: boolean | undefined; id: string; title: string; }[]' is not assignable to parameter of type 'readonly DocumentItem[]'.
+  Type '{ kind?: DocumentKind | undefined; owner?: string | undefined; updatedAt?: string | undefined; sizeBytes?: number | undefined; starred?: boolean | undefined; id: string; title: string; }' is not assignable to type 'DocumentItem'.
+    Types of property 'kind' are incompatible.
+      Type 'DocumentKind | undefined' is not assignable to type 'DocumentKind'.
+        Type 'undefined' is not assignable to type 'DocumentKind'.
+src/lib/documents.test.ts(55,26): error TS2345: Argument of type '{ kind?: DocumentKind | undefined; owner?: string | undefined; updatedAt?: string | undefined; sizeBytes?: number | undefined; starred?: boolean | undefined; id: string; title: string; }[]' is not assignable to parameter of type 'readonly DocumentItem[]'.
+  Type '{ kind?: DocumentKind | undefined; owner?: string | undefined; updatedAt?: string | undefined; sizeBytes?: number | undefined; starred?: boolean | undefined; id: string; title: string; }' is not assignable to type 'DocumentItem'.
+    Types of property 'kind' are incompatible.
+      Type 'DocumentKind | undefined' is not assignable to type 'DocumentKind'.
+        Type 'undefined' is not assignable to type 'DocumentKind'.
+src/lib/documents.test.ts(56,26): error TS2345: Argument of type '{ kind?: DocumentKind | undefined; owner?: string | undefined; updatedAt?: string | undefined; sizeBytes?: number | undefined; starred?: boolean | undefined; id: string; title: string; }[]' is not assignable to parameter of type 'readonly DocumentItem[]'.
+  Type '{ kind?: DocumentKind | undefined; owner?: string | undefined; updatedAt?: string | undefined; sizeBytes?: number | undefined; starred?: boolean | undefined; id: string; title: string; }' is not assignable to type 'DocumentItem'.
+    Types of property 'kind' are incompatible.
+      Type 'DocumentKind | undefined' is not assignable to type 'DocumentKind'.
+        Type 'undefined' is not assignable to type 'DocumentKind'.
+src/lib/documents.test.ts(59,26): error TS2345: Argument of type '{ kind?: DocumentKind | undefined; owner?: string | undefined; updatedAt?: string | undefined; sizeBytes?: number | undefined; starred?: boolean | undefined; id: string; title: string; }[]' is not assignable to parameter of type 'readonly DocumentItem[]'.
+  Type '{ kind?: DocumentKind | undefined; owner?: string | undefined; updatedAt?: string | undefined; sizeBytes?: number | undefined; starred?: boolean | undefined; id: string; title: string; }' is not assignable to type 'DocumentItem'.
+    Types of property 'kind' are incompatible.
+      Type 'DocumentKind | undefined' is not assignable to type 'DocumentKind'.
+        Type 'undefined' is not assignable to type 'DocumentKind'.
+src/lib/documents.ts(56,37): error TS18048: 'original' is possibly 'undefined'.
+src/lib/documents.ts(57,11): error TS18048: 'original' is possibly 'undefined'.
+src/lib/documents.ts(60,16): error TS18048: 'original' is possibly 'undefined'.
