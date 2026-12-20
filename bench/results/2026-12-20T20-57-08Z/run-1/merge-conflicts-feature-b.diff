@@ -1,0 +1,19 @@
+diff --cc src/lib/format.ts
+index d4485c5,9aaed21..0000000
+--- a/src/lib/format.ts
++++ b/src/lib/format.ts
+@@@ -39,6 -39,9 +39,14 @@@ const TYPE_LABELS: Record<DocumentType
+    pdf: 'PDF',
+  };
+  
+++<<<<<<< HEAD
+ +export function typeLabel(type: DocumentType): string {
+ +  return TYPE_LABELS[type];
+++=======
++ /** Every document kind, in the order they are introduced to people: Note, Spreadsheet, Presentation, PDF. */
++ export const DOCUMENT_KINDS = Object.keys(KIND_LABELS) as DocumentKind[];
++ 
++ export function kindLabel(kind: DocumentKind): string {
++   return KIND_LABELS[kind];
+++>>>>>>> origin/feature-b
+  }

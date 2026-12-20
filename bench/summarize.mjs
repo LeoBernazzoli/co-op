@@ -71,6 +71,11 @@ export function measureRun(run) {
   const merge = run.restack?.merge ?? run.merge ?? null;
   const conflicts = merge ? (merge.conflicts ?? (merge.steps ?? []).flatMap((step) => step.conflicts ?? [])) : [];
   const outcome = run.outcome ?? 'failed';
+  const costUsd = costs.length > 0 && costs.every((cost) => typeof cost === 'number') ? costs.reduce((a, b) => a + b, 0) : null;
+  const slowestSessionMs = durations.length > 0 ? Math.max(...durations) : null;
+  // To a merge that builds and passes its tests: a clean one costs nothing more; any other, what the
+  // integrator spent finishing it, and unknown without one, so an old baseline is never resolved for free (#59).
+  const finish = MEASURED.has(outcome) && effectiveOutcome(run) === 'clean' ? { costUsd: 0, durationMs: 0 } : (run.resolution ?? null);
   return {
     outcome,
     effectiveOutcome: MEASURED.has(outcome) ? effectiveOutcome(run) : outcome,
@@ -79,8 +84,12 @@ export function measureRun(run) {
     conflictFiles: merge?.conflictFiles ?? null,
     conflictHunks: merge?.conflictHunks ?? null,
     conflictingLines: merge ? conflicts.reduce((sum, conflict) => sum + (conflict.conflictingLines ?? 0), 0) : null,
-    costUsd: costs.length > 0 && costs.every((cost) => typeof cost === 'number') ? costs.reduce((a, b) => a + b, 0) : null,
-    slowestSessionMs: durations.length > 0 ? Math.max(...durations) : null,
+    costUsd,
+    slowestSessionMs,
+    integratorCostUsd: run.resolution?.costUsd ?? null,
+    integratorResolved: run.resolution ? Boolean(run.resolution.check?.ok) : null,
+    mergedCostUsd: costUsd != null && typeof finish?.costUsd === 'number' ? costUsd + finish.costUsd : null,
+    toMergedMs: slowestSessionMs != null && typeof finish?.durationMs === 'number' ? slowestSessionMs + finish.durationMs : null,
   };
 }
 
@@ -111,6 +120,9 @@ export function summarize(reports) {
     conflictingLines: mean(valid.map((run) => run.conflictingLines)),
     costUsd: mean(valid.map((run) => run.costUsd)),
     slowestSessionMs: mean(valid.map((run) => run.slowestSessionMs)),
+    mergedCostUsd: mean(valid.map((run) => run.mergedCostUsd)),
+    mergedRuns: valid.filter((run) => run.mergedCostUsd != null).length,
+    toMergedMs: mean(valid.map((run) => run.toMergedMs)),
     builds: [...new Set(reports.map((report) => report.coop?.build).filter(Boolean))],
     models: [...new Set(runs.flatMap(({ report }) => modelsOf(report)))],
     claude: [...new Set(reports.map((report) => report.environment?.claude).filter(Boolean))],
@@ -259,6 +271,9 @@ function percent(current, reference) {
   return `${diff >= 0 ? '+' : '−'}${Math.abs(diff).toFixed(0)}%`;
 }
 
+// A mean to a merged result that leaves out runs without an integrator says how many it counts.
+const counted = (s, text) => (s && s.mergedRuns > 0 && s.mergedRuns < s.validRuns ? `${text} (${s.mergedRuns} of ${s.validRuns} runs)` : text);
+
 export function renderMarkdown({ current, reference, baseline, title, level = 2 }) {
   const columns = [
     ['Baseline, no co-op', baseline],
@@ -271,8 +286,10 @@ export function renderMarkdown({ current, reference, baseline, title, level = 2 
     ['Conflict files, mean', (s) => count(s?.conflictFiles), (c, r) => delta(c.conflictFiles, r?.conflictFiles, count)],
     ['Conflict hunks, mean', (s) => count(s?.conflictHunks), (c, r) => delta(c.conflictHunks, r?.conflictHunks, count)],
     ['Conflicting lines, mean', (s) => count(s?.conflictingLines), (c, r) => delta(c.conflictingLines, r?.conflictingLines, count)],
-    ['**Cost of the two sessions**, mean', (s) => money(s?.costUsd), (c, r) => percent(c.costUsd, r?.costUsd)],
+    ['Cost of the two sessions, mean', (s) => money(s?.costUsd), (c, r) => percent(c.costUsd, r?.costUsd)],
+    ['**Cost to a merged result**, mean', (s) => counted(s, money(s?.mergedCostUsd)), (c, r) => percent(c.mergedCostUsd, r?.mergedCostUsd)],
     ['**Slowest session**, mean', (s) => duration(s?.slowestSessionMs), (c, r) => delta(c.slowestSessionMs, r?.slowestSessionMs, duration)],
+    ['Time to a merged result, mean', (s) => counted(s, duration(s?.toMergedMs)), (c, r) => delta(c.toMergedMs, r?.toMergedMs, duration)],
   ];
   const lines = [
     `${'#'.repeat(level)} ${title ?? `Benchmark: ${current.kind}, ${current.scenario} scenario${later(current)}`}`,
@@ -281,14 +298,14 @@ export function renderMarkdown({ current, reference, baseline, title, level = 2 
     `| --- | ${columns.map(() => '---').join(' | ')} | --- |`,
     ...rows.map(([label, cell, diff]) => `| ${label} | ${columns.map(([, summary]) => cell(summary)).join(' | ')} | ${diff(current, reference)} |`),
     '',
-    'A merge counts as clean when git merges it without a conflict and the result builds and passes its tests; when one branch was built on the other with `coop adopt`, the merge measured is the one after `coop restack`.',
+    'A merge counts as clean when git merges it without a conflict and the result builds and passes its tests; when one branch was built on the other with `coop adopt`, the merge measured is the one after `coop restack`. The cost and time to a merged result add, when the merge is not clean, a third session that finishes it; without one they are unknown.',
     '',
     '<details><summary>Run by run</summary>',
     '',
-    '| Run | Outcome | Plain merge | Built on the other | Files | Hunks | Lines | Cost | Slowest session |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+    '| Run | Outcome | Plain merge | Built on the other | Files | Hunks | Lines | Cost | Slowest session | Integrator |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
     ...current.perRun.map((run, i) =>
-      `| ${i + 1} | ${run.effectiveOutcome} | ${run.outcome} | ${run.builtOnOther ? 'yes' : 'no'} | ${run.conflictFiles} | ${run.conflictHunks} | ${run.conflictingLines} | ${money(run.costUsd)} | ${duration(run.slowestSessionMs)} |`),
+      `| ${i + 1} | ${run.effectiveOutcome} | ${run.outcome} | ${run.builtOnOther ? 'yes' : 'no'} | ${run.conflictFiles} | ${run.conflictHunks} | ${run.conflictingLines} | ${money(run.costUsd)} | ${duration(run.slowestSessionMs)} | ${run.integratorResolved == null ? '–' : `${money(run.integratorCostUsd)}${run.integratorResolved ? '' : ', not resolved'}`} |`),
     '',
     `Build ${current.builds.join(', ') || '–'}; model ${current.models.join(', ') || '–'}; Claude Code ${current.claude.map((v) => v.replace(/\s*\(Claude Code\)/, '')).join(', ') || 'unknown'}.`,
     reference ? `main: build ${reference.builds.join(', ') || '–'}.` : `No reference from main yet for the ${current.scenario} scenario${later(current)}: the first benchmarked merge sets it.`,

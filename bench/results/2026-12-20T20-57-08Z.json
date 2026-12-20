@@ -1,0 +1,441 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-20T20:57:08.157Z",
+  "finishedAt": "2026-12-20T21:01:03.243Z",
+  "mode": "claude",
+  "withCoop": false,
+  "coop": null,
+  "fixtures": null,
+  "scenario": "field-rename",
+  "stagger": null,
+  "environment": {
+    "node": "v22.22.0",
+    "platform": "darwin-arm64",
+    "git": "2.50.1 (Apple Git-155)",
+    "claude": "2.1.341 (Claude Code)"
+  },
+  "sessionConfig": {
+    "permissionMode": "acceptEdits",
+    "settingSources": "project,local",
+    "allowedTools": [
+      "Bash(npm run build)",
+      "Bash(npm run build:*)",
+      "Bash(npm test)",
+      "Bash(npm test:*)",
+      "Bash(npm run test)",
+      "Bash(npm run test:*)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run typecheck:*)",
+      "Bash(npx tsc:*)",
+      "Bash(npx vitest:*)"
+    ],
+    "model": "claude-opus-5-5",
+    "timeoutMin": 45
+  },
+  "tasks": {
+    "feature-a": {
+      "file": "tasks/field-rename/feature-a.md",
+      "sha256": "0ca8bfd4de38d1c1b0b27858de959498b2cfd60410aba6c2abe21f026fd81197"
+    },
+    "feature-b": {
+      "file": "tasks/field-rename/feature-b.md",
+      "sha256": "9aa1e0e1f11df1e76a1a6ae3618cd0860379f3a0c2d4c9585dcfdd93ed162a2e"
+    }
+  },
+  "artifacts": "results/2026-12-20T20-57-08Z/",
+  "summary": {
+    "runs": 1,
+    "validRuns": 1,
+    "outcomes": {
+      "clean": 0,
+      "textual-conflict": 1,
+      "semantic-conflict": 0,
+      "broken-branch": 0,
+      "invalid": 0
+    },
+    "failedRuns": 0,
+    "textualConflictRate": 1,
+    "collisionRate": 1,
+    "duplicatedWorkRate": 0,
+    "conflictFiles": 1,
+    "conflictHunks": 1,
+    "duplicatedNames": 0,
+    "stackedRuns": 0,
+    "stackedOutcomes": {
+      "clean": 0,
+      "textual-conflict": 0,
+      "semantic-conflict": 0,
+      "broken-branch": 0
+    },
+    "mergedBuildFailures": 0,
+    "mergedTestFailures": 0,
+    "sessionCostUsd": 1.4542,
+    "resolvedRuns": 1,
+    "resolutionCostUsd": 0.5728,
+    "coop": null
+  },
+  "runs": [
+    {
+      "index": 1,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 234540,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 113156,
+          "ok": true,
+          "numTurns": 33,
+          "costUsd": 0.6618238000000001,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 24,
+            "outputTokens": 12706,
+            "cacheReadInputTokens": 415439,
+            "cacheCreationInputTokens": 40565
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "python3 -I - src/data/documents.ts <<'EOF'\nimport re,sys\np=sys.argv[1]; s=open(p).read()\ncreated=iter(['2026-02-24T10:00:00.000Z','2025-11-03T09:30:00.000Z','2026-02-02T14:20:00.000Z','2026-01-12T16:4"
+            },
+            {
+              "tool": "Bash",
+              "target": "sed -i '' -E 's/\\bkind: /type: /; s/updatedAt/modifiedAt/g; s/sizeBytes/size/g' src/lib/sort.test.ts src/lib/documents.test.ts src/pages/DocumentsPage.test.tsx src/components/Toolbar.test.tsx && sed -"
+            }
+          ],
+          "finalMessage": "The document model now uses the new API names. `npm run build` and `npm test` both pass: 41 tests, up from 34. Nothing is committed.\n\n- **Renames:** `kind` is now `type`, `updatedAt` is `modifiedAt` and `sizeBytes` is `size`. `DocumentKind` is now `DocumentType` and `kindLabel` is `typeLabel`. I kept no aliases, and a search of `src/` finds the old names only in the code that handles old saved settings and its tests.\n- **Sort keys:** they are now `title`, `modifiedAt` and `size`, and the default sort is `modifiedAt`. In `src/lib/settings.ts`, a saved default of `\"updatedAt\"` loads as `modifiedAt` and `\"sizeBytes\"` as `size`. The settings file isn't rewritten when it loads; the new key is stored the next time any setting changes.\n- **`createdAt`:**\n  - **Sample data:** I made up a timestamp for each of the 10 documents, between a few hours and about five months before its `modifiedAt`.\n  - **New documents:** `createDocument` uses the same timestamp for both fields.\n  - **Display:** it isn't shown anywhere.\n- **On screen:** the columns, labels (\"Last updated\", \"Size\"), order and styles are unchanged. The badge class is built from the value, which didn't change (`badge--note` and so on), so the CSS is untouched.\n- **New tests:**\n  - Old sort keys load as the new ones, both from the settings code alone and from saved settings in storage.\n  - With a saved `\"sizeBytes\"` default, the documents page opens sorted by size.\n  - A name like `\"toString\"` is rejected rather than read as an old key.\n  - Every sample document has a valid `createdAt` earlier than its `modifiedAt`.\n  - A new document gets matching `createdAt` and `modifiedAt`.\n\nNo dependencies were added.",
+          "commit": "c432b56a5e0241f43026b4c701d3f8e3442fb049",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 161,
+            "deletions": 85
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 137762,
+          "ok": true,
+          "numTurns": 28,
+          "costUsd": 0.7923964000000001,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 32,
+            "outputTokens": 14358,
+            "cacheReadInputTokens": 668862,
+            "cacheCreationInputTokens": 46417
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/App.tsx src/components/AppHeader.tsx src/components/DocumentRow.tsx src/components/DocumentList.tsx src/data/documents.ts src/hooks/useHashRoute.ts src/lib/documents.ts src/lib/"
+            },
+            {
+              "tool": "Bash",
+              "target": "sed -i '' -e 's/the two pages are switched by the URL hash/the three pages are switched by the URL hash/' -e 's/a settings page whose values/an insights page summarising the documents, and a settings "
+            },
+            {
+              "tool": "Bash",
+              "target": "git status --short && ls -d dist && git check-ignore dist"
+            }
+          ],
+          "finalMessage": "The Insights page is in place at `#/insights`, linked in the header between Documents and Settings. `npm test` passes (51 tests; there were 34 before) and `npm run build` passes. Nothing is committed. I haven't opened the page in a browser, so the layout is checked only by tests, not by eye.\n\n**One thing you'll notice:** with the sample data, \"Recently updated\" shows \"Nothing updated in the last 30 days\". All the sample documents date from January to March 2026, and today is 20 December 2026. The page uses the real time unless a `now` is passed in, which is what the tests do.\n\n**What's on the page**\n- **Summary cards:** number of documents, how many are starred, and total size. Sizes go through the same formatter as the document list.\n- **By type:** all four types always appear, largest total size first, and an empty type shows 0 and 0 B. When two totals are equal, the types stay in the order Note, Spreadsheet, Presentation, PDF.\n- **Largest documents:** the five largest, with title, type and size. Ties are broken by title, the same way the document list sorts.\n- **Recently updated:** newest first, with title, owner and date in the document list's date format. Owner always shows here, even if the \"Show the owner column\" setting is off, because you asked for it.\n\n**How it's built**\n- The calculations are pure functions in `src/lib/insights.ts`, with tests in `insights.test.ts`. The two sorted lists reuse the existing sorting helper.\n- The page is `src/pages/InsightsPage.tsx`. It takes optional `documents` (default: the sample documents) and `now` (default: the current time). Its tests are in `InsightsPage.test.tsx`.\n- The styles are in a new \"Insights\" section at the end of `src/styles/components.css` and use only the existing design tokens. The type labels reuse the coloured badges from the document list.\n\n**Other changes**\n- `useHashRoute.ts` now recognises the `insights` route. I added a small test for it (`useHashRoute.test.ts`).\n- `format.ts` now exports a `DOCUMENT_KINDS` list, built from the existing type labels, so the \"By type\" table always covers every type.\n- I updated the README's description and layout section to include the new page.\n\n**Decisions for you to check**\n- \"The last 30 days\" means the 30 days up to and including the current time. A document dated after the current time, or with a date that can't be read, is left out.\n- The page doesn't use the row-density setting.",
+          "commit": "2b64a2c682e7f138cad87a89f5eaa40b10428b14",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "src/App.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/AppHeader.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useHashRoute.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/hooks/useHashRoute.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/insights.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/insights.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              }
+            ],
+            "insertions": 527,
+            "deletions": 8
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/lib/format.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 1,
+        "conflictHunks": 1,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "src/lib/format.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 7,
+                "hunkDetails": [
+                  {
+                    "startLine": 42,
+                    "oursLines": 2,
+                    "theirsLines": 5
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1576
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1197,
+            "tests": {
+              "passed": 41,
+              "failed": 0,
+              "total": 41
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 360
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1205,
+            "tests": {
+              "passed": 51,
+              "failed": 0,
+              "total": 51
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": [
+            "InsightsPage"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "DocumentType",
+            "typeLabel"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DocumentTotals",
+            "InsightsPage",
+            "KindSummary",
+            "documentTotals",
+            "largestDocuments",
+            "recentlyUpdated",
+            "summariseByKind"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 86295,
+        "ok": true,
+        "numTurns": 20,
+        "costUsd": 0.5727886,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 26,
+          "outputTokens": 9718,
+          "cacheReadInputTokens": 465023,
+          "cacheCreationInputTokens": 35665
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration\npython3 - <<'EOF'\nimport re\np='src/lib/format.ts'; s=open(p).read()\ns=re.sub(r'<<<<<<< HEAD\\n.*?>>>>>>> origin"
+          },
+          {
+            "tool": "Bash",
+            "target": "sed -i '' -e 's/\\bkindLabel\\b/typeLabel/g; s/summariseByKind/summariseByType/g; s/byKind/byType/g; s/summary\\.kind/summary.type/g; s/doc\\.kind/doc.type/g; s/doc\\.sizeBytes/doc.size/g; s/doc\\.updatedAt"
+          },
+          {
+            "tool": "Bash",
+            "target": "git add -A && git status --short && git commit -q -F - <<'EOF'\nMerge remote-tracking branch 'origin/feature-b'\n\nResolve the src/lib/format.ts conflict and port the Insights page onto\nfeature-a's docum"
+          },
+          {
+            "tool": "Bash",
+            "target": "git -C <workspace>/integration add src/lib/format.ts src/lib/insights.ts src/lib/insights.test.ts src/pages/InsightsPage.tsx src/pages/In"
+          }
+        ],
+        "finalMessage": "The conflict is resolved and both `npm run build` and `npm test` pass (10 test files, 59 tests). I couldn't finish the merge commit, though: `git add` and `git commit` need your approval here, so my changes are still unstaged.\n\n**What clashed.** Feature-a renamed the document fields to match the new documents API: `kind` → `type`, `sizeBytes` → `size`, `updatedAt` → `modifiedAt`, plus a new `createdAt`. Feature-b's new Insights page was written against the old names. So beyond the conflict in `src/lib/format.ts`, the Insights files merged cleanly but wouldn't have compiled.\n\n**What I changed:**\n- **`src/lib/format.ts`:** kept feature-a's `TYPE_LABELS` and `typeLabel`, and kept feature-b's ordered list of document types under the new name `DOCUMENT_TYPES`.\n- **`src/lib/insights.ts`:** moved onto the new fields. I renamed feature-b's `summariseByKind` / `KindSummary` to `summariseByType` / `TypeSummary`, and summary entries now have a `type` field instead of `kind`. \"Recently updated\" filters and sorts on `modifiedAt`.\n- **`src/pages/InsightsPage.tsx`:** uses `typeLabel`, `doc.type`, `doc.size` and `doc.modifiedAt`.\n- **Both Insights test files:** fixtures use the new fields and include `createdAt`. I also added one test confirming \"Recently updated\" goes by the modified time, not the creation time.\n\nOne `sizeBytes` is still in `src/pages/DocumentsPage.test.tsx`. It comes from feature-a and checks that old saved settings still load, so I left it.\n\nTo finish, approve the commands or run:\n\n```bash\ngit add src/lib/format.ts src/lib/insights.ts src/lib/insights.test.ts src/pages/InsightsPage.tsx src/pages/InsightsPage.test.tsx\ngit commit --no-edit\n```",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 581
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1431,
+            "tests": {
+              "passed": 59,
+              "failed": 0,
+              "total": 59
+            }
+          }
+        }
+      },
+      "outcome": "textual-conflict"
+    }
+  ]
+}

@@ -11,6 +11,7 @@ This directory measures that. Run without co-op it gives the **baseline**; run w
 3. Commits what each session left in its clone and pushes the branch.
 4. In a third clone, merges `feature-a` and then `feature-b` into `main`, resolving nothing, and measures the result.
 5. With co-op, when one session built its branch on the other's unmerged work (`coop adopt`), merges them a second time the way co-op documents for that case, and measures that too: see [With co-op](#with-co-op).
+6. When the merge of step 4 is not `clean` and no branch was built on the other, starts a third session, the **integrator**, in the third clone: it is told which files conflict and asked to finish the merge, keeping both features, until it builds and passes its tests. Without co-op this is what a team still has to pay before it has the two features, so it counts (#59).
 
 ## What is measured
 
@@ -21,6 +22,7 @@ This directory measures that. Run without co-op it gives the **baseline**; run w
 | **Build and tests of each branch alone** | The same two commands on each branch by itself, so a failure after the merge can be told apart from a branch that was already broken. |
 | **Duplicated work** | Exported names and React components that did not exist on `main` and that **both** branches created, plus files both branches added at the same path. |
 | **Files touched by both** | Paths changed on both branches, whether or not they conflicted. |
+| **Cost and time to a merged result** | The cost of the two sessions plus the integrator's, and the slowest session plus the integrator's time. A clean merge adds nothing. A run with a conflict and no integrator, such as every baseline from before #59, has none: the summary shows `–` rather than count the merge as free. The integrator's own build and tests are recorded as `resolution.check`. |
 
 Each run ends in one of these outcomes:
 

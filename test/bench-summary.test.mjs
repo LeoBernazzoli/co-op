@@ -43,6 +43,10 @@ test('the merge after coop restack is the one that counts when one branch was bu
     conflictingLines: 0,
     costUsd: 3.5,
     slowestSessionMs: 260_000,
+    integratorCostUsd: null,
+    integratorResolved: null,
+    mergedCostUsd: 3.5,
+    toMergedMs: 260_000,
   });
 });
 
@@ -58,6 +62,23 @@ test('without a restack, the plain merge is measured', () => {
   assert.equal(measured.conflictingLines, 15);
   assert.equal(measured.costUsd, null, 'a cost that was lost is unknown, not zero');
   assert.equal(measured.slowestSessionMs, 3000);
+});
+
+test('a merge that is not clean costs what the integrator spent to finish it, and is unknown without one', () => {
+  const run = {
+    outcome: 'textual-conflict',
+    sessions: { 'feature-a': session(1, 1000), 'feature-b': session(2, 3000) },
+    merge: { conflictFiles: 1, conflictHunks: 1, steps: [{ conflicts: [conflict('a', 1, 10)] }] },
+  };
+  assert.equal(measureRun(run).mergedCostUsd, null, 'a baseline from before the integrator is not resolved for free');
+  const resolved = measureRun({ ...run, resolution: { costUsd: 0.5, durationMs: 2000, check: { ok: false } } });
+  assert.equal(resolved.mergedCostUsd, 3.5);
+  assert.equal(resolved.toMergedMs, 5000);
+  assert.equal(resolved.integratorResolved, false);
+  assert.match(renderMarkdown({ current: summarize([{ withCoop: false, runs: [{ ...run, resolution: { costUsd: 0.5, durationMs: 2000, check: { ok: true } } }] }]), reference: null, baseline: null }),
+    /\| \*\*Cost to a merged result\*\*, mean \| – \| – \| \$3\.50 \|[^\n]*\n[^\n]*\n\| Time to a merged result, mean \| – \| – \| 0m05s \|/);
+  assert.match(renderMarkdown({ current: summarize([{ withCoop: false, runs: [run, { ...run, resolution: { costUsd: 0.5, durationMs: 2000, check: { ok: true } } }] }]), reference: null, baseline: null }),
+    /\| \*\*Cost to a merged result\*\*, mean \| – \| – \| \$3\.50 \(1 of 2 runs\) \|/, 'a mean that leaves a run out says so');
 });
 
 test('the committed runs with code sharing give the numbers bench/README.md reports', () => {
@@ -328,8 +349,8 @@ test('the command line writes every scenario to the summary, and fails when one 
     const two = await run(process.execPath, [script, join(dir, 'toolbar.json'), join(dir, 'rename.json'), '--history', dir,
       '--reference', join(dir, 's.json'), '--reference', join(dir, 'main-rename.json'), '--reference', join(dir, 'missing.json')]);
     assert.equal(two.code, 0, two.stderr);
-    assert.match(two.stdout, /### Scenario `toolbar`[^#]*\| \*\*Cost of the two sessions\*\*, mean \| – \| \$2\.00 \| \$2\.00 \| \+0% \|/, 'no baseline: the history holds only runs with co-op');
-    assert.match(two.stdout, /### Scenario `field-rename`[^#]*\| \*\*Cost of the two sessions\*\*, mean \| – \| \$18\.00 \| \$2\.00 \| −89% \|/, 'the last file with the scenario counts');
+    assert.match(two.stdout, /### Scenario `toolbar`[^#]*\| Cost of the two sessions, mean \| – \| \$2\.00 \| \$2\.00 \| \+0% \|/, 'no baseline: the history holds only runs with co-op');
+    assert.match(two.stdout, /### Scenario `field-rename`[^#]*\| Cost of the two sessions, mean \| – \| \$18\.00 \| \$2\.00 \| −89% \|/, 'the last file with the scenario counts');
     assert.match(two.stderr, /no reference: .*missing\.json/);
 
     writeFileSync(join(dir, 'failed.json'), JSON.stringify({ ...shapedReport({ scenario: 'module-split', withCoop: true }), runs: [{ index: 1, error: 'boom' }] }));
@@ -376,7 +397,7 @@ test('runs whose second session started later are compared only with runs starte
     assert.equal(loadReference(join(dir, 's.json'), 'field-rename', 60).costUsd, 6);
     assert.equal(loadReference(join(dir, 's.json'), 'field-rename').costUsd, 14);
     const compared = await run(process.execPath, [script, join(dir, 'coop-later.json'), '--history', dir, '--reference', join(dir, 's.json')]);
-    assert.match(compared.stdout, /\| \*\*Cost of the two sessions\*\*, mean \| \$10\.00 \| \$6\.00 \| \$6\.00 \| \+0% \|/);
+    assert.match(compared.stdout, /\| Cost of the two sessions, mean \| \$10\.00 \| \$6\.00 \| \$6\.00 \| \+0% \|/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
