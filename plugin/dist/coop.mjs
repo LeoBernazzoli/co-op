@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+06556b9d57" : "dev";
+var BUILD = true ? "0.1.0+6d03a557ae" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1777,13 +1777,15 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   }
   const unseen = hits.filter((hit) => !session.seen.has(key("note", path, hit)));
   for (const hit of unseen) session.seen.add(key("note", path, hit));
-  const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId));
+  const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId) || (forecast(hit)?.after ?? 0) > 0);
   const tried = quiet.map(forecast).filter((f) => f !== void 0);
   const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : "";
-  const merges = tried.length && tried.every((f) => f.after <= f.before) ? " A trial merge says this edit, as written, merges with their version." : "";
+  const merges = tried.length && tried.every((f) => f.after === 0) ? " A trial merge says this edit, as written, merges with their version." : "";
+  const left = tried.some((f) => f.after > 0) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : "";
+  const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? " Your copy does not include their work; keep this edit narrow to ease the merge." : "";
   const see = [...new Set(quiet.map((hit) => seeTheirs(path, targets, hit)).filter((command) => command !== null))];
   const note = quiet.length ? `coop: about ${path}: ${quiet.map((hit) => describe(hit, now, session)).join(" | ")}.${elsewhere}${merges}` + // An edit that merges needs no reading of their version: the pointer would cost a command for nothing.
-  (merges ? "" : ` Your copy does not include their work; keep this edit narrow to ease the merge.${see.length ? ` Their version: ${see.join(" ; ")}` : ""}`) : void 0;
+  (merges ? "" : left || `${apart}${see.length ? ` Their version: ${see.join(" ; ")}` : ""}`) : void 0;
   return { note, overlapWith };
 }
 var MAX_NEAR_LINES = 3;

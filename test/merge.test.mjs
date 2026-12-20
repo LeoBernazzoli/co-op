@@ -128,6 +128,39 @@ test('with a measured forecast, an edit is stopped only when it would add a conf
   assert.match(gateEdit(newSessionState(), 'a.ts', hits(), NOW, null, measured(0, 1, [])).deny, /Their side has no lines of its own in that place: their change sits right next to yours\./);
 });
 
+test('"merges" is said only for a measured zero, and a file taken with coop adopt is not said to lack their work', () => {
+  const note = (options, peers = [bob()]) => gateEdit(newSessionState(), 'a.ts', hitsOn('a.ts', peers, NOW), NOW, ['Toolbar'], options);
+  const MERGES = /merges with their version\./;
+  const LEFT = /adds no conflict, but the file still does not merge with their version: coop merge-check a\.ts$/;
+  for (const [before, after] of [[1, 1], [2, 1]]) {
+    const { deny, note: said } = note(measured(before, after));
+    assert.equal(deny, undefined, `${before} to ${after}: the edit adds nothing, so it goes through`);
+    assert.doesNotMatch(said, MERGES);
+    assert.match(said, LEFT);
+  }
+  for (const [before, after] of [[1, 0], [0, 0]]) assert.match(note(measured(before, after)).note, MERGES, `${before} to ${after}`);
+
+  // Two teammates, one result each: clean with bob, a conflict left with carol.
+  const carol = bob({ clientId: 'client-carol', user: 'carol' });
+  const both = (carolAfter) => ({ forecasts: new Map([['client-bob', { before: 0, after: 0, theirs: [] }], ['client-carol', { before: carolAfter, after: carolAfter, theirs: [] }]]), editKey: 'edit-1' });
+  assert.match(note(both(1), [bob(), carol]).note, LEFT);
+  assert.doesNotMatch(note(both(1), [bob(), carol]).note, MERGES);
+  assert.match(note(both(0), [bob(), carol]).note, MERGES);
+
+  // Built on bob's version: nothing about bob while it merges; carol, whose work was never taken, is still described.
+  const onBob = new Set(['client-bob']);
+  const second = note({ ...both(0), builtOn: onBob }, [bob(), carol]).note;
+  assert.match(second, /^coop: about a\.ts: carol \(/);
+  assert.doesNotMatch(second, /bob/);
+  // bob changed the file after it was taken and it no longer merges: said, without claiming his work is missing here.
+  const moved = note({ ...measured(1, 1), builtOn: onBob }).note;
+  assert.match(moved, LEFT);
+  assert.doesNotMatch(moved, /does not include their work/);
+  // No trial for carol (she does not share code, and is on another declaration): her work is not in this copy, and that is still said.
+  const unmeasured = note({ ...measured(0, 0, []), builtOn: onBob }, [bob(), bob({ clientId: 'client-carol', user: 'carol', code: false }, { symbols: ['Footer'] })]).note;
+  assert.match(unmeasured, /carol[\s\S]*Your copy does not include their work/);
+});
+
 test('the same edit sent again goes through and they are told; a different one is tried afresh, a few times at most', () => {
   const s = newSessionState();
   assert.ok(gateEdit(s, 'a.ts', hits(), NOW, null, measured(0, 1, [], 'edit-1')).deny);

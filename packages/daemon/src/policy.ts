@@ -337,17 +337,21 @@ export function gateEdit(
 
   const unseen = hits.filter((hit) => !session.seen.has(key('note', path, hit)));
   for (const hit of unseen) session.seen.add(key('note', path, hit));
-  // A file taken with `coop adopt` has their work in it, and the agent that took it knows whose: nothing to say.
-  const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId));
+  // A file taken with `coop adopt` has their work in it, and the agent that took it knows whose:
+  // nothing to say, unless the file conflicts with what they have now.
+  const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId) || (forecast(hit)?.after ?? 0) > 0);
   const tried = quiet.map(forecast).filter((f): f is EditForecast => f !== undefined);
   // Someone active on a different declaration of this file: worth knowing, not worth a stop.
   const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : '';
-  const merges = tried.length && tried.every((f) => f.after <= f.before) ? ' A trial merge says this edit, as written, merges with their version.' : '';
+  // "Merges" is a measured zero. An edit that adds no conflict to a file that already has some is let through, not called clean.
+  const merges = tried.length && tried.every((f) => f.after === 0) ? ' A trial merge says this edit, as written, merges with their version.' : '';
+  const left = tried.some((f) => f.after > 0) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : '';
+  const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy does not include their work; keep this edit narrow to ease the merge.' : '';
   const see = [...new Set(quiet.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
   const note = quiet.length
     ? `coop: about ${path}: ${quiet.map((hit) => describe(hit, now, session)).join(' | ')}.${elsewhere}${merges}` +
       // An edit that merges needs no reading of their version: the pointer would cost a command for nothing.
-      (merges ? '' : ` Your copy does not include their work; keep this edit narrow to ease the merge.${see.length ? ` Their version: ${see.join(' ; ')}` : ''}`)
+      (merges ? '' : left || `${apart}${see.length ? ` Their version: ${see.join(' ; ')}` : ''}`)
     : undefined;
   return { note, overlapWith };
 }
