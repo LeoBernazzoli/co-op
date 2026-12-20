@@ -203,3 +203,13 @@ test('the two branches merge: theirs first, then this one after coop restack, wh
   assert.match(readFileSync(join(seed, TYPES), 'utf8'), /rememberFilters: boolean;\n {2}dense: boolean;\n {2}exportFormat: string;\n/);
   assert.equal(readFileSync(join(seed, EXPORT), 'utf8'), A_EXPORT);
 });
+
+test('a file both create (#52): the second Write is told to build on theirs, not to move its lines', async () => {
+  const hook = 'src/useDismiss.ts';
+  await wrote(a, hook, text('export function useDismiss(onDismiss: () => void) {', "  addEventListener('keydown', onDismiss);", '}'));
+  await sees(b, 'dev-a', hook);
+  const stopped = denied(await writing(b, hook, text('export const useDismiss = (close: () => void) => {', "  addEventListener('click', close);", '};')));
+  assert.match(stopped, /^coop: stop before editing src\/useDismiss\.ts\./);
+  assert.match(stopped, /coop adopt --all --from dev-a/);
+  assert.doesNotMatch(stopped, /Rewrite the edit so that it leaves their lines alone/);
+});

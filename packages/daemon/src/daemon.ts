@@ -1656,7 +1656,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Two additions side by side can be moved apart; a rewrite of the same lines cannot.
         let rewrite: EditForecast['rewrite'];
         if (!after.whole && after.conflicts.length > before.conflicts.length && theirs.status !== 'deleted') {
-          rewrite = await collision(next, (await sharedBase(path, theirs, peer)) ?? '', theirs.text).catch(() => undefined);
+          // A file both sides created never merges, wherever its lines are put.
+          const base = await sharedBase(path, theirs, peer);
+          rewrite = base === null ? 'mine' : await collision(next, base, theirs.text).catch(() => undefined);
         }
         forecasts.set(peer.clientId, {
           before: conflictCount(before),

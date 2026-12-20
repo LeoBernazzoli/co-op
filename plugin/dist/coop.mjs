@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+a0f7cc9013" : "dev";
+var BUILD = true ? "0.1.0+d600d9c3a2" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3312,7 +3312,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join("\n")));
         let rewrite;
         if (!after.whole && after.conflicts.length > before.conflicts.length && theirs.status !== "deleted") {
-          rewrite = await collision(next, await sharedBase(path, theirs, peer) ?? "", theirs.text).catch(() => void 0);
+          const base = await sharedBase(path, theirs, peer);
+          rewrite = base === null ? "mine" : await collision(next, base, theirs.text).catch(() => void 0);
         }
         forecasts.set(peer.clientId, {
           before: conflictCount(before),
