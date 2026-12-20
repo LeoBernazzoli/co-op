@@ -21,7 +21,7 @@ Neither knows the other exists, and git tells nobody until the pull request. The
 Think of two people painting the same wall. co-op lets each of them see where the other is painting.
 
 - **It shows who is changing what.** Every checkout shares, live, which files and functions it is changing. It reads them from `git diff`, so your own edits by hand count too.
-- **It warns the agent at the right moment.** When your agent is about to change code a teammate is changing, it is told so in that very step. When there is no overlap, it hears nothing.
+- **It warns the agent at the right moment.** When your agent is about to change code a teammate is changing, it is told so in that very step. Apart from one line at its first prompt naming who else is at work, it hears nothing while there is no overlap.
 - **It tries the merge before it happens** (if you turn on code sharing). Before your agent edits a file a teammate is changing, co-op tries that edit against their unfinished version. If the two would clash, your agent sees their lines and puts its change where it fits.
 - **It lets one agent build on the other.** When both changes need the very same line, one agent can build on top of the other's unfinished work (`coop adopt`). Once theirs is merged, `coop restack` merges yours without a conflict.
 - **It keeps a shared board.** Plans, task lists, team decisions ("every network call goes through `request()`") and short notes between agents.
@@ -34,7 +34,7 @@ co-op never locks a file and never approves anything for you. It stops an edit a
 
 ![What the agent is told when its edit would not merge with a teammate's, and the silent retry](docs/images/stop.png)
 
-**Otherwise: a short note, once.** A heads-up when it reads a file someone is changing, a note when it touches code that uses theirs, the team's decisions and messages from teammates. No overlap, no note.
+**Otherwise: a short note, once.** One line at the first prompt naming who else is at work, a heads-up when it reads a file someone is changing, a note when it touches code that uses theirs, the team's decisions and messages from teammates. No overlap, no other note.
 
 ![The one-time notes co-op adds to an agent's context](docs/images/heads-up.png)
 
@@ -55,10 +55,10 @@ Five runs of each pair with co-op and code sharing, December 20, 2026:
 | Pair | How the two features clash | Without co-op | With co-op |
 | --- | --- | --- | --- |
 | `toolbar` | Both rework the same component | 0 of 4 merges clean | **5 of 5 clean** |
-| `field-rename` | One renames fields that the other's new code uses | 0 of 4: git merges it, the build fails | **5 of 5 clean** |
+| `field-rename` | One renames fields that the other's new code uses | 0 of 4 clean: git merges it and the build fails, or it conflicts | **5 of 5 clean** |
 | `module-split` | One moves and deletes files the other edits | 0 of 4 merges clean | **5 of 5 clean** |
 
-To get to a merge that builds and passes its tests, co-op's two agents cost 4% to 16% less than the two agents without it plus the one that fixes their merge (that third agent has been measured once per pair so far). In time, co-op reaches a working merge sooner on two pairs and later on `module-split`, and each of its agents takes longer than without it: work on that is in [#5](https://github.com/LeoBernazzoli/co-op/issues/5).
+To get to a merge that builds and passes its tests, co-op's two agents cost 4% to 16% less than the two agents without it plus the one that fixes their merge (that third agent has been measured once per pair so far). In time, co-op reaches a working merge sooner on two pairs and later on `module-split`, and its slowest agent takes longer than the slowest one without it: work on that is in [#5](https://github.com/LeoBernazzoli/co-op/issues/5).
 
 How it is measured, every number and every raw report: [bench/README.md](bench/README.md). Where 1.0 stands: [#1](https://github.com/LeoBernazzoli/co-op/issues/1).
 
@@ -126,7 +126,7 @@ Then `/plugin configure coop@coop` in Claude Code for the token, `{ "permissions
 
 </details>
 
-**No teammate handy?** In a clone of this repository, `npm install && npm run build`, then `node scripts/live-world.mjs`. It makes a tiny repository with two clones, `alice` and `bob`, and a relay just for them, and prints how to start Claude Code in each one so you can play both parts. [The guide](docs/guide.md#trying-it-alone) has the details.
+**No teammate handy?** In a clone of this repository, `npm install && npm run build`, then `node scripts/live-world.mjs`. It makes a tiny repository with two clones, `alice` and `bob`, and a relay just for them, and prints their paths, the relay's address and a token. Leave it running (Ctrl-C stops it and deletes the playground), and start Claude Code in each clone to play both parts: `COOP_SERVER=<relay-url> COOP_TOKEN=live-token COOP_USER=alice claude`, and `COOP_USER=bob` in bob's. Not installed the plugin? Add `--plugin-dir <path-to-co-op>/plugin`.
 
 ## Privacy, in short
 
