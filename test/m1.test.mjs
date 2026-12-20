@@ -1,7 +1,7 @@
 // End to end, without Claude: two clones of one repository, one relay, and the
 // real hook binary called the way Claude Code calls it.
 import assert from 'node:assert/strict';
-import { utimesSync, writeFileSync } from 'node:fs';
+import { renameSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
@@ -119,9 +119,12 @@ test('coop never approves a tool call on the user\'s behalf', async () => {
 
 test('older unmerged work only earns a one-line note', async () => {
   const old = 'src/Old.ts';
-  writeFileSync(join(alice.clone, old), 'export function old() {\n  return 2;\n}\n');
+  // Written beside the clone and moved in, so that alice's daemon never sees it with the current time (#53).
+  const staged = `${alice.clone}-Old.ts`;
+  writeFileSync(staged, 'export function old() {\n  return 2;\n}\n');
   const hourAgo = new Date(Date.now() - 60 * 60_000);
-  utimesSync(join(alice.clone, old), hourAgo, hourAgo);
+  utimesSync(staged, hourAgo, hourAgo);
+  renameSync(staged, join(alice.clone, old));
   await alice.hook('PostToolUse', { tool: 'Bash' });
   await waitFor(async () => (await bob.who()).peers.find((p) => p.user === 'alice')?.lights.some((l) => l.path === old), {
     what: "alice's older change to reach bob",
