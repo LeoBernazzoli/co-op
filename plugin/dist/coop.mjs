@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+dfd8d2d5b4" : "dev";
+var BUILD = true ? "0.1.0+67712570e2" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2386,6 +2386,7 @@ async function runDaemon(repo, origin) {
   const awaitingCode = /* @__PURE__ */ new Map();
   const unanswered = /* @__PURE__ */ new WeakSet();
   const theirVersions = /* @__PURE__ */ new Map();
+  const fetching = /* @__PURE__ */ new Map();
   const quietUntil = /* @__PURE__ */ new Map();
   const toldTrial = /* @__PURE__ */ new Map();
   const forewarned = /* @__PURE__ */ new Map();
@@ -2981,6 +2982,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const hits = hitsOn(path, peers.values(), now);
         const builtOn = new Set(stack.adopted(own.branch).filter((item) => item.path === path).map((item) => item.from));
         if (tool === "Read") {
+          for (const { peer, light } of sharingOn(path)) void theirVersion(peer, light);
           return context("PreToolUse", [...takeMail(s), noteRead(s, path, hits, now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
         if (!EDIT_TOOLS.has(tool)) return null;
@@ -3131,13 +3133,20 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const key3 = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key3);
     if (kept?.touchedAt === light.touchedAt) return kept.reply;
-    const answer = await askCode(peer, light.path, "", "text");
-    if (!unanswered.has(answer)) {
-      theirVersions.delete(key3);
-      if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value);
-      theirVersions.set(key3, { touchedAt: light.touchedAt, reply: answer });
-    }
-    return answer;
+    const flight = `${key3}|${light.touchedAt}`;
+    const asked = fetching.get(flight);
+    if (asked) return asked;
+    const asking = askCode(peer, light.path, "", "text").then((answer) => {
+      fetching.delete(flight);
+      if (!unanswered.has(answer)) {
+        theirVersions.delete(key3);
+        if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value);
+        theirVersions.set(key3, { touchedAt: light.touchedAt, reply: answer });
+      }
+      return answer;
+    });
+    fetching.set(flight, asking);
+    return asking;
   };
   const sharingOn = (path) => {
     const found = [];

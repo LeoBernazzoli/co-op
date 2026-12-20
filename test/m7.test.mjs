@@ -276,6 +276,19 @@ test('with a teammate who does not share, the stop is the guess it always was', 
   assert.match((await alice.coop('merge-check', README)).stdout, /nothing to try: you have no unmerged change to README\.md/);
 });
 
+test("their version of a file is asked for when an agent here reads it, so the edit finds it ready; a file nobody here opened is not asked for", async () => {
+  const asked = (file) => sent(bob).filter((l) => l.includes(`code: sent ${file} (text) to alice`)).length;
+  await applied(bob, 'bob-9', '{label}', '{label}!', BUTTON);
+  writeFileSync(join(bob.clone, 'src/Only.ts'), 'export const only = 1;\n');
+  await bob.hook('PostToolUse', { session: 'bob-9', tool: 'Write', file: 'src/Only.ts' });
+  await waitFor(async () => (await peerOf(alice, 'bob'))?.lights.some((l) => l.path === 'src/Only.ts'), { what: "bob's lights" });
+  await alice.hook('PreToolUse', { session: 'alice-8', tool: 'Read', file: BUTTON });
+  await waitFor(() => asked(BUTTON) === 1, { what: "bob's Button to be fetched at the read" });
+  assert.match(denied(await editing(alice, 'alice-8', '{label}', '{label}?', BUTTON)), /A trial merge says this edit/);
+  assert.equal(asked(BUTTON), 1, 'the edit used what the read fetched');
+  assert.equal(asked('src/Only.ts'), 0);
+});
+
 test('the relay passes code on and keeps none of it', () => {
   // The database and its write-ahead log: everything the relay has put on disk.
   const stored = ['relay.db', 'relay.db-wal'].map((name) => (existsSync(join(world.dir, name)) ? readFileSync(join(world.dir, name)).toString('latin1') : '')).join('');

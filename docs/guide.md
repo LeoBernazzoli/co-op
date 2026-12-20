@@ -196,7 +196,7 @@ Limits worth knowing:
 - When both changes need the same line (two new parameters in a one-line signature), no placement merges. co-op says so before the merge instead of after, and names the way out: [build one change on top of the other](#building-on-a-teammates-unmerged-work).
 - It is a textual merge, the one git does. Two changes that merge and still break each other are caught in one case only: [a name one side removes or renames and the other side's code uses](#a-merge-that-is-clean-and-does-not-build).
 - The trial is between working trees, including what is not committed yet. If her branch left `main` at a commit your clone has not fetched, your own base is used, and a conflict may be reported that a fetch would dissolve.
-- Whole files travel, at most when her copy changes, and a checkout may ask 600 times an hour.
+- Whole files travel, at most when her copy changes, and a checkout may ask 600 times an hour. Her version of a file is asked for when an agent here reads that file, as well as when it edits it, so that over a slow link the trial is ready at the edit. A file she changed that no agent here opens is not asked for.
 
 ## Building on a teammate's unmerged work
 
