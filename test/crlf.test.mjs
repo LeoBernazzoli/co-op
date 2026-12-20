@@ -82,3 +82,12 @@ test('a real conflict between them is still one', async () => {
   const asked = await edit(alice, 'alice-2', 'label="Save"', 'label="Save all"');
   assert.match(denied(asked), /A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file/);
 });
+
+test('an edit of several lines written with LF is found in her CRLF file, before it is made (#45)', async () => {
+  const clean = await edit(alice, 'alice-3', '  return (\n    <div>\n', '  return (\n    <div className="bar">\n');
+  assert.equal(denied(clean), '');
+  assert.match(context(clean), /A trial merge says this edit, as written, merges with their version\./);
+
+  const clash = await edit(alice, 'alice-4', '<Button label="Open" />\n      <Button label="Save" />', '<Button label="Open" />\n      <Button label="Save all" />');
+  assert.match(denied(clash), /would not merge with a teammate's unmerged version of the file \(in `?Toolbar`?\)/, 'the stop names the declaration');
+});

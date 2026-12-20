@@ -62,7 +62,7 @@ import {
   untrackedFiles,
   type FileHunks,
 } from './git.ts';
-import { collision, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
+import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
 import { GONE, GONE_HASH, LANDED, Stack, asFile, importSpecifiers, landedScore, resolveAmong, siblingsOf, snapshotHash } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
@@ -1550,14 +1550,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (tool === 'Write') return typeof input.content === 'string' ? input.content : undefined;
     const edits = tool === 'Edit' ? [input] : tool === 'MultiEdit' && Array.isArray(input.edits) ? (input.edits as Record<string, unknown>[]) : [];
     if (edits.length === 0 || current === null) return undefined;
-    let text = current;
+    // Claude Code's Edit matches `\n` against a CRLF file and writes CRLF back: do the same, in LF.
+    const crlf = lineEnds(current) === 'crlf';
+    const lf = (value: unknown): unknown => (crlf && typeof value === 'string' ? value.replace(/\r\n/g, '\n') : value);
+    let text = lf(current) as string;
     for (const edit of edits) {
-      const from = edit?.old_string;
-      const to = edit?.new_string;
+      const from = lf(edit?.old_string);
+      const to = lf(edit?.new_string);
       if (typeof from !== 'string' || typeof to !== 'string' || !from || !text.includes(from)) return undefined;
       text = edit.replace_all === true ? text.split(from).join(to) : text.replace(from, () => to);
     }
-    return text;
+    return crlf ? text.replace(/\n/g, '\r\n') : text;
   };
 
   /**

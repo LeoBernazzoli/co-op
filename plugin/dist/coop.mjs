@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+4d526b6626" : "dev";
+var BUILD = true ? "0.1.0+a0f7cc9013" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -703,7 +703,137 @@ import { basename as basename2, join as join7 } from "node:path";
 // packages/daemon/src/codegraph.ts
 import { createHash as createHash3 } from "node:crypto";
 import { readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
-import { join as join3, posix } from "node:path";
+import { join as join4, posix } from "node:path";
+
+// packages/daemon/src/merge.ts
+import { execFile as execFile2 } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as join3 } from "node:path";
+var MARKER = 15;
+var OURS = `${"<".repeat(MARKER)} `;
+var SPLIT = "=".repeat(MARKER);
+var THEIRS = `${">".repeat(MARKER)} `;
+var LOOKAHEAD = 80;
+function parseMerged(merged, mine) {
+  const own = mine.split("\n");
+  const conflicts = [];
+  let side = "none";
+  let current = { lines: null, ours: [], theirs: [] };
+  let cursor = 0;
+  const place = (block) => {
+    if (block.length === 0) return cursor > 0 ? [cursor, cursor] : [1, 1];
+    for (let at = cursor; at + block.length <= own.length; at++) {
+      if (block.every((line, i) => own[at + i] === line)) {
+        cursor = at + block.length;
+        return [at + 1, at + block.length];
+      }
+    }
+    return null;
+  };
+  for (const line of merged.split("\n")) {
+    if (side === "none" && line.startsWith(OURS)) {
+      side = "ours";
+      current = { lines: null, ours: [], theirs: [] };
+    } else if (side === "ours" && line === SPLIT) side = "theirs";
+    else if (side === "theirs" && line.startsWith(THEIRS)) {
+      current.lines = place(current.ours);
+      conflicts.push(current);
+      side = "none";
+    } else if (side === "ours") current.ours.push(line);
+    else if (side === "theirs") current.theirs.push(line);
+    else {
+      const ahead = own.slice(cursor, cursor + LOOKAHEAD).indexOf(line);
+      if (ahead >= 0) cursor += ahead + 1;
+    }
+  }
+  return conflicts;
+}
+function lineEnds(text2) {
+  const lf = (text2.match(/\n/g) ?? []).length;
+  if (lf === 0) return "none";
+  const crlf = (text2.match(/\r\n/g) ?? []).length;
+  return crlf === lf ? "crlf" : crlf === 0 ? "lf" : "mixed";
+}
+function alike(texts, mine) {
+  const kinds = texts.map((text2) => text2 === null ? "none" : lineEnds(text2));
+  const asIs = { texts, back: (text2) => text2 };
+  if (!kinds.includes("crlf") || kinds.includes("mixed")) return asIs;
+  const toLf = (text2) => text2.replace(/\r\n/g, "\n");
+  return {
+    texts: texts.map((text2) => text2 === null ? null : toLf(text2)),
+    back: mine !== null && lineEnds(mine) === "crlf" ? (text2) => text2.replace(/\n/g, "\r\n") : (text2) => text2
+  };
+}
+async function mergeFile(mine, base, theirs) {
+  const same = alike([mine, base, theirs], mine);
+  const [a, b, c] = same.texts;
+  const { conflicts, merged } = await mergeTexts(a, b, c);
+  return { conflicts, merged: same.back(merged) };
+}
+function mergeTexts(mine, base, theirs, flags = []) {
+  const dir = mkdtempSync(join3(tmpdir(), "coop-merge-"));
+  const files = ["mine", "base", "theirs"].map((name) => join3(dir, name));
+  [mine, base, theirs].forEach((text2, i) => writeFileSync(files[i], text2, { mode: 384 }));
+  return new Promise((resolve4, reject) => {
+    execFile2("git", ["merge-file", "-p", ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+      rmSync(dir, { recursive: true, force: true });
+      const status3 = error ? typeof error.code === "number" ? error.code : -1 : 0;
+      if (status3 < 0 || status3 > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
+      else resolve4({ conflicts: status3, merged: stdout });
+    });
+  });
+}
+async function trialMerge(mine, base, theirs) {
+  if ([mine, base, theirs].some((text2) => text2?.includes("\r\n"))) {
+    [mine, base, theirs] = [mine, base, theirs].map((text2) => text2?.replace(/\r\n/g, "\n") ?? null);
+  }
+  if (mine === theirs || mine === base || theirs === base) return { conflicts: [] };
+  if (mine === null) return { conflicts: [], whole: "deleted-here" };
+  if (theirs === null) return { conflicts: [], whole: "deleted-there" };
+  const { conflicts, merged } = await mergeTexts(mine, base ?? "", theirs);
+  return { conflicts: conflicts === 0 ? [] : parseMerged(merged, mine) };
+}
+function keeps(side, base) {
+  let at = 0;
+  for (const line of base) {
+    if (!line.trim()) continue;
+    at = side.indexOf(line, at) + 1;
+    if (at === 0) return false;
+  }
+  return true;
+}
+function parseCollision(merged) {
+  const BASE = `${"|".repeat(MARKER)} `;
+  let found = "apart";
+  let side = "none";
+  let ours = [];
+  let base = [];
+  let theirs = [];
+  for (const line of merged.split("\n")) {
+    if (side === "none" && line.startsWith(OURS)) {
+      side = "ours";
+      ours = [];
+      base = [];
+      theirs = [];
+    } else if (side === "ours" && line.startsWith(BASE)) side = "base";
+    else if (side === "base" && line === SPLIT) side = "theirs";
+    else if (side === "theirs" && line.startsWith(THEIRS)) {
+      side = "none";
+      if (!keeps(ours, base)) return "mine";
+      if (!keeps(theirs, base)) found = "theirs";
+    } else if (side === "ours") ours.push(line);
+    else if (side === "base") base.push(line);
+    else if (side === "theirs") theirs.push(line);
+  }
+  return found;
+}
+async function collision(mine, base, theirs) {
+  const [a, b, c] = [mine, base, theirs].map((text2) => text2.replace(/\r\n/g, "\n"));
+  return parseCollision((await mergeTexts(a, b, c, ["--diff3"])).merged);
+}
+
+// packages/daemon/src/codegraph.ts
 var MAX_FILES = 8e3;
 var MAX_SOURCE_BYTES = 512 * 1024;
 var MAX_BASE_VERSIONS = 400;
@@ -735,7 +865,7 @@ function parseLooseJson(text2) {
 function loadAliases(root) {
   for (const name of ["tsconfig.json", "jsconfig.json"]) {
     try {
-      const config = parseLooseJson(readFileSync4(join3(root, name), "utf8"));
+      const config = parseLooseJson(readFileSync4(join4(root, name), "utf8"));
       const options = config.compilerOptions ?? {};
       const baseUrl = typeof options.baseUrl === "string" ? posix.normalize(options.baseUrl.replace(/\\/g, "/")) : null;
       const paths = [];
@@ -865,7 +995,7 @@ var LocalGraph = class _LocalGraph {
   refresh(path) {
     let signature;
     try {
-      const stat = statSync2(join3(this.repo.root, path));
+      const stat = statSync2(join4(this.repo.root, path));
       if (!stat.isFile() || stat.size > MAX_SOURCE_BYTES) throw new Error("not a source file");
       signature = `${stat.mtimeMs}:${stat.size}`;
     } catch {
@@ -877,7 +1007,7 @@ var LocalGraph = class _LocalGraph {
     this.stats.set(path, signature);
     let info = null;
     try {
-      info = this.extract(path, readFileSync4(join3(this.repo.root, path), "utf8"));
+      info = this.extract(path, readFileSync4(join4(this.repo.root, path), "utf8"));
     } catch (error) {
       this.log(`could not parse ${path}: ${String(error)}`);
     }
@@ -936,7 +1066,7 @@ var LocalGraph = class _LocalGraph {
     if (edits.length === 0) return null;
     let text2;
     try {
-      text2 = readFileSync4(join3(this.repo.root, path), "utf8");
+      text2 = readFileSync4(join4(this.repo.root, path), "utf8");
     } catch {
       return null;
     }
@@ -948,8 +1078,12 @@ var LocalGraph = class _LocalGraph {
       for (let i = text2.indexOf("\n"); i >= 0 && i < offset; i = text2.indexOf("\n", i + 1)) line++;
       return line;
     };
+    const crlf = lineEnds(text2) === "crlf";
+    if (crlf) text2 = text2.replace(/\r\n/g, "\n");
     const ranges = [];
-    for (const { old, all } of edits) {
+    for (const edit of edits) {
+      const all = edit.all;
+      const old = crlf && typeof edit.old === "string" ? edit.old.replace(/\r\n/g, "\n") : edit.old;
       if (typeof old !== "string" || !old.trim()) return null;
       const lead = old.length - old.trimStart().length;
       const body = old.trim().length;
@@ -994,134 +1128,6 @@ var LocalGraph = class _LocalGraph {
     return found;
   }
 };
-
-// packages/daemon/src/merge.ts
-import { execFile as execFile2 } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join as join4 } from "node:path";
-var MARKER = 15;
-var OURS = `${"<".repeat(MARKER)} `;
-var SPLIT = "=".repeat(MARKER);
-var THEIRS = `${">".repeat(MARKER)} `;
-var LOOKAHEAD = 80;
-function parseMerged(merged, mine) {
-  const own = mine.split("\n");
-  const conflicts = [];
-  let side = "none";
-  let current = { lines: null, ours: [], theirs: [] };
-  let cursor = 0;
-  const place = (block) => {
-    if (block.length === 0) return cursor > 0 ? [cursor, cursor] : [1, 1];
-    for (let at = cursor; at + block.length <= own.length; at++) {
-      if (block.every((line, i) => own[at + i] === line)) {
-        cursor = at + block.length;
-        return [at + 1, at + block.length];
-      }
-    }
-    return null;
-  };
-  for (const line of merged.split("\n")) {
-    if (side === "none" && line.startsWith(OURS)) {
-      side = "ours";
-      current = { lines: null, ours: [], theirs: [] };
-    } else if (side === "ours" && line === SPLIT) side = "theirs";
-    else if (side === "theirs" && line.startsWith(THEIRS)) {
-      current.lines = place(current.ours);
-      conflicts.push(current);
-      side = "none";
-    } else if (side === "ours") current.ours.push(line);
-    else if (side === "theirs") current.theirs.push(line);
-    else {
-      const ahead = own.slice(cursor, cursor + LOOKAHEAD).indexOf(line);
-      if (ahead >= 0) cursor += ahead + 1;
-    }
-  }
-  return conflicts;
-}
-function lineEnds(text2) {
-  const lf = (text2.match(/\n/g) ?? []).length;
-  if (lf === 0) return "none";
-  const crlf = (text2.match(/\r\n/g) ?? []).length;
-  return crlf === lf ? "crlf" : crlf === 0 ? "lf" : "mixed";
-}
-function alike(texts, mine) {
-  const kinds = texts.map((text2) => text2 === null ? "none" : lineEnds(text2));
-  const asIs = { texts, back: (text2) => text2 };
-  if (!kinds.includes("crlf") || kinds.includes("mixed")) return asIs;
-  const toLf = (text2) => text2.replace(/\r\n/g, "\n");
-  return {
-    texts: texts.map((text2) => text2 === null ? null : toLf(text2)),
-    back: mine !== null && lineEnds(mine) === "crlf" ? (text2) => text2.replace(/\n/g, "\r\n") : (text2) => text2
-  };
-}
-async function mergeFile(mine, base, theirs) {
-  const same = alike([mine, base, theirs], mine);
-  const [a, b, c] = same.texts;
-  const { conflicts, merged } = await mergeTexts(a, b, c);
-  return { conflicts, merged: same.back(merged) };
-}
-function mergeTexts(mine, base, theirs, flags = []) {
-  const dir = mkdtempSync(join4(tmpdir(), "coop-merge-"));
-  const files = ["mine", "base", "theirs"].map((name) => join4(dir, name));
-  [mine, base, theirs].forEach((text2, i) => writeFileSync(files[i], text2, { mode: 384 }));
-  return new Promise((resolve4, reject) => {
-    execFile2("git", ["merge-file", "-p", ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
-      rmSync(dir, { recursive: true, force: true });
-      const status3 = error ? typeof error.code === "number" ? error.code : -1 : 0;
-      if (status3 < 0 || status3 > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
-      else resolve4({ conflicts: status3, merged: stdout });
-    });
-  });
-}
-async function trialMerge(mine, base, theirs) {
-  if ([mine, base, theirs].some((text2) => text2?.includes("\r\n"))) {
-    [mine, base, theirs] = [mine, base, theirs].map((text2) => text2?.replace(/\r\n/g, "\n") ?? null);
-  }
-  if (mine === theirs || mine === base || theirs === base) return { conflicts: [] };
-  if (mine === null) return { conflicts: [], whole: "deleted-here" };
-  if (theirs === null) return { conflicts: [], whole: "deleted-there" };
-  const { conflicts, merged } = await mergeTexts(mine, base ?? "", theirs);
-  return { conflicts: conflicts === 0 ? [] : parseMerged(merged, mine) };
-}
-function keeps(side, base) {
-  let at = 0;
-  for (const line of base) {
-    if (!line.trim()) continue;
-    at = side.indexOf(line, at) + 1;
-    if (at === 0) return false;
-  }
-  return true;
-}
-function parseCollision(merged) {
-  const BASE = `${"|".repeat(MARKER)} `;
-  let found = "apart";
-  let side = "none";
-  let ours = [];
-  let base = [];
-  let theirs = [];
-  for (const line of merged.split("\n")) {
-    if (side === "none" && line.startsWith(OURS)) {
-      side = "ours";
-      ours = [];
-      base = [];
-      theirs = [];
-    } else if (side === "ours" && line.startsWith(BASE)) side = "base";
-    else if (side === "base" && line === SPLIT) side = "theirs";
-    else if (side === "theirs" && line.startsWith(THEIRS)) {
-      side = "none";
-      if (!keeps(ours, base)) return "mine";
-      if (!keeps(theirs, base)) found = "theirs";
-    } else if (side === "ours") ours.push(line);
-    else if (side === "base") base.push(line);
-    else if (side === "theirs") theirs.push(line);
-  }
-  return found;
-}
-async function collision(mine, base, theirs) {
-  const [a, b, c] = [mine, base, theirs].map((text2) => text2.replace(/\r\n/g, "\n"));
-  return parseCollision((await mergeTexts(a, b, c, ["--diff3"])).merged);
-}
 
 // packages/daemon/src/stack.ts
 import { createHash as createHash4 } from "node:crypto";
@@ -3220,14 +3226,16 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (tool === "Write") return typeof input.content === "string" ? input.content : void 0;
     const edits = tool === "Edit" ? [input] : tool === "MultiEdit" && Array.isArray(input.edits) ? input.edits : [];
     if (edits.length === 0 || current === null) return void 0;
-    let text2 = current;
+    const crlf = lineEnds(current) === "crlf";
+    const lf = (value) => crlf && typeof value === "string" ? value.replace(/\r\n/g, "\n") : value;
+    let text2 = lf(current);
     for (const edit of edits) {
-      const from = edit?.old_string;
-      const to = edit?.new_string;
+      const from = lf(edit?.old_string);
+      const to = lf(edit?.new_string);
       if (typeof from !== "string" || typeof to !== "string" || !from || !text2.includes(from)) return void 0;
       text2 = edit.replace_all === true ? text2.split(from).join(to) : text2.replace(from, () => to);
     }
-    return text2;
+    return crlf ? text2.replace(/\n/g, "\r\n") : text2;
   };
   const findBrokenImports = async (deadline, edit) => {
     const graph2 = code;

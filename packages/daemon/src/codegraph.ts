@@ -13,6 +13,7 @@ import type { Aliases, CodeGraph, Extractor, FileInfo, ImportInfo } from '@coop/
 import { TOP_LEVEL, nodeId, symbolsAt } from '@coop/graph/model';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
+import { lineEnds } from './merge.ts';
 import type { Repo } from './repo.ts';
 
 const MAX_FILES = 8000;
@@ -298,8 +299,13 @@ export class LocalGraph {
       for (let i = text.indexOf('\n'); i >= 0 && i < offset; i = text.indexOf('\n', i + 1)) line++;
       return line;
     };
+    // Claude Code's Edit matches `\n` against a CRLF file: look in LF, where the lines are the same.
+    const crlf = lineEnds(text) === 'crlf';
+    if (crlf) text = text.replace(/\r\n/g, '\n');
     const ranges: [number, number][] = [];
-    for (const { old, all } of edits) {
+    for (const edit of edits) {
+      const all = edit.all;
+      const old = crlf && typeof edit.old === 'string' ? edit.old.replace(/\r\n/g, '\n') : edit.old;
       if (typeof old !== 'string' || !old.trim()) return null;
       const lead = old.length - old.trimStart().length;
       const body = old.trim().length;
