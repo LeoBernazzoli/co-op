@@ -72,7 +72,7 @@ test('a decision is attached to a declaration found by its name, and everyone ca
 test('it reaches the next agent that reads that file: once, attributed, and not as an order', async () => {
   const first = await read(bob, 'bob-1', TOOLBAR);
   assert.match(context(first), /coop: decision about `Toolbar` in src\/Toolbar\.tsx \(by alice, moments ago\): "Keep the toolbar stateless; state lives in the store\."/);
-  assert.match(context(first), /If your change goes against one, tell your user before going on/);
+  assert.match(context(first), /If your change goes against one, do not stop to ask: finish your user's task in a way that merges/);
   assert.equal((await read(bob, 'bob-1', TOOLBAR)).stdout, '');
   assert.equal((await editing(bob, 'bob-1', TOOLBAR, 'label="New"')).stdout, '', 'nor again when the same session edits it');
 });
