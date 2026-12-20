@@ -27,7 +27,9 @@ What an agent is told, and when:
 
 | Situation | The agent gets | Context cost |
 | --- | --- | --- |
-| No overlap | nothing | zero |
+| Nobody else is on the repository | nothing | zero |
+| Teammates are online or have unmerged work when its session starts | one block, once per session, at its first prompt (at its first tool call when the session started that very moment and the board had not arrived): up to three teammates, each with branch, up to four changed files and their task in their words, as information from their side | short |
+| No overlap | nothing more | zero |
 | Its plan names files others are changing or plan to change | one note as soon as the plan is written, with who and what; if it could not be told then, the plan is stopped once when presented | short |
 | It edits a declaration someone else edited in the last 15 minutes | the edit is denied once; the retry passes and the other side is told | short |
 | The same, when that teammate shares their code | the edit is tried against their version first, and denied only if it would add a merge conflict, with their lines; the same edit sent again passes and they are told. Where both rewrite the same lines, so that no placement merges, the stop says to build on their version instead (`coop adopt --all`), in full once per teammate | short |

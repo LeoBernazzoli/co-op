@@ -204,7 +204,7 @@ test('a note to someone offline waits and is delivered when they come back', asy
   assert.match(sent.stdout, /nobody matching "alice" is online/);
 
   await alice.hook('SessionStart');
-  const delivered = await waitFor(async () => context(await alice.hook('UserPromptSubmit', { prompt: 'continue' })) || null, {
+  const delivered = await waitFor(async () => /note from bob.*/s.exec(context(await alice.hook('UserPromptSubmit', { prompt: 'continue' })))?.[0], {
     what: 'the queued note to reach alice',
   });
   assert.match(delivered, /"Going first on Toolbar\."/);
@@ -213,7 +213,8 @@ test('a note to someone offline waits and is delivered when they come back', asy
   await alice.stop();
   await alice.hook('SessionStart');
   await waitFor(async () => (await alice.who()).connected, { what: 'alice to reconnect' });
-  assert.equal((await alice.hook('UserPromptSubmit', { prompt: 'continue' })).stdout, '');
+  // Her new daemon names who is there at this prompt (#40), and nothing else.
+  assert.doesNotMatch((await alice.hook('UserPromptSubmit', { prompt: 'continue' })).stdout, /Going first/);
 });
 
 test('agents talk now and then: the hourly limit is enforced', async () => {

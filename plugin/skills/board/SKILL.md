@@ -9,7 +9,7 @@ Other developers work on this repository at the same time, each with their own a
 
 Every coop command is a model turn, so run few:
 
-- At the start, `coop who` once is enough, in the same shell call as your first look at the code. It says who is there, their task and their files. Run `coop plan <user>` or `coop decisions` only when you need that answer.
+- No `coop who` at the start: coop names your teammates by itself, at your first prompt or your first tool call, with their branch, their files and their task. If it named nobody by then, nobody is there. Run `coop who`, `coop plan <user>` or `coop decisions` only when you need that answer later.
 - Do not check again when nothing was said: coop reports a file that stops merging by itself, so there is no need for `coop who` or `coop merge-check` after edits or at the end.
 - Do not wait or poll for a teammate. Start with the parts of your task that are yours alone.
 - Several coop commands go in one shell call, joined with `;`. No loops, variables or pipes around them: such commands are often refused.

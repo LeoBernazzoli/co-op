@@ -62,6 +62,8 @@ const lightOf = async (dev, name) => (await dev.who()).peers.find((p) => p.user 
 
 test('an agent that finishes with nothing new on the board is not held', async () => {
   assert.equal((await stop(alice, 'alice-1')).stdout, '');
+  // The session's first tool call names who is there (#40): taken here, so that what follows is about the edit alone.
+  assert.match(context(await alice.hook('PostToolUse', { session: 'alice-1', tool: 'Bash' })), /^coop: other developers' agents/);
   assert.equal((await change(alice, 'alice-1', line('Save'), line('Save') + line('Share'))).stdout, '');
   assert.equal((await stop(alice, 'alice-1')).stdout, '', 'its own unmerged work is no news');
 });

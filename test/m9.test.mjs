@@ -258,6 +258,8 @@ test('an edit inside their lines goes through: it is tried against the version t
   // The file is bob's version, taken on purpose, and the edit merges with it. Nothing to say, and nothing
   // about `FilterMenu` and `ToolbarProps`, which her copy has as she took them.
   assert.equal(context(inside), '');
+  // The session's first tool call names who is there (#40): taken here, so that what follows is about the edit alone.
+  assert.match(context(await alice.hook('PostToolUse', { session: 'alice-2', tool: 'Bash' })), /^coop: other developers' agents/);
   assert.equal((await applied(alice, 'alice-2', from, to)).stdout, '', 'a file that merges is nothing to talk about');
   await applied(alice, 'alice-2', '        <Button label="New" onClick={onNew} />\n', '        <Button label="Export" onClick={onExport} />\n        <Button label="New" onClick={onNew} />\n');
 
