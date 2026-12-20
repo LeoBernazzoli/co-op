@@ -196,7 +196,7 @@ test('rewritten so that it merges, the edit goes through unremarked, even in the
   const moved = await editing(alice, 'alice-2', line('New'), line('New') + line('Share'));
   assert.equal(denied(moved), '');
   assert.match(context(moved), /coop: about src\/Toolbar\.tsx: bob \(branch feat\/bob[^|]*A trial merge says this edit, as written, merges with their version\./);
-  assert.match(context(moved), /Their version: coop show src\/Toolbar\.tsx#Toolbar --from bob/);
+  assert.doesNotMatch(context(moved), /coop show/, 'it merges: no pointer to their version, which would cost a command');
 
   // The session that was stopped rewrites its edit the same way: no stop, and bob hears nothing.
   const stopped = await editing(alice, 'alice-3', line('Save'), line('Save') + line('Share'));
