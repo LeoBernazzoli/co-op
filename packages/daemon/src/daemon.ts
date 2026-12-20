@@ -1375,11 +1375,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const text = disk.text.split('\n').slice(found.startLine - 1, found.endLine).join('\n');
       return send({ ok: true, status, base, text, lines: [found.startLine, found.endLine] });
     }
-    if (request.want === 'diff' && status === 'modified') {
+    // A new file built on a teammate's version: the change here is against the version taken, which git may not track.
+    const taken = status === 'added' ? stack.adopted(own.branch).find((item) => item.path === request.path) : undefined;
+    const snapshot = taken ? stack.snapshot(taken.baseHash) : null;
+    if (request.want === 'diff' && (status === 'modified' || (taken && snapshot && snapshot !== GONE))) {
       // Against what this branch is built on: a teammate's lines in this file are not this checkout's change.
-      const diff = (await fileDiff(repo.root, ownBase ?? base, request.path)) ?? '';
+      const diff = taken ? await diffBetween(repo.root, stack.snapshotPath(taken.baseHash), join(repo.root, request.path), request.path) : ((await fileDiff(repo.root, ownBase ?? base, request.path)) ?? '');
       const cut = Buffer.byteLength(diff) > LIMITS.maxCodeBytes;
-      return send({ ok: true, status, base, text: cut ? diff.slice(0, LIMITS.maxCodeBytes / 4) : diff, truncated: cut });
+      // 'modified' is how the asker, older checkouts included, knows the text is a diff.
+      return send({ ok: true, status: 'modified', base, text: cut ? diff.slice(0, LIMITS.maxCodeBytes / 4) : diff, truncated: cut });
     }
     send({ ok: true, status, base, text: disk.text ?? '' });
   };

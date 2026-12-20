@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+d600d9c3a2" : "dev";
+var BUILD = true ? "0.1.0+dfd8d2d5b4" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3070,8 +3070,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const status3 = disk.text === null ? "deleted" : before === null ? "added" : "modified";
     if (request2.want === "adopt") {
       if (disk.text === null && !request2.gone) return send({ error: `${me} deleted ${request2.path}: there is nothing to build on` });
-      const taken = stack.adopted(own.branch)[0];
-      if (taken) return send({ error: `${me}'s branch is itself built on ${taken.user}'s unmerged work: coop does not stack on a stack` });
+      const taken2 = stack.adopted(own.branch)[0];
+      if (taken2) return send({ error: `${me}'s branch is itself built on ${taken2.user}'s unmerged work: coop does not stack on a stack` });
       if (adopting !== null && (adopting !== from || clientId < from)) {
         return send({ error: `${me}'s checkout is taking a teammate's version at this very moment: only one of two branches can be built on the other. Try again in a moment, or settle who goes first with coop msg send` });
       }
@@ -3091,10 +3091,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const text2 = disk.text.split("\n").slice(found.startLine - 1, found.endLine).join("\n");
       return send({ ok: true, status: status3, base, text: text2, lines: [found.startLine, found.endLine] });
     }
-    if (request2.want === "diff" && status3 === "modified") {
-      const diff2 = await fileDiff(repo.root, ownBase ?? base, request2.path) ?? "";
+    const taken = status3 === "added" ? stack.adopted(own.branch).find((item) => item.path === request2.path) : void 0;
+    const snapshot = taken ? stack.snapshot(taken.baseHash) : null;
+    if (request2.want === "diff" && (status3 === "modified" || taken && snapshot && snapshot !== GONE)) {
+      const diff2 = taken ? await diffBetween(repo.root, stack.snapshotPath(taken.baseHash), join7(repo.root, request2.path), request2.path) : await fileDiff(repo.root, ownBase ?? base, request2.path) ?? "";
       const cut = Buffer.byteLength(diff2) > LIMITS.maxCodeBytes;
-      return send({ ok: true, status: status3, base, text: cut ? diff2.slice(0, LIMITS.maxCodeBytes / 4) : diff2, truncated: cut });
+      return send({ ok: true, status: "modified", base, text: cut ? diff2.slice(0, LIMITS.maxCodeBytes / 4) : diff2, truncated: cut });
     }
     send({ ok: true, status: status3, base, text: disk.text ?? "" });
   };
