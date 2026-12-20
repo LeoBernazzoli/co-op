@@ -70,7 +70,7 @@ export function parseMerged(merged: string, mine: string): TrialConflict[] {
 }
 
 /** How a text ends its lines: every line with CRLF, every line with LF, or a mix (no line end at all counts as either). */
-function lineEnds(text: string): 'crlf' | 'lf' | 'mixed' | 'none' {
+export function lineEnds(text: string): 'crlf' | 'lf' | 'mixed' | 'none' {
   const lf = (text.match(/\n/g) ?? []).length;
   if (lf === 0) return 'none';
   const crlf = (text.match(/\r\n/g) ?? []).length;
