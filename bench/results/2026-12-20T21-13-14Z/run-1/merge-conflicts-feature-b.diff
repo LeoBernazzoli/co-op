@@ -1,0 +1,157 @@
+diff --cc src/lib/documentsReducer.ts
+index 83da0cf,45d7b77..0000000
+--- a/src/lib/documentsReducer.ts
++++ b/src/lib/documentsReducer.ts
+@@@ -39,31 -44,56 +44,86 @@@ export function removeDocument(document
+    return documents.filter((doc) => doc.id !== id);
+  }
+  
+++<<<<<<< HEAD:src/lib/documentsReducer.ts
+ +export interface DocumentsState {
+ +  /** Documents in insertion order; sorting for display happens outside the reducer. */
+ +  documents: readonly DocumentItem[];
+ +  sort: SortOrder;
+ +}
+ +
+ +export type DocumentsAction =
+ +  /** `now` is part of the action so the reducer stays pure. */
+ +  | { type: 'create'; owner: string; now: Date }
+ +  | { type: 'toggleStar'; id: string }
+ +  | { type: 'delete'; id: string }
+ +  | { type: 'setSort'; sort: SortOrder };
+ +
+ +export function documentsReducer(state: DocumentsState, action: DocumentsAction): DocumentsState {
+ +  switch (action.type) {
+ +    case 'create':
+ +      return {
+ +        ...state,
+ +        documents: [...state.documents, createDocument(state.documents, action.owner, action.now)],
+ +      };
+ +    case 'toggleStar':
+ +      return { ...state, documents: toggleStar(state.documents, action.id) };
+ +    case 'delete':
+ +      return { ...state, documents: removeDocument(state.documents, action.id) };
+ +    case 'setSort':
+ +      return { ...state, sort: action.sort };
+ +  }
+++=======
++ /**
++  * Gives the matching document a new title, trimmed. A title that is empty after trimming is not
++  * saved, and neither is one equal to the current title: in both cases the document is unchanged.
++  * A saved title sets "last updated" to `now`.
++  */
++ export function renameDocument(
++   documents: readonly DocumentItem[],
++   id: string,
++   title: string,
++   now: Date,
++ ): DocumentItem[] {
++   const trimmed = title.trim();
++   return documents.map((doc) =>
++     doc.id === id && trimmed !== '' && trimmed !== doc.title
++       ? { ...doc, title: trimmed, updatedAt: now.toISOString() }
++       : doc,
++   );
++ }
++ 
++ /** Picks "<title> (copy)", then "<title> (copy 2)", ... so the copy's title never collides. */
++ export function copyTitle(documents: readonly DocumentItem[], title: string): string {
++   const taken = new Set(documents.map((doc) => doc.title));
++   const first = `${title} (copy)`;
++   if (!taken.has(first)) return first;
++   let n = 2;
++   while (taken.has(`${title} (copy ${n})`)) n += 1;
++   return `${title} (copy ${n})`;
++ }
++ 
++ /**
++  * Inserts a copy of the matching document right after it. The copy keeps the kind and size, is
++  * owned by `owner`, is not starred and was last updated `now`. An unknown id changes nothing.
++  */
++ export function duplicateDocument(
++   documents: readonly DocumentItem[],
++   id: string,
++   owner: string,
++   now: Date,
++ ): DocumentItem[] {
++   const index = documents.findIndex((doc) => doc.id === id);
++   const original = documents[index];
++   if (!original) return [...documents];
++   const copy: DocumentItem = {
++     id: nextDocumentId(documents),
++     title: copyTitle(documents, original.title),
++     kind: original.kind,
++     owner,
++     updatedAt: now.toISOString(),
++     sizeBytes: original.sizeBytes,
++     starred: false,
++   };
++   return [...documents.slice(0, index + 1), copy, ...documents.slice(index + 1)];
+++>>>>>>> origin/feature-b:src/lib/documents.ts
+  }
+diff --cc src/pages/DocumentsPage.tsx
+index 79ad794,623b373..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -1,9 -1,17 +1,21 @@@
+ -import { useMemo, useState } from 'react';
+ -import { DocumentList } from '../components/DocumentList';
+ +import { DocumentList } from '../components/document-list';
+  import { Toolbar } from '../components/Toolbar';
+  import { SEED_DOCUMENTS } from '../data/documents';
+ +import { useDocuments } from '../hooks/useDocuments';
+  import { useSettings } from '../hooks/useSettings';
+++<<<<<<< HEAD
+ +import type { DocumentItem } from '../types';
+++=======
++ import {
++   createDocument,
++   duplicateDocument,
++   removeDocument,
++   renameDocument,
++   toggleStar,
++ } from '../lib/documents';
++ import { defaultDirection, sortDocuments } from '../lib/sort';
++ import type { DocumentItem, SortOrder } from '../types';
+++>>>>>>> origin/feature-b
+  
+  interface DocumentsPageProps {
+    /** Documents to start with. Defaults to the bundled sample data. */
+@@@ -22,17 -32,27 +34,30 @@@ export function DocumentsPage({ initial
+      <section className="page">
+        <Toolbar
+          title="Documents"
+ -        count={visibleDocuments.length}
+ +        count={documents.length}
+          sort={sort}
+          onSortChange={setSort}
+ -        onNewDocument={() =>
+ -          setDocuments((current) => [...current, createDocument(current, settings.displayName)])
+ -        }
+ +        onNewDocument={createDocument}
+        />
+        <DocumentList
+ -        documents={visibleDocuments}
+ +        documents={documents}
+          density={settings.density}
+          showOwner={settings.showOwner}
+++<<<<<<< HEAD
+ +        onToggleStar={toggleStar}
+ +        onDelete={deleteDocument}
+++=======
++         onToggleStar={(id) => setDocuments((current) => toggleStar(current, id))}
++         onRename={(id, title) => {
++           const now = new Date();
++           setDocuments((current) => renameDocument(current, id, title, now));
++         }}
++         onDuplicate={(id) => {
++           const now = new Date();
++           setDocuments((current) => duplicateDocument(current, id, settings.displayName, now));
++         }}
++         onDelete={(id) => setDocuments((current) => removeDocument(current, id))}
+++>>>>>>> origin/feature-b
+        />
+      </section>
+    );
+* Unmerged path src/components/DocumentRow.tsx
+* Unmerged path src/lib/documents.test.ts

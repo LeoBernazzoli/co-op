@@ -88,7 +88,7 @@ const ALLOWED_TOOLS = [
  */
 // The conflicts are listed because the session may run npm but not git.
 const resolvePrompt = (conflicts) =>
-  `The branches ${FEATURES.map((feature) => feature.name).join(' and ')} have been merged into main, in that order, and the merge is not finished. ${conflicts.length > 0 ? `These files conflict: ${conflicts.map((conflict) => `${conflict.path} (${conflict.type})`).join(', ')}.` : 'git merged it without a conflict, but it does not build or pass its tests.'} Finish the merge: resolve every conflict, keep what both branches do, and make \`npm run build\` and \`npm test\` pass.`;
+  `The branches ${FEATURES.map((feature) => feature.name).join(' and ')} have been merged into main, in that order, and the merge is not finished. ${conflicts.length > 0 ? `These files conflict: ${conflicts.map((conflict) => `${conflict.path} (${conflict.type})`).join(', ')}.` : 'git merged it without a conflict, but it does not build or pass its tests.'} Finish the merge: resolve every conflict, keep what both branches do, and make \`npm run build\` and \`npm test\` pass. You cannot run git, and need not: delete a file with \`rm\`, and leave staging and the commit as they are.`;
 
 /** Added with --with-coop: the `coop` command the plugin's notes point to, and the plugin's skill. */
 const COOP_ALLOWED_TOOLS = ['Bash(coop:*)', 'Skill'];
