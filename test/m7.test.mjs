@@ -202,6 +202,8 @@ test('rewritten so that it merges, the edit goes through unremarked, even in the
   const stopped = await editing(alice, 'alice-3', line('Save'), line('Save') + line('Share'));
   assert.notEqual(denied(stopped), '');
   assert.equal((await editing(alice, 'alice-3', line('New'), line('New') + line('Share'))).stdout, '');
+  // The session's first tool call names who is there (#40): taken here, so that what follows is about the edit alone.
+  assert.match(context(await alice.hook('PostToolUse', { session: 'alice-3', tool: 'Bash' })), /^coop: other developers' agents/);
   const done = await applied(alice, 'alice-3', line('New'), line('New') + line('Share'));
   assert.equal(done.stdout, '', 'a file that merges is nothing to talk about');
   assert.equal((await bob.hook('PostToolUse', { session: 'bob-1', tool: 'Bash' })).stdout, '');

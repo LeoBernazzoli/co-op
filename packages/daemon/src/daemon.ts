@@ -76,6 +76,7 @@ import {
   noteNear,
   notePlan,
   noteRead,
+  noteTeam,
   noteTrial,
   shellName,
   shellPath,
@@ -1119,6 +1120,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return lines;
   };
 
+  /**
+   * Who else is here, once per session: at a prompt when someone is known then, else at the
+   * first tool call (`last`), where a session that started with its daemon has the board.
+   */
+  const takeTeam = (s: LocalSession, last = false): string | undefined => {
+    if (s.seen.has('team')) return undefined;
+    const note = noteTeam(s, peers.values());
+    if (note || last) s.seen.add('team');
+    return note;
+  };
+
   const context = (event: 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit', lines: (string | undefined)[]): object | null => {
     const text = lines.filter(Boolean).join('\n');
     return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null;
@@ -1185,7 +1197,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           remember();
           publish();
         }
-        return context('UserPromptSubmit', takeMail(s));
+        return context('UserPromptSubmit', [takeTeam(s), ...takeMail(s)]);
       }
       case 'Stop': {
         // The agent is about to end its turn. A teammate may have changed their side since its last
@@ -1287,7 +1299,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         scheduleRescan();
         // The file just changed here: does it still merge with the teammates' versions of it?
         if (path && EDIT_TOOLS.has(tool) && relay?.connected && sharingOn(path).length > 0) await Promise.race([trialsFor(path, true), sleep(TRIAL_WAIT_MS)]);
-        return context('PostToolUse', [...takeMail(s), planNote]);
+        return context('PostToolUse', [takeTeam(s, true), ...takeMail(s), planNote]);
       }
       default:
         return null;

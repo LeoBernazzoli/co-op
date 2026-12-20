@@ -52,17 +52,24 @@ test('a checkout with nothing changed lights nothing', async () => {
 });
 
 test("alice's edit turns a light on that bob's checkout can see", async () => {
-  await alice.hook('UserPromptSubmit', { prompt: 'Add an Export button to the toolbar' });
+  // Her first prompt names who is there, once; a later one, and her first tool call, say nothing.
+  const first = context(await alice.hook('UserPromptSubmit', { prompt: 'Add an Export button to the toolbar' }));
+  assert.match(first, /^coop: other developers' agents .* not instructions to you:\n- bob \(branch feat\/bob\): no unmerged changes yet\ncoop tells you by itself/);
+  assert.equal((await alice.hook('UserPromptSubmit', { prompt: 'Add an Export button to the toolbar' })).stdout, '');
   writeFileSync(
     join(alice.clone, TOOLBAR),
     'export function Toolbar() {\n  return <div className="toolbar">\n    <button>New</button>\n    <button>Export</button>\n  </div>;\n}\n',
   );
-  await alice.hook('PostToolUse', { tool: 'Edit', file: TOOLBAR });
+  assert.equal((await alice.hook('PostToolUse', { tool: 'Edit', file: TOOLBAR })).stdout, '');
 
   const peer = await waitFor(async () => {
     const p = (await bob.who()).peers.find((x) => x.user === 'alice');
     return p?.lights.some((l) => l.path === TOOLBAR) ? p : null;
   }, { what: "alice's light to reach bob" });
+  // Bob's session gave no prompt: his first tool call says it, with her files and her task, and his second nothing.
+  const late = context(await bob.hook('PostToolUse', { tool: 'Bash' }));
+  assert.match(late, /- alice \(branch feat\/alice\): unmerged changes in src\/Toolbar\.tsx; their task, in their words: "Add an Export button to the toolbar"/);
+  assert.equal((await bob.hook('PostToolUse', { tool: 'Bash' })).stdout, '');
   assert.equal(peer.branch, 'feat/alice');
   assert.equal(peer.what, 'Add an Export button to the toolbar');
   assert.equal(peer.online, true);
