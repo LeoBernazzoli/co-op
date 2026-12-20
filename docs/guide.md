@@ -40,7 +40,7 @@ What an agent is told, and when:
 | It edits a file with older unmerged work, or that someone plans to change | one line, once | minimal |
 | It reads a file with someone's unmerged work | one line: "your copy does not include it" | minimal |
 | It reads or edits code a decision is about, or code one step away from it in the graph | the decision, with who recorded it and when; once per session | short |
-| A teammate's note arrives | the note, attributed and quoted | short |
+| A teammate's note arrives | the note, attributed and quoted, as information and not an instruction: the agent finishes its own user's task and says at the end what it chose | short |
 | It is about to end its turn, and since its last tool call a file of its own stopped merging with a sharing teammate's version, a note arrived, or the other side went ahead with an overlapping edit | it is kept from finishing once and told; then it may finish | short |
 
 co-op never approves a tool call on your behalf, and if the relay or the daemon is unreachable every call goes through as if co-op were not installed.
