@@ -112,7 +112,9 @@ test('with a measured forecast, an edit is stopped only when it would add a conf
   const clean = gateEdit(s, 'a.ts', hits(), NOW, ['Toolbar'], measured(0, 0, []));
   assert.equal(clean.deny, undefined, 'same declaration, teammate active: the guess would have stopped it');
   assert.match(clean.note, /A trial merge says this edit, as written, merges with their version\./);
-  assert.match(clean.note, /Their version: coop show a\.ts#Toolbar --from bob$/);
+  assert.doesNotMatch(clean.note, /coop show|keep this edit narrow/, 'an edit that merges needs no look at their version');
+  const taken = gateEdit(newSessionState(), 'a.ts', hits(), NOW, ['Toolbar'], { ...measured(0, 0, []), builtOn: new Set([hits()[0].peer.clientId]) });
+  assert.equal(taken.note, undefined, 'a file built on their version, and an edit that merges: nothing to say');
   assert.deepEqual(clean.overlapWith, []);
 
   const stop = gateEdit(newSessionState(), 'a.ts', hits(), NOW, ['Toolbar'], measured(1, 3, ['const x = 1;', '...', 'const y = 2;']));

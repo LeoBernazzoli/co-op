@@ -255,9 +255,9 @@ test('an edit inside their lines goes through: it is tried against the version t
   const to = '  filters,\n  onNew,\n  onExport,\n}: ToolbarProps) {\n';
   const inside = await editing(alice, 'alice-2', from, to);
   assert.equal(denied(inside), '');
-  assert.match(context(inside), /coop: about src\/Toolbar\.tsx: bob \(branch feat\/bob[^|]*A trial merge says this edit, as written, merges with their version\./);
-  // `Toolbar` uses bob's `FilterMenu` and `ToolbarProps`: her copy has both, as she took them. Nothing to warn about.
-  assert.doesNotMatch(context(inside), /as it was before their change|will not have your change/);
+  // The file is bob's version, taken on purpose, and the edit merges with it. Nothing to say, and nothing
+  // about `FilterMenu` and `ToolbarProps`, which her copy has as she took them.
+  assert.equal(context(inside), '');
   assert.equal((await applied(alice, 'alice-2', from, to)).stdout, '', 'a file that merges is nothing to talk about');
   await applied(alice, 'alice-2', '        <Button label="New" onClick={onNew} />\n', '        <Button label="Export" onClick={onExport} />\n        <Button label="New" onClick={onNew} />\n');
 
@@ -322,11 +322,8 @@ test('what a branch is built on outlives the daemon', async () => {
   assert.deepEqual(await ownPaths(alice), [TOOLBAR, TYPES]);
   await waitFor(async () => (await peerOf(bob, 'alice'))?.builtOn?.files.length === 3, { what: 'the board to say so again' });
   assert.match((await alice.coop('merge-check', TOOLBAR)).stdout, /^src\/Toolbar\.tsx with bob's unmerged version: merges cleanly$/m);
-  // A session that starts later is told what it is reading: the file has bob's work in it.
-  const reading = context(await alice.hook('PreToolUse', { session: 'alice-later', tool: 'Read', file: TOOLBAR }));
-  assert.match(reading, /^coop: src\/Toolbar\.tsx in this checkout is built on bob's unmerged version of it/m);
-  assert.match(reading, /their branch \(feat\/bob\) is merged first/);
-  assert.doesNotMatch(reading, /does not include their work/);
+  // A session that starts later reads a file that has bob's work in it: it is not told that its copy lacks it.
+  assert.equal(context(await alice.hook('PreToolUse', { session: 'alice-later', tool: 'Read', file: TOOLBAR })), '');
 });
 
 test("restack: once their branch is on main, main merges into the branch built on it without the conflicts a plain merge reports", async () => {

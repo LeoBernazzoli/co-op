@@ -1230,8 +1230,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!path || !relay?.connected) return null;
         const now = serverNow();
         const hits = hitsOn(path, peers.values(), now);
+        const builtOn = new Set(stack.adopted(own.branch).filter((item) => item.path === path).map((item) => item.from));
         if (tool === 'Read') {
-          const builtOn = new Set(stack.adopted(own.branch).filter((item) => item.path === path).map((item) => item.from));
           return context('PreToolUse', [...takeMail(s), noteRead(s, path, hits, now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
         if (!EDIT_TOOLS.has(tool)) return null;
@@ -1245,7 +1245,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         ]);
         const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
         const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer)).map((hit) => hit.peer.clientId));
-        const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable });
+        const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
         if (decision.deny) {
           // What the stop just said is not said again when the edit goes through as it is.
           for (const [peerClientId, forecast] of forecasts) {

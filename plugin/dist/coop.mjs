@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+00c572db3a" : "dev";
+var BUILD = true ? "0.1.0+06556b9d57" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1681,7 +1681,8 @@ var MERGE_RULE = "Two changes to a file merge only when they are identical or at
 function gateEdit(session, path, hits, now, targets = null, {
   forecasts,
   editKey,
-  adoptable = /* @__PURE__ */ new Set()
+  adoptable = /* @__PURE__ */ new Set(),
+  builtOn = /* @__PURE__ */ new Set()
 } = { forecasts: /* @__PURE__ */ new Map(), editKey: "" }) {
   const forecast = (hit) => hit.light.kind === "edit" ? forecasts.get(hit.peer.clientId) : void 0;
   const pair = (hit) => `${path}|${hit.peer.clientId}`;
@@ -1774,13 +1775,15 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
     const measuredNow = forecasts.get(hit.peer.clientId);
     if (!measuredNow || measuredNow.after > measuredNow.before) overlapWith.push(hit.peer.clientId);
   }
-  const quiet = hits.filter((hit) => !session.seen.has(key("note", path, hit)));
-  for (const hit of quiet) session.seen.add(key("note", path, hit));
+  const unseen = hits.filter((hit) => !session.seen.has(key("note", path, hit)));
+  for (const hit of unseen) session.seen.add(key("note", path, hit));
+  const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId));
   const tried = quiet.map(forecast).filter((f) => f !== void 0);
   const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : "";
   const merges = tried.length && tried.every((f) => f.after <= f.before) ? " A trial merge says this edit, as written, merges with their version." : "";
   const see = [...new Set(quiet.map((hit) => seeTheirs(path, targets, hit)).filter((command) => command !== null))];
-  const note = quiet.length ? `coop: about ${path}: ${quiet.map((hit) => describe(hit, now, session)).join(" | ")}.${elsewhere}${merges} Your copy does not include their work; keep this edit narrow to ease the merge.` + (see.length ? ` Their version: ${see.join(" ; ")}` : "") : void 0;
+  const note = quiet.length ? `coop: about ${path}: ${quiet.map((hit) => describe(hit, now, session)).join(" | ")}.${elsewhere}${merges}` + // An edit that merges needs no reading of their version: the pointer would cost a command for nothing.
+  (merges ? "" : ` Your copy does not include their work; keep this edit narrow to ease the merge.${see.length ? ` Their version: ${see.join(" ; ")}` : ""}`) : void 0;
   return { note, overlapWith };
 }
 var MAX_NEAR_LINES = 3;
@@ -1843,11 +1846,6 @@ function noteRead(session, path, hits, now, builtOn = /* @__PURE__ */ new Set())
     if (!hit.active) session.seen.add(key("note", path, hit));
   }
   const lines = [];
-  for (const hit of fresh.filter((candidate) => builtOn.has(candidate.peer.clientId))) {
-    lines.push(
-      `coop: ${path} in this checkout is built on ${hit.peer.user}'s unmerged version of it: what you are reading has their work as it was when it was taken, with this checkout's changes on top. This branch contains that work, so their branch${hit.peer.branch ? ` (${hit.peer.branch})` : ""} is merged first: coop stack`
-    );
-  }
   const apart = fresh.filter((hit) => !builtOn.has(hit.peer.clientId));
   if (apart.length) {
     const see = [...new Set(apart.map((hit) => seeTheirs(path, null, hit)).filter((command) => command !== null))];
@@ -2949,8 +2947,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (!path || !relay?.connected) return null;
         const now = serverNow();
         const hits = hitsOn(path, peers.values(), now);
+        const builtOn = new Set(stack.adopted(own.branch).filter((item) => item.path === path).map((item) => item.from));
         if (tool === "Read") {
-          const builtOn = new Set(stack.adopted(own.branch).filter((item) => item.path === path).map((item) => item.from));
           return context("PreToolUse", [...takeMail(s), noteRead(s, path, hits, now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
         if (!EDIT_TOOLS.has(tool)) return null;
@@ -2963,7 +2961,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         ]);
         const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
         const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer)).map((hit) => hit.peer.clientId));
-        const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable });
+        const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
         if (decision.deny) {
           for (const [peerClientId, forecast] of forecasts) {
             if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now() });

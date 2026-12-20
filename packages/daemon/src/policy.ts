@@ -213,12 +213,14 @@ export function gateEdit(
    * same edit sent again goes through while a different one is tried afresh.
    * `adoptable`: the teammates whose version of a file this checkout could build
    * on right now, which is the way out when both changes need the same lines.
+   * `builtOn`: the teammates whose version of this file the copy here was built on.
    */
   {
     forecasts,
     editKey,
     adoptable = new Set(),
-  }: { forecasts: ReadonlyMap<string, EditForecast>; editKey: string; adoptable?: ReadonlySet<string> } = { forecasts: new Map(), editKey: '' },
+    builtOn = new Set(),
+  }: { forecasts: ReadonlyMap<string, EditForecast>; editKey: string; adoptable?: ReadonlySet<string>; builtOn?: ReadonlySet<string> } = { forecasts: new Map(), editKey: '' },
 ): Verdict {
   const forecast = (hit: Hit): EditForecast | undefined => (hit.light.kind === 'edit' ? forecasts.get(hit.peer.clientId) : undefined);
   const pair = (hit: Hit) => `${path}|${hit.peer.clientId}`;
@@ -333,16 +335,19 @@ export function gateEdit(
     if (!measuredNow || measuredNow.after > measuredNow.before) overlapWith.push(hit.peer.clientId);
   }
 
-  const quiet = hits.filter((hit) => !session.seen.has(key('note', path, hit)));
-  for (const hit of quiet) session.seen.add(key('note', path, hit));
+  const unseen = hits.filter((hit) => !session.seen.has(key('note', path, hit)));
+  for (const hit of unseen) session.seen.add(key('note', path, hit));
+  // A file taken with `coop adopt` has their work in it, and the agent that took it knows whose: nothing to say.
+  const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId));
   const tried = quiet.map(forecast).filter((f): f is EditForecast => f !== undefined);
   // Someone active on a different declaration of this file: worth knowing, not worth a stop.
   const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : '';
   const merges = tried.length && tried.every((f) => f.after <= f.before) ? ' A trial merge says this edit, as written, merges with their version.' : '';
   const see = [...new Set(quiet.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
   const note = quiet.length
-    ? `coop: about ${path}: ${quiet.map((hit) => describe(hit, now, session)).join(' | ')}.${elsewhere}${merges} Your copy does not include their work; keep this edit narrow to ease the merge.` +
-      (see.length ? ` Their version: ${see.join(' ; ')}` : '')
+    ? `coop: about ${path}: ${quiet.map((hit) => describe(hit, now, session)).join(' | ')}.${elsewhere}${merges}` +
+      // An edit that merges needs no reading of their version: the pointer would cost a command for nothing.
+      (merges ? '' : ` Your copy does not include their work; keep this edit narrow to ease the merge.${see.length ? ` Their version: ${see.join(' ; ')}` : ''}`)
     : undefined;
   return { note, overlapWith };
 }
@@ -445,7 +450,7 @@ export function noteNear(session: SessionState, hits: NearHit[], now: number): s
 /**
  * The agent is about to read `path`: its copy may be missing someone's unmerged work.
  * `builtOn`: the teammates whose unmerged version of this file the copy here was built on
- * (`coop adopt`). For them the opposite is true, and that is what gets said.
+ * (`coop adopt`). For them the opposite is true, and nothing is said: `coop adopt` said it.
  */
 export function noteRead(session: SessionState, path: string, hits: Hit[], now: number, builtOn: ReadonlySet<string> = new Set()): Verdict {
   const fresh = hits.filter((hit) => !session.seen.has(key('read', path, hit)) && !session.seen.has(key('note', path, hit)));
@@ -455,12 +460,6 @@ export function noteRead(session: SessionState, path: string, hits: Hit[], now: 
     if (!hit.active) session.seen.add(key('note', path, hit));
   }
   const lines: string[] = [];
-  for (const hit of fresh.filter((candidate) => builtOn.has(candidate.peer.clientId))) {
-    lines.push(
-      `coop: ${path} in this checkout is built on ${hit.peer.user}'s unmerged version of it: what you are reading has their work as it was when it was taken, ` +
-        `with this checkout's changes on top. This branch contains that work, so their branch${hit.peer.branch ? ` (${hit.peer.branch})` : ''} is merged first: coop stack`,
-    );
-  }
   const apart = fresh.filter((hit) => !builtOn.has(hit.peer.clientId));
   if (apart.length) {
     const see = [...new Set(apart.map((hit) => seeTheirs(path, null, hit)).filter((command): command is string => command !== null))];
