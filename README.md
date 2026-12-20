@@ -64,11 +64,11 @@ How it is measured, every number and every raw report: [bench/README.md](bench/R
 
 ## Set it up
 
-You need Node.js 22.13 or newer and git 2.40 or newer, on macOS, Linux or Windows. Setting it up takes two steps, and each one is a prompt: copy it into Claude Code and the agent does the work.
+You need Node.js 22.13 or newer and git 2.40 or newer, on macOS, Linux or Windows. Setting it up takes two steps, and each one is a prompt: copy it into Claude Code and the agent does the work. It asks before a few of the commands, such as the one that starts the relay or the one that writes `.claude/settings.json`: approve them.
 
 ### 1. Start a relay: one person, once
 
-On a machine your teammates can reach, in Claude Code:
+On a machine your teammates can reach, start Claude Code in your home folder (`cd ~ && claude`), so that it can write `~/co-op-relay` and `~/.coop`, and paste:
 
 ```text
 Set up a co-op relay for my team on this machine, from https://github.com/LeoBernazzoli/co-op:
@@ -94,7 +94,7 @@ Connect this repository to my team's co-op relay at <relay>, using https://githu
 2. Run `claude plugin marketplace add LeoBernazzoli/co-op`.
 3. Run `claude plugin install coop@coop --config server_url=<relay> --config share_code=true`.
 4. In this repository's .claude/settings.json, add "Bash(coop:*)" to permissions.allow. Create the file if it is missing, and keep everything already in it.
-5. Do not ask me for the team token. Tell me to type `/plugin configure coop@coop` and paste the token there, then to quit and start Claude Code again, and to ask you for `coop status`: it should say "relay: connected".
+5. Do not ask me for the team token. Tell me to type `/plugin configure coop@coop`, paste the token there and leave the other options empty, then to quit and start Claude Code again, and to ask you for `coop status`: it should say "relay: connected".
 ```
 
 That is all. When the agent runs `coop status` in the new session, you want to see `relay:   connected to <relay>`. If it says `NOT connected`, the same line says why: a wrong token, or a relay it cannot reach. Ask for `coop view` to get the link to the board. Everyone whose clone has the same `origin` lands on the same board.
