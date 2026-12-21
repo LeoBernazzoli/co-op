@@ -72,6 +72,7 @@ import {
   hitsOn,
   newSessionState,
   noteDecisions,
+  holdImports,
   noteImports,
   noteNear,
   notePlan,
@@ -1211,18 +1212,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           Promise.race([Promise.all(shared.map((light) => trialsFor(light.path))), deadline]),
           checkImports(deadline),
         ]);
-        const warning = noteImports(s, broken);
+        // Names a teammate removed and this checkout can build on: held for, new or not (#69). The rest: only when new.
+        const stale = holdImports(s, broken);
+        const warning = noteImports(s, broken.filter((hit) => !hit.adoptable));
         const cutoff = Date.now() - NOTICE_TTL_MS;
         const news = inbox.length > 0 || notices.some((n) => n.hold && n.at >= cutoff && !s.seen.has(`notice|${n.id}`));
         // Anything lesser waits for the next tool call or the next prompt, as it always did.
-        if (!news && !warning) return null;
+        if (!news && !warning && !stale) return null;
         s.holds += 1;
-        return {
-          decision: 'block',
-          reason:
-            `coop: before you finish, this arrived since your last step:\n${[...takeMail(s), warning].filter(Boolean).join('\n')}\n` +
-            `If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`,
-        };
+        // Only when something arrived: takeMail marks what it returns as told.
+        const arrived =
+          (news || warning) &&
+          `coop: before you finish, this arrived since your last step:\n${[...takeMail(s), warning].filter(Boolean).join('\n')}\n` +
+            `If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`;
+        return { decision: 'block', reason: [stale, arrived].filter(Boolean).join('\n') };
       }
       case 'SessionEnd': {
         sessions.delete(sessionId);
