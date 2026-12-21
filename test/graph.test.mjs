@@ -296,3 +296,57 @@ test('export checks respect aliases, re-exports, default-only declarations and i
   assert(extract('types.ts', "export * from './next';", 'exports').namedExports.has('*'));
   assert.equal(extract('types.ts', 'export interface Item {', 'exports'), null);
 });
+
+test('Python: declarations with their decorators and members, imports within the repository, importable names', () => {
+  const files = {
+    'app/__init__.py': 'from .models import User\n',
+    'app/models.py': [
+      'import os',
+      'from dataclasses import dataclass',
+      'from . import util',
+      'from .util import slug as make_slug',
+      'from ..shared.text import clean',
+      'import shared.text as text',
+      '',
+      'LIMIT = 10',
+      '',
+      '@dataclass',
+      'class User:',
+      '    name: str',
+      '',
+      '    @property',
+      '    def slug(self):',
+      '        return make_slug(clean(self.name))[:LIMIT]',
+      '',
+      '@util.cached',
+      'async def load(path):',
+      '    return User(text.clean(os.path.basename(path)))',
+      '',
+    ].join('\n'),
+    'app/util.py': 'def slug(s):\n    return s.lower()\n\ndef cached(f):\n    return f\n',
+    'shared/text.py': 'def clean(s):\n    return s.strip()\n',
+    'src/lib/__init__.py': 'VERSION = "1"\n',
+    'main.py': 'from app import User, models\nimport lib\n\ndef run():\n    return User(lib.VERSION), models.load("x")\n',
+  };
+  const py = new CodeGraph();
+  py.setUniverse(Object.keys(files));
+  for (const [path, source] of Object.entries(files)) py.set(path, extract(path, source));
+
+  assert.deepEqual(
+    py.file('app/models.py').symbols.map((s) => `${s.kind} ${s.name} ${s.startLine}-${s.endLine}`),
+    ['variable LIMIT 8-8', 'class User 10-16', 'field User.name 12-12', 'method User.slug 14-16', 'function load 18-20'],
+  );
+  assert.deepEqual(symbolsAt(py.file('app/models.py'), [[14, 14]]), ['User.slug'], 'a decorator belongs to what it decorates');
+  assert.deepEqual(symbolsAt(py.file('app/models.py'), [[18, 18]]), ['load']);
+  assert.deepEqual(py.uses('app/models.py#User.slug'), ['app/models.py#LIMIT', 'app/util.py#slug', 'shared/text.py#clean']);
+  assert.deepEqual(py.uses('app/models.py#load'), ['app/models.py#User', 'app/util.py#cached', 'shared/text.py#clean'], 'the standard library is ignored');
+  assert.deepEqual(py.uses('main.py#run'), ['app/models.py#User', 'app/models.py#load', 'src/lib/__init__.py#VERSION']);
+  assert.deepEqual(py.usedBy('shared/text.py#clean'), ['app/models.py#User', 'app/models.py#User.slug', 'app/models.py#load']);
+  assert.equal(py.resolve('app/models.py', 'os'), null);
+
+  const api = extract('m.py', 'from .a import f\nA = B = 1\ntry:\n    import fast\nexcept ImportError:\n    fast = None\ndef g():\n    hidden = 1\nclass K:\n    x = 1\n', 'exports').namedExports;
+  assert.deepEqual([...api.keys()], ['f', 'A', 'B', 'fast', 'g', 'K']);
+  assert(extract('m.py', 'from .a import *\n', 'exports').namedExports.has('*'));
+  assert.equal(extract('m.py', 'def g(:\n', 'exports'), null);
+  assert.deepEqual(extract('m.py', 'if T:\n    from .a import f as g\ndef h(): pass\n', 'imports'), { symbols: [], imports: [{ local: 'g', imported: 'f', from: './a' }], reexports: [{ exported: 'g', imported: 'f', from: './a' }], defaultExport: null, exportAliases: {} });
+});

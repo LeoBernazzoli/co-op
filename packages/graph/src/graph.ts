@@ -188,9 +188,11 @@ export class CodeGraph {
     const imports = new Map<string, RawTarget>();
     entry.fileOut = [];
     for (const item of info.imports) {
-      const file = this.resolve(path, item.from);
+      // Python: `from pkg import mod` names a module when there is one.
+      const module = path.endsWith('.py') && item.imported !== '*' ? this.resolve(path, `${item.from}/${item.imported}`) : null;
+      const file = module ?? this.resolve(path, item.from);
       if (!file || file === path) continue;
-      const target = { file, name: item.imported === '*' ? '' : item.imported };
+      const target = { file, name: module || item.imported === '*' ? '' : item.imported };
       imports.set(item.local, target);
       entry.fileOut.push(target);
     }
@@ -250,8 +252,12 @@ export class CodeGraph {
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from: string, specifier: string): string | null {
     const bases: string[] = [];
+    const python = from.endsWith('.py');
     if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
       bases.push(posix.join(posix.dirname(from), specifier));
+    } else if (python) {
+      // From the repository root, a `src/` layout, or next to a script run from its own folder.
+      bases.push(specifier, `src/${specifier}`, posix.join(posix.dirname(from), specifier));
     } else {
       for (const alias of this.aliases.paths) {
         if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
@@ -262,15 +268,16 @@ export class CodeGraph {
       if (this.aliases.baseUrl !== null) bases.push(posix.join(this.aliases.baseUrl, specifier));
     }
     for (const base of bases) {
-      const hit = this.probe(base);
+      const hit = this.probe(base, python);
       if (hit) return hit;
     }
     return null;
   }
 
-  private probe(base: string): string | null {
+  private probe(base: string, python: boolean): string | null {
     const clean = posix.normalize(base).replace(/^\.\//, '').replace(/\/$/, '');
     if (!clean || clean === '.' || clean.startsWith('../')) return null;
+    if (python) return [`${clean}.py`, `${clean}/__init__.py`].find((path) => this.universe.has(path)) ?? null;
     if (this.universe.has(clean)) return clean;
     for (const extension of EXTENSIONS) if (this.universe.has(clean + extension)) return clean + extension;
     const extension = posix.extname(clean);

@@ -15,7 +15,7 @@ import { Language, Parser, type Node } from 'web-tree-sitter';
 import { declaredFields, importedFields } from './fields.ts';
 import type { FileInfo, SymbolKind } from './model.ts';
 
-type Grammar = 'typescript' | 'tsx';
+type Grammar = 'typescript' | 'tsx' | 'python';
 
 /** The TSX grammar also reads plain JavaScript and JSX. */
 const GRAMMARS: Record<string, Grammar> = {
@@ -27,6 +27,7 @@ const GRAMMARS: Record<string, Grammar> = {
   '.js': 'tsx',
   '.mjs': 'tsx',
   '.cjs': 'tsx',
+  '.py': 'python',
 };
 
 export const isSupported = (path: string): boolean => extname(path).toLowerCase() in GRAMMARS;
@@ -46,9 +47,9 @@ export function loadExtractor(): Promise<Extractor> {
   loading ??= (async () => {
     await Parser.init({ locateFile: () => wasm('web-tree-sitter.wasm', 'web-tree-sitter') });
     const parsers = new Map<Grammar, Parser>();
-    for (const grammar of ['typescript', 'tsx'] as const) {
+    for (const grammar of ['typescript', 'tsx', 'python'] as const) {
       const parser = new Parser();
-      parser.setLanguage(await Language.load(wasm(`tree-sitter-${grammar}.wasm`, 'tree-sitter-typescript')));
+      parser.setLanguage(await Language.load(wasm(`tree-sitter-${grammar}.wasm`, grammar === 'python' ? 'tree-sitter-python' : 'tree-sitter-typescript')));
       parsers.set(grammar, parser);
     }
     return (path, source, check) => {
@@ -58,7 +59,7 @@ export function loadExtractor(): Promise<Extractor> {
       try {
         // A half-written declaration is not evidence that an export is gone.
         if (check && tree.rootNode.hasError) return null;
-        return extract(tree.rootNode, check);
+        return grammar === 'python' ? extractPython(tree.rootNode, check) : extract(tree.rootNode, check);
       } finally {
         tree.delete();
       }
@@ -108,11 +109,11 @@ function references(node: Node, self: string): { refs: string[]; memberRefs: str
     const type = cursor.nodeType;
     if (REFERENCE_TYPES.has(type)) {
       if (refs.size < MAX_REFS) refs.add(cursor.nodeText);
-    } else if (type === 'member_expression' || type === 'nested_type_identifier' || type === 'nested_identifier') {
+    } else if (type === 'member_expression' || type === 'attribute' || type === 'nested_type_identifier' || type === 'nested_identifier') {
       // `ns.thing`, as a value or as a type: only meaningful when `ns` is a namespace import.
       const current = cursor.currentNode;
       const object = current.childForFieldName('object') ?? current.childForFieldName('module');
-      const property = current.childForFieldName('property') ?? current.childForFieldName('name');
+      const property = current.childForFieldName('property') ?? current.childForFieldName('name') ?? current.childForFieldName('attribute');
       if (object?.type === 'identifier' && property && memberRefs.size < MAX_REFS) memberRefs.add(`${object.text}.${property.text}`);
     }
     if (cursor.gotoFirstChild()) {
@@ -292,5 +293,85 @@ function extract(root: Node, check?: 'imports' | 'exports'): FileInfo {
     }
     for (const item of info.reexports) info.namedExports.set(item.exported, null);
   }
+  return info;
+}
+
+// ---- Python ----------------------------------------------------------------------------------
+
+/** Statements whose blocks still run at module level: what they import and define is the module's. */
+const PYTHON_BLOCKS = new Set(['if_statement', 'elif_clause', 'else_clause', 'try_statement', 'except_clause', 'finally_clause', 'with_statement', 'for_statement', 'while_statement', 'block']);
+
+/** `a.b` -> `a/b`, `.mod` -> `./mod`, `..pkg.mod` -> `../pkg/mod`: the form `CodeGraph.resolve` takes. */
+function pythonModule(node: Node): string {
+  if (node.type !== 'relative_import') return node.text.replaceAll('.', '/');
+  const [prefix, rest] = named(node);
+  const dots = prefix?.text.length ?? 1;
+  return (dots === 1 ? './' : '../'.repeat(dots - 1)) + (rest?.text.replaceAll('.', '/') ?? '');
+}
+
+/** The plain names an assignment binds: `A = B = 1`, `a, b = 1, 2`, `x: int`. */
+function pythonTargets(assignment: Node): string[] {
+  const names: string[] = [];
+  for (let node: Node | null = assignment; node?.type === 'assignment'; node = node.childForFieldName('right')) {
+    const left = node.childForFieldName('left');
+    for (const target of left?.type === 'identifier' ? [left] : left ? named(left) : []) if (target.type === 'identifier') names.push(target.text);
+  }
+  return names;
+}
+
+/**
+ * A Python module: every top-level function, class and assignment is a declaration,
+ * and every name bound at module level, imports included, can be imported from it.
+ */
+function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
+  const info: FileInfo = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
+  if (check === 'exports') info.namedExports = new Map();
+  const visit = (block: Node, owner: string | null, top: boolean): void => {
+    for (const statement of named(block)) {
+      const node = statement.type === 'decorated_definition' ? statement.childForFieldName('definition') : statement;
+      if (!node) continue;
+      if (node.type === 'import_statement' || node.type === 'import_from_statement') {
+        if (owner) continue;
+        const module = node.childForFieldName('module_name');
+        if (!module && node.type === 'import_from_statement') continue;
+        const from = module ? pythonModule(module) : '';
+        for (const item of node.childrenForFieldName('name')) {
+          if (!item) continue;
+          const name = item.childForFieldName('name')?.text ?? item.text;
+          const alias = item.childForFieldName('alias')?.text;
+          // `import a.b` binds `a`; what is used through it is in `a/b`.
+          // A name imported at module level can be imported from here in turn.
+          if (module) info.imports.push({ local: alias ?? name, imported: name, from }), info.reexports.push({ exported: alias ?? name, imported: name, from });
+          else info.imports.push({ local: alias ?? (name.split('.', 1)[0] as string), imported: '*', from: name.replaceAll('.', '/') });
+          info.namedExports?.set(info.imports.at(-1)!.local, null);
+        }
+        if (named(node).some((child) => child.type === 'wildcard_import')) {
+          info.imports.push({ local: '*', imported: '*', from });
+          info.reexports.push({ exported: '*', imported: '*', from });
+          info.namedExports?.set('*', null);
+        }
+      } else if (check === 'imports') {
+        if (!owner && PYTHON_BLOCKS.has(node.type)) visit(node, null, false);
+      } else if (node.type === 'function_definition' || node.type === 'class_definition') {
+        const name = node.childForFieldName('name')?.text;
+        if (!name) continue;
+        const kind = node.type === 'class_definition' ? 'class' : owner ? 'method' : 'function';
+        if (top) add(info, owner ? `${owner}.${name}` : name, kind, statement, true, statement, name);
+        if (owner) continue;
+        // A module with `__getattr__` can supply any name.
+        info.namedExports?.set(name === '__getattr__' ? '*' : name, null);
+        const body = node.childForFieldName('body');
+        if (top && kind === 'class' && body) visit(body, name, true);
+      } else if (node.type === 'expression_statement') {
+        for (const assignment of named(node)) {
+          for (const name of pythonTargets(assignment)) {
+            if (top) add(info, owner ? `${owner}.${name}` : name, owner ? 'field' : 'variable', statement, true, assignment, name);
+            if (!owner) info.namedExports?.set(name, null);
+          }
+        }
+      } else if (!owner && PYTHON_BLOCKS.has(node.type)) visit(node, null, false);
+    }
+  };
+  visit(root, null, true);
   return info;
 }

@@ -13,7 +13,7 @@ const changed = {
 };
 
 async function setup(t, options = {}, share = true) {
-  const world = await makeWorld({ 'types.ts': types, 'format.ts': 'export const kindLabel = String;\n', 'existing.ts': read }, ['alice', 'bob']);
+  const world = await makeWorld({ 'types.ts': types, 'format.ts': 'export const kindLabel = String;\n', 'existing.ts': read, 'pkg/fmt.py': 'def kind_label(x):\n    return str(x)\n\ndef title(x):\n    return x\n' }, ['alice', 'bob']);
   const token = 'imports';
   const relay = await startRelay(world.dir, token);
   const alice = developer('alice', world.clones.alice, relay, token, options);
@@ -155,4 +155,20 @@ test('no code sharing means no claim about what the other file exports', async (
   const { rename, propose } = await setup(t, {}, false);
   await rename();
   assert.equal(await propose(page), undefined);
+});
+
+test('a Python import of a function a teammate no longer has is named', async (t) => {
+  const { alice, bob, propose } = await setup(t);
+  writeFileSync(join(bob.clone, 'pkg/fmt.py'), 'def type_label(x):\n    return str(x)\n\ndef title(x):\n    return x\n');
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await waitFor(async () => {
+    const board = await alice.who();
+    return board.graph.indexed > 0 && board.peers.some((p) => p.user === 'bob' && p.lights.some((l) => l.path === 'pkg/fmt.py'));
+  });
+  assert.equal(await propose('import os\nfrom .fmt import title\n\nprint(title(os.sep))\n', 'pkg/ok.py'), undefined, 'a function that is still there works');
+  const message = (await propose('from pkg.fmt import kind_label, title\n\nprint(kind_label(title(1)))\n', 'page.py'))?.additionalContext ?? '';
+  assert.match(message, /page\.py/);
+  assert.match(message, /kind_label/);
+  assert.doesNotMatch(message, /title/);
+  assert.match(message, /coop show pkg\/fmt\.py --from bob --diff/);
 });

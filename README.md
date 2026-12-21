@@ -132,7 +132,7 @@ Then `/plugin configure coop@coop` in Claude Code for the token, `{ "permissions
 
 ## Privacy, in short
 
-- **What leaves your machine:** your name, file paths and branch names, the names of the functions you changed (TypeScript and JavaScript; of other files, just the path), your plan and task list, your current prompt, decisions and notes. Only to your team's relay. To keep prompts or plans at home, start Claude Code with `COOP_SHARE_PROMPT=false` or `COOP_SHARE_PLAN=false` in its environment.
+- **What leaves your machine:** your name, file paths and branch names, the names of the functions you changed (TypeScript, JavaScript and Python; of other files, just the path), your plan and task list, your current prompt, decisions and notes. Only to your team's relay. To keep prompts or plans at home, start Claude Code with `COOP_SHARE_PROMPT=false` or `COOP_SHARE_PLAN=false` in its environment.
 - **Your files** stay on your machine unless you switch on code sharing. Even then they travel only when a teammate's checkout asks, and the relay passes them on without storing them. Files whose names say they hold secrets (`.env*`, keys, `*secret*`) never travel.
 - **The token is the key.** Whoever has it sees the board, can read your changed files if you share them, and can put notes in front of your agent. Give it only to your team.
 - **The relay is yours.** You run it, and you hold the token. There is no co-op cloud.
