@@ -17,6 +17,8 @@ export interface Aliases {
   baseUrl: string | null;
   /** `@/*` -> prefix `@/`, suffix ``, targets `src/*`. A pattern without `*` is `exact`. */
   paths: { prefix: string; suffix: string; targets: string[]; exact?: boolean }[];
+  /** Per-package configs, `[folder, its aliases]`, deepest folder first: a file takes those of the nearest folder above it. */
+  nested?: [string, Aliases][];
 }
 
 const EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mts', '.mjs', '.cts', '.cjs'];
@@ -259,13 +261,14 @@ export class CodeGraph {
       // From the repository root, a `src/` layout, or next to a script run from its own folder.
       bases.push(specifier, `src/${specifier}`, posix.join(posix.dirname(from), specifier));
     } else {
-      for (const alias of this.aliases.paths) {
+      const aliases = this.aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? this.aliases;
+      for (const alias of aliases.paths) {
         if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
         if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
         const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
         for (const target of alias.targets) bases.push(posix.normalize(target.replace('*', star)));
       }
-      if (this.aliases.baseUrl !== null) bases.push(posix.join(this.aliases.baseUrl, specifier));
+      if (aliases.baseUrl !== null) bases.push(posix.join(aliases.baseUrl, specifier));
     }
     for (const base of bases) {
       const hit = this.probe(base, python);

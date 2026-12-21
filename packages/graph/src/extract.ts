@@ -99,15 +99,51 @@ function stringValue(node: Node | null): string {
   return fragment ? fragment.text : node.text.slice(1, -1);
 }
 
-/** Every name used under `node`, walked with a cursor so no node objects are built for the tree. */
-function references(node: Node, self: string): { refs: string[]; memberRefs: string[] } {
+/** The module of `require('./a')` or `import('./a')`; null for any other call, and for an argument that is not a string literal. */
+function requested(call: Node | null): string | null {
+  if (call?.type === 'await_expression') call = named(call)[0] ?? null;
+  if (call?.type !== 'call_expression') return null;
+  const callee = call.childForFieldName('function');
+  const [argument, more] = named(call.childForFieldName('arguments') ?? call);
+  if ((callee?.type !== 'import' && callee?.text !== 'require') || argument?.type !== 'string' || more) return null;
+  return stringValue(argument) || null;
+}
+
+/** `const x = require('./a')`, `const { f, g: h } = await import('./a')`: an import under another spelling. */
+function requireInto(declarator: Node, info: FileInfo): boolean {
+  const from = requested(declarator.childForFieldName('value'));
+  const name = declarator.childForFieldName('name');
+  if (!from || !name) return false;
+  if (name.type === 'identifier') info.imports.push({ local: name.text, imported: '*', from });
+  else if (name.type !== 'object_pattern') return false;
+  for (const part of named(name)) {
+    if (part.type === 'shorthand_property_identifier_pattern') info.imports.push({ local: part.text, imported: part.text, from });
+    const [key, value] = [part.childForFieldName('key'), part.childForFieldName('value')];
+    if (part.type === 'pair_pattern' && key?.type === 'property_identifier' && value?.type === 'identifier') info.imports.push({ local: value.text, imported: key.text, from });
+  }
+  return true;
+}
+
+/**
+ * Every name used under `node`, walked with a cursor so no node objects are built for the tree.
+ * A `require()` or `import()` met on the way becomes an import of the whole file, used by this node.
+ */
+function references(node: Node, self: string, info: FileInfo): { refs: string[]; memberRefs: string[] } {
   const refs = new Set<string>();
   const memberRefs = new Set<string>();
   const cursor = node.walk();
   let depth = 0;
   walk: for (;;) {
     const type = cursor.nodeType;
-    if (REFERENCE_TYPES.has(type)) {
+    if (type === 'import' || (type === 'identifier' && cursor.nodeText === 'require')) {
+      const from = requested(cursor.currentNode.parent);
+      // No identifier has a space: the name cannot meet a real one.
+      const local = `import ${from}`;
+      if (from && refs.size < MAX_REFS) {
+        if (!refs.has(local) && !info.imports.some((item) => item.local === local)) info.imports.push({ local, imported: '*', from });
+        refs.add(local);
+      }
+    } else if (REFERENCE_TYPES.has(type)) {
       if (refs.size < MAX_REFS) refs.add(cursor.nodeText);
     } else if (type === 'member_expression' || type === 'attribute' || type === 'nested_type_identifier' || type === 'nested_identifier') {
       // `ns.thing`, as a value or as a type: only meaningful when `ns` is a namespace import.
@@ -139,7 +175,7 @@ function add(info: FileInfo, name: string, kind: SymbolKind, range: Node, export
     startLine: range.startPosition.row + 1,
     endLine: range.endPosition.row + 1,
     exported,
-    ...references(body, self),
+    ...references(body, self, info),
   });
 }
 
@@ -162,6 +198,7 @@ function declare(node: Node, outer: Node, info: FileInfo, exported: boolean): st
     const declarators = named(node).filter((child) => child.type === 'variable_declarator');
     const names: string[] = [];
     for (const declarator of declarators) {
+      if (requireInto(declarator, info)) continue;
       const name = declarator.childForFieldName('name');
       if (name?.type !== 'identifier') continue;
       const value = declarator.childForFieldName('value');
@@ -264,12 +301,15 @@ function extract(root: Node, check?: 'imports' | 'exports'): FileInfo {
   const localExports: LocalExports = [];
   for (const statement of named(root)) {
     if (statement.type === 'import_statement') importInto(statement, info);
-    else if (check === 'imports') continue;
-    else if (statement.type === 'export_statement') exportInto(statement, info, localExports);
+    else if (check === 'imports') {
+      for (const declarator of named(statement)) if (declarator.type === 'variable_declarator') requireInto(declarator, info);
+    } else if (statement.type === 'export_statement') exportInto(statement, info, localExports);
     else if (statement.type === 'expression_statement') {
       // `namespace X {}` is wrapped in an expression statement.
       const inner = named(statement)[0];
       if (inner && (inner.type === 'internal_module' || inner.type === 'module')) declare(inner, statement, info, false);
+      // `require('./setup')`, `import('./a').then(...)` at the top level: used by the file.
+      else references(statement, '', info);
     } else declare(statement, statement, info, false);
   }
   for (const [local, exported] of localExports) {

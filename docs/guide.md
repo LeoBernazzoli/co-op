@@ -168,8 +168,8 @@ Read with tree-sitter from `.ts`, `.tsx`, `.js`, `.jsx` (and their `m`/`c` varia
 
 - Nodes are top-level declarations and class members; a change outside any declaration (imports, top-level statements) is its own spot.
 - A changed file is diffed against where the branch left `main`, on both sides, so a function that was renamed or removed is still named.
-- Imports are followed through relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`), default exports, and the `baseUrl` and `paths` of the root `tsconfig.json` or `jsconfig.json`.
-- It is syntax only. A use is "this name appears here": a local variable that shadows an import still counts, and a call such as `x.save()` cannot be tied to one class, so a method answers for its class. `extends` in tsconfig, per-package tsconfigs, `require()` and dynamic `import()` are not followed ([#12](https://github.com/LeoBernazzoli/co-op/issues/12)).
+- Imports are followed through relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`), default exports, `require('./a')` and `import('./a')` with a literal path, and the `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json` above the file, with the configs it `extends` by a relative path.
+- It is syntax only. A use is "this name appears here": a local variable that shadows an import still counts, and a call such as `x.save()` cannot be tied to one class, so a method answers for its class.
 - Up to 8,000 source files of at most 512 KB each are read, in the background, when the daemon starts.
 
 ## Unmerged code on request

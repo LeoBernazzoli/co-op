@@ -55,30 +55,73 @@ function parseLooseJson(text: string): unknown {
   return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
 }
 
-/** `baseUrl` and `paths` of the root tsconfig or jsconfig. `extends` is not followed. */
-export function loadAliases(root: string): Aliases {
+interface Options {
+  baseUrl?: string;
+  paths?: Record<string, unknown>;
+  /** Folder of the config that declares `paths`: what they are relative to without a `baseUrl`. */
+  pathsDir?: string;
+}
+
+/**
+ * `baseUrl` and `paths` of one config, repository-relative, with those it `extends`
+ * by a relative path underneath: what the child declares wins, as in TypeScript.
+ * shortcut: `extends` naming a package (`@tsconfig/node22`) is skipped, read node_modules when one with `paths` shows up.
+ */
+function readOptions(root: string, file: string, depth = 0): Options {
+  const config = parseLooseJson(readFileSync(join(root, file), 'utf8')) as { extends?: unknown; compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
+  const dir = posix.dirname(file);
+  const merged: Options = {};
+  for (const parent of [config.extends].flat()) {
+    // The depth limit also ends a cycle.
+    if (typeof parent !== 'string' || !/^\.\.?\//.test(parent) || depth >= 8) continue;
+    const path = posix.join(dir, parent.endsWith('.json') ? parent : `${parent}.json`);
+    try {
+      if (!path.startsWith('../')) Object.assign(merged, readOptions(root, path, depth + 1));
+    } catch {
+      // A parent that cannot be read takes nothing from the child.
+    }
+  }
+  const options = config.compilerOptions ?? {};
+  if (typeof options.baseUrl === 'string') merged.baseUrl = posix.join(dir, options.baseUrl.replace(/\\/g, '/'));
+  if (options.paths && typeof options.paths === 'object') Object.assign(merged, { paths: options.paths, pathsDir: dir });
+  return merged;
+}
+
+function aliasesIn(root: string, dir: string): Aliases | null {
   for (const name of ['tsconfig.json', 'jsconfig.json']) {
     try {
-      const config = parseLooseJson(readFileSync(join(root, name), 'utf8')) as { compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
-      const options = config.compilerOptions ?? {};
-      const baseUrl = typeof options.baseUrl === 'string' ? posix.normalize(options.baseUrl.replace(/\\/g, '/')) : null;
+      const options = readOptions(root, posix.join(dir, name));
       const paths: Aliases['paths'] = [];
-      for (const [pattern, targets] of Object.entries((options.paths as Record<string, unknown> | undefined) ?? {})) {
+      for (const [pattern, targets] of Object.entries(options.paths ?? {})) {
         if (!Array.isArray(targets)) continue;
         const star = pattern.indexOf('*');
         paths.push({
           prefix: star < 0 ? pattern : pattern.slice(0, star),
           suffix: star < 0 ? '' : pattern.slice(star + 1),
           exact: star < 0,
-          targets: targets.filter((t): t is string => typeof t === 'string').map((t) => posix.join(baseUrl ?? '.', t.replace(/\\/g, '/'))),
+          targets: targets.filter((t): t is string => typeof t === 'string').map((t) => posix.join(options.baseUrl ?? options.pathsDir ?? '.', t.replace(/\\/g, '/'))),
         });
       }
-      return { baseUrl, paths };
+      return { baseUrl: options.baseUrl ?? null, paths };
     } catch {
       // No such file, or not readable as JSON: try the next one.
     }
   }
-  return { baseUrl: null, paths: [] };
+  return null;
+}
+
+/**
+ * `baseUrl` and `paths` of the root tsconfig or jsconfig, and of every other
+ * folder of `files` that has one of its own.
+ */
+export function loadAliases(root: string, files: readonly string[] = []): Aliases {
+  const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
+  const nested: [string, Aliases][] = [];
+  for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
+    const aliases = aliasesIn(root, dir);
+    if (aliases) nested.push([dir, aliases]);
+  }
+  return { ...(aliasesIn(root, '.') ?? { baseUrl: null, paths: [] }), nested };
 }
 
 export class LocalGraph {
@@ -181,9 +224,10 @@ export class LocalGraph {
 
   /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
   async sync(): Promise<void> {
-    const files = (await knownFiles(this.repo.root)).filter(this.supported).slice(0, MAX_FILES);
+    const known = await knownFiles(this.repo.root);
+    const files = known.filter(this.supported).slice(0, MAX_FILES);
     this.graph.setUniverse(files);
-    this.graph.setAliases(loadAliases(this.repo.root));
+    this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
     for (const path of this.stats.keys()) if (!present.has(path)) this.stats.delete(path);
     this.total = files.length;
