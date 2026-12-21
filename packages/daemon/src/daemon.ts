@@ -384,6 +384,12 @@ export interface RestackResult {
   commit?: string;
   files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean }[];
   conflicts: { path: string; count: number }[];
+  /**
+   * Files taken from a teammate after they changed them, and deleted or moved on this branch: the merge keeps
+   * the deletion, so their changes are in the result only if they were carried over by hand. `fork`: where both branches left main.
+   */
+  carried: string[];
+  fork?: string;
 }
 
 interface LocalSession extends SessionState {
@@ -2189,7 +2195,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * whole merge is clean.
    */
   const restack = async (onto: string, force: boolean): Promise<RestackResult> => {
-    const blank: RestackResult = { ok: false, status: 'refused', onto, files: [], conflicts: [] };
+    const blank: RestackResult = { ok: false, status: 'refused', onto, files: [], conflicts: [], carried: [] };
     const refuse = (error: string, more: Partial<RestackResult> = {}): RestackResult => ({ ...blank, ...more, ok: false, error });
     await rescan();
     const branch = own.branch;
@@ -2223,10 +2229,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const files: RestackResult['files'] = [];
     const bases = new Map<string, string | null>();
     const landed: { path: string; hash: string }[] = [];
+    const carried: string[] = [];
     for (const item of known) {
       const text = stack.snapshot(item.baseHash);
       if (text === null || bases.has(item.path)) continue;
-      const share = landedScore(await fileAt(repo.root, fork, item.path), text, await fileAt(repo.root, theirs, item.path));
+      const atFork = await fileAt(repo.root, fork, item.path);
+      const share = landedScore(atFork, text, await fileAt(repo.root, theirs, item.path));
+      // Not a conflict any more (#75), so it is said: whether their change was moved along cannot be told from here.
+      if (item.role === 'taken' && text !== GONE && text !== atFork && (await fileAt(repo.root, head, item.path)) === null) carried.push(item.path);
       const there = force || share >= LANDED;
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
@@ -2267,7 +2277,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     log(`stack: ${branch} restacked on ${name} (${commit.stdout.trim().slice(0, 10)}), ${bases.size} shared file(s)`);
     lastPublished = '';
     await rescan();
-    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files });
+    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried, fork });
   };
 
   // ---- loopback API for the hook handlers and the CLI -----------------------------------------

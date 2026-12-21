@@ -63,6 +63,8 @@ async function setup(t) {
     return { code: result.code, ...JSON.parse(result.stdout) };
   };
   const states = (result) => Object.fromEntries(result.files.map((file) => [file.path, file.state]));
+  /** What the last restack printed. */
+  const said = { restack: '' };
   /** bob's branch lands on main; alice restacks; her branch then merges into main the plain way. */
   const land = async () => {
     await git(bob.clone, 'add', '-A');
@@ -71,15 +73,16 @@ async function setup(t) {
     await git(alice.clone, 'add', '-A');
     await git(alice.clone, 'commit', '-qm', 'feature on top of the restructure');
     await git(alice.clone, 'fetch', '-q', 'origin');
-    const restack = await alice.coop('restack', '--json');
-    assert.equal(JSON.parse(restack.stdout).status, 'done', restack.stdout + restack.stderr);
+    const restack = await alice.coop('restack');
+    assert.match(restack.stdout, /^coop: merged origin\/main into your branch/, restack.stdout + restack.stderr);
+    said.restack = restack.stdout;
     assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
     // What a pull request of her branch would do: a plain merge into main, without a conflict.
     await git(alice.clone, 'checkout', '-q', '--detach', 'origin/main');
     await git(alice.clone, 'merge', '-q', '--no-ff', '-m', 'merge alice', 'feat/alice');
     return (await git(alice.clone, 'ls-files')).split('\n').filter(Boolean).sort();
   };
-  return { alice, bob, sees, heard, adopt, states, land };
+  return { alice, bob, sees, heard, adopt, states, land, said };
 }
 
 test('the other side deleted the file: the stop and the note offer its restructure, adopt takes it, restack merges', async (t) => {
@@ -156,7 +159,7 @@ test('the other side deleted the file: the stop and the note offer its restructu
 });
 
 test('taken in the middle of a restructure: a file deleted afterwards is taken as a deletion too', async (t) => {
-  const { alice, bob, sees, heard, adopt, states, land } = await setup(t);
+  const { alice, bob, sees, heard, adopt, states, land, said } = await setup(t);
   // bob has written the new files and still has the old ones, one of them changed.
   for (const [path, text] of Object.entries(restructured)) put(bob.clone, path, text);
   put(bob.clone, 'src/components/Row.tsx', '// moving to list/\n' + row);
@@ -176,6 +179,7 @@ test('taken in the middle of a restructure: a file deleted afterwards is taken a
   assert.equal(second.code, 0, JSON.stringify(second));
   assert.equal(states(second)['src/components/Row.tsx'], 'deleted');
   assert.equal(states(second)['src/lib/documents.ts'], 'deleted');
+
   assert.ok(!existsSync(join(alice.clone, 'src/components/Row.tsx')));
 
   // Her task wants a helper at the path he deleted: written again, on top of the deletion.
@@ -185,10 +189,11 @@ test('taken in the middle of a restructure: a file deleted afterwards is taken a
   const files = await land();
   assert.ok(files.includes('src/lib/documents.ts') && !files.includes('src/components/Row.tsx') && !files.includes('src/components/List.tsx'));
   assert.equal(readFileSync(join(alice.clone, 'src/lib/documents.ts'), 'utf8'), own);
+  assert.doesNotMatch(said.restack, /carried over/, 'a file he deleted himself is not a change of his to carry');
 });
 
 test('built on part of a teammate\'s branch, she deleted files he changed: held until it fits, and following the text restacks cleanly (#75)', async (t) => {
-  const { alice, bob, sees, adopt, states, land } = await setup(t);
+  const { alice, bob, sees, adopt, states, land, said } = await setup(t);
   // bob adds a helper; alice, who is moving that code, builds on his version of the file.
   const his = helpers + 'export const rename = (title: string) => title.trim();\n';
   put(bob.clone, 'src/lib/documents.ts', his);
@@ -226,7 +231,7 @@ test('built on part of a teammate\'s branch, she deleted files he changed: held 
   assert.deepEqual(states(taken), { 'src/components/Row.tsx': 'gone', 'src/lib/documents.ts': 'gone' });
   assert.ok(!existsSync(join(alice.clone, 'src/components/Row.tsx')) && !existsSync(join(alice.clone, 'src/lib/documents.ts')), 'what she deleted stays deleted');
   assert.equal(readFileSync(join(alice.clone, 'src/components/list/Row.tsx'), 'utf8'), restructured['src/components/list/Row.tsx'], 'her own files are untouched');
-  assert.match((await alice.coop('adopt', '--all', '--from', 'bob')).stdout, /changed on their side, deleted or moved on yours.*coop show src\/components\/Row\.tsx --from bob --diff/s);
+  assert.match((await alice.coop('adopt', '--all', '--from', 'bob')).stdout, /changed on their side, deleted or moved on yours.*coop show src\/components\/Row\.tsx --from bob --diff.*Say in your final answer which files these are and where you put their changes/s);
   put(alice.clone, 'src/components/list/Actions.tsx', button(restructured['src/components/list/Actions.tsx']));
   put(alice.clone, 'src/lib/reducer.ts', readFileSync(join(alice.clone, 'src/lib/reducer.ts'), 'utf8') + 'export const copy = (title: string) => title + " (copy)";\n');
   await alice.hook('PostToolUse', { tool: 'Bash' });
@@ -236,6 +241,12 @@ test('built on part of a teammate\'s branch, she deleted files he changed: held 
   assert.deepEqual(files, ['AGENTS.md', 'README.md', 'src/Page.tsx', 'src/components/list/Actions.tsx', 'src/components/list/List.tsx', 'src/components/list/Row.tsx', 'src/lib/reducer.ts']);
   assert.match(readFileSync(join(alice.clone, 'src/components/list/Actions.tsx'), 'utf8'), /Rename/);
   assert.match(readFileSync(join(alice.clone, 'src/lib/reducer.ts'), 'utf8'), /rename.*copy/s);
+  // A clean merge of a deletion says nothing about his changes: restack names the files, and how to see what he changed.
+  const shown = /src\/components\/Row\.tsx, src\/lib\/documents\.ts: changed by bob, deleted or moved on your branch\..*only if they were carried over by hand.*What they changed: (git diff \w+ origin\/main -- src\/components\/Row\.tsx src\/lib\/documents\.ts)\..*tell your user/s.exec(said.restack);
+  assert.ok(shown, said.restack);
+  const theirs = await git(alice.clone, ...shown[1].split(' ').slice(1));
+  assert.match(theirs, /\+.*<button>Rename<\/button>/);
+  assert.match(theirs, /\+export const copy/);
 });
 
 test('what is said about a deleted file, with and without a way to build on it', () => {

@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+59a852ce98" : "dev";
+var BUILD = true ? "0.1.0+b792465e78" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3788,7 +3788,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
   };
   const restack2 = async (onto, force) => {
-    const blank = { ok: false, status: "refused", onto, files: [], conflicts: [] };
+    const blank = { ok: false, status: "refused", onto, files: [], conflicts: [], carried: [] };
     const refuse = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     await rescan();
     const branch = own.branch;
@@ -3819,10 +3819,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const files = [];
     const bases = /* @__PURE__ */ new Map();
     const landed = [];
+    const carried = [];
     for (const item of known) {
       const text2 = stack.snapshot(item.baseHash);
       if (text2 === null || bases.has(item.path)) continue;
-      const share = landedScore(await fileAt(repo.root, fork, item.path), text2, await fileAt(repo.root, theirs, item.path));
+      const atFork = await fileAt(repo.root, fork, item.path);
+      const share = landedScore(atFork, text2, await fileAt(repo.root, theirs, item.path));
+      if (item.role === "taken" && text2 !== GONE && text2 !== atFork && await fileAt(repo.root, head2, item.path) === null) carried.push(item.path);
       const there = force || share >= LANDED;
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
@@ -3861,7 +3864,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${users}'s were built 
     log(`stack: ${branch} restacked on ${name} (${commit.stdout.trim().slice(0, 10)}), ${bases.size} shared file(s)`);
     lastPublished = "";
     await rescan();
-    return result({ ok: true, status: "done", commit: commit.stdout.trim(), files });
+    return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried, fork });
   };
   const board2 = () => ({
     build: BUILD,
@@ -4594,7 +4597,7 @@ async function adopt(args) {
   const gone = r.files.filter((file) => file.state === "gone").map((file) => file.path);
   if (gone.length) {
     lines.push(
-      `${gone.join(", ")}: changed on their side, deleted or moved on yours. Their version is what your branch is built on from here on, so the deletion merges once theirs is on main. What they changed there is yours to carry: make it where that code lives now in your files (coop show ${shellPath(gone[0] ?? "")} --from ${shellName(r.user)} --diff shows it).`
+      `${gone.join(", ")}: changed on their side, deleted or moved on yours. Their version is what your branch is built on from here on, so the deletion merges once theirs is on main. What they changed there is yours to carry: make it where that code lives now in your files (coop show ${shellPath(gone[0] ?? "")} --from ${shellName(r.user)} --diff shows it). Nothing will report it if it is left out: the merge will be clean without their change. Say in your final answer which files these are and where you put their changes, so that your user can check.`
     );
   }
   lines.push(
@@ -4664,7 +4667,10 @@ async function restack(args) {
       [
         `coop: merged ${r.onto} into your branch (${(r.commit ?? "").slice(0, 10)}), on top of the versions that were shared:`,
         ...shared2,
-        `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` + (waiting ? ` ${count(waiting, "file")} still wait${waiting === 1 ? "s" : ""} for the other branch.` : "")
+        `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` + (waiting ? ` ${count(waiting, "file")} still wait${waiting === 1 ? "s" : ""} for the other branch.` : ""),
+        ...r.carried.length ? [
+          `${r.carried.join(", ")}: changed by ${[...new Set(r.files.filter((file) => r.carried.includes(file.path)).map((file) => file.user))].join(", ")}, deleted or moved on your branch. The merge keeps your deletion, so their changes there are in the result only if they were carried over by hand into your files. What they changed: git diff ${(r.fork ?? "").slice(0, 12)} ${r.onto} -- ${r.carried.map(shellPath).join(" ")}. Check that it is all in your files, and tell your user which files these are and where their changes went.`
+        ] : []
       ].join("\n")
     );
     return;
