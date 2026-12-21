@@ -1,0 +1,179 @@
+diff --cc src/components/Toolbar.tsx
+index fbe0580,09091bb..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -1,8 -1,11 +1,17 @@@
++ import { useRef } from 'react';
++ import { EMPTY_FILTERS, isFiltering } from '../lib/filters';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { ExportFormat, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { DocumentFilters, ExportFormat, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
++ import { ExportMenu } from './ExportMenu';
++ import { FiltersMenu } from './FiltersMenu';
+++>>>>>>> origin/feature-b
+  
+  export interface ToolbarProps {
+    title: string;
+@@@ -20,8 -28,11 +34,16 @@@
+  export function Toolbar({
+    title,
+    count,
+++<<<<<<< HEAD
+++  sort,
+++  onSortChange,
+++=======
++   totalCount = count,
+    sort,
+    onSortChange,
++   filters = EMPTY_FILTERS,
++   onFiltersChange = () => {},
+++>>>>>>> origin/feature-b
+    onNewDocument,
+    defaultExportFormat = 'csv',
+    onExport = () => {},
+@@@ -30,38 -42,72 +53,94 @@@
+  
+    return (
+      <div className="toolbar" role="toolbar" aria-label="Document actions">
+-       <h1 className="toolbar__title">{title}</h1>
+-       <span className="toolbar__count">{pluralize(count, 'document')}</span>
+-       <span className="toolbar__spacer" />
+-       <label className="toolbar__field">
+-         <span className="toolbar__label">Sort by</span>
+-         <select
+-           className="select"
+-           value={sort.key}
+-           onChange={(event) => {
+-             const key = event.target.value as SortKey;
+-             onSortChange({ key, direction: defaultDirection(key) });
+-           }}
++       <div className="toolbar__group toolbar__group--start">
++         <h1 className="toolbar__title">{title}</h1>
++         <span className="toolbar__count">
++           {isFiltering(filters) ? `${count} of ${pluralize(totalCount, 'document')}` : pluralize(count, 'document')}
++         </span>
++       </div>
++ 
++       <div className="toolbar__group toolbar__group--middle">
++         <div className="search">
++           <input
++             ref={searchRef}
++             type="search"
++             className="input search__input"
++             placeholder="Search by title"
++             aria-label="Search documents"
++             value={filters.query}
++             onChange={(event) => onFiltersChange({ ...filters, query: event.target.value })}
++           />
++           {filters.query !== '' ? (
++             <button
++               type="button"
++               className="search__clear"
++               aria-label="Clear search"
++               onClick={() => {
++                 onFiltersChange({ ...filters, query: '' });
++                 searchRef.current?.focus();
++               }}
++             >
++               <span aria-hidden="true">×</span>
++             </button>
++           ) : null}
++         </div>
++         <FiltersMenu filters={filters} onFiltersChange={onFiltersChange} />
++       </div>
++ 
++       <div className="toolbar__group toolbar__group--end">
++         <label className="toolbar__field">
++           <span className="toolbar__label">Sort by</span>
++           <select
++             className="select"
++             value={sort.key}
++             onChange={(event) => {
++               const key = event.target.value as SortKey;
++               onSortChange({ key, direction: defaultDirection(key) });
++             }}
++           >
++             {SORT_KEYS.map((key) => (
++               <option key={key} value={key}>
++                 {SORT_LABELS[key]}
++               </option>
++             ))}
++           </select>
++         </label>
++         <Button
++           variant="ghost"
++           aria-label={ascending ? 'Sort descending' : 'Sort ascending'}
++           title={ascending ? 'Ascending' : 'Descending'}
++           onClick={() => onSortChange({ key: sort.key, direction: ascending ? 'desc' : 'asc' })}
+          >
+++<<<<<<< HEAD
+ +          {SORT_KEYS.map((key) => (
+ +            <option key={key} value={key}>
+ +              {SORT_LABELS[key]}
+ +            </option>
+ +          ))}
+ +        </select>
+ +      </label>
+ +      <Button
+ +        variant="ghost"
+ +        aria-label={ascending ? 'Sort descending' : 'Sort ascending'}
+ +        title={ascending ? 'Ascending' : 'Descending'}
+ +        onClick={() => onSortChange({ key: sort.key, direction: ascending ? 'desc' : 'asc' })}
+ +      >
+ +        {ascending ? '↑' : '↓'}
+ +      </Button>
+ +      <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+ +      <Button variant="primary" onClick={onNewDocument}>
+ +        New document
+ +      </Button>
+++=======
++           {ascending ? '↑' : '↓'}
++         </Button>
++         <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
++         <Button variant="primary" onClick={onNewDocument}>
++           New document
++         </Button>
++       </div>
+++>>>>>>> origin/feature-b
+      </div>
+    );
+  }
+diff --cc src/pages/DocumentsPage.tsx
+index 145650d,8d3db5c..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -5,8 -7,9 +7,12 @@@ import { SEED_DOCUMENTS } from '../data
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+  import { downloadFile, exportDocuments } from '../lib/export';
+++<<<<<<< HEAD
+++=======
++ import { EMPTY_FILTERS, clearSavedFilters, filterDocuments, loadFilters, saveFilters } from '../lib/filters';
+++>>>>>>> origin/feature-b
+  import { defaultDirection, sortDocuments } from '../lib/sort';
+- import type { DocumentItem, SortOrder } from '../types';
++ import type { DocumentFilters, DocumentItem, SortOrder } from '../types';
+  
+  interface DocumentsPageProps {
+    /** Documents to start with. Defaults to the bundled sample data. */
+@@@ -28,8 -45,11 +48,14 @@@ export function DocumentsPage({ initial
+        <Toolbar
+          title="Documents"
+          count={visibleDocuments.length}
++         totalCount={documents.length}
+          sort={sort}
+          onSortChange={setSort}
+++<<<<<<< HEAD
+++=======
++         filters={filters}
++         onFiltersChange={setFilters}
+++>>>>>>> origin/feature-b
+          defaultExportFormat={settings.defaultExportFormat}
+          onExport={(format) => downloadFile(exportDocuments(visibleDocuments, format))}
+          onNewDocument={() =>
