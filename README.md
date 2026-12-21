@@ -60,7 +60,7 @@ Five runs of each pair with co-op and code sharing, December 21, 2026, and nine 
 
 Getting to a merge that builds and passes its tests costs about the same with co-op: from 5% less to 7% more, depending on the pair, than two agents without it plus the one that fixes their merge. It takes about as long too: from 27 seconds less to 25 seconds more. These are three pairs we made up, on one small app: your repository will differ.
 
-How it is measured, every number and every raw report: [bench/README.md](bench/README.md). Where 1.0 stands: [#1](https://github.com/LeoBernazzoli/co-op/issues/1).
+How it is measured, every number and every raw report: [bench/README.md](bench/README.md).
 
 ## Set it up
 
@@ -141,7 +141,7 @@ If the relay or co-op is down, every tool call goes through as if co-op were not
 
 ## Status
 
-co-op works and is tested end to end, and is on its way to 1.0: clean merges in every benchmark pair, at no more than 15% extra cost. What is left before 1.0 is in the [1.0 milestone](https://github.com/LeoBernazzoli/co-op/milestone/1), and every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues).
+This is co-op 1.0. It is tested end to end, and it was released once every benchmark run in a fresh batch, 15 out of 15, ended in a clean merge at no more than 15% extra cost. Every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues).
 
 Everything else, from every setting to the security model: **[the full guide](docs/guide.md)**.
 

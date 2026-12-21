@@ -6,7 +6,7 @@ A shared board between the coding agents of different developers working on the 
 
 Git keeps two developers isolated until the pull request: their agents find out they changed the same code only at merge time, when both have already built on diverging versions. co-op is a Claude Code plugin that tells each agent, inside the tool call, when someone else's agent is working on the same spot, what it is doing and what it plans to do.
 
-> **Status: before 1.0.** Lights, plans, decisions, notes, the code graph, the live view, unmerged code on request and building on it work: down to the declaration for TypeScript and JavaScript, per file for everything else. They pass an end-to-end test suite that drives the real hook binary, and the main paths were checked with live Claude Code sessions (see [What was checked live](#what-was-checked-live)). How well it prevents conflicts is measured by the [benchmark](#benchmark). What is left before 1.0 is in the [1.0 milestone](https://github.com/LeoBernazzoli/co-op/milestone/1), and every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues).
+> **Status: 1.0.** Lights, plans, decisions, notes, the code graph, the live view, unmerged code on request and building on it work: down to the declaration for TypeScript and JavaScript, per file for everything else. They pass an end-to-end test suite that drives the real hook binary, and the main paths were checked with live Claude Code sessions (see [What was checked live](#what-was-checked-live)). How well it prevents conflicts is measured by the [benchmark](#benchmark). Every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues).
 
 ## How it works
 
