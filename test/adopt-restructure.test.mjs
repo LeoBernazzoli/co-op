@@ -209,10 +209,10 @@ test('built on part of a teammate\'s branch, she deleted files he changed: held 
 
   // He goes on in the files she deleted: one she had taken, one she had not.
   const button = (text) => text.replace('<button>Delete</button>', '<button>Rename</button><button>Delete</button>');
+  const before = (await alice.who()).peers.find((p) => p.user === 'bob').lights.find((l) => l.path === 'src/lib/documents.ts').touchedAt;
   put(bob.clone, 'src/components/Row.tsx', button(row));
   put(bob.clone, 'src/lib/documents.ts', his + 'export const copy = (title: string) => title + " (copy)";\n');
   await bob.hook('PostToolUse', { tool: 'Bash' });
-  const before = (await alice.who()).peers.find((p) => p.user === 'bob').lights.find((l) => l.path === 'src/lib/documents.ts').touchedAt;
   // Stop reads his versions again only when his lights have moved.
   await waitFor(async () => {
     const lights = (await alice.who()).peers.find((p) => p.user === 'bob').lights;
