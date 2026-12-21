@@ -453,29 +453,56 @@ export function holdImports(session: SessionState, hits: BrokenImport[]): string
   return lines.join('\n') || undefined;
 }
 
+/** A file of a teammate's unmerged work that does not merge with this checkout's: deleted on one side, or `count` conflicts. */
+export interface Unfit {
+  peer: Presence;
+  path: string;
+  whole?: 'deleted-here' | 'deleted-there';
+  count: number;
+}
+
 /**
- * At the end of a turn, the other way round (#72): this branch is built on a teammate's, and their
- * files that are not in this tree use names this checkout's version removed. Their branch merges
- * first and cannot follow, so only this agent can still fix it: held once per teammate.
+ * At the end of a turn of a branch built on a teammate's (#72, #75): their branch merges first and
+ * can no longer build on this one, so whatever of their unmerged work does not fit this checkout
+ * (`unfit` files, names it removed that their files use) only this agent can still fix: held once per teammate.
  */
-export function holdAbove(session: SessionState, hits: BrokenImport[]): string | undefined {
-  const groups = new Map<string, { peer: Presence; reasons: string[] }>();
+export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Unfit[] = []): string | undefined {
+  const groups = new Map<string, { peer: Presence; names: string[]; unfit: Unfit[] }>();
+  const group = (peer: Presence) => {
+    let entry = groups.get(peer.clientId);
+    if (!entry) groups.set(peer.clientId, (entry = { peer, names: [], unfit: [] }));
+    return entry;
+  };
   for (const { consumer, source, peer, missing } of hits) {
-    if (session.seen.has(`above-stop|${peer.clientId}`)) continue;
-    let group = groups.get(peer.clientId);
-    if (!group) groups.set(peer.clientId, (group = { peer, reasons: [] }));
-    group.reasons.push(`${peer.user}'s unmerged ${consumer} uses ${nameList(missing)}, which your ${source} no longer has.`);
+    if (!session.seen.has(`above-stop|${peer.clientId}`)) group(peer).names.push(`${peer.user}'s unmerged ${consumer} uses ${nameList(missing)}, which your ${source} no longer has.`);
   }
+  for (const item of unfit) if (!session.seen.has(`above-stop|${item.peer.clientId}`)) group(item.peer).unfit.push(item);
   const lines: string[] = [];
-  for (const { peer, reasons } of groups.values()) {
+  for (const { peer, names, unfit: files } of groups.values()) {
     session.seen.add(`above-stop|${peer.clientId}`);
     const from = `--from ${shellName(peer.user)}`;
+    const paths = (whole: Unfit['whole']) => files.filter((file) => file.whole === whole).map((file) => file.path).sort();
+    const [gone, theirs, clash] = [paths('deleted-here'), paths('deleted-there'), files.filter((file) => !file.whole)];
+    const reasons = [
+      gone.length ? `you deleted or moved ${gone.join(', ')}, which ${peer.user} changed.` : '',
+      theirs.length ? `${peer.user} deleted or moved ${theirs.join(', ')}, which you changed.` : '',
+      ...clash.map((file) => `your ${file.path} does not merge with ${peer.user}'s unmerged version (${file.count} conflict${file.count === 1 ? '' : 's'}).`),
+      ...names,
+    ].filter(Boolean);
     lines.push(
-      `coop: you are about to finish, and ${reasons.join(' ')} git will merge the two branches without a conflict, and the result will not build. ` +
-        `Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow your names: only you can still fix this. ` +
-        `Do not stop to ask, and do not leave it as a follow-up or to your user: finish your user's task in a way that merges. ` +
-        `Run \`coop adopt --all ${from}\`: it puts every file they changed in your working tree and keeps your own changes. Then change their files to your names, build and test. ` +
-        `If it says a file of yours does not merge with theirs, take the others by name (coop adopt <file>... ${from}). ` +
+      `coop: you are about to finish, and ${reasons.join(' ')} ` +
+        (files.length ? `That is a conflict when your branch is merged, and \`coop restack\` cannot solve it. ` : '') +
+        (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : '') +
+        `Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow yours: only you can still fix this. ` +
+        `Do not stop to ask, and do not leave it for after their merge, as a follow-up or to your user: finish your user's task in a way that merges. ` +
+        (files.length
+          ? `Their changes are in the branch that is merged first, so they belong in your version too, also where they change what users see: your user still reviews your change alone with \`coop diff\`. `
+          : '') +
+        `Run \`coop adopt --all ${from}\`: it puts every file they changed in your working tree and keeps your own changes` +
+        (gone.length ? `; a file you deleted stays deleted, and their version of it becomes what your branch is built on, so that the deletion merges. ` : '. ') +
+        (gone.length ? `Then make what they changed in each file you deleted (coop show <file> ${from} --diff) where that code lives now in your files. ` : '') +
+        `If it says a file of yours does not merge with theirs, make yours fit (coop merge-check <file> shows both sides) and run it again. ` +
+        `Then ${names.length ? 'change their files to your names, ' : ''}build and test. ` +
         `If the build fails inside their files for another reason, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`,
     );
   }
@@ -700,13 +727,21 @@ export function noteTrial(
   /**
    * `movedTo`, for a file they deleted: where a file of that name is on their branch.
    * `adopt`: whether this checkout can build on their work (`first`: say how; `again`: it was said).
+   * `above`: this branch is already built on theirs, so a file deleted here is this agent's to settle.
    */
-  { movedTo = null, adopt = 'no' }: { movedTo?: string | null; adopt?: 'no' | 'first' | 'again' } = {},
+  { movedTo = null, adopt = 'no', above = false }: { movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; above?: boolean } = {},
 ): string | undefined {
   const count = trialCount(report);
   const { path, user } = report;
   if (count === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version.` : undefined;
   if (before !== undefined && count <= before) return undefined;
+  if (report.whole === 'deleted-here' && above) {
+    const from = `--from ${shellName(user)}`;
+    return (
+      `coop: you deleted ${path}, which ${user} is changing. Your branch is built on theirs, so theirs is merged first and their changes to it belong in your version: ` +
+      `run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) where that code lives now in your files.`
+    );
+  }
   if (report.whole === 'deleted-here') return `coop: you deleted ${path}, which ${user} is changing: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   if (report.whole === 'deleted-there') {
     const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (their branch has ${movedTo})` : ''}: that is a conflict at merge time.`;

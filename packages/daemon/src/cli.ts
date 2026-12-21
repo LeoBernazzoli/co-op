@@ -526,6 +526,7 @@ const ADOPT_STATE: Record<AdoptResult['files'][number]['state'], string> = {
   kept: 'they have nothing newer than what you took',
   deleted: 'they deleted it: removed here',
   orphan: 'they deleted it; yours has changes, so it stays',
+  gone: 'you deleted or moved it: it stays deleted',
 };
 const AFTER_THEIRS = 'commit, git fetch, coop restack';
 
@@ -575,6 +576,14 @@ async function adopt(args: string[]): Promise<void> {
     lines.push(
       `${orphans.join(', ')}: deleted on their side, changed on yours, so still here. Move what you changed there to where that code lives now in their files, then delete ${orphans.length === 1 ? 'it' : 'them'}. ` +
         `One your task needs at that very path can stay: it then counts as a new file of yours, and merges.`,
+    );
+  }
+  const gone = r.files.filter((file) => file.state === 'gone').map((file) => file.path);
+  if (gone.length) {
+    lines.push(
+      `${gone.join(', ')}: changed on their side, deleted or moved on yours. Their version is what your branch is built on from here on, so the deletion merges once theirs is on main. ` +
+        `What they changed there is yours to carry: make it where that code lives now in your files (coop show ${shellPath(gone[0] ?? '')} --from ${shellName(r.user)} --diff shows it). ` +
+        `Nothing will report it if it is left out: the merge will be clean without their change. Say in your final answer which files these are and where you put their changes, so that your user can check.`,
     );
   }
   lines.push(
@@ -650,6 +659,13 @@ async function restack(args: string[]): Promise<void> {
         ...shared,
         `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` +
           (waiting ? ` ${count(waiting, 'file')} still wait${waiting === 1 ? 's' : ''} for the other branch.` : ''),
+        ...(r.carried.length
+          ? [
+              `${r.carried.join(', ')}: changed by ${[...new Set(r.files.filter((file) => r.carried.includes(file.path)).map((file) => file.user))].join(', ')}, deleted or moved on your branch. ` +
+                `The merge keeps your deletion, so their changes there are in the result only if they were carried over by hand into your files. ` +
+                `What they changed: git diff ${(r.fork ?? '').slice(0, 12)} ${r.onto} -- ${r.carried.map(shellPath).join(' ')}. Check that it is all in your files, and tell your user which files these are and where their changes went.`,
+            ]
+          : []),
       ].join('\n'),
     );
     return;
