@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+61805b369a" : "dev";
+var BUILD = true ? "0.1.0+8eb870d6c8" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1829,6 +1829,25 @@ function noteImports(session, hits) {
   }
   return lines.join("\n") || void 0;
 }
+function holdImports(session, hits) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const { consumer, source, peer, missing, adoptable } of hits) {
+    if (!adoptable || session.seen.has(`import-stop|${peer.clientId}`)) continue;
+    for (const name of missing) session.seen.add(`import|${peer.clientId}|${source}#${name}`);
+    let group = groups.get(peer.clientId);
+    if (!group) groups.set(peer.clientId, group = { peer, reasons: [], source });
+    group.reasons.push(`${consumer} uses ${nameList(missing)}, which ${peer.user}'s unmerged ${source} no longer has.`);
+  }
+  const lines = [];
+  for (const { peer, reasons, source } of groups.values()) {
+    session.seen.add(`import-stop|${peer.clientId}`);
+    session.seen.add(`import-how|${peer.clientId}`);
+    lines.push(
+      `coop: you are about to finish, and ${reasons.join(" ")} git will merge the two branches without a conflict, and the result will not build. Do not stop to ask or leave this to your user: finish your user's task in a way that merges. Write your code against their names (coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff), then run \`coop adopt --all --from ${shellName(peer.user)}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`
+    );
+  }
+  return lines.join("\n") || void 0;
+}
 function noteNear(session, hits, now) {
   const lines = [];
   for (const hit of hits) {
@@ -2950,17 +2969,16 @@ async function runDaemon(repo, origin) {
           Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path))), deadline]),
           checkImports(deadline)
         ]);
-        const warning = noteImports(s, broken);
+        const stale = holdImports(s, broken);
+        const warning = noteImports(s, broken.filter((hit) => !hit.adoptable));
         const cutoff = Date.now() - NOTICE_TTL_MS;
         const news = inbox.length > 0 || notices.some((n) => n.hold && n.at >= cutoff && !s.seen.has(`notice|${n.id}`));
-        if (!news && !warning) return null;
+        if (!news && !warning && !stale) return null;
         s.holds += 1;
-        return {
-          decision: "block",
-          reason: `coop: before you finish, this arrived since your last step:
+        const arrived = `coop: before you finish, this arrived since your last step:
 ${[...takeMail(s), warning].filter(Boolean).join("\n")}
-If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`
-        };
+If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`;
+        return { decision: "block", reason: [stale, (news || warning) && arrived].filter(Boolean).join("\n") };
       }
       case "SessionEnd": {
         sessions.delete(sessionId);

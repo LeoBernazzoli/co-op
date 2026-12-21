@@ -426,6 +426,34 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
 }
 
 /**
+ * At the end of a turn: code here still uses names a teammate's version removed,
+ * told before or not, and their version can be built on. An agent that hands
+ * this to its user leaves a merge that does not build (#69): held once per teammate.
+ */
+export function holdImports(session: SessionState, hits: BrokenImport[]): string | undefined {
+  const groups = new Map<string, { peer: Presence; reasons: string[]; source: string }>();
+  for (const { consumer, source, peer, missing, adoptable } of hits) {
+    if (!adoptable || session.seen.has(`import-stop|${peer.clientId}`)) continue;
+    for (const name of missing) session.seen.add(`import|${peer.clientId}|${source}#${name}`);
+    let group = groups.get(peer.clientId);
+    if (!group) groups.set(peer.clientId, (group = { peer, reasons: [], source }));
+    group.reasons.push(`${consumer} uses ${nameList(missing)}, which ${peer.user}'s unmerged ${source} no longer has.`);
+  }
+  const lines: string[] = [];
+  for (const { peer, reasons, source } of groups.values()) {
+    session.seen.add(`import-stop|${peer.clientId}`);
+    session.seen.add(`import-how|${peer.clientId}`);
+    lines.push(
+      `coop: you are about to finish, and ${reasons.join(' ')} git will merge the two branches without a conflict, and the result will not build. ` +
+        `Do not stop to ask or leave this to your user: finish your user's task in a way that merges. ` +
+        `Write your code against their names (coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff), then run \`coop adopt --all --from ${shellName(peer.user)}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. ` +
+        `If the build fails inside their files, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`,
+    );
+  }
+  return lines.join('\n') || undefined;
+}
+
+/**
  * Changes one step away in the code graph: not the same code, so never a stop,
  * but the place where two branches that merge cleanly still break each other.
  * One line each, once per changed declaration and session.

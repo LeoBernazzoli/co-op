@@ -89,17 +89,27 @@ test('a peer who renames after the write is caught before finishing, once', asyn
   assert.equal((await alice.hook('Stop')).json, null);
 });
 
-test('a late rename reaches the next edit, even in another file, without another warning at Stop', async (t) => {
+test('an agent told at an edit that still ends its turn on the removed names is held, once', async (t) => {
   const { alice, rename, propose } = await setup(t);
   const text = "import type { Item } from './types';\nexport const sizes = (rows: readonly Item[]) => rows.map((r) => r.sizeBytes);\n";
+  const write = async (content) => {
+    writeFileSync(join(alice.clone, 'sizes.ts'), content);
+    await alice.hook('PostToolUse', { tool: 'Write', file: 'sizes.ts' });
+  };
   assert.equal(await propose(text, 'sizes.ts'), undefined);
-  writeFileSync(join(alice.clone, 'sizes.ts'), text);
-  await alice.hook('PostToolUse', { tool: 'Write', file: 'sizes.ts' });
+  await write(text);
   await rename();
   await waitFor(async () => (await alice.who()).own.some((l) => l.path === 'sizes.ts'));
   const result = await propose(read, 'other.ts');
   assert.match(result.additionalContext, /sizes.ts.*Item\.sizeBytes.*coop adopt --all --from bob/);
-  assert.equal((await alice.hook('Stop')).json, null);
+  await write(text.replace('sizeBytes', 'size'));
+  assert.equal((await alice.hook('Stop')).json, null, 'written against their names: nothing to hold for');
+  await write(text);
+  const held = (await alice.hook('Stop')).json;
+  assert.equal(held?.decision, 'block');
+  assert.match(held.reason, /sizes.ts uses `Item\.sizeBytes`.*will not build.*Do not stop to ask.*`coop adopt --all --from bob`.*still mid-change/s);
+  assert.doesNotMatch(held.reason, /arrived since/);
+  assert.equal((await alice.hook('Stop')).json, null, 'held once');
 });
 
 test('no code sharing means no claim about what the other file exports', async (t) => {
