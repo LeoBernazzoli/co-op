@@ -1,0 +1,245 @@
+diff --cc src/components/Toolbar.test.tsx
+index 96294a8,9171b99..0000000
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@@ -3,7 -3,7 +3,11 @@@ import userEvent from '@testing-library
+  import { useState } from 'react';
+  import { describe, expect, it, vi } from 'vitest';
+  import { EMPTY_FILTERS, isNarrowed } from '../lib/filter';
+++<<<<<<< HEAD
+ +import type { ExportFormat, ListQuery, SortOrder } from '../types';
+++=======
++ import type { ListQuery, SortOrder } from '../types';
+++>>>>>>> origin/feature-b
+  import { Toolbar } from './Toolbar';
+  
+  function renderToolbar(sort: SortOrder = { key: 'updatedAt', direction: 'desc' }) {
+@@@ -162,46 -162,3 +166,49 @@@ describe('Toolbar filters', () => 
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+  });
+++<<<<<<< HEAD
+ +
+ +describe('Toolbar export', () => {
+ +  function renderWithExport(count: number, defaultExportFormat: ExportFormat = 'csv') {
+ +    const onExport = vi.fn();
+ +    render(
+ +      <Toolbar
+ +        title="Documents"
+ +        count={count}
+ +        sort={{ key: 'updatedAt', direction: 'desc' }}
+ +        onSortChange={vi.fn()}
+ +        onNewDocument={vi.fn()}
+ +        onExport={onExport}
+ +        defaultExportFormat={defaultExportFormat}
+ +      />,
+ +    );
+ +    return { onExport };
+ +  }
+ +
+ +  it('puts the Export button right before "New document"', () => {
+ +    renderWithExport(3);
+ +    const exportButton = screen.getByRole('button', { name: 'Export' });
+ +    expect(exportButton.closest('.export-menu')?.nextElementSibling).toBe(
+ +      screen.getByRole('button', { name: 'New document' }),
+ +    );
+ +  });
+ +
+ +  it('exports in the chosen format, with the default listed first', async () => {
+ +    const { onExport } = renderWithExport(3, 'markdown');
+ +    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+ +    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+ +      'Markdown (default)',
+ +      'CSV',
+ +      'JSON',
+ +    ]);
+ +    await userEvent.click(screen.getByRole('menuitem', { name: 'JSON' }));
+ +    expect(onExport).toHaveBeenCalledExactlyOnceWith('json');
+ +  });
+ +
+ +  it('disables Export when the list is empty', () => {
+ +    renderWithExport(0);
+ +    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+ +  });
+ +});
+++=======
+++>>>>>>> origin/feature-b
+diff --cc src/components/Toolbar.tsx
+index 6ab99f3,18d73cc..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -2,9 -2,8 +2,14 @@@ import { useRef } from 'react'
+  import { EMPTY_FILTERS, isNarrowed } from '../lib/filter';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { DocumentFilters, ExportFormat, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { DocumentFilters, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
+++>>>>>>> origin/feature-b
+  import { FilterMenu } from './FilterMenu';
+  
+  export interface ToolbarProps {
+@@@ -16,10 -15,6 +21,13 @@@
+    sort: SortOrder;
+    onSortChange: (sort: SortOrder) => void;
+    onNewDocument: () => void;
+++<<<<<<< HEAD
+ +  /** Downloads the listed documents. The Export button is disabled while `count` is 0. */
+ +  onExport?: (format: ExportFormat) => void;
+ +  /** Listed first in the Export menu. */
+ +  defaultExportFormat?: ExportFormat;
+++=======
+++>>>>>>> origin/feature-b
+    search?: string;
+    onSearchChange?: (search: string) => void;
+    filters?: DocumentFilters;
+@@@ -40,8 -35,6 +48,11 @@@ export function Toolbar(
+    sort,
+    onSortChange,
+    onNewDocument,
+++<<<<<<< HEAD
+ +  onExport = noop,
+ +  defaultExportFormat = 'csv',
+++=======
+++>>>>>>> origin/feature-b
+    search = '',
+    onSearchChange = noop,
+    filters = EMPTY_FILTERS,
+@@@ -114,7 -107,6 +125,10 @@@
+          >
+            {ascending ? '↑' : '↓'}
+          </Button>
+++<<<<<<< HEAD
+ +        <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+++=======
+++>>>>>>> origin/feature-b
+          <Button variant="primary" onClick={onNewDocument}>
+            New document
+          </Button>
+diff --cc src/lib/settings.test.ts
+index 6358dc3,04f14cc..0000000
+--- a/src/lib/settings.test.ts
++++ b/src/lib/settings.test.ts
+@@@ -27,12 -27,6 +27,15 @@@ describe('normalizeSettings', () => 
+      expect(normalizeSettings({ rememberSearch: 'yes' }).rememberSearch).toBe(false);
+    });
+  
+++<<<<<<< HEAD
+ +  it('keeps a known default export format and drops an unknown one', () => {
+ +    expect(DEFAULT_SETTINGS.defaultExportFormat).toBe('csv');
+ +    expect(normalizeSettings({ defaultExportFormat: 'markdown' }).defaultExportFormat).toBe('markdown');
+ +    expect(normalizeSettings({ defaultExportFormat: 'xlsx' }).defaultExportFormat).toBe('csv');
+ +  });
+ +
+++=======
+++>>>>>>> origin/feature-b
+    it('trims the display name and ignores an empty one', () => {
+      expect(normalizeSettings({ displayName: '  Ada  ' }).displayName).toBe('Ada');
+      expect(normalizeSettings({ displayName: '   ' }).displayName).toBe(DEFAULT_SETTINGS.displayName);
+diff --cc src/pages/DocumentsPage.tsx
+index eed8373,fbd50e2..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -4,7 -4,6 +4,10 @@@ import { Toolbar } from '../components/
+  import { SEED_DOCUMENTS } from '../data/documents';
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+++<<<<<<< HEAD
+ +import { downloadFile, serializeDocuments } from '../lib/export';
+++=======
+++>>>>>>> origin/feature-b
+  import {
+    EMPTY_LIST_QUERY,
+    clearListQuery,
+diff --cc src/pages/SettingsPage.test.tsx
+index cdcccaf,3443634..0000000
+--- a/src/pages/SettingsPage.test.tsx
++++ b/src/pages/SettingsPage.test.tsx
+@@@ -43,19 -43,6 +43,22 @@@ describe('SettingsPage', () => 
+      expect(storedSettings()).toEqual({ ...DEFAULT_SETTINGS, rememberSearch: true });
+    });
+  
+++<<<<<<< HEAD
+ +  it('saves the default export format and keeps it after a reload', async () => {
+ +    const first = renderWithSettings(<SettingsPage />);
+ +    const select = screen.getByLabelText('Default export format');
+ +    expect(select).toHaveValue('csv');
+ +
+ +    await userEvent.selectOptions(select, 'markdown');
+ +    expect(storedSettings()).toEqual({ ...DEFAULT_SETTINGS, defaultExportFormat: 'markdown' });
+ +
+ +    first.unmount();
+ +    renderWithSettings(<SettingsPage />);
+ +    expect(screen.getByLabelText('Default export format')).toHaveValue('markdown');
+ +  });
+ +
+++=======
+++>>>>>>> origin/feature-b
+    it('resets to the defaults', async () => {
+      window.localStorage.setItem(
+        SETTINGS_STORAGE_KEY,
+diff --cc src/styles/components.css
+index 9e80744,f911528..0000000
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@@ -234,53 -234,6 +234,56 @@@
+    border-top: 1px solid var(--color-border);
+  }
+  
+++<<<<<<< HEAD
+ +/* Export menu */
+ +
+ +.export-menu {
+ +  position: relative;
+ +}
+ +
+ +.export-menu__list {
+ +  position: absolute;
+ +  top: calc(100% + var(--space-1));
+ +  right: 0;
+ +  z-index: 10;
+ +  display: flex;
+ +  flex-direction: column;
+ +  min-width: 160px;
+ +  padding: var(--space-1);
+ +  background: var(--color-surface);
+ +  border: 1px solid var(--color-border);
+ +  border-radius: var(--radius-md);
+ +  box-shadow: var(--shadow-popover);
+ +}
+ +
+ +.export-menu__item {
+ +  height: var(--control-height);
+ +  padding: 0 var(--space-3);
+ +  border: none;
+ +  border-radius: var(--radius-sm);
+ +  background: none;
+ +  color: var(--color-text);
+ +  text-align: left;
+ +  white-space: nowrap;
+ +  cursor: pointer;
+ +}
+ +
+ +.export-menu__item:hover,
+ +.export-menu__item:focus-visible {
+ +  background: var(--color-bg);
+ +}
+ +
+ +.export-menu__item:focus-visible {
+ +  outline: 2px solid var(--color-accent);
+ +  outline-offset: -2px;
+ +}
+ +
+ +.export-menu__hint {
+ +  color: var(--color-text-muted);
+ +}
+ +
+++=======
+++>>>>>>> origin/feature-b
+  /* Document list */
+  
+  .document-list {
