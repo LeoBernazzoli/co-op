@@ -526,6 +526,7 @@ const ADOPT_STATE: Record<AdoptResult['files'][number]['state'], string> = {
   kept: 'they have nothing newer than what you took',
   deleted: 'they deleted it: removed here',
   orphan: 'they deleted it; yours has changes, so it stays',
+  gone: 'you deleted or moved it: it stays deleted',
 };
 const AFTER_THEIRS = 'commit, git fetch, coop restack';
 
@@ -575,6 +576,13 @@ async function adopt(args: string[]): Promise<void> {
     lines.push(
       `${orphans.join(', ')}: deleted on their side, changed on yours, so still here. Move what you changed there to where that code lives now in their files, then delete ${orphans.length === 1 ? 'it' : 'them'}. ` +
         `One your task needs at that very path can stay: it then counts as a new file of yours, and merges.`,
+    );
+  }
+  const gone = r.files.filter((file) => file.state === 'gone').map((file) => file.path);
+  if (gone.length) {
+    lines.push(
+      `${gone.join(', ')}: changed on their side, deleted or moved on yours. Their version is what your branch is built on from here on, so the deletion merges once theirs is on main. ` +
+        `What they changed there is yours to carry: make it where that code lives now in your files (coop show ${shellPath(gone[0] ?? '')} --from ${shellName(r.user)} --diff shows it).`,
     );
   }
   lines.push(

@@ -84,6 +84,7 @@ import {
   shellPath,
   trialCount,
   type BrokenImport,
+  type Unfit,
   type DecisionHit,
   type EditForecast,
   type NearHit,
@@ -337,7 +338,8 @@ export interface AdoptResult {
     path: string;
     /** `taken`: their version as it is. `merged`: with this checkout's changes. `same`: it was that already. `kept`: they have nothing newer. */
     /** `deleted`: they deleted it, and so it is here now. `orphan`: they deleted it, this checkout changed it: left as it is. */
-    state: 'taken' | 'merged' | 'same' | 'kept' | 'deleted' | 'orphan';
+    /** `gone`: this checkout deleted or moved it: it stays deleted, built on their version. */
+    state: 'taken' | 'merged' | 'same' | 'kept' | 'deleted' | 'orphan' | 'gone';
     /** Not on main: a file of theirs. */
     added: boolean;
     /** The file taken that imports it; empty for a file that was named. */
@@ -1214,11 +1216,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           checkImports(deadline),
           checkAbove(deadline).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
-            return [];
+            return { hits: [], unfit: [] };
           }),
         ]);
+        const onTop = holdAbove(s, above.hits, above.unfit);
+        // What the hold says in full is not said again as "tell your user".
+        if (onTop) notices = notices.filter((n) => !above.unfit.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
         // Names a teammate removed and this checkout can build on: held for, new or not (#69). The rest: only when new.
-        const stale = [holdImports(s, broken), holdAbove(s, above)].filter(Boolean).join('\n');
+        const stale = [holdImports(s, broken), onTop].filter(Boolean).join('\n');
         const warning = noteImports(s, broken.filter((hit) => !hit.adoptable));
         const cutoff = Date.now() - NOTICE_TTL_MS;
         const news = inbox.length > 0 || notices.some((n) => n.hold && n.at >= cutoff && !s.seen.has(`notice|${n.id}`));
@@ -1535,7 +1540,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // So is the way out of two rewrites of the same lines, for the side whose lines are already written.
       const onTop = !report.whole && count > 0 && canAdoptFrom(peer);
       const said = restructure ? toldRestructure : toldOnTop;
-      const note = noteTrial(report, before, { movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no' });
+      const note = noteTrial(report, before, { movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', above: stack.adopted(own.branch).some((item) => item.from === peer.clientId) });
       if (note && (restructure || onTop)) said.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, count);
@@ -1656,28 +1661,38 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     });
 
   /**
-   * The other direction (#72): this branch is built on a teammate's, so it merges second and theirs
-   * cannot follow its names. Their unmerged files that are not in this tree yet and use names this
-   * checkout's version removed. Fails open, like checkImports.
+   * The other direction (#72, #75): this branch is built on a teammate's, so it merges second and
+   * theirs cannot follow it. What of their unmerged work does not fit this checkout: files whose
+   * version here was not taken from theirs as it is now and does not merge with it (`unfit`), and
+   * files of theirs not in this tree that use names this checkout's version removed (`hits`).
+   * Fails open, like checkImports.
    */
-  const checkAbove = async (deadline: Promise<void>): Promise<BrokenImport[]> => {
+  const checkAbove = async (deadline: Promise<void>): Promise<{ hits: BrokenImport[]; unfit: Unfit[] }> => {
     const graph = code;
     const base = ownBase;
     const taken = stack.adopted(own.branch);
-    if (!graph || !base || !taken.length || config?.adopt !== true) return [];
+    const found = { hits: [] as BrokenImport[], unfit: [] as Unfit[] };
+    if (!base || !taken.length || config?.adopt !== true) return found;
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
     const before = new Map<string, Promise<string | null>>();
-    const checks: Promise<BrokenImport[]>[] = [];
+    const checks: Promise<void>[] = [];
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code || !taken.some((item) => item.from === peer.clientId)) continue;
       for (const light of peer.lights) {
-        if (light.kind !== 'edit' || taken.some((item) => item.path === light.path) || !graph.isSupported(light.path) || unsafeToWrite(light.path)) continue;
-        // shortcut: only their first MAX_STOP_TRIALS files are read; raise it if a rename is missed in a larger change.
+        if (light.kind !== 'edit' || unsafeToWrite(light.path)) continue;
+        // shortcut: only their first MAX_STOP_TRIALS files are read; raise it if a larger change is missed.
         if (checks.length >= MAX_STOP_TRIALS) break;
         checks.push(
           Promise.race([theirVersion(peer, light), deadline]).then(async (reply) => {
-            const hits: BrokenImport[] = [];
-            if (!reply?.ok || reply.truncated || reply.status === 'deleted' || reply.path !== light.path) return hits;
+            const { hits } = found;
+            if (!reply?.ok || reply.truncated || reply.path !== light.path) return;
+            const item = taken.find((entry) => entry.path === light.path);
+            if (item?.hash !== (reply.status === 'deleted' ? GONE_HASH : snapshotHash(reply.text))) {
+              const here = readOwn(light.path);
+              const trial = 'error' in here ? null : await tryMerge(light.path, here.text, reply, peer);
+              if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...(trial.whole ? { whole: trial.whole } : {}) });
+            }
+            if (item || !graph?.isSupported(light.path) || reply.status === 'deleted') return;
             for (const [source, imports] of graph.imports(light.path, reply.text)) {
               if (!mine.has(source)) continue;
               const here = readOwn(source);
@@ -1688,12 +1703,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               const missing = graph.removed(source, was, here.text, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               if (missing.length) hits.push({ consumer: light.path, source, peer, missing, adoptable: true });
             }
-            return hits;
           }),
         );
       }
     }
-    return (await Promise.all(checks)).flat();
+    await Promise.all(checks);
+    return found;
   };
 
   /**
@@ -2061,7 +2076,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const entry = { path, original: mine.text, snapshot: reply.text, onFork, added: atFork === null, because };
         if (mine.text === onFork) writes.push({ ...entry, text: null, state: 'same' });
         else if (mine.text === base) writes.push({ ...entry, text: onFork, state: onFork === reply.text ? 'taken' : 'merged' });
-        else if (mine.text === null) conflicts.push({ path, count: 1 });
+        // Deleted or moved here: it stays so, and against their version as the base that deletion merges.
+        else if (mine.text === null) writes.push({ ...entry, text: null, state: 'gone' });
         else if (base === onFork) writes.push({ ...entry, text: null, state: 'kept' });
         else {
           const merged = await mergeFile(mine.text, base ?? '', onFork);
