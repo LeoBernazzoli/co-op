@@ -115,6 +115,8 @@ cd ~/co-op-relay && npm install && npm run build
 COOP_TOKEN=<team-secret> node packages/server/dist/coop-server.cjs --host 0.0.0.0
 ```
 
+If that machine has a firewall, open TCP port 7667 to your team's network.
+
 The plugin, on every machine:
 
 ```bash

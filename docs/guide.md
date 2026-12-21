@@ -59,7 +59,7 @@ npm install && npm run build
 COOP_TOKEN=<team-secret> node packages/server/dist/coop-server.cjs --host 0.0.0.0
 ```
 
-It listens on port 7667 (`--port`), which a firewall on that machine must let teammates reach (Fedora's, for one, refuses it by default), and keeps the board in one SQLite file (`~/.coop/server.db`, or `--db`). The token can also be given as `--token`, but then it shows in the process list. Without a certificate it speaks plain WebSocket: see [TLS](#tls).
+It listens on port 7667 (`--port`), which a firewall on that machine must let teammates reach (Fedora Server's, for one, refuses it by default), and keeps the board in one SQLite file (`~/.coop/server.db`, or `--db`). The token can also be given as `--token`, but then it shows in the process list. Without a certificate it speaks plain WebSocket: see [TLS](#tls).
 
 **The plugin, on each developer's machine**, from a clone of this repository:
 
