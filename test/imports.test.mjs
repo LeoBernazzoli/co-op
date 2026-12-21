@@ -130,9 +130,12 @@ test('an agent on top of a teammate whose new files use names it removed is held
   await put(bob, 'insights.ts', read);
   await sees(alice, 'bob', 'insights.ts');
   assert.equal((await alice.hook('Stop')).json, null, 'their new file uses nothing she removed');
+  const touched = async () => (await alice.who()).peers.find((p) => p.user === 'bob').lights.find((l) => l.path === 'insights.ts').touchedAt;
+  const before = await touched();
   await put(bob, 'insights.ts', "import { kindLabel } from './format';\n" + read.replace('d.title', 'kindLabel(d.kind)'));
   await put(bob, 'format.ts', format.replace('extra = 1', 'extra = 2'));
-  await waitFor(async () => (await alice.coop('show', 'insights.ts', '--from', 'bob')).stdout.includes('d.kind'));
+  // Not `coop show`, which asks bob at once: Stop reads his version again only when his light has moved.
+  await waitFor(async () => (await touched()) !== before);
   const held = (await alice.hook('Stop')).json;
   assert.equal(held?.decision, 'block');
   assert.match(held.reason, /bob's unmerged insights.ts uses `Item\.kind`, which your types.ts no longer has/);
