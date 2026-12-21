@@ -1,0 +1,58 @@
+diff --cc src/components/Toolbar.tsx
+index 5cfd0c7,0677512..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -1,8 -1,7 +1,13 @@@
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { DocumentFilters, ExportFormat, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { DocumentFilters, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
+++>>>>>>> origin/feature-b
+  import { FilterMenu } from './FilterMenu';
+  
+  export interface ToolbarProps {
+@@@ -38,8 -33,6 +43,11 @@@ export function Toolbar(
+    sort,
+    onSortChange,
+    onNewDocument,
+++<<<<<<< HEAD
+ +  defaultExportFormat = 'csv',
+ +  onExport,
+++=======
+++>>>>>>> origin/feature-b
+  }: ToolbarProps) {
+    const ascending = sort.direction === 'asc';
+    const countLabel = narrowed ? `${count} of ${pluralize(total, 'document')}` : pluralize(count, 'document');
+@@@ -105,9 -98,6 +113,12 @@@
+          >
+            {ascending ? '↑' : '↓'}
+          </Button>
+++<<<<<<< HEAD
+ +        {onExport ? (
+ +          <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+ +        ) : null}
+++=======
+++>>>>>>> origin/feature-b
+          <Button variant="primary" onClick={onNewDocument}>
+            New document
+          </Button>
+diff --cc src/pages/DocumentsPage.tsx
+index 06b96a3,76f874b..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -6,7 -6,6 +6,10 @@@ import { Toolbar } from '../components/
+  import { SEED_DOCUMENTS } from '../data/documents';
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+++<<<<<<< HEAD
+ +import { buildExport, downloadFile } from '../lib/export';
+++=======
+++>>>>>>> origin/feature-b
+  import {
+    EMPTY_LIST_QUERY,
+    filterDocuments,
