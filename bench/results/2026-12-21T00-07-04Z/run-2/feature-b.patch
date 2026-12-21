@@ -1,0 +1,650 @@
+diff --git a/README.md b/README.md
+index 05eb099..6bfb45e 100644
+--- a/README.md
++++ b/README.md
+@@ -1,8 +1,8 @@
+ # Folio
+ 
+-A small document list: a toolbar with sorting and "New document", a table of documents with star and delete actions, and a settings page whose values are kept in `localStorage`.
++A small document list: a toolbar with sorting and "New document", a table of documents with star and delete actions, an insights page summarising the documents, and a settings page whose values are kept in `localStorage`.
+ 
+-React 19, TypeScript, Vite, Vitest with Testing Library. No router and no state library: the two pages are switched by the URL hash (`src/hooks/useHashRoute.ts`) and settings live in a context (`src/hooks/useSettings.tsx`).
++React 19, TypeScript, Vite, Vitest with Testing Library. No router and no state library: the pages are switched by the URL hash (`src/hooks/useHashRoute.ts`) and settings live in a context (`src/hooks/useSettings.tsx`).
+ 
+ ```bash
+ npm install
+@@ -17,9 +17,9 @@ npm test           # run the unit tests once
+ src/
+   App.tsx              page switch and providers
+   components/          Toolbar, DocumentList, DocumentRow, Button, ...
+-  pages/               DocumentsPage, SettingsPage
++  pages/               DocumentsPage, InsightsPage, SettingsPage
+   hooks/               useSettings, useHashRoute
+-  lib/                 pure helpers: sorting, formatting, settings, documents
++  lib/                 pure helpers: sorting, formatting, settings, documents, insights
+   data/                sample documents
+   styles/              tokens.css (design tokens), base.css, components.css
+   test/                test setup and render helper
+diff --git a/src/App.tsx b/src/App.tsx
+index 727b40f..2b193be 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -1,9 +1,21 @@
+ import { AppHeader } from './components/AppHeader';
+-import { useHashRoute } from './hooks/useHashRoute';
++import { useHashRoute, type Route } from './hooks/useHashRoute';
+ import { SettingsProvider } from './hooks/useSettings';
+ import { DocumentsPage } from './pages/DocumentsPage';
++import { InsightsPage } from './pages/InsightsPage';
+ import { SettingsPage } from './pages/SettingsPage';
+ 
++function CurrentPage({ route }: { route: Route }) {
++  switch (route) {
++    case 'insights':
++      return <InsightsPage />;
++    case 'settings':
++      return <SettingsPage />;
++    case 'documents':
++      return <DocumentsPage />;
++  }
++}
++
+ export function App() {
+   const [route, navigate] = useHashRoute();
+ 
+@@ -12,7 +24,7 @@ export function App() {
+       <div className="app">
+         <AppHeader route={route} onNavigate={navigate} />
+         <main className="app__main">
+-          {route === 'settings' ? <SettingsPage /> : <DocumentsPage />}
++          <CurrentPage route={route} />
+         </main>
+       </div>
+     </SettingsProvider>
+diff --git a/src/components/AppHeader.test.tsx b/src/components/AppHeader.test.tsx
+new file mode 100644
+index 0000000..e909de9
+--- /dev/null
++++ b/src/components/AppHeader.test.tsx
+@@ -0,0 +1,33 @@
++import { screen } from '@testing-library/react';
++import userEvent from '@testing-library/user-event';
++import { describe, expect, it, vi } from 'vitest';
++import { parseRoute } from '../hooks/useHashRoute';
++import { renderWithSettings } from '../test/render';
++import { AppHeader } from './AppHeader';
++
++describe('AppHeader', () => {
++  it('links to Insights between Documents and Settings', () => {
++    renderWithSettings(<AppHeader route="insights" onNavigate={vi.fn()} />);
++    const links = screen.getAllByRole('link');
++    expect(links.map((link) => link.textContent)).toEqual(['Documents', 'Insights', 'Settings']);
++    expect(screen.getByRole('link', { name: 'Insights' })).toHaveAttribute('href', '#/insights');
++    expect(screen.getByRole('link', { name: 'Insights' })).toHaveAttribute('aria-current', 'page');
++  });
++
++  it('navigates to the insights page', async () => {
++    const onNavigate = vi.fn();
++    renderWithSettings(<AppHeader route="documents" onNavigate={onNavigate} />);
++    await userEvent.click(screen.getByRole('link', { name: 'Insights' }));
++    expect(onNavigate).toHaveBeenCalledWith('insights');
++  });
++});
++
++describe('parseRoute', () => {
++  it('recognises each page and falls back to the document list', () => {
++    expect(parseRoute('#/insights')).toBe('insights');
++    expect(parseRoute('#/settings')).toBe('settings');
++    expect(parseRoute('#/')).toBe('documents');
++    expect(parseRoute('')).toBe('documents');
++    expect(parseRoute('#/nowhere')).toBe('documents');
++  });
++});
+diff --git a/src/components/AppHeader.tsx b/src/components/AppHeader.tsx
+index b7d625e..beda2ec 100644
+--- a/src/components/AppHeader.tsx
++++ b/src/components/AppHeader.tsx
+@@ -8,6 +8,7 @@ interface AppHeaderProps {
+ 
+ const LINKS: ReadonlyArray<{ route: Route; label: string }> = [
+   { route: 'documents', label: 'Documents' },
++  { route: 'insights', label: 'Insights' },
+   { route: 'settings', label: 'Settings' },
+ ];
+ 
+diff --git a/src/hooks/useHashRoute.ts b/src/hooks/useHashRoute.ts
+index c315aab..90c3762 100644
+--- a/src/hooks/useHashRoute.ts
++++ b/src/hooks/useHashRoute.ts
+@@ -1,12 +1,18 @@
+ import { useCallback, useEffect, useState } from 'react';
+ 
+-export type Route = 'documents' | 'settings';
++export type Route = 'documents' | 'insights' | 'settings';
++
++const NAMED_ROUTES: readonly Route[] = ['insights', 'settings'];
+ 
+ export function parseRoute(hash: string): Route {
+-  return hash.replace(/^#\/?/, '') === 'settings' ? 'settings' : 'documents';
++  const name = hash.replace(/^#\/?/, '');
++  return NAMED_ROUTES.find((route) => route === name) ?? 'documents';
+ }
+ 
+-/** A two-page hash router: "#/" is the document list, "#/settings" the settings page. */
++/**
++ * A small hash router: "#/" is the document list, "#/insights" the insights page and
++ * "#/settings" the settings page. Anything else falls back to the document list.
++ */
+ export function useHashRoute(): [Route, (route: Route) => void] {
+   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash));
+ 
+diff --git a/src/lib/format.ts b/src/lib/format.ts
+index efc89b7..1d7f52c 100644
+--- a/src/lib/format.ts
++++ b/src/lib/format.ts
+@@ -39,6 +39,9 @@ const KIND_LABELS: Record<DocumentKind, string> = {
+   pdf: 'PDF',
+ };
+ 
++/** Every document kind, in the order they are usually listed. */
++export const DOCUMENT_KINDS = Object.keys(KIND_LABELS) as DocumentKind[];
++
+ export function kindLabel(kind: DocumentKind): string {
+   return KIND_LABELS[kind];
+ }
+diff --git a/src/lib/insights.test.ts b/src/lib/insights.test.ts
+new file mode 100644
+index 0000000..2360edf
+--- /dev/null
++++ b/src/lib/insights.test.ts
+@@ -0,0 +1,115 @@
++import { describe, expect, it } from 'vitest';
++import type { DocumentItem } from '../types';
++import { largestDocuments, recentlyUpdated, summarizeDocuments, totalsByKind } from './insights';
++
++function doc(overrides: Partial<DocumentItem> & Pick<DocumentItem, 'id' | 'title'>): DocumentItem {
++  return {
++    kind: 'note',
++    owner: 'Ada',
++    updatedAt: '2026-01-01T00:00:00.000Z',
++    sizeBytes: 0,
++    starred: false,
++    ...overrides,
++  };
++}
++
++const ids = (list: DocumentItem[]) => list.map((item) => item.id);
++
++describe('summarizeDocuments', () => {
++  it('counts documents and starred documents and adds up their sizes', () => {
++    const documents = [
++      doc({ id: 'a', title: 'A', sizeBytes: 100, starred: true }),
++      doc({ id: 'b', title: 'B', sizeBytes: 250 }),
++      doc({ id: 'c', title: 'C', sizeBytes: 50, starred: true }),
++    ];
++    expect(summarizeDocuments(documents)).toEqual({ count: 3, starred: 2, totalBytes: 400 });
++  });
++
++  it('is all zeros for no documents', () => {
++    expect(summarizeDocuments([])).toEqual({ count: 0, starred: 0, totalBytes: 0 });
++  });
++});
++
++describe('totalsByKind', () => {
++  it('totals each kind, largest total first, and keeps kinds with no documents', () => {
++    const documents = [
++      doc({ id: 'a', title: 'A', kind: 'note', sizeBytes: 100 }),
++      doc({ id: 'b', title: 'B', kind: 'pdf', sizeBytes: 5000 }),
++      doc({ id: 'c', title: 'C', kind: 'note', sizeBytes: 300 }),
++    ];
++    expect(totalsByKind(documents)).toEqual([
++      { kind: 'pdf', count: 1, totalBytes: 5000 },
++      { kind: 'note', count: 2, totalBytes: 400 },
++      { kind: 'spreadsheet', count: 0, totalBytes: 0 },
++      { kind: 'presentation', count: 0, totalBytes: 0 },
++    ]);
++  });
++
++  it('lists every kind with zeros when there are no documents', () => {
++    expect(totalsByKind([]).map((total) => [total.kind, total.count, total.totalBytes])).toEqual([
++      ['note', 0, 0],
++      ['spreadsheet', 0, 0],
++      ['presentation', 0, 0],
++      ['pdf', 0, 0],
++    ]);
++  });
++});
++
++describe('largestDocuments', () => {
++  const documents = [10, 60, 30, 50, 20, 40].map((size, index) =>
++    doc({ id: `d${index}`, title: `Doc ${index}`, sizeBytes: size }),
++  );
++
++  it('returns the five largest, largest first', () => {
++    expect(ids(largestDocuments(documents))).toEqual(['d1', 'd3', 'd5', 'd2', 'd4']);
++  });
++
++  it('returns them all when there are fewer than the limit', () => {
++    expect(ids(largestDocuments(documents.slice(0, 2)))).toEqual(['d1', 'd0']);
++  });
++
++  it('breaks ties by title', () => {
++    const tied = [doc({ id: 'z', title: 'Zed', sizeBytes: 5 }), doc({ id: 'a', title: 'Able', sizeBytes: 5 })];
++    expect(ids(largestDocuments(tied))).toEqual(['a', 'z']);
++  });
++
++  it('does not mutate its input', () => {
++    const before = ids(documents);
++    largestDocuments(documents);
++    expect(ids(documents)).toEqual(before);
++  });
++});
++
++describe('recentlyUpdated', () => {
++  const now = new Date('2026-03-31T12:00:00.000Z');
++
++  it('keeps documents updated in the last 30 days, newest first', () => {
++    const documents = [
++      doc({ id: 'old', title: 'Old', updatedAt: '2026-02-01T00:00:00.000Z' }),
++      doc({ id: 'mid', title: 'Mid', updatedAt: '2026-03-15T00:00:00.000Z' }),
++      doc({ id: 'new', title: 'New', updatedAt: '2026-03-30T00:00:00.000Z' }),
++    ];
++    expect(ids(recentlyUpdated(documents, now))).toEqual(['new', 'mid']);
++  });
++
++  it('includes the exact 30-day boundary and leaves out anything just before it', () => {
++    const documents = [
++      doc({ id: 'edge', title: 'Edge', updatedAt: '2026-03-01T12:00:00.000Z' }),
++      doc({ id: 'before', title: 'Before', updatedAt: '2026-03-01T11:59:59.999Z' }),
++    ];
++    expect(ids(recentlyUpdated(documents, now))).toEqual(['edge']);
++  });
++
++  it('leaves out documents dated after now and invalid timestamps', () => {
++    const documents = [
++      doc({ id: 'future', title: 'Future', updatedAt: '2026-04-01T00:00:00.000Z' }),
++      doc({ id: 'broken', title: 'Broken', updatedAt: 'not a date' }),
++      doc({ id: 'now', title: 'Now', updatedAt: now.toISOString() }),
++    ];
++    expect(ids(recentlyUpdated(documents, now))).toEqual(['now']);
++  });
++
++  it('is empty when nothing was updated recently', () => {
++    expect(recentlyUpdated([doc({ id: 'a', title: 'A' })], now)).toEqual([]);
++  });
++});
+diff --git a/src/lib/insights.ts b/src/lib/insights.ts
+new file mode 100644
+index 0000000..6e247b3
+--- /dev/null
++++ b/src/lib/insights.ts
+@@ -0,0 +1,66 @@
++import type { DocumentItem, DocumentKind } from '../types';
++import { DOCUMENT_KINDS } from './format';
++import { sortDocuments } from './sort';
++
++const DAY_MS = 24 * 60 * 60 * 1000;
++
++export interface DocumentSummary {
++  count: number;
++  starred: number;
++  totalBytes: number;
++}
++
++export interface KindTotal {
++  kind: DocumentKind;
++  count: number;
++  totalBytes: number;
++}
++
++/** Number of documents, how many are starred, and their combined size. */
++export function summarizeDocuments(documents: readonly DocumentItem[]): DocumentSummary {
++  return documents.reduce<DocumentSummary>(
++    (summary, doc) => ({
++      count: summary.count + 1,
++      starred: summary.starred + (doc.starred ? 1 : 0),
++      totalBytes: summary.totalBytes + doc.sizeBytes,
++    }),
++    { count: 0, starred: 0, totalBytes: 0 },
++  );
++}
++
++/**
++ * One entry per document kind, including kinds with no documents, largest total size first.
++ * Kinds with the same total keep the order of DOCUMENT_KINDS.
++ */
++export function totalsByKind(documents: readonly DocumentItem[]): KindTotal[] {
++  const totals = new Map<DocumentKind, KindTotal>(
++    DOCUMENT_KINDS.map((kind) => [kind, { kind, count: 0, totalBytes: 0 }]),
++  );
++  for (const doc of documents) {
++    const total = totals.get(doc.kind);
++    if (!total) continue;
++    total.count += 1;
++    total.totalBytes += doc.sizeBytes;
++  }
++  // Array.prototype.sort is stable, so ties keep the DOCUMENT_KINDS order.
++  return [...totals.values()].sort((a, b) => b.totalBytes - a.totalBytes);
++}
++
++/** The `limit` largest documents, largest first; ties are broken by title. */
++export function largestDocuments(documents: readonly DocumentItem[], limit = 5): DocumentItem[] {
++  return sortDocuments(documents, { key: 'sizeBytes', direction: 'desc' }).slice(0, Math.max(0, limit));
++}
++
++/**
++ * Documents updated within the `days` days up to and including `now`, newest first.
++ * Documents with an invalid timestamp, or one later than `now`, are left out.
++ */
++export function recentlyUpdated(documents: readonly DocumentItem[], now: Date, days = 30): DocumentItem[] {
++  const end = now.getTime();
++  const start = end - days * DAY_MS;
++  return documents
++    .map((doc) => ({ doc, time: new Date(doc.updatedAt).getTime() }))
++    .filter(({ time }) => !Number.isNaN(time) && time >= start && time <= end)
++    .sort((a, b) => b.time - a.time || a.doc.title.localeCompare(b.doc.title, 'en', { sensitivity: 'base' }))
++    .map(({ doc }) => doc);
++}
+diff --git a/src/pages/InsightsPage.test.tsx b/src/pages/InsightsPage.test.tsx
+new file mode 100644
+index 0000000..af8b732
+--- /dev/null
++++ b/src/pages/InsightsPage.test.tsx
+@@ -0,0 +1,91 @@
++import { render, screen, within } from '@testing-library/react';
++import { describe, expect, it } from 'vitest';
++import type { DocumentItem } from '../types';
++import { InsightsPage } from './InsightsPage';
++
++const NOW = new Date('2026-03-05T00:00:00.000Z');
++
++function stat(label: string): string {
++  const term = screen.getByText(label, { selector: 'dt' });
++  return term.nextElementSibling?.textContent ?? '';
++}
++
++function rows(tableName: string): string[][] {
++  const table = screen.getByRole('table', { name: tableName });
++  return within(table)
++    .getAllByRole('row')
++    .slice(1)
++    .map((row) => Array.from(row.querySelectorAll('th, td'), (cell) => cell.textContent ?? ''));
++}
++
++describe('InsightsPage', () => {
++  it('summarises the sample documents by default', () => {
++    render(<InsightsPage now={NOW} />);
++    expect(screen.getByRole('heading', { level: 1, name: 'Insights' })).toBeInTheDocument();
++    expect(stat('Documents')).toBe('10');
++    expect(stat('Starred')).toBe('3');
++    expect(stat('Total size')).toBe('12.1 MB');
++  });
++
++  it('shows the total for each type, largest first', () => {
++    render(<InsightsPage now={NOW} />);
++    expect(rows('By type')).toEqual([
++      ['Presentation', '2', '10.0 MB'],
++      ['PDF', '2', '1.4 MB'],
++      ['Spreadsheet', '3', '716 KB'],
++      ['Note', '3', '35.7 KB'],
++    ]);
++  });
++
++  it('keeps a type with no documents in the table with a count of 0', () => {
++    const documents: DocumentItem[] = [
++      {
++        id: 'doc-1',
++        title: 'Only note',
++        kind: 'note',
++        owner: 'Ada',
++        updatedAt: '2026-03-01T00:00:00.000Z',
++        sizeBytes: 2048,
++        starred: false,
++      },
++    ];
++    render(<InsightsPage documents={documents} now={NOW} />);
++    expect(rows('By type')).toEqual([
++      ['Note', '1', '2.0 KB'],
++      ['Spreadsheet', '0', '0 B'],
++      ['Presentation', '0', '0 B'],
++      ['PDF', '0', '0 B'],
++    ]);
++  });
++
++  it('lists the five largest documents, largest first', () => {
++    render(<InsightsPage now={NOW} />);
++    expect(rows('Largest documents')).toEqual([
++      ['Launch keynote', 'Presentation', '7.0 MB'],
++      ['Architecture review', 'Presentation', '3.0 MB'],
++      ['Vendor contract (signed)', 'PDF', '1.2 MB'],
++      ['Budget 2026', 'Spreadsheet', '471 KB'],
++      ['Incident report 2026-02-14', 'PDF', '215 KB'],
++    ]);
++  });
++
++  it('lists documents updated in the last 30 days, newest first', () => {
++    render(<InsightsPage now={NOW} />);
++    expect(rows('Recently updated')).toEqual([
++      ['Launch keynote', 'Linus', 'Mar 4, 2026'],
++      ['Customer interviews', 'Margaret', 'Mar 3, 2026'],
++      ['Q3 planning notes', 'Ada', 'Mar 2, 2026'],
++      ['Hiring pipeline', 'Ada', 'Mar 1, 2026'],
++      ['Budget 2026', 'Grace', 'Feb 27, 2026'],
++      ['Architecture review', 'Margaret', 'Feb 20, 2026'],
++      ['Incident report 2026-02-14', 'Linus', 'Feb 15, 2026'],
++      ['Onboarding checklist', 'Margaret', 'Feb 11, 2026'],
++    ]);
++  });
++
++  it('says so when nothing was updated in the last 30 days', () => {
++    render(<InsightsPage now={new Date('2026-12-01T00:00:00.000Z')} />);
++    expect(screen.queryByRole('table', { name: 'Recently updated' })).not.toBeInTheDocument();
++    expect(screen.getByText('Nothing updated in the last 30 days')).toBeInTheDocument();
++  });
++});
+diff --git a/src/pages/InsightsPage.tsx b/src/pages/InsightsPage.tsx
+new file mode 100644
+index 0000000..d9c5724
+--- /dev/null
++++ b/src/pages/InsightsPage.tsx
+@@ -0,0 +1,141 @@
++import { useMemo, useState } from 'react';
++import { EmptyState } from '../components/EmptyState';
++import { SEED_DOCUMENTS } from '../data/documents';
++import { formatBytes, formatDate, kindLabel } from '../lib/format';
++import { largestDocuments, recentlyUpdated, summarizeDocuments, totalsByKind } from '../lib/insights';
++import type { DocumentItem } from '../types';
++
++const RECENT_DAYS = 30;
++const LARGEST_COUNT = 5;
++
++interface InsightsPageProps {
++  /** Documents to summarise. Defaults to the bundled sample data the Documents page starts with. */
++  documents?: readonly DocumentItem[];
++  /** The current time, used for "Recently updated". Defaults to the time the page was first rendered. */
++  now?: Date;
++}
++
++export function InsightsPage({ documents = SEED_DOCUMENTS, now }: InsightsPageProps) {
++  const [mountedAt] = useState(() => new Date());
++  const at = now ?? mountedAt;
++
++  const summary = useMemo(() => summarizeDocuments(documents), [documents]);
++  const byKind = useMemo(() => totalsByKind(documents), [documents]);
++  const largest = useMemo(() => largestDocuments(documents, LARGEST_COUNT), [documents]);
++  const recent = useMemo(() => recentlyUpdated(documents, at, RECENT_DAYS), [documents, at]);
++
++  return (
++    <section className="page">
++      <h1 className="page__title">Insights</h1>
++
++      <dl className="stat-cards">
++        <div className="stat-card">
++          <dt className="stat-card__label">Documents</dt>
++          <dd className="stat-card__value">{summary.count}</dd>
++        </div>
++        <div className="stat-card">
++          <dt className="stat-card__label">Starred</dt>
++          <dd className="stat-card__value">{summary.starred}</dd>
++        </div>
++        <div className="stat-card">
++          <dt className="stat-card__label">Total size</dt>
++          <dd className="stat-card__value">{formatBytes(summary.totalBytes)}</dd>
++        </div>
++      </dl>
++
++      <section className="insights__section" aria-labelledby="insights-by-type">
++        <h2 id="insights-by-type" className="insights__heading">
++          By type
++        </h2>
++        <table className="document-list" aria-labelledby="insights-by-type">
++          <thead>
++            <tr>
++              <th scope="col">Type</th>
++              <th scope="col" className="insights__number">
++                Documents
++              </th>
++              <th scope="col" className="insights__number">
++                Total size
++              </th>
++            </tr>
++          </thead>
++          <tbody>
++            {byKind.map((total) => (
++              <tr key={total.kind}>
++                <th scope="row">
++                  <span className={`badge badge--${total.kind}`}>{kindLabel(total.kind)}</span>
++                </th>
++                <td className="insights__number">{total.count}</td>
++                <td className="insights__number">{formatBytes(total.totalBytes)}</td>
++              </tr>
++            ))}
++          </tbody>
++        </table>
++      </section>
++
++      <section className="insights__section" aria-labelledby="insights-largest">
++        <h2 id="insights-largest" className="insights__heading">
++          Largest documents
++        </h2>
++        {largest.length === 0 ? (
++          <EmptyState title="No documents yet" />
++        ) : (
++          <table className="document-list" aria-labelledby="insights-largest">
++            <thead>
++              <tr>
++                <th scope="col">Title</th>
++                <th scope="col">Type</th>
++                <th scope="col" className="insights__number">
++                  Size
++                </th>
++              </tr>
++            </thead>
++            <tbody>
++              {largest.map((doc) => (
++                <tr key={doc.id}>
++                  <th scope="row" className="document-row__title">
++                    {doc.title}
++                  </th>
++                  <td>
++                    <span className={`badge badge--${doc.kind}`}>{kindLabel(doc.kind)}</span>
++                  </td>
++                  <td className="insights__number">{formatBytes(doc.sizeBytes)}</td>
++                </tr>
++              ))}
++            </tbody>
++          </table>
++        )}
++      </section>
++
++      <section className="insights__section" aria-labelledby="insights-recent">
++        <h2 id="insights-recent" className="insights__heading">
++          Recently updated
++        </h2>
++        {recent.length === 0 ? (
++          <EmptyState title={`Nothing updated in the last ${RECENT_DAYS} days`} />
++        ) : (
++          <table className="document-list" aria-labelledby="insights-recent">
++            <thead>
++              <tr>
++                <th scope="col">Title</th>
++                <th scope="col">Owner</th>
++                <th scope="col">Last updated</th>
++              </tr>
++            </thead>
++            <tbody>
++              {recent.map((doc) => (
++                <tr key={doc.id}>
++                  <th scope="row" className="document-row__title">
++                    {doc.title}
++                  </th>
++                  <td>{doc.owner}</td>
++                  <td>{formatDate(doc.updatedAt)}</td>
++                </tr>
++              ))}
++            </tbody>
++          </table>
++        )}
++      </section>
++    </section>
++  );
++}
+diff --git a/src/styles/components.css b/src/styles/components.css
+index 099f3c4..e1949d2 100644
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@ -224,6 +224,54 @@
+   color: var(--color-text-muted);
+ }
+ 
++/* Insights */
++
++.stat-cards {
++  display: grid;
++  grid-template-columns: repeat(3, minmax(0, 1fr));
++  gap: var(--space-4);
++  margin: 0;
++}
++
++.stat-card {
++  display: flex;
++  flex-direction: column;
++  gap: var(--space-1);
++  padding: var(--space-4);
++  background: var(--color-surface);
++  border: 1px solid var(--color-border);
++  border-radius: var(--radius-md);
++}
++
++.stat-card__label {
++  color: var(--color-text-muted);
++  font-size: var(--font-size-sm);
++  font-weight: 600;
++}
++
++.stat-card__value {
++  margin: 0;
++  font-size: var(--font-size-lg);
++  font-weight: 700;
++  font-variant-numeric: tabular-nums;
++}
++
++.insights__section {
++  display: flex;
++  flex-direction: column;
++  gap: var(--space-2);
++}
++
++.insights__heading {
++  margin: 0;
++  font-size: var(--font-size-md);
++}
++
++.document-list .insights__number {
++  text-align: right;
++  font-variant-numeric: tabular-nums;
++}
++
+ /* Settings form */
+ 
+ .form {

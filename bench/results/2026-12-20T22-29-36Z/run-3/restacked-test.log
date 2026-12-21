@@ -1,0 +1,13 @@
+
+> coop-bench-app@0.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 <workspace>/integration-restack
+
+
+ Test Files  11 passed (11)
+      Tests  92 passed (92)
+   Start at  23:47:54
+   Duration  1.26s (environment 68%, setup 13%, tests 11%, transform 5%, import 2%)
+

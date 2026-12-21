@@ -1,0 +1,14 @@
+
+> coop-bench-app@0.0.0 build
+> tsc --noEmit && vite build
+
+vite v8.4.3 building client environment for production...
+transforming...
+✓ 33 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.39 kB │ gzip:  0.26 kB
+dist/assets/index-DARzjgAb.css    6.79 kB │ gzip:  1.79 kB
+dist/assets/index-COLXpK7s.js   234.54 kB │ gzip: 73.07 kB
+
+✓ built in 64ms

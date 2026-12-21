@@ -288,8 +288,8 @@ export function renderMarkdown({ current, reference, baseline, title, level = 2 
     ['Conflicting lines, mean', (s) => count(s?.conflictingLines), (c, r) => delta(c.conflictingLines, r?.conflictingLines, count)],
     ['Cost of the two sessions, mean', (s) => money(s?.costUsd), (c, r) => percent(c.costUsd, r?.costUsd)],
     ['**Cost to a merged result**, mean', (s) => counted(s, money(s?.mergedCostUsd)), (c, r) => percent(c.mergedCostUsd, r?.mergedCostUsd)],
-    ['**Slowest session**, mean', (s) => duration(s?.slowestSessionMs), (c, r) => delta(c.slowestSessionMs, r?.slowestSessionMs, duration)],
-    ['Time to a merged result, mean', (s) => counted(s, duration(s?.toMergedMs)), (c, r) => delta(c.toMergedMs, r?.toMergedMs, duration)],
+    ['Slowest session, mean', (s) => duration(s?.slowestSessionMs), (c, r) => delta(c.slowestSessionMs, r?.slowestSessionMs, duration)],
+    ['**Time to a merged result**, mean', (s) => counted(s, duration(s?.toMergedMs)), (c, r) => delta(c.toMergedMs, r?.toMergedMs, duration)],
   ];
   const lines = [
     `${'#'.repeat(level)} ${title ?? `Benchmark: ${current.kind}, ${current.scenario} scenario${later(current)}`}`,
