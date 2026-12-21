@@ -1,0 +1,20 @@
+diff --cc src/lib/format.ts
+index a9b525a,9204b2e..0000000
+--- a/src/lib/format.ts
++++ b/src/lib/format.ts
+@@@ -40,8 -40,8 +40,15 @@@ const TYPE_LABELS: Record<DocumentType
+  };
+  
+  /** Every document kind, in the order the labels are listed above. */
+++<<<<<<< HEAD
+ +export const DOCUMENT_KINDS = Object.keys(TYPE_LABELS) as DocumentType[];
+ +
+ +export function typeLabel(type: DocumentType): string {
+ +  return TYPE_LABELS[type];
+++=======
++ export const DOCUMENT_KINDS = Object.keys(KIND_LABELS) as DocumentKind[];
++ 
++ export function kindLabel(kind: DocumentKind): string {
++   return KIND_LABELS[kind];
+++>>>>>>> origin/feature-b
+  }

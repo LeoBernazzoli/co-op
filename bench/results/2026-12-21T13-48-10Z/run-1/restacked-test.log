@@ -1,0 +1,189 @@
+
+> coop-bench-app@0.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 <workspace>/integration-restack
+
+ ❯ src/lib/insights.test.ts (10 tests | 4 failed) 18ms
+   ❯ summarizeDocuments (2)
+     × counts documents, starred documents and total size 6ms
+   ❯ totalsByKind (2)
+     × totals each kind, largest total first 2ms
+   ❯ largestDocuments (3)
+     × returns the five largest, largest first 8ms
+   ❯ recentlyUpdated (3)
+     × works on the sample documents 0ms
+ ❯ src/pages/InsightsPage.test.tsx (7 tests | 7 failed) 31ms
+   ❯ InsightsPage (7)
+     × shows the summary cards 14ms
+     × lists every type by total size, including empty ones 2ms
+     × lists the largest documents, largest first 2ms
+     × keeps only five of the largest documents 1ms
+     × lists documents updated in the last 30 days, newest first 3ms
+     × says so when nothing was updated recently 1ms
+     × summarises the sample documents by default 8ms
+
+ Test Files  2 failed | 8 passed (10)
+      Tests  11 failed | 49 passed (60)
+   Start at  14:52:27
+   Duration  1.27s (environment 72%, setup 17%, transform 6%, tests 4%, import 1%)
+
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 11 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/lib/insights.test.ts > summarizeDocuments > counts documents, starred documents and total size
+AssertionError: expected { count: 10, starred: 3, …(1) } to deeply equal { count: 10, starred: 3, …(1) }
+
+- Expected
++ Received
+
+  {
+    "count": 10,
+    "starred": 3,
+-   "totalBytes": 12733938,
++   "totalBytes": NaN,
+  }
+
+ ❯ src/lib/insights.test.ts:20:48
+     18| describe('summarizeDocuments', () => {
+     19|   it('counts documents, starred documents and total size', () => {
+     20|     expect(summarizeDocuments(SEED_DOCUMENTS)).toEqual({
+       |                                                ^
+     21|       count: 10,
+     22|       starred: 3,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/5]⎯
+
+ FAIL  src/lib/insights.test.ts > totalsByKind > totals each kind, largest total first
+AssertionError: expected [ …(4) ] to deeply equal [ Array(4) ]
+
+- Expected
++ Received
+
+  [
+    {
+-     "count": 2,
+-     "kind": "presentation",
+-     "totalBytes": 10485760,
++     "count": 0,
++     "kind": "note",
++     "totalBytes": 0,
+    },
+    {
+-     "count": 2,
+-     "kind": "pdf",
+-     "totalBytes": 1478809,
++     "count": 0,
++     "kind": "spreadsheet",
++     "totalBytes": 0,
+    },
+    {
+-     "count": 3,
+-     "kind": "spreadsheet",
+-     "totalBytes": 732823,
++     "count": 0,
++     "kind": "presentation",
++     "totalBytes": 0,
+    },
+    {
+-     "count": 3,
+-     "kind": "note",
+-     "totalBytes": 36546,
++     "count": 0,
++     "kind": "pdf",
++     "totalBytes": 0,
+    },
+  ]
+
+ ❯ src/lib/insights.test.ts:34:42
+     32| describe('totalsByKind', () => {
+     33|   it('totals each kind, largest total first', () => {
+     34|     expect(totalsByKind(SEED_DOCUMENTS)).toEqual([
+       |                                          ^
+     35|       { kind: 'presentation', count: 2, totalBytes: 10_485_760 },
+     36|       { kind: 'pdf', count: 2, totalBytes: 1_478_809 },
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/5]⎯
+
+ FAIL  src/lib/insights.test.ts > largestDocuments > returns the five largest, largest first
+AssertionError: expected [ 'doc-9', 'doc-7', 'doc-2', …(2) ] to deeply equal [ 'doc-3', 'doc-7', 'doc-4', …(2) ]
+
+- Expected
++ Received
+
+  [
+-   "doc-3",
++   "doc-9",
+    "doc-7",
+-   "doc-4",
+    "doc-2",
+-   "doc-8",
++   "doc-10",
++   "doc-6",
+  ]
+
+ ❯ src/lib/insights.test.ts:55:63
+     53| describe('largestDocuments', () => {
+     54|   it('returns the five largest, largest first', () => {
+     55|     expect(largestDocuments(SEED_DOCUMENTS).map((d) => d.id)).toEqual([
+       |                                                               ^
+     56|       'doc-3',
+     57|       'doc-7',
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/5]⎯
+
+ FAIL  src/lib/insights.test.ts > recentlyUpdated > works on the sample documents
+AssertionError: expected [] to deeply equal [ 'doc-3', 'doc-10', 'doc-1', …(5) ]
+
+- Expected
++ Received
+
+- [
+-   "doc-3",
+-   "doc-10",
+-   "doc-1",
+-   "doc-6",
+-   "doc-2",
+-   "doc-7",
+-   "doc-8",
+-   "doc-5",
+- ]
++ []
+
+ ❯ src/lib/insights.test.ts:98:100
+     96|
+     97|   it('works on the sample documents', () => {
+     98|     expect(recentlyUpdated(SEED_DOCUMENTS, new Date('2026-03-05T00:00:…
+       |                                                                                                    ^
+     99|       'doc-3',
+    100|       'doc-10',
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/5]⎯
+
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > shows the summary cards
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists every type by total size, including empty ones
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists the largest documents, largest first
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > keeps only five of the largest documents
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists documents updated in the last 30 days, newest first
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > says so when nothing was updated recently
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > summarises the sample documents by default
+TypeError: kindLabel is not a function
+ ❯ src/pages/InsightsPage.tsx:61:67
+     59|               <tr key={total.kind}>
+     60|                 <th scope="row">
+     61|                   <span className={`badge badge--${total.kind}`}>{kind…
+       |                                                                   ^
+     62|                 </th>
+     63|                 <td className="insights__number">{total.count}</td>
+ ❯ InsightsPage src/pages/InsightsPage.tsx:58:21
+ ❯ Object.react_stack_bottom_frame node_modules/react-dom/cjs/react-dom-client.development.js:28571:20
+ ❯ renderWithHooks node_modules/react-dom/cjs/react-dom-client.development.js:8030:22
+ ❯ updateFunctionComponent node_modules/react-dom/cjs/react-dom-client.development.js:10569:19
+ ❯ beginWork node_modules/react-dom/cjs/react-dom-client.development.js:12205:18
+ ❯ runWithFiberInDEV node_modules/react-dom/cjs/react-dom-client.development.js:1048:13
+ ❯ performUnitOfWork node_modules/react-dom/cjs/react-dom-client.development.js:19176:22
+ ❯ workLoopSync node_modules/react-dom/cjs/react-dom-client.development.js:19004:41
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/5]⎯
+

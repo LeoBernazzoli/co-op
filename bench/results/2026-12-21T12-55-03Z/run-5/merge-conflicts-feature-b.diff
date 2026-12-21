@@ -1,0 +1,65 @@
+diff --cc src/pages/DocumentsPage.tsx
+index dd49296,bffbeec..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -1,9 -1,17 +1,21 @@@
+ -import { useMemo, useState } from 'react';
+ -import { DocumentList } from '../components/DocumentList';
+ +import { DocumentList } from '../components/document-list';
+  import { Toolbar } from '../components/Toolbar';
+  import { SEED_DOCUMENTS } from '../data/documents';
+ +import { useDocuments } from '../hooks/useDocuments';
+  import { useSettings } from '../hooks/useSettings';
+++<<<<<<< HEAD
+ +import type { DocumentItem } from '../types';
+++=======
++ import {
++   createDocument,
++   duplicateDocument,
++   removeDocument,
++   renameDocument,
++   toggleStar,
++ } from '../lib/documents';
++ import { defaultDirection, sortDocuments } from '../lib/sort';
++ import type { DocumentItem, SortOrder } from '../types';
+++>>>>>>> origin/feature-b
+  
+  interface DocumentsPageProps {
+    /** Documents to start with. Defaults to the bundled sample data. */
+@@@ -21,17 -32,25 +33,28 @@@ export function DocumentsPage({ initial
+      <section className="page">
+        <Toolbar
+          title="Documents"
+ -        count={visibleDocuments.length}
+ +        count={documents.length}
+          sort={sort}
+          onSortChange={setSort}
+ -        onNewDocument={() =>
+ -          setDocuments((current) => [...current, createDocument(current, settings.displayName)])
+ -        }
+ +        onNewDocument={() => createDocument(settings.displayName)}
+        />
+        <DocumentList
+ -        documents={visibleDocuments}
+ +        documents={documents}
+          density={settings.density}
+          showOwner={settings.showOwner}
+++<<<<<<< HEAD
+ +        onToggleStar={toggleStar}
+ +        onDelete={deleteDocument}
+++=======
++         onToggleStar={(id) => setDocuments((current) => toggleStar(current, id))}
++         onRename={(id, title) =>
++           setDocuments((current) => renameDocument(current, id, title, new Date()))
++         }
++         onDuplicate={(id) =>
++           setDocuments((current) => duplicateDocument(current, id, settings.displayName, new Date()))
++         }
++         onDelete={(id) => setDocuments((current) => removeDocument(current, id))}
+++>>>>>>> origin/feature-b
+        />
+      </section>
+    );
+* Unmerged path src/components/DocumentRow.tsx
+* Unmerged path src/lib/documents.test.ts
+* Unmerged path src/lib/documents.ts

@@ -1,0 +1,13 @@
+
+> coop-bench-app@0.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 <workspace>/integration
+
+
+ Test Files  7 passed (7)
+      Tests  46 passed (46)
+   Start at  14:17:08
+   Duration  976ms (environment 66%, setup 15%, tests 12%, transform 4%, import 2%, worker 1%)
+
