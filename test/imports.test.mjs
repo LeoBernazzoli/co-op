@@ -112,6 +112,45 @@ test('an agent told at an edit that still ends its turn on the removed names is 
   assert.equal((await alice.hook('Stop')).json, null, 'held once');
 });
 
+test('an agent on top of a teammate whose new files use names it removed is held, once (#72)', async (t) => {
+  const { alice, bob } = await setup(t);
+  const put = async (dev, file, text) => {
+    writeFileSync(join(dev.clone, file), text);
+    await dev.hook('PostToolUse', { tool: 'Write', file });
+  };
+  const sees = (dev, user, file) => waitFor(async () => (await dev.who()).peers.some((p) => p.user === user && p.lights.some((l) => l.path === file)));
+  const format = 'export const kindLabel = String;\n// one\n// two\n// three\nexport const extra = 1;\n';
+  await put(bob, 'format.ts', format);
+  await sees(alice, 'bob', 'format.ts');
+  // alice renames, and builds on one file of bob's: bob's branch now merges first and cannot follow her names.
+  await put(alice, 'types.ts', changed['types.ts']);
+  const one = await alice.coop('adopt', 'format.ts', '--from', 'bob');
+  assert.equal(one.code, 0, one.stderr);
+  await put(alice, 'format.ts', format.replace('kindLabel', 'typeLabel'));
+  await put(bob, 'insights.ts', read);
+  await sees(alice, 'bob', 'insights.ts');
+  assert.equal((await alice.hook('Stop')).json, null, 'their new file uses nothing she removed');
+  const touched = async () => (await alice.who()).peers.find((p) => p.user === 'bob').lights.find((l) => l.path === 'insights.ts').touchedAt;
+  const before = await touched();
+  await put(bob, 'insights.ts', "import { kindLabel } from './format';\n" + read.replace('d.title', 'kindLabel(d.kind)'));
+  await put(bob, 'format.ts', format.replace('extra = 1', 'extra = 2'));
+  // Not `coop show`, which asks bob at once: Stop reads his version again only when his light has moved.
+  await waitFor(async () => (await touched()) !== before);
+  const held = (await alice.hook('Stop')).json;
+  assert.equal(held?.decision, 'block');
+  assert.match(held.reason, /bob's unmerged insights.ts uses `Item\.kind`, which your types.ts no longer has/);
+  assert.match(held.reason, /insights.ts uses `kindLabel`, which your format.ts no longer has/);
+  assert.match(held.reason, /will not build.*only you can still fix this.*`coop adopt --all --from bob`.*your names.*final answer/s);
+  assert.equal((await alice.hook('Stop')).json, null, 'held once');
+  // The way out works on top of a file already taken and changed: her rename stays, his later change comes.
+  const all = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(all.code, 0, all.stderr);
+  assert.equal(readFileSync(join(alice.clone, 'format.ts'), 'utf8'), format.replace('kindLabel', 'typeLabel').replace('extra = 1', 'extra = 2'));
+  assert.equal(readFileSync(join(alice.clone, 'types.ts'), 'utf8'), changed['types.ts']);
+  assert.match(readFileSync(join(alice.clone, 'insights.ts'), 'utf8'), /d\.kind/);
+  assert.equal((await alice.hook('Stop', { session: 'alice-later' })).json, null, 'their files are hers to build now');
+});
+
 test('no code sharing means no claim about what the other file exports', async (t) => {
   const { rename, propose } = await setup(t, {}, false);
   await rename();
