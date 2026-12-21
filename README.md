@@ -50,15 +50,15 @@ Next to each Claude Code runs a small co-op program. It reads your git changes a
 
 We measure it. A small React app gets three pairs of feature requests that clash on purpose, each pair in its own way. Each pair goes to two Claude Code agents at the same time, each in its own copy of the repository, and then git merges their two branches. Without co-op, the merge conflicts, and someone still has to fix it before the team has both features: a third agent does that, and its cost counts.
 
-Five runs of each pair with co-op and code sharing, December 20, 2026:
+Five runs of each pair with co-op and code sharing, December 21, 2026, and nine without co-op:
 
 | Pair | How the two features clash | Without co-op | With co-op |
 | --- | --- | --- | --- |
-| `toolbar` | Both rework the same component | 0 of 4 merges clean | **5 of 5 clean** |
-| `field-rename` | One renames fields that the other's new code uses | 0 of 4 clean: git merges it and the build fails, or it conflicts | **5 of 5 clean** |
-| `module-split` | One moves and deletes files the other edits | 0 of 4 merges clean | **5 of 5 clean** |
+| `toolbar` | Both rework the same component | 0 of 9 merges clean | **5 of 5 clean** |
+| `field-rename` | One renames fields that the other's new code uses | 0 of 9 clean: git merges it and the build fails, or it conflicts | **5 of 5 clean** |
+| `module-split` | One moves and deletes files the other edits | 0 of 9 merges clean | **5 of 5 clean** |
 
-To get to a merge that builds and passes its tests, co-op's two agents cost 4% to 16% less than the two agents without it plus the one that fixes their merge (that third agent has been measured once per pair so far). In time, co-op reaches a working merge sooner on two pairs and later on `module-split`, and its slowest agent takes longer than the slowest one without it: work on that is in [#5](https://github.com/LeoBernazzoli/co-op/issues/5).
+Getting to a merge that builds and passes its tests costs about the same with co-op: from 5% less to 7% more, depending on the pair, than two agents without it plus the one that fixes their merge. It takes about as long too: from 27 seconds less to 25 seconds more. These are three pairs we made up, on one small app: your repository will differ.
 
 How it is measured, every number and every raw report: [bench/README.md](bench/README.md). Where 1.0 stands: [#1](https://github.com/LeoBernazzoli/co-op/issues/1).
 
