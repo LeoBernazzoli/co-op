@@ -1220,10 +1220,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Anything lesser waits for the next tool call or the next prompt, as it always did.
         if (!news && !warning && !stale) return null;
         s.holds += 1;
+        // Only when something arrived: takeMail marks what it returns as told.
         const arrived =
+          (news || warning) &&
           `coop: before you finish, this arrived since your last step:\n${[...takeMail(s), warning].filter(Boolean).join('\n')}\n` +
-          `If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`;
-        return { decision: 'block', reason: [stale, (news || warning) && arrived].filter(Boolean).join('\n') };
+            `If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`;
+        return { decision: 'block', reason: [stale, arrived].filter(Boolean).join('\n') };
       }
       case 'SessionEnd': {
         sessions.delete(sessionId);

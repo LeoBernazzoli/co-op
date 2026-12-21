@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+8eb870d6c8" : "dev";
+var BUILD = true ? "0.1.0+d4ab26dbcd" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2975,10 +2975,10 @@ async function runDaemon(repo, origin) {
         const news = inbox.length > 0 || notices.some((n) => n.hold && n.at >= cutoff && !s.seen.has(`notice|${n.id}`));
         if (!news && !warning && !stale) return null;
         s.holds += 1;
-        const arrived = `coop: before you finish, this arrived since your last step:
+        const arrived = (news || warning) && `coop: before you finish, this arrived since your last step:
 ${[...takeMail(s), warning].filter(Boolean).join("\n")}
 If it changes what you are about to hand over, deal with it now or say so in your final answer. If it does not, finish as you were.`;
-        return { decision: "block", reason: [stale, (news || warning) && arrived].filter(Boolean).join("\n") };
+        return { decision: "block", reason: [stale, arrived].filter(Boolean).join("\n") };
       }
       case "SessionEnd": {
         sessions.delete(sessionId);
