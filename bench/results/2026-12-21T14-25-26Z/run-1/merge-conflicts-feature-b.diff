@@ -1,0 +1,265 @@
+diff --cc src/components/document-list/DocumentRow.tsx
+index 8a68e47,67a5506..0000000
+--- a/src/components/document-list/DocumentRow.tsx
++++ b/src/components/document-list/DocumentRow.tsx
+@@@ -1,29 -1,61 +1,83 @@@
+++<<<<<<< HEAD
+++=======
++ import { useEffect, useRef, useState } from 'react';
+++>>>>>>> origin/feature-b
+  import { formatBytes, formatDate, kindLabel } from '../../lib/format';
+  import type { DocumentItem } from '../../types';
+  import { RowActions } from './RowActions';
+  import { StarCell } from './StarCell';
+++<<<<<<< HEAD
+++=======
++ import { TitleCell } from './TitleCell';
+++>>>>>>> origin/feature-b
+  
+  interface DocumentRowProps {
+    document: DocumentItem;
+    showOwner: boolean;
+    onToggleStar: (id: string) => void;
+    onDelete: (id: string) => void;
+++<<<<<<< HEAD
+ +}
+ +
+ +export function DocumentRow({ document, showOwner, onToggleStar, onDelete }: DocumentRowProps) {
+ +  return (
+ +    <tr className="document-row">
+ +      <StarCell document={document} onToggleStar={onToggleStar} />
+ +      <th scope="row" className="document-row__title">
+ +        {document.title}
+ +      </th>
+++=======
++   onRename: (id: string, title: string) => void;
++   onDuplicate: (id: string) => void;
++ }
++ 
++ export function DocumentRow({ document, showOwner, onToggleStar, onDelete, onRename, onDuplicate }: DocumentRowProps) {
++   const [editing, setEditing] = useState(false);
++   const renameButtonRef = useRef<HTMLButtonElement>(null);
++   const refocusRename = useRef(false);
++ 
++   useEffect(() => {
++     if (!editing && refocusRename.current) {
++       refocusRename.current = false;
++       renameButtonRef.current?.focus();
++     }
++   }, [editing]);
++ 
++   function stopEditing(byKeyboard: boolean) {
++     refocusRename.current = byKeyboard;
++     setEditing(false);
++   }
++ 
++   return (
++     <tr className="document-row">
++       <StarCell document={document} onToggleStar={onToggleStar} />
++       <TitleCell
++         document={document}
++         editing={editing}
++         onSave={(title, byKeyboard) => {
++           onRename(document.id, title);
++           stopEditing(byKeyboard);
++         }}
++         onCancel={() => stopEditing(true)}
++       />
+++>>>>>>> origin/feature-b
+        <td>
+          <span className={`badge badge--${document.kind}`}>{kindLabel(document.kind)}</span>
+        </td>
+        {showOwner ? <td>{document.owner}</td> : null}
+        <td>{formatDate(document.updatedAt)}</td>
+        <td className="document-row__size">{formatBytes(document.sizeBytes)}</td>
+++<<<<<<< HEAD
+ +      <RowActions document={document} onDelete={onDelete} />
+++=======
++       <RowActions
++         document={document}
++         onRename={() => setEditing(true)}
++         onDuplicate={onDuplicate}
++         onDelete={onDelete}
++         renameButtonRef={renameButtonRef}
++       />
+++>>>>>>> origin/feature-b
+      </tr>
+    );
+  }
+diff --cc src/components/document-list/RowActions.tsx
+index a0d4969,5d232d0..0000000
+--- a/src/components/document-list/RowActions.tsx
++++ b/src/components/document-list/RowActions.tsx
+@@@ -1,18 -1,31 +1,47 @@@
+++<<<<<<< HEAD
+++=======
++ import type { Ref } from 'react';
+++>>>>>>> origin/feature-b
+  import type { DocumentItem } from '../../types';
+  import { Button } from '../Button';
+  
+  interface RowActionsProps {
+    document: DocumentItem;
+++<<<<<<< HEAD
+ +  onDelete: (id: string) => void;
+ +}
+ +
+ +/** The row's last cell: the actions available on the document. */
+ +export function RowActions({ document, onDelete }: RowActionsProps) {
+ +  return (
+ +    <td className="document-row__actions">
+ +      <Button variant="ghost" aria-label={`Delete ${document.title}`} onClick={() => onDelete(document.id)}>
+ +        Delete
+ +      </Button>
+++=======
++   onRename: () => void;
++   onDuplicate: (id: string) => void;
++   onDelete: (id: string) => void;
++   /** Lets the row give focus back to the Rename button when renaming ends from the keyboard. */
++   renameButtonRef?: Ref<HTMLButtonElement>;
++ }
++ 
++ /** The row's last cell: the actions available on the document. */
++ export function RowActions({ document, onRename, onDuplicate, onDelete, renameButtonRef }: RowActionsProps) {
++   return (
++     <td className="document-row__actions">
++       <div className="document-row__action-group">
++         <Button ref={renameButtonRef} variant="ghost" aria-label={`Rename ${document.title}`} onClick={onRename}>
++           Rename
++         </Button>
++         <Button variant="ghost" aria-label={`Duplicate ${document.title}`} onClick={() => onDuplicate(document.id)}>
++           Duplicate
++         </Button>
++         <Button variant="ghost" aria-label={`Delete ${document.title}`} onClick={() => onDelete(document.id)}>
++           Delete
++         </Button>
++       </div>
+++>>>>>>> origin/feature-b
+      </td>
+    );
+  }
+diff --cc src/hooks/useDocuments.ts
+index 130a5a1,85fb2f0..0000000
+--- a/src/hooks/useDocuments.ts
++++ b/src/hooks/useDocuments.ts
+@@@ -18,6 -18,10 +18,13 @@@ export interface UseDocumentsResult 
+    createDocument: () => void;
+    toggleStar: (id: string) => void;
+    deleteDocument: (id: string) => void;
+++<<<<<<< HEAD
+++=======
++   /** Saves a new title; a blank one is ignored. */
++   renameDocument: (id: string, title: string) => void;
++   /** Adds a copy, owned by `owner`, right after the original. */
++   duplicateDocument: (id: string) => void;
+++>>>>>>> origin/feature-b
+  }
+  
+  export function useDocuments(
+@@@ -34,6 -38,23 +41,28 @@@
+    const createDocument = useCallback(() => dispatch({ type: 'create', owner, now: new Date() }), [owner]);
+    const toggleStar = useCallback((id: string) => dispatch({ type: 'toggleStar', id }), []);
+    const deleteDocument = useCallback((id: string) => dispatch({ type: 'delete', id }), []);
+++<<<<<<< HEAD
+ +
+ +  return { documents, sort: state.sort, setSort, createDocument, toggleStar, deleteDocument };
+++=======
++   const renameDocument = useCallback(
++     (id: string, title: string) => dispatch({ type: 'rename', id, title, now: new Date() }),
++     [],
++   );
++   const duplicateDocument = useCallback(
++     (id: string) => dispatch({ type: 'duplicate', id, owner, now: new Date() }),
++     [owner],
++   );
++ 
++   return {
++     documents,
++     sort: state.sort,
++     setSort,
++     createDocument,
++     toggleStar,
++     deleteDocument,
++     renameDocument,
++     duplicateDocument,
++   };
+++>>>>>>> origin/feature-b
+  }
+diff --cc src/lib/documentsReducer.ts
+index f4f5d38,2a57d0c..0000000
+--- a/src/lib/documentsReducer.ts
++++ b/src/lib/documentsReducer.ts
+@@@ -1,4 -1,5 +1,8 @@@
+  import type { DocumentItem, SortKey, SortOrder } from '../types';
+++<<<<<<< HEAD
+++=======
++ import { duplicateDocument, renameDocument } from './documents';
+++>>>>>>> origin/feature-b
+  import { defaultDirection } from './sort';
+  
+  const UNTITLED = 'Untitled document';
+@@@ -51,6 -52,8 +55,11 @@@ export type DocumentsAction 
+    | { type: 'create'; owner: string; now: Date }
+    | { type: 'toggleStar'; id: string }
+    | { type: 'delete'; id: string }
+++<<<<<<< HEAD
+++=======
++   | { type: 'rename'; id: string; title: string; now: Date }
++   | { type: 'duplicate'; id: string; owner: string; now: Date }
+++>>>>>>> origin/feature-b
+    | { type: 'setSort'; sort: SortOrder };
+  
+  export function initDocumentsState(
+@@@ -74,6 -77,10 +83,13 @@@ export function documentsReducer(state
+        return { ...state, documents: toggleStar(state.documents, action.id) };
+      case 'delete':
+        return { ...state, documents: removeDocument(state.documents, action.id) };
+++<<<<<<< HEAD
+++=======
++     case 'rename':
++       return { ...state, documents: renameDocument(state.documents, action.id, action.title, action.now) };
++     case 'duplicate':
++       return { ...state, documents: duplicateDocument(state.documents, action.id, action.owner, action.now) };
+++>>>>>>> origin/feature-b
+      case 'setSort':
+        return { ...state, sort: action.sort };
+    }
+diff --cc src/pages/DocumentsPage.tsx
+index 58e75c6,9d902ce..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -12,7 -12,16 +12,20 @@@ interface DocumentsPageProps 
+  
+  export function DocumentsPage({ initialDocuments = SEED_DOCUMENTS }: DocumentsPageProps) {
+    const { settings } = useSettings();
+++<<<<<<< HEAD
+ +  const { documents, sort, setSort, createDocument, toggleStar, deleteDocument } = useDocuments(
+++=======
++   const {
++     documents,
++     sort,
++     setSort,
++     createDocument,
++     toggleStar,
++     deleteDocument,
++     renameDocument,
++     duplicateDocument,
++   } = useDocuments(
+++>>>>>>> origin/feature-b
+      initialDocuments,
+      { defaultSort: settings.defaultSort, owner: settings.displayName },
+    );
+@@@ -32,6 -41,8 +45,11 @@@
+          showOwner={settings.showOwner}
+          onToggleStar={toggleStar}
+          onDelete={deleteDocument}
+++<<<<<<< HEAD
+++=======
++         onRename={renameDocument}
++         onDuplicate={duplicateDocument}
+++>>>>>>> origin/feature-b
+        />
+      </section>
+    );
+* Unmerged path src/lib/documents.test.ts
+* Unmerged path src/lib/documents.ts
