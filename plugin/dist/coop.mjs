@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.0.0+a7fb5b4e74" : "dev";
+var BUILD = true ? "1.0.0+95f0d3930e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -944,6 +944,7 @@ var LocalGraph = class _LocalGraph {
     const result = /* @__PURE__ */ new Map();
     for (const item of this.inspect(path, text2, "imports")?.imports ?? []) {
       if (item.imported === "default" || item.imported === "*") continue;
+      if (path.endsWith(".py") && this.graph.resolve(path, `${item.from}/${item.imported}`)) continue;
       const source = this.graph.resolve(path, item.from);
       if (!source || source === path) continue;
       if (!result.has(source)) result.set(source, []);

@@ -150,6 +150,8 @@ export class LocalGraph {
     const result = new Map<string, ImportInfo[]>();
     for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
       if (item.imported === 'default' || item.imported === '*') continue;
+      // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
+      if (path.endsWith('.py') && this.graph.resolve(path, `${item.from}/${item.imported}`)) continue;
       const source = this.graph.resolve(path, item.from);
       if (!source || source === path) continue;
       if (!result.has(source)) result.set(source, []);
