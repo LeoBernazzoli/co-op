@@ -454,6 +454,35 @@ export function holdImports(session: SessionState, hits: BrokenImport[]): string
 }
 
 /**
+ * At the end of a turn, the other way round (#72): this branch is built on a teammate's, and their
+ * files that are not in this tree use names this checkout's version removed. Their branch merges
+ * first and cannot follow, so only this agent can still fix it: held once per teammate.
+ */
+export function holdAbove(session: SessionState, hits: BrokenImport[]): string | undefined {
+  const groups = new Map<string, { peer: Presence; reasons: string[] }>();
+  for (const { consumer, source, peer, missing } of hits) {
+    if (session.seen.has(`above-stop|${peer.clientId}`)) continue;
+    let group = groups.get(peer.clientId);
+    if (!group) groups.set(peer.clientId, (group = { peer, reasons: [] }));
+    group.reasons.push(`${peer.user}'s unmerged ${consumer} uses ${nameList(missing)}, which your ${source} no longer has.`);
+  }
+  const lines: string[] = [];
+  for (const { peer, reasons } of groups.values()) {
+    session.seen.add(`above-stop|${peer.clientId}`);
+    const from = `--from ${shellName(peer.user)}`;
+    lines.push(
+      `coop: you are about to finish, and ${reasons.join(' ')} git will merge the two branches without a conflict, and the result will not build. ` +
+        `Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow your names: only you can still fix this. ` +
+        `Do not stop to ask, and do not leave it as a follow-up or to your user: finish your user's task in a way that merges. ` +
+        `Run \`coop adopt --all ${from}\`: it puts every file they changed in your working tree and keeps your own changes. Then change their files to your names, build and test. ` +
+        `If it says a file of yours does not merge with theirs, take the others by name (coop adopt <file>... ${from}). ` +
+        `If the build fails inside their files for another reason, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`,
+    );
+  }
+  return lines.join('\n') || undefined;
+}
+
+/**
  * Changes one step away in the code graph: not the same code, so never a stop,
  * but the place where two branches that merge cleanly still break each other.
  * One line each, once per changed declaration and session.

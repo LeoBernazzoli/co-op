@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "0.1.0+d4ab26dbcd" : "dev";
+var BUILD = true ? "0.1.0+904fe17db7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1848,6 +1848,24 @@ function holdImports(session, hits) {
   }
   return lines.join("\n") || void 0;
 }
+function holdAbove(session, hits) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const { consumer, source, peer, missing } of hits) {
+    if (session.seen.has(`above-stop|${peer.clientId}`)) continue;
+    let group = groups.get(peer.clientId);
+    if (!group) groups.set(peer.clientId, group = { peer, reasons: [] });
+    group.reasons.push(`${peer.user}'s unmerged ${consumer} uses ${nameList(missing)}, which your ${source} no longer has.`);
+  }
+  const lines = [];
+  for (const { peer, reasons } of groups.values()) {
+    session.seen.add(`above-stop|${peer.clientId}`);
+    const from = `--from ${shellName(peer.user)}`;
+    lines.push(
+      `coop: you are about to finish, and ${reasons.join(" ")} git will merge the two branches without a conflict, and the result will not build. Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow your names: only you can still fix this. Do not stop to ask, and do not leave it as a follow-up or to your user: finish your user's task in a way that merges. Run \`coop adopt --all ${from}\`: it puts every file they changed in your working tree and keeps your own changes. Then change their files to your names, build and test. If it says a file of yours does not merge with theirs, take the others by name (coop adopt <file>... ${from}). If the build fails inside their files for another reason, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`
+    );
+  }
+  return lines.join("\n") || void 0;
+}
 function noteNear(session, hits, now) {
   const lines = [];
   for (const hit of hits) {
@@ -2965,11 +2983,15 @@ async function runDaemon(repo, origin) {
         await rescan();
         const shared2 = own.lights.filter((light) => light.kind === "edit" && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const deadline = sleep2(STOP_WAIT_MS);
-        const [, broken] = await Promise.all([
+        const [, broken, above] = await Promise.all([
           Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path))), deadline]),
-          checkImports(deadline)
+          checkImports(deadline),
+          checkAbove(deadline).catch((error) => {
+            log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
+            return [];
+          })
         ]);
-        const stale = holdImports(s, broken);
+        const stale = [holdImports(s, broken), holdAbove(s, above)].filter(Boolean).join("\n");
         const warning = noteImports(s, broken.filter((hit) => !hit.adoptable));
         const cutoff = Date.now() - NOTICE_TTL_MS;
         const news = inbox.length > 0 || notices.some((n) => n.hold && n.at >= cutoff && !s.seen.has(`notice|${n.id}`));
@@ -3324,6 +3346,40 @@ If it changes what you are about to hand over, deal with it now or say so in you
     log(`could not check imports against teammates' versions: ${String(error)}`);
     return [];
   });
+  const checkAbove = async (deadline) => {
+    const graph2 = code;
+    const base = ownBase;
+    const taken = stack.adopted(own.branch);
+    if (!graph2 || !base || !taken.length || config?.adopt !== true) return [];
+    const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
+    const before = /* @__PURE__ */ new Map();
+    const checks = [];
+    for (const peer of peers.values()) {
+      if (!peer.online || !peer.code || !taken.some((item) => item.from === peer.clientId)) continue;
+      for (const light of peer.lights) {
+        if (light.kind !== "edit" || taken.some((item) => item.path === light.path) || !graph2.isSupported(light.path) || unsafeToWrite(light.path)) continue;
+        if (checks.length >= MAX_STOP_TRIALS) break;
+        checks.push(
+          Promise.race([theirVersion(peer, light), deadline]).then(async (reply2) => {
+            const hits = [];
+            if (!reply2?.ok || reply2.truncated || reply2.status === "deleted" || reply2.path !== light.path) return hits;
+            for (const [source, imports] of graph2.imports(light.path, reply2.text)) {
+              if (!mine.has(source)) continue;
+              const here = readOwn(source);
+              if ("error" in here || here.text === null) continue;
+              if (!before.has(source)) before.set(source, fileAt(repo.root, base, source));
+              const was = await before.get(source);
+              if (was == null) continue;
+              const missing = graph2.removed(source, was, here.text, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              if (missing.length) hits.push({ consumer: light.path, source, peer, missing, adoptable: true });
+            }
+            return hits;
+          })
+        );
+      }
+    }
+    return (await Promise.all(checks)).flat();
+  };
   const forecastEdit = async (tool, input, path) => {
     const forecasts = /* @__PURE__ */ new Map();
     const sharing = sharingOn(path);

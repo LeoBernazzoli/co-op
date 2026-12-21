@@ -72,6 +72,7 @@ import {
   hitsOn,
   newSessionState,
   noteDecisions,
+  holdAbove,
   holdImports,
   noteImports,
   noteNear,
@@ -1208,12 +1209,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         await rescan();
         const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const deadline = sleep(STOP_WAIT_MS);
-        const [, broken] = await Promise.all([
+        const [, broken, above] = await Promise.all([
           Promise.race([Promise.all(shared.map((light) => trialsFor(light.path))), deadline]),
           checkImports(deadline),
+          checkAbove(deadline).catch((error) => {
+            log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
+            return [];
+          }),
         ]);
         // Names a teammate removed and this checkout can build on: held for, new or not (#69). The rest: only when new.
-        const stale = holdImports(s, broken);
+        const stale = [holdImports(s, broken), holdAbove(s, above)].filter(Boolean).join('\n');
         const warning = noteImports(s, broken.filter((hit) => !hit.adoptable));
         const cutoff = Date.now() - NOTICE_TTL_MS;
         const news = inbox.length > 0 || notices.some((n) => n.hold && n.at >= cutoff && !s.seen.has(`notice|${n.id}`));
@@ -1649,6 +1654,47 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       log(`could not check imports against teammates' versions: ${String(error)}`);
       return [];
     });
+
+  /**
+   * The other direction (#72): this branch is built on a teammate's, so it merges second and theirs
+   * cannot follow its names. Their unmerged files that are not in this tree yet and use names this
+   * checkout's version removed. Fails open, like checkImports.
+   */
+  const checkAbove = async (deadline: Promise<void>): Promise<BrokenImport[]> => {
+    const graph = code;
+    const base = ownBase;
+    const taken = stack.adopted(own.branch);
+    if (!graph || !base || !taken.length || config?.adopt !== true) return [];
+    const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
+    const before = new Map<string, Promise<string | null>>();
+    const checks: Promise<BrokenImport[]>[] = [];
+    for (const peer of peers.values()) {
+      if (!peer.online || !peer.code || !taken.some((item) => item.from === peer.clientId)) continue;
+      for (const light of peer.lights) {
+        if (light.kind !== 'edit' || taken.some((item) => item.path === light.path) || !graph.isSupported(light.path) || unsafeToWrite(light.path)) continue;
+        // shortcut: only their first MAX_STOP_TRIALS files are read; raise it if a rename is missed in a larger change.
+        if (checks.length >= MAX_STOP_TRIALS) break;
+        checks.push(
+          Promise.race([theirVersion(peer, light), deadline]).then(async (reply) => {
+            const hits: BrokenImport[] = [];
+            if (!reply?.ok || reply.truncated || reply.status === 'deleted' || reply.path !== light.path) return hits;
+            for (const [source, imports] of graph.imports(light.path, reply.text)) {
+              if (!mine.has(source)) continue;
+              const here = readOwn(source);
+              if ('error' in here || here.text === null) continue;
+              if (!before.has(source)) before.set(source, fileAt(repo.root, base, source));
+              const was = await before.get(source);
+              if (was == null) continue;
+              const missing = graph.removed(source, was, here.text, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              if (missing.length) hits.push({ consumer: light.path, source, peer, missing, adoptable: true });
+            }
+            return hits;
+          }),
+        );
+      }
+    }
+    return (await Promise.all(checks)).flat();
+  };
 
   /**
    * Before an edit is made: would the file still merge with each sharing
