@@ -4268,7 +4268,7 @@ function declare(node, outer, info2, exported) {
     const declarators = named(node).filter((child) => child.type === "variable_declarator");
     const names = [];
     for (const declarator of declarators) {
-      if (requireInto(declarator, info2)) continue;
+      if (!exported && requireInto(declarator, info2)) continue;
       const name3 = declarator.childForFieldName("name");
       if (name3?.type !== "identifier") continue;
       const value = declarator.childForFieldName("value");

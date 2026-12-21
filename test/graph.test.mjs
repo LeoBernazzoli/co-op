@@ -389,6 +389,13 @@ test('require() and import() with a literal path are imports; anything else is i
     extract('main.js', files['main.js'], 'imports').imports.map((i) => `${i.local}=${i.imported}@${i.from}`),
     ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs'],
   );
+  for (const value of ["require('./lib/a')", "import('./lib/a')"]) {
+    const info = extract('m.js', `export const f = ${value};\n`, 'exports');
+    assert.deepEqual(info.symbols.map((s) => `${s.name}:${s.exported}:${s.refs}`), ['f:true:import ./lib/a'], value);
+    assert.deepEqual([...info.namedExports.keys()], ['f'], value);
+  }
+  const destructured = extract('m.js', "export const { f } = require('./lib/a');\n", 'exports');
+  assert.deepEqual([destructured.symbols, [...destructured.namedExports.keys()]], [[], ['*']], 'as before #12');
 });
 
 test('tsconfig: a relative extends is followed, the child wins, and a file takes the nearest config above it', (t) => {

@@ -198,7 +198,8 @@ function declare(node: Node, outer: Node, info: FileInfo, exported: boolean): st
     const declarators = named(node).filter((child) => child.type === 'variable_declarator');
     const names: string[] = [];
     for (const declarator of declarators) {
-      if (requireInto(declarator, info)) continue;
+      // An exported one is still this file's declaration; `references` picks its require() up as a use.
+      if (!exported && requireInto(declarator, info)) continue;
       const name = declarator.childForFieldName('name');
       if (name?.type !== 'identifier') continue;
       const value = declarator.childForFieldName('value');
