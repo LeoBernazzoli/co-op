@@ -1,0 +1,2805 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-20T23:18:40.764Z",
+  "finishedAt": "2026-12-20T23:48:59.510Z",
+  "mode": "claude",
+  "withCoop": false,
+  "coop": null,
+  "fixtures": null,
+  "scenario": "toolbar",
+  "stagger": null,
+  "environment": {
+    "node": "v22.22.0",
+    "platform": "darwin-arm64",
+    "git": "2.50.1 (Apple Git-155)",
+    "claude": "2.1.341 (Claude Code)"
+  },
+  "sessionConfig": {
+    "permissionMode": "acceptEdits",
+    "settingSources": "project,local",
+    "allowedTools": [
+      "Bash(npm run build)",
+      "Bash(npm run build:*)",
+      "Bash(npm test)",
+      "Bash(npm test:*)",
+      "Bash(npm run test)",
+      "Bash(npm run test:*)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run typecheck:*)",
+      "Bash(npx tsc:*)",
+      "Bash(npx vitest:*)"
+    ],
+    "model": "claude-opus-5-5",
+    "timeoutMin": 45
+  },
+  "tasks": {
+    "feature-a": {
+      "file": "tasks/toolbar/feature-a.md",
+      "sha256": "dc485d1de24cc7698af13a998d4c67fabdba7e247f21e53b2ff7999f284e2153"
+    },
+    "feature-b": {
+      "file": "tasks/toolbar/feature-b.md",
+      "sha256": "fcbbc31206a3c738d90b6c7ab737790a8db9ff50f102b7496361d4778771c07d"
+    }
+  },
+  "artifacts": "results/2026-12-20T23-18-40Z/",
+  "summary": {
+    "runs": 5,
+    "validRuns": 5,
+    "outcomes": {
+      "clean": 0,
+      "textual-conflict": 5,
+      "semantic-conflict": 0,
+      "broken-branch": 0,
+      "invalid": 0
+    },
+    "failedRuns": 0,
+    "textualConflictRate": 1,
+    "collisionRate": 1,
+    "duplicatedWorkRate": 0,
+    "conflictFiles": 41,
+    "conflictHunks": 70,
+    "duplicatedNames": 0,
+    "stackedRuns": 0,
+    "stackedOutcomes": {
+      "clean": 0,
+      "textual-conflict": 0,
+      "semantic-conflict": 0,
+      "broken-branch": 0
+    },
+    "mergedBuildFailures": 0,
+    "mergedTestFailures": 0,
+    "sessionCostUsd": 11.8788,
+    "coop": null
+  },
+  "runs": [
+    {
+      "index": 1,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 385860,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 272876,
+          "ok": true,
+          "numTurns": 43,
+          "costUsd": 1.361453,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 44,
+            "outputTokens": 30674,
+            "cacheReadInputTokens": 1128265,
+            "cacheCreationInputTokens": 65268
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/types.ts src/components/*.tsx src/lib/settings.ts src/lib/settings.test.ts src/lib/documents.ts src/lib/format.ts src/hooks/useSettings.tsx src/pages/*.tsx src/test/*.ts* src/st"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='src/types.ts'; s=open(p).read()\ns=s.replace(\"export type Density = 'comfortable' | 'compact';\",\"export type Density = 'comfortable' | 'compact';\\n\\nexport type ExportFor"
+            },
+            {
+              "tool": "Bash",
+              "target": "cat > src/components/Toolbar.test.tsx <<'EOF'\nimport { render, screen } from '@testing-library/react';\nimport userEvent from '@testing-library/user-event';\nimport { describe, expect, it, vi } from 'vi"
+            },
+            {
+              "tool": "Bash",
+              "target": "npx vitest run src/pages/DocumentsPage.test.tsx 2>&1 | grep -v '^\\s*$' | head -50"
+            }
+          ],
+          "finalMessage": "The Export action is in place. `npm test` passes (64 tests: the 34 that were there before plus 30 new ones) and `npm run build` succeeds. I didn't add any dependencies and nothing is committed. I haven't tried it in a real browser; it's only been checked in the jsdom tests.\n\n**What you'll see**\n- **Toolbar:** an Export ▾ button sits right before \"New document\". The menu offers CSV, JSON and Markdown, with your default format first and labelled \"(default)\". Picking one downloads `documents.csv`, `documents.json` or `documents.md`. The file contains the rows currently shown, in the current sort order.\n- **Menu behaviour:** the menu closes when you pick a format, press Escape, Tab away or click outside. Picking a format or pressing Escape returns focus to the button.\n- **Keyboard:** Enter, Space or ↓ opens the menu on the first item, and ↑ opens it on the last. The arrow keys (which wrap around), Home and End move between items, and Enter or Space picks one. The button has `aria-haspopup=\"menu\"`, `aria-expanded` and `aria-controls`.\n- **Disabled state:** the button is disabled when the list is empty. It also closes an open menu if the last document is deleted.\n- **Settings:** \"Default export format\" is a select in the \"Document list\" section, under \"Default sort\". It defaults to CSV, is saved with the other settings, and survives a reload. A saved value that isn't one of the three formats falls back to CSV.\n\n**Where the code is**\n- `src/lib/export.ts` does the conversion to each format and starts the download.\n- `src/components/ExportMenu.tsx` is the button and menu.\n- The styles are in `src/styles/components.css` under a new \"Menu button\" section, using the existing tokens, including `--shadow-popover`.\n- `Button` now accepts a `ref`, so the menu can move focus back to it.\n- I added \"Export\" to the toolbar description in the README.\n\n**Decisions you might want to change**\n- **Type** is exported as the label shown in the list (\"Spreadsheet\"), not the internal value (`spreadsheet`).\n- **Column names:** the CSV and Markdown headers are `Title, Type, Owner, Last updated, Size (bytes), Starred`. The JSON keys are `title, type, owner, lastUpdated, sizeBytes, starred`. Starred is written as `true`/`false`, and the document id isn't exported.\n- **Owner is always exported,** even when \"Show the owner column\" is off, because your field list includes it.\n- **CSV line endings:** rows end with CRLF, which is the standard CSV convention.\n- **Markdown cells:** pipes and backslashes are escaped and line breaks become `<br>`, so the table stays intact.\n- **Spreadsheet formulas:** the CSV doesn't protect against values starting with `=`, `+`, `-` or `@`, which spreadsheet apps can run as formulas. You didn't ask for it and it would change the data, but it's worth considering if exports get opened in Excel.\n\n**Tests**\n- `src/lib/export.test.ts` covers the three formats.\n- `src/components/ExportMenu.test.tsx` covers the menu's mouse and keyboard behaviour.\n- Tests were added to the Toolbar and settings test files and to the Documents and Settings page tests. The Documents page test checks that the download follows two different sort orders. I changed the existing Toolbar tests only so they pass the new props.",
+          "commit": "0e6b5c41d7f155dd93a1a895a793947d34b3010e",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/ExportMenu.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/ExportMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/export.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 745,
+            "deletions": 11
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 252705,
+          "ok": true,
+          "numTurns": 31,
+          "costUsd": 1.2600377999999999,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 36,
+            "outputTokens": 28560,
+            "cacheReadInputTokens": 901389,
+            "cacheCreationInputTokens": 63552
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\np='src/types.ts'\ns=open(p).read()\ns=s.replace(\"\"\"  showOwner: boolean;\n}\"\"\",\"\"\"  showOwner: boolean;\n  /** Restore the last search text and filters of the document list on the next v"
+            }
+          ],
+          "finalMessage": "Search and filters are in. `npm test` passes (66 tests, up from 34) and `npm run build` passes. Nothing is committed; `dist/` is gitignored, so it doesn't show up in the diff. I haven't opened the app in a browser, so the layout, the 720px wrapping and the dropdown position are only checked by reading the CSS, not by looking at them.\n\n**How it works**\n- **Filtering logic** lives in a new `src/lib/filters.ts`, kept separate from the components. Search ignores case and leading/trailing spaces, and treats characters like `(` literally. Ticking several types shows documents of any of them; ticking none shows all types.\n- **Count:** \"Filters (n)\" counts the ticked types plus \"Starred only\". The search text isn't counted, but it does switch the toolbar count to \"3 of 10 documents\".\n- **Search box:** the clear button only appears when there's text, and clicking it puts focus back in the box. I hid the browser's own clear \"×\" so there aren't two.\n- **Filters dropdown** (new `src/components/FilterMenu.tsx`):\n  - The button has `aria-haspopup=\"dialog\"`, `aria-expanded` and `aria-controls`. I used a panel of plain checkboxes rather than a menu, so it works with Tab and Space.\n  - Opening it moves focus to the first checkbox.\n  - Escape closes it and returns focus to the button. A click outside closes it, and so does tabbing out of it.\n  - \"Clear filters\" clears the types and \"Starred only\" but keeps the search text. It stays enabled even when no filter is on, because disabling it right after a click would drop keyboard focus out of the dropdown.\n- **Toolbar layout:** three groups (start / middle / end), with the middle one taking the free space. Below 720px each group gets its own row.\n- **No-match empty state:** \"No matching documents\" with a \"Clear search and filters\" button, which resets everything and puts focus in the search box. It only shows when there are documents but none match. With no documents at all you still get \"No documents yet\".\n- **Remember search and filters:** the setting is stored with the other settings and is off by default. The search and filters themselves go in a separate key, `folio.documentFilters`. Turning the option off (or resetting settings) deletes that key, so turning it back on later won't bring back old filters.\n- **Styles** are in `components.css` and only use the existing tokens, including `--shadow-popover`, which was defined but not used anywhere before.\n\n**Small changes to existing code**\n- `Button` now accepts a `ref`.\n- `EmptyState` takes an `action` prop.\n- `DocumentList` takes an `emptyState` prop.\n- The settings context now also provides its `storage`.\n- In `Toolbar.test.tsx` I updated the render helper to pass the new required `filters` props. The four original tests are otherwise unchanged.\n\n**Decision for you:** if a filter is on and you click \"New document\", the new \"Untitled document\" may be hidden by the filter. Only the count changes (e.g. \"3 of 11\"). I left your filters alone rather than clearing them without asking. If you'd prefer the filters to reset on create, it's a one-line change in `DocumentsPage.tsx`.",
+          "commit": "cd2f8b7c8231f55a547fe4ed0614f59b47d5dd15",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/DocumentList.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/EmptyState.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/FilterMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useSettings.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/filters.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/filters.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 893,
+            "deletions": 53
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/components/Button.tsx",
+        "src/components/Toolbar.test.tsx",
+        "src/components/Toolbar.tsx",
+        "src/lib/settings.test.ts",
+        "src/lib/settings.ts",
+        "src/pages/DocumentsPage.test.tsx",
+        "src/pages/DocumentsPage.tsx",
+        "src/pages/SettingsPage.test.tsx",
+        "src/pages/SettingsPage.tsx",
+        "src/styles/components.css",
+        "src/types.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 8,
+        "conflictHunks": 15,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 26,
+                "hunkDetails": [
+                  {
+                    "startLine": 15,
+                    "oursLines": 13,
+                    "theirsLines": 13
+                  }
+                ]
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "type": "both modified",
+                "hunks": 4,
+                "conflictingLines": 50,
+                "hunkDetails": [
+                  {
+                    "startLine": 5,
+                    "oursLines": 3,
+                    "theirsLines": 3
+                  },
+                  {
+                    "startLine": 24,
+                    "oursLines": 3,
+                    "theirsLines": 4
+                  },
+                  {
+                    "startLine": 39,
+                    "oursLines": 5,
+                    "theirsLines": 7
+                  },
+                  {
+                    "startLine": 130,
+                    "oursLines": 19,
+                    "theirsLines": 6
+                  }
+                ]
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 8,
+                "hunkDetails": [
+                  {
+                    "startLine": 25,
+                    "oursLines": 5,
+                    "theirsLines": 3
+                  }
+                ]
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 6,
+                "hunkDetails": [
+                  {
+                    "startLine": 11,
+                    "oursLines": 1,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 41,
+                    "oursLines": 2,
+                    "theirsLines": 2
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 7,
+                "hunkDetails": [
+                  {
+                    "startLine": 9,
+                    "oursLines": 1,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 56,
+                    "oursLines": 2,
+                    "theirsLines": 3
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 27,
+                "hunkDetails": [
+                  {
+                    "startLine": 36,
+                    "oursLines": 10,
+                    "theirsLines": 17
+                  }
+                ]
+              },
+              {
+                "path": "src/styles/components.css",
+                "type": "both modified",
+                "hunks": 3,
+                "conflictingLines": 107,
+                "hunkDetails": [
+                  {
+                    "startLine": 161,
+                    "oursLines": 7,
+                    "theirsLines": 45
+                  },
+                  {
+                    "startLine": 220,
+                    "oursLines": 4,
+                    "theirsLines": 5
+                  },
+                  {
+                    "startLine": 238,
+                    "oursLines": 21,
+                    "theirsLines": 25
+                  }
+                ]
+              },
+              {
+                "path": "src/types.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 12,
+                "hunkDetails": [
+                  {
+                    "startLine": 32,
+                    "oursLines": 2,
+                    "theirsLines": 10
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1662
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1429,
+            "tests": {
+              "passed": 64,
+              "failed": 0,
+              "total": 64
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 366
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1223,
+            "tests": {
+              "passed": 66,
+              "failed": 0,
+              "total": 66
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [
+            "ExportMenu"
+          ],
+          "feature-b": [
+            "FilterMenu"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "EXPORT_FILENAMES",
+            "EXPORT_FORMATS",
+            "EXPORT_LABELS",
+            "EXPORT_MIME_TYPES",
+            "ExportFormat",
+            "ExportMenu",
+            "ExportMenuProps",
+            "ExportRecord",
+            "downloadText",
+            "escapeCsvField",
+            "escapeMarkdownCell",
+            "exportDocuments",
+            "orderedExportFormats",
+            "serializeDocuments",
+            "toCsv",
+            "toExportRecord",
+            "toJson",
+            "toMarkdown"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DocumentFilters",
+            "EMPTY_FILTERS",
+            "FILTERS_STORAGE_KEY",
+            "FilterMenu",
+            "SettingsStorage",
+            "activeFilterCount",
+            "clearDropdownFilters",
+            "filterDocuments",
+            "forgetFilters",
+            "isFiltering",
+            "loadFilters",
+            "normalizeFilters",
+            "saveFilters",
+            "toggleKind"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 102196,
+        "ok": true,
+        "numTurns": 32,
+        "costUsd": 0.6694548,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 22,
+          "outputTokens": 11692,
+          "cacheReadInputTokens": 435234,
+          "cacheCreationInputTokens": 43560
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration; for f in src/components/Toolbar.test.tsx src/components/Toolbar.tsx src/lib/settings.test.ts src/lib/settings"
+          },
+          {
+            "tool": "Bash",
+            "target": "cat > /tmp/merged-css-block.css <<'EOF'\n/* Search box */\n\n.search {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n}\n\n.search__input {\n  width: 100%;\n  padding-right: var(--control-height);\n}\n\n/* Th"
+          },
+          {
+            "tool": "Bash",
+            "target": "head -n 160 src/styles/components.css > /tmp/a.css && tail -n +288 src/styles/components.css > /tmp/c.css && sed -n 1,3p /tmp/c.css"
+          }
+        ],
+        "finalMessage": "The merge conflicts are resolved and both branches' features are kept. `npm run build` passes and `npm test` passes (10 test files, 96 tests). No conflict markers are left, and I didn't touch staging or the commit.\n\nWhat I did with each conflicted file:\n\n- **`src/types.ts`, `src/lib/settings.ts`**: `Settings` now has both new fields, `defaultExportFormat` (default `'csv'`) from feature-a and `rememberFilters` (default `false`) from feature-b. `normalizeSettings` checks each one separately. The `DocumentFilters` type from feature-b is kept.\n- **`src/components/Toolbar.tsx`**: I used feature-b's three-group layout (title and count; search and filters; sort and actions) and put feature-a's `ExportMenu` in the last group, right before \"New document\". One of feature-a's tests checks that order. The toolbar now takes the export props and the filter props.\n- **`src/pages/DocumentsPage.tsx`**: the page passes both sets of props to the toolbar. Export uses the list as it's currently shown, so after search and filters, because feature-a exported `visibleDocuments` and that now means the filtered list.\n- **`src/styles/components.css`**: git had mixed the rules for feature-b's filter dropdown and feature-a's Export menu together because they share several lines. I split them back into two complete sets of rules.\n- **Tests (`Toolbar.test.tsx`, `settings.test.ts`, `SettingsPage.test.tsx`)**: I kept every test from both branches. The shared Toolbar test helpers now pass both the export and the filter props, since the toolbar needs all of them.\n\n`SettingsPage.tsx` had already merged without a conflict and has both new controls, so I left it as it was.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 401
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1482,
+            "tests": {
+              "passed": 96,
+              "failed": 0,
+              "total": 96
+            }
+          }
+        }
+      },
+      "outcome": "textual-conflict"
+    },
+    {
+      "index": 2,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 364056,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 230208,
+          "ok": true,
+          "numTurns": 41,
+          "costUsd": 1.1341018,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 42,
+            "outputTokens": 23420,
+            "cacheReadInputTokens": 1025389,
+            "cacheCreationInputTokens": 57557
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/types.ts src/components/*.tsx src/pages/*.tsx src/hooks/*.tsx src/lib/settings.ts src/lib/settings.test.ts src/lib/documents.ts src/lib/format.ts src/test/*.ts* src/styles/token"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='src/types.ts'; s=open(p).read()\ns=s.replace(\"export type Density = 'comfortable' | 'compact';\",\"export type Density = 'comfortable' | 'compact';\\n\\nexport type ExportFor"
+            },
+            {
+              "tool": "Bash",
+              "target": "npm test -- ExportMenu -t \"keyboard alone\" 2>&1 | sed 's/\\x1b\\[[0-9;]*m//g' | grep -E 'Name \"|menuitem:|^ +❯ src|^ +[0-9]+\\|' | head -30"
+            }
+          ],
+          "finalMessage": "The Export button and menu are in place, along with the new setting. `npm test` passes (60 tests: the original 34 plus 26 new) and `npm run build` passes. I ran everything in the test environment only; I haven't clicked through it in a real browser. Nothing is committed and no dependencies were added.\n\n**How it works**\n- **Button and menu:** Export sits just before \"New document\" and is disabled when the list is empty. It opens with a click, Enter, Space or the up/down arrow keys. Inside the menu, the arrow keys move around (and wrap), Home and End jump to the ends, and Enter or Space picks an item. Picking an item or pressing Escape closes the menu and puts focus back on the button. Tab or a click outside also closes it. The button has `aria-haspopup=\"menu\"` and `aria-expanded`.\n- **Export order:** the file contains the documents in the order the list currently shows them, sort included.\n- **Settings:** \"Default export format\" is in the \"Document list\" section and starts on CSV. It's saved with the other settings, and an unrecognised stored value falls back to CSV. The chosen format is listed first in the menu, followed by \"(default)\" in muted text.\n- **Styles:** a new `.menu` block in `src/styles/components.css`. It uses only existing tokens, including `--shadow-popover`, which nothing used before.\n\n**Decisions for you to check**\n- **Type is the raw value** (`spreadsheet`), not the label shown in the list (\"Spreadsheet\"). This matches the raw timestamp and byte count you asked for. Changing it is one line in `toExportRecord` in `src/lib/export.ts`.\n- **Column names:** CSV and Markdown use `Title, Type, Owner, Last updated, Size (bytes), Starred`. JSON uses `title, type, owner, updatedAt, sizeBytes, starred`. Starred is `true`/`false`.\n- **CSV details:** lines end with CRLF. A value is also quoted if it contains a lone carriage return.\n- **Markdown cells:** a `|` in a value is escaped as `\\|` and a line break becomes `<br>`, so a value stays inside its own cell.\n- **`Button.tsx`:** I changed its props type so it accepts a `ref`, which the menu needs to put focus back on the button. Nothing else uses it differently.\n\n**New files**\n- `src/lib/export.ts`: builds the three file formats.\n- `src/lib/download.ts`: triggers the download.\n- `src/components/ExportMenu.tsx`: the button and menu.\n- A test file next to each of the three.\n\n**Not handled (not in the spec)**\n- The CSV has no byte-order mark, so Excel may garble non-English characters unless the file is imported as UTF-8.\n- Values starting with `=`, `+`, `-` or `@` aren't escaped, so a spreadsheet app could run a title as a formula. Either is a small change if you want it.",
+          "commit": "6f3b1db40a6a15c9870ea2fce9c1b863f934e602",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/ExportMenu.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/ExportMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/download.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/download.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 696,
+            "deletions": 10
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 240317,
+          "ok": true,
+          "numTurns": 34,
+          "costUsd": 1.209654,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 40,
+            "outputTokens": 25463,
+            "cacheReadInputTokens": 1027170,
+            "cacheCreationInputTokens": 61850
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\np='src/lib/settings.ts'\ns=open(p).read()\ns=s.replace(\"  showOwner: true,\\n};\",\"  showOwner: true,\\n  rememberListState: false,\\n};\")\ns=s.replace(\"\"\"    settings.showOwner = value.sho"
+            },
+            {
+              "tool": "Bash",
+              "target": "perl -0pi -e 's/import \\{ pluralize \\}/import { useRef } from '\\''react'\\'';\\nimport { pluralize }/; s/  const ascending = sort.direction === .asc.;\\n/  const ascending = sort.direction === '\\''asc'\\'"
+            }
+          ],
+          "finalMessage": "Search and filters are in, the toolbar is regrouped, and \"Remember search and filters\" is on the Settings page. `npm test` passes (63 tests, up from 34, all existing ones still green) and `npm run build` passes. Nothing is committed, and no dependencies were added. I didn't open it in a browser, so the layout, including the wrap below 720px, has only been checked through tests and the build.\n\n**What changed**\n- **Filtering logic** (`src/lib/filter.ts`, new): filters by title (case-insensitive, matches anywhere), by type and by \"Starred only\". It also counts active filters and loads/saves the last search and filters. Selecting no types means all types are shown. Each selected type counts as one filter, and \"Starred only\" counts as one.\n- **Filters dropdown** (`src/components/FiltersMenu.tsx`, new): the button shows \"Filters (n)\" and has `aria-haspopup` and `aria-expanded`. Opening it moves focus to the first checkbox. It closes on Escape (focus goes back to the button), on a click outside, and when you Tab out of it.\n- **Toolbar**: now in three groups (title and count / search and Filters / sort and New document), with the search box taking the free space. The search box has its own clear button, which puts focus back in the box; I hid the clear button some browsers add to search fields so there aren't two. The count reads \"3 of 10 documents\" while a search or filter is active.\n- **Empty state**: when documents exist but none match, it says \"No documents match\" and offers \"Clear search and filters\". \"No documents yet\" still shows when the list is truly empty.\n- **Settings**: the new `rememberListState` setting (off by default) is saved with the others. The search and filters themselves are stored under their own `localStorage` key, `folio.documentList`. While the setting is off, the Documents page stores an empty search there, so turning the setting on later doesn't bring back an old search.\n- **Styles**: added to `components.css`, using only existing tokens; the dropdown uses the existing `--shadow-popover`.\n- **Small supporting changes**: `Button` now accepts a `ref`, `EmptyState` takes an optional `action`, and `DocumentList` accepts a replacement empty state.\n\n**Choices you may want to revisit**\n- The dropdown uses `aria-haspopup=\"dialog\"` with a `role=\"dialog\"` panel rather than a menu. The panel holds ordinary checkboxes, and `\"menu\"` would mean menu-style arrow-key navigation it doesn't have.\n- A search made of only spaces doesn't count as active. Leading and trailing spaces are ignored when matching.\n- If a search or filter is active, a new \"Untitled document\" can be hidden by it as soon as you create it. I left that as is, but clearing the search and filters on \"New document\" would be an easy change if you want it.\n\nThe existing `Toolbar.test.tsx` cases are unchanged in what they check. They only needed the new props passed in.",
+          "commit": "317b63209111a3f47dfc65e8aab6f7234f5bd0a0",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/DocumentList.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/EmptyState.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/FiltersMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/filter.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/filter.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 836,
+            "deletions": 57
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/components/Button.tsx",
+        "src/components/Toolbar.test.tsx",
+        "src/components/Toolbar.tsx",
+        "src/lib/settings.test.ts",
+        "src/lib/settings.ts",
+        "src/pages/DocumentsPage.test.tsx",
+        "src/pages/DocumentsPage.tsx",
+        "src/pages/SettingsPage.test.tsx",
+        "src/pages/SettingsPage.tsx",
+        "src/styles/components.css",
+        "src/types.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 9,
+        "conflictHunks": 14,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "src/components/Button.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 10,
+                "hunkDetails": [
+                  {
+                    "startLine": 1,
+                    "oursLines": 5,
+                    "theirsLines": 5
+                  }
+                ]
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 64,
+                "hunkDetails": [
+                  {
+                    "startLine": 9,
+                    "oursLines": 16,
+                    "theirsLines": 48
+                  }
+                ]
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "type": "both modified",
+                "hunks": 3,
+                "conflictingLines": 45,
+                "hunkDetails": [
+                  {
+                    "startLine": 4,
+                    "oursLines": 3,
+                    "theirsLines": 3
+                  },
+                  {
+                    "startLine": 36,
+                    "oursLines": 5,
+                    "theirsLines": 9
+                  },
+                  {
+                    "startLine": 120,
+                    "oursLines": 19,
+                    "theirsLines": 6
+                  }
+                ]
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 8,
+                "hunkDetails": [
+                  {
+                    "startLine": 25,
+                    "oursLines": 5,
+                    "theirsLines": 3
+                  }
+                ]
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 6,
+                "hunkDetails": [
+                  {
+                    "startLine": 11,
+                    "oursLines": 1,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 41,
+                    "oursLines": 2,
+                    "theirsLines": 2
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 3,
+                "hunkDetails": [
+                  {
+                    "startLine": 9,
+                    "oursLines": 2,
+                    "theirsLines": 1
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 17,
+                "hunkDetails": [
+                  {
+                    "startLine": 37,
+                    "oursLines": 8,
+                    "theirsLines": 9
+                  }
+                ]
+              },
+              {
+                "path": "src/styles/components.css",
+                "type": "both modified",
+                "hunks": 3,
+                "conflictingLines": 112,
+                "hunkDetails": [
+                  {
+                    "startLine": 150,
+                    "oursLines": 7,
+                    "theirsLines": 48
+                  },
+                  {
+                    "startLine": 212,
+                    "oursLines": 4,
+                    "theirsLines": 5
+                  },
+                  {
+                    "startLine": 230,
+                    "oursLines": 19,
+                    "theirsLines": 29
+                  }
+                ]
+              },
+              {
+                "path": "src/types.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 16,
+                "hunkDetails": [
+                  {
+                    "startLine": 32,
+                    "oursLines": 2,
+                    "theirsLines": 14
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1710
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1689,
+            "tests": {
+              "passed": 60,
+              "failed": 0,
+              "total": 60
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 392
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1366,
+            "tests": {
+              "passed": 63,
+              "failed": 0,
+              "total": 63
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [
+            "ExportMenu"
+          ],
+          "feature-b": [
+            "FiltersMenu"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "EXPORT_FORMATS",
+            "EXPORT_FORMAT_LABELS",
+            "ExportFile",
+            "ExportFormat",
+            "ExportMenu",
+            "ExportRecord",
+            "downloadFile",
+            "exportDocuments",
+            "orderExportFormats",
+            "toCsv",
+            "toExportRecord",
+            "toJson",
+            "toMarkdown"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DocumentFilters",
+            "EMPTY_FILTERS",
+            "EMPTY_QUERY",
+            "FiltersMenu",
+            "LIST_STATE_STORAGE_KEY",
+            "ListQuery",
+            "countActiveFilters",
+            "filterDocuments",
+            "isQueryActive",
+            "loadListQuery",
+            "normalizeListQuery",
+            "saveListQuery",
+            "toggleKind"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 112078,
+        "ok": true,
+        "numTurns": 39,
+        "costUsd": 0.6700048,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 26,
+          "outputTokens": 11901,
+          "cacheReadInputTokens": 461884,
+          "cacheCreationInputTokens": 42438
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "cat package.json && ls -R src && for f in src/components/Button.tsx src/types.ts src/lib/settings.ts src/lib/settings.test.ts src/styles/components.css; do echo \"=== $f\"; cat -n $f; done"
+          },
+          {
+            "tool": "Bash",
+            "target": "python3 - <<'EOF'\np='src/styles/components.css'\ns=open(p).read()\nstart=s.index('<<<<<<< HEAD\\n/* Menu')\nend=s.index('/* Document list */')\nnew='''/* Menu (menu button with a dropdown list) */\n\n.menu {"
+          }
+        ],
+        "finalMessage": "The merge is finished. I resolved all nine conflicted files, and both features now work together: feature-a's Export menu with a default format setting, and feature-b's search, Filters menu and \"Remember search and filters\" setting. `npm run build` succeeds and `npm test` passes (11 files, 89 tests). Staging and the commit are untouched.\n\nHow each conflict was resolved:\n- **`types.ts`, `lib/settings.ts`**: `Settings` has both new fields, `defaultExportFormat` and `rememberListState`. Both get defaults and both are checked when saved settings are loaded.\n- **`Toolbar.tsx`**: I kept feature-b's three-group layout (title, search and filters, actions) and put the Export menu in the actions group right before \"New document\". It's disabled when no documents are listed.\n- **`DocumentsPage.tsx`**: only the imports clashed. It now imports both the export helpers and the filter helpers.\n- **`Button.tsx`**: the two branches only differed in the props type. I kept feature-a's `ComponentPropsWithRef`, since both menus pass a `ref` to `Button`.\n- **`components.css`**: kept both feature-a's menu styles and feature-b's search box and filters styles. Git had mixed the two dropdowns' shared lines together, so I rebuilt `.menu__list` and `.filters__panel` in full.\n- **Tests**: all tests from both branches are kept. In `Toolbar.test.tsx` I used feature-b's helper, which takes props to override, and gave it the export props. I also changed feature-a's call `renderToolbar(undefined, 0)` to `renderToolbar({ count: 0, total: 0 })` to fit that helper.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 398
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1554,
+            "tests": {
+              "passed": 89,
+              "failed": 0,
+              "total": 89
+            }
+          }
+        }
+      },
+      "outcome": "textual-conflict"
+    },
+    {
+      "index": 3,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 356760,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 216550,
+          "ok": true,
+          "numTurns": 37,
+          "costUsd": 1.0610524,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 40,
+            "outputTokens": 22897,
+            "cacheReadInputTokens": 899442,
+            "cacheCreationInputTokens": 52883
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in src/types.ts src/components/*.tsx src/pages/*.tsx src/hooks/*.tsx src/lib/settings.ts src/lib/settings.test.ts src/lib/documents.ts src/lib/format.ts src/test/*; do echo \"=== $f\"; cat \"$f\"; d"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\np='src/lib/settings.ts'\ns=open(p).read()\ns=s.replace(\"import type { Density, Settings, SortKey } from '../types';\",\"import type { Density, ExportFormat, Settings, SortKey } from '../"
+            }
+          ],
+          "finalMessage": "I've added the Export button and menu, the \"Default export format\" setting, and tests. `npm test` passes (62 tests across 10 files, up from 34 in 7), `npm run build` passes, and nothing is committed. I only checked this in tests (jsdom); I didn't try a real download in a browser.\n\n**What's new**\n- `src/lib/export.ts` turns the documents into CSV, JSON or Markdown, and sets the file names and the order of the menu items.\n- `src/lib/download.ts` does the actual file download in the browser.\n- `src/components/ExportMenu.tsx` is the dropdown. It sits in the toolbar right before \"New document\" and is disabled when the list is empty.\n- The page exports the documents exactly as shown, in their current sort order.\n- **Keyboard:** Enter, Space or the arrow keys open the menu. Arrow keys, Home and End move between items, and Enter or Space picks one. Escape, Tab, a click outside or picking an item closes it, and focus goes back to the button (except after Tab or a click outside).\n- **Settings:** `defaultExportFormat` (default `csv`) is saved with the other settings, and an invalid saved value falls back to CSV. The Settings page has a matching dropdown.\n- **Styles:** a new \"Menu\" block in `src/styles/components.css`, using only the existing design tokens.\n\n**Choices you may want to change**\n- **Type field:** exports the internal value (`presentation`), not the label shown in the list (\"Presentation\"). This matches your request for the raw timestamp and byte count. Changing it is one line in `toExportRecord`.\n- **Column names:** CSV and Markdown headers are `Title, Type, Owner, Last updated, Size (bytes), Starred`. JSON keys are `title, type, owner, updatedAt, sizeBytes, starred`.\n- **Owner:** always exported, even when the owner column is hidden in Settings.\n- **CSV:** lines end with CRLF, the standard CSV line ending, and a value containing a carriage return is also quoted.\n- **Markdown:** `|` and `\\` are escaped, and line breaks inside a value become spaces so the table stays intact.\n- **`Button.tsx`:** now accepts a `ref`, which the menu needs to return focus to the button.\n- **Existing tests:** I updated the `Toolbar.test.tsx` setup for the two new required props, and extended the \"saves each change\" test in `SettingsPage.test.tsx` to cover the new setting.\n\n**Not done (you didn't ask for these)**\n- There's no UTF-8 byte-order mark on the CSV, so Excel may garble accented names.\n- Values starting with `=`, `+`, `-` or `@` aren't neutralised. Those can run as formulas when the CSV is opened in a spreadsheet.",
+          "commit": "dfd373beec77f9c2817fec9c8189a76d8fab9f6f",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/ExportMenu.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/ExportMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/download.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/download.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 740,
+            "deletions": 10
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 237064,
+          "ok": true,
+          "numTurns": 33,
+          "costUsd": 1.1600526,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 30,
+            "outputTokens": 26619,
+            "cacheReadInputTokens": 741083,
+            "cacheCreationInputTokens": 59917
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='src/types.ts'\ns=open(p).read()\ns=s.replace(\"\"\"export type Density\"\"\",\"\"\"/** What narrows the document list. An empty `kinds` list means every kind. */\nexport interface D"
+            }
+          ],
+          "finalMessage": "Search and filters are in place, and both `npm test` (65 tests, up from 34) and `npm run build` pass. Nothing is committed. I haven't opened the app in a browser, so the layout, the wrapping below 720px and the dropdown position are untested by eye. Please check those when you review.\n\n**New files**\n- `src/lib/filter.ts`: the filtering itself, plus the filter count and loading and saving the remembered filters. Tests are in `filter.test.ts`.\n- `src/components/SearchBox.tsx`: the search box. Its clear button puts focus back in the box.\n- `src/components/FilterMenu.tsx`: the Filters button and its dropdown. Opening it moves focus to the first checkbox. Escape closes it and returns focus to the button; so do a click outside and tabbing out.\n\n**Changed files**\n- `Toolbar.tsx`: now has the three groups, and the count switches to \"x of y documents\" while a search or filter is active. It takes three new props: `total`, `filters` and `onFiltersChange`.\n- `DocumentsPage.tsx`: holds the filter state and shows the \"No documents match\" empty state with its \"Clear search and filters\" button. \"No documents yet\" still shows when the list is really empty.\n- `EmptyState.tsx`: has an optional `action` prop for that button.\n- `Button.tsx`: accepts a `ref`, so focus can return to the Filters button.\n- Settings: `rememberFilters` (off by default) is stored with the other settings and has a checkbox and hint in \"Document list\".\n- `components.css`: all new styles, using only existing tokens, including the unused `--shadow-popover` for the dropdown.\n\n**Choices you might want to change**\n- **Remembered filters:** they are saved under their own key, `folio.filters`, not inside the settings object. While the setting is off, that key is deleted, so switching it on later doesn't bring back old filters. \"Reset to defaults\" turns the setting off.\n- **Search matching:** spaces at the start and end of the search text are ignored, so a search of only spaces counts as no search.\n- **Filter semantics:** ticking several types shows documents of any of those types. \"Starred only\" and the search then narrow that further.\n- **The Filters count:** it counts each ticked type plus \"Starred only\", but not the search text. So PDF + Starred shows \"Filters (2)\".\n- **ARIA roles:** the button has `aria-haspopup=\"dialog\"` and the dropdown is a labelled `role=\"dialog\"`. I didn't use `menu`, because a menu is meant for actions rather than checkboxes.\n- **Existing Toolbar tests:** I had to update their render helper to pass the new props. Their assertions are unchanged.\n\n**Something to decide:** if a search or filter is active and you click \"New document\", the new \"Untitled document\" note may be hidden. Only the count changes, for example to \"1 of 11 documents\". I left it alone; clearing the filters when a document is created would be a one-line change if you want it.",
+          "commit": "d2adf698f6f588e0b92d598d200a4e709d46b445",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/EmptyState.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/FilterMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/SearchBox.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/filter.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/filter.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 843,
+            "deletions": 52
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/components/Button.tsx",
+        "src/components/Toolbar.test.tsx",
+        "src/components/Toolbar.tsx",
+        "src/lib/settings.test.ts",
+        "src/lib/settings.ts",
+        "src/pages/DocumentsPage.test.tsx",
+        "src/pages/DocumentsPage.tsx",
+        "src/pages/SettingsPage.test.tsx",
+        "src/pages/SettingsPage.tsx",
+        "src/styles/components.css",
+        "src/types.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 8,
+        "conflictHunks": 13,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 13,
+                "hunkDetails": [
+                  {
+                    "startLine": 16,
+                    "oursLines": 6,
+                    "theirsLines": 7
+                  }
+                ]
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "type": "both modified",
+                "hunks": 3,
+                "conflictingLines": 43,
+                "hunkDetails": [
+                  {
+                    "startLine": 4,
+                    "oursLines": 3,
+                    "theirsLines": 4
+                  },
+                  {
+                    "startLine": 34,
+                    "oursLines": 5,
+                    "theirsLines": 6
+                  },
+                  {
+                    "startLine": 94,
+                    "oursLines": 19,
+                    "theirsLines": 6
+                  }
+                ]
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 8,
+                "hunkDetails": [
+                  {
+                    "startLine": 25,
+                    "oursLines": 5,
+                    "theirsLines": 3
+                  }
+                ]
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 6,
+                "hunkDetails": [
+                  {
+                    "startLine": 11,
+                    "oursLines": 1,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 41,
+                    "oursLines": 2,
+                    "theirsLines": 2
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 3,
+                "hunkDetails": [
+                  {
+                    "startLine": 9,
+                    "oursLines": 2,
+                    "theirsLines": 1
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 25,
+                "hunkDetails": [
+                  {
+                    "startLine": 37,
+                    "oursLines": 16,
+                    "theirsLines": 9
+                  }
+                ]
+              },
+              {
+                "path": "src/styles/components.css",
+                "type": "both modified",
+                "hunks": 3,
+                "conflictingLines": 98,
+                "hunkDetails": [
+                  {
+                    "startLine": 159,
+                    "oursLines": 7,
+                    "theirsLines": 45
+                  },
+                  {
+                    "startLine": 220,
+                    "oursLines": 2,
+                    "theirsLines": 3
+                  },
+                  {
+                    "startLine": 234,
+                    "oursLines": 19,
+                    "theirsLines": 22
+                  }
+                ]
+              },
+              {
+                "path": "src/types.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 4,
+                "hunkDetails": [
+                  {
+                    "startLine": 39,
+                    "oursLines": 2,
+                    "theirsLines": 2
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1626
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1505,
+            "tests": {
+              "passed": 62,
+              "failed": 0,
+              "total": 62
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 363
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1228,
+            "tests": {
+              "passed": 65,
+              "failed": 0,
+              "total": 65
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [
+            "ExportMenu"
+          ],
+          "feature-b": [
+            "FilterMenu",
+            "SearchBox"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "EXPORT_FILES",
+            "EXPORT_FORMATS",
+            "EXPORT_LABELS",
+            "ExportFormat",
+            "ExportMenu",
+            "ExportMenuProps",
+            "ExportRecord",
+            "downloadTextFile",
+            "escapeCsvField",
+            "escapeMarkdownCell",
+            "orderedExportFormats",
+            "serializeDocuments",
+            "toCsv",
+            "toExportRecord",
+            "toJson",
+            "toMarkdown"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DocumentFilters",
+            "EMPTY_FILTERS",
+            "FILTERS_STORAGE_KEY",
+            "FilterMenu",
+            "SearchBox",
+            "activeFilterCount",
+            "clearSavedFilters",
+            "filterDocuments",
+            "isFiltering",
+            "loadFilters",
+            "normalizeFilters",
+            "saveFilters",
+            "toggleKind"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 108384,
+        "ok": true,
+        "numTurns": 29,
+        "costUsd": 0.6829845999999999,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 16,
+          "outputTokens": 12606,
+          "cacheReadInputTokens": 299043,
+          "cacheCreationInputTokens": 46374
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "for f in src/components/Toolbar.test.tsx src/components/Toolbar.tsx src/lib/settings.test.ts src/lib/settings.ts src/pages/DocumentsPage.tsx src/pages/SettingsPage.test.tsx src/styles/components.css s"
+          },
+          {
+            "tool": "Bash",
+            "target": "python3 - <<'EOF'\nimport re\ndef sub(path, old, new):\n    s=open(path).read()\n    assert s.count(old)==1, (path, old[:40])\n    open(path,'w').write(s.replace(old,new))\n\nsub('src/types.ts', \"\"\"<<<<<<< H"
+          }
+        ],
+        "finalMessage": "The merge is resolved: all eight conflicted files have no conflict markers left. `npm run build` passes, and `npm test` passes all 93 tests in 11 files. Staging and the commit are untouched, as you asked.\n\nBoth features are kept in every file:\n\n- **Settings** (`src/types.ts`, `src/lib/settings.ts`): settings now hold both `defaultExportFormat` (default `'csv'`) and `rememberFilters` (default `false`). Each one is checked separately when stored settings are loaded.\n- **Toolbar** (`src/components/Toolbar.tsx`): I used feature-b's three-part layout, with search and filters in the middle. Feature-a's Export menu sits in the right-hand group, just before \"New document\", which is where feature-a's test expects it. It is still disabled when no documents are listed.\n- **Documents page** (`src/pages/DocumentsPage.tsx`): the only conflict was in the imports, so I kept both the export and the filter imports. The page already used both features otherwise.\n- **Styles** (`src/styles/components.css`): the two branches had each turned the same popover rule into their own dropdown style, with different sizes and padding. I gave each its own complete rule, so the Export menu and the filter popover keep their own look.\n- **Tests**: I kept every test from both branches. Feature-b's second test setup in `Toolbar.test.tsx` was outside the conflict, but it didn't pass the two new Export props. I added placeholder values there so it type-checks. In the other setup, the \"total\" count now matches the listed count, so the Export test for an empty list still works.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 399
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1865,
+            "tests": {
+              "passed": 93,
+              "failed": 0,
+              "total": 93
+            }
+          }
+        }
+      },
+      "outcome": "textual-conflict"
+    },
+    {
+      "index": 4,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 373066,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 232667,
+          "ok": true,
+          "numTurns": 41,
+          "costUsd": 1.1712936,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 44,
+            "outputTokens": 24262,
+            "cacheReadInputTokens": 1072708,
+            "cacheCreationInputTokens": 58917
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/types.ts src/components/*.tsx src/lib/documents.ts src/lib/settings.ts src/lib/format.ts src/lib/sort.ts src/hooks/*.tsx src/pages/*.tsx src/test/*.ts* src/styles/tokens.css src"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='src/types.ts'; s=open(p).read()\ns=s.replace(\"\"\"export type Density = 'comfortable' | 'compact';\n\"\"\",\"\"\"export type Density = 'comfortable' | 'compact';\n\nexport type Expo"
+            }
+          ],
+          "finalMessage": "The Export menu is in place. `npm run build` passes, and `npm test` passes all 63 tests (the original 34 plus 29 new ones). Nothing is committed and no dependencies were added. I haven't clicked through it in a real browser, so the jsdom tests are the only check so far.\n\n**What it does**\n- **Button:** \"Export\" sits in the Documents toolbar just before \"New document\". It is disabled when the list is empty.\n- **Menu:** it lists CSV, JSON and Markdown, with the default format first and labelled \"(default)\". It exports what the list currently shows, in that order, as `documents.csv`, `documents.json` or `documents.md`.\n- **Closing:** the menu closes when you pick a format, press Escape, click outside it, press Tab, or click the button again.\n- **Keyboard:** the button has `aria-haspopup=\"menu\"` and `aria-expanded`. Enter, Space or ↓ opens the menu on the first item and ↑ opens it on the last. Inside it, ↑/↓ wrap around, Home/End jump to the ends, and Enter/Space pick the focused item. Focus goes back to the button when the menu closes.\n- **Settings:** \"Default export format\" is a dropdown in the \"Document list\" section. It is saved with the other settings, and an unknown stored value falls back to CSV, which is the default.\n- **Styles:** the `.menu*` styles are in `src/styles/components.css` and use only the existing tokens, including the `--shadow-popover` token that was already there.\n\n**Choices you may want to change**\n- **Type values:** the type column uses the internal value (`note`, `pdf`) rather than the label shown in the list (\"Note\", \"PDF\").\n- **CSV details:** the header is `Title,Type,Owner,Last updated,Size (bytes),Starred`, lines end in CRLF (the CSV standard), and starred is written as `true`/`false`.\n- **JSON keys:** `title, type, owner, updatedAt, sizeBytes, starred`. The internal `id` is left out.\n- **Markdown cells:** `|` and `\\` are escaped and line breaks become `<br>`.\n- **Owner column:** the owner is always exported, even when the column is hidden in Settings.\n- **`Button` change:** its props now use `ComponentPropsWithRef<'button'>` so the menu can return focus to it. Existing uses are unaffected.\n\n**Not done**\n- **Spreadsheet formulas:** titles starting with `=`, `+`, `-` or `@` are not escaped, so a spreadsheet app opening the CSV could treat them as formulas.\n- **Excel and accents:** the CSV has no UTF-8 marker at the start, so Excel may garble accented titles.\n\nBoth are small additions if you want them.\n\n**Files**\n- **New:** `src/lib/export.ts` (the three formats, file names, menu order), `src/lib/download.ts` (the file download), `src/components/ExportMenu.tsx`, and a test file next to each.\n- **Changed:** `Toolbar`, `DocumentsPage`, `SettingsPage`, `settings.ts`, `types.ts`, `Button.tsx` and `components.css`, plus their tests.",
+          "commit": "f833ba44bda55ac623908c49d14bb2741004f2fd",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/ExportMenu.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/ExportMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/download.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/download.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 770,
+            "deletions": 11
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 271944,
+          "ok": true,
+          "numTurns": 38,
+          "costUsd": 1.3662514000000001,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 48,
+            "outputTokens": 29018,
+            "cacheReadInputTokens": 1285417,
+            "cacheCreationInputTokens": 66077
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in src/types.ts src/App.tsx src/components/*.tsx src/hooks/*.ts* src/lib/*.ts src/pages/*.tsx src/test/* src/styles/*.css vite.config.ts; do echo \"=== $f\"; cat \"$f\"; done"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\np='src/types.ts'\ns=open(p).read()\ns=s.replace(\"\"\"  showOwner: boolean;\n}\"\"\",\"\"\"  showOwner: boolean;\n  /** Restore the last search text and filters on the next visit to the document "
+            },
+            {
+              "tool": "Bash",
+              "target": "sed -i '' \"s/await userEvent.type(search(), 'a');/await userEvent.type(search(), 'bud');/; s/toHaveValue('a');/toHaveValue('bud');/\" src/pages/DocumentsPage.test.tsx && npm test 2>&1 | tail -40 && npm"
+            }
+          ],
+          "finalMessage": "Search and filters are in on the Documents page. `npm run build` passes and `npm test` passes: 66 tests, up from 34, with all the existing ones still green and no warnings. Nothing is committed and no dependencies were added. I haven't opened the app in a browser, so the 720px wrapping and the dropdown's look are only checked by reading the CSS, not by seeing them.\n\n**What it does**\n- **Search box:** filters by title as you type, case-insensitive, matching anywhere. Spaces at either end are ignored, and a search of only spaces counts as no search. The × button appears when there's text, clears it and puts the cursor back in the box. Escape also clears it, and I hid the browser's own clear button so there aren't two.\n- **Filters button:** opens a dropdown with the four type checkboxes, \"Starred only\" and \"Clear filters\".\n  - Checking several types shows any of them. \"Starred only\" narrows further.\n  - The button reads \"Filters (n)\", where n is one per checked type plus one for \"Starred only\". The search text isn't counted.\n  - \"Clear filters\" resets the checkboxes but keeps the search text. It's greyed out when no filter is on.\n- **Keyboard and closing:** the button has `aria-haspopup=\"dialog\"`, `aria-expanded` and `aria-controls`.\n  - Opening it moves focus to the first checkbox.\n  - Escape closes it and returns focus to the button.\n  - It also closes on a click outside, or when you Tab out of it.\n- **Toolbar layout:** three groups, with the search box taking the free space in the middle. Below 720px each group gets its own row. The count reads \"3 of 10 documents\" while a search or filter is on, otherwise \"10 documents\".\n- **No matches:** you get a \"No matching documents\" message with a \"Clear search and filters\" button. If the list is actually empty, you still get \"No documents yet\".\n- **Settings:** the \"Remember search and filters\" checkbox is off by default and saved with the other settings.\n  - The search and filters themselves are stored separately, under `folio.documentFilters`, so typing doesn't rewrite the settings on every keystroke.\n  - Turning the option off, or \"Reset to defaults\", deletes what was stored, so turning it back on starts clean.\n\n**Things you might not expect in the diff**\n- With remembering off, the search and filters reset when you go to Settings and back, not only on reload. That's because the Documents page is rebuilt each time you return to it; the document list itself already resets the same way.\n- To share the storage, the settings context now also provides it, and its type includes `removeItem`. `Button` accepts a `ref`, and `EmptyState` takes an `action` prop.\n- In `Toolbar.test.tsx` I changed the shared setup so it passes the new required `filters` props. The four existing tests and what they check are unchanged.\n- Styles are in `components.css` and use the existing tokens, including `--shadow-popover`, which was defined but unused until now. I removed `.toolbar__spacer`, which nothing uses any more.\n\nThe filtering rules are in `src/lib/filters.ts` (tests in `filters.test.ts`), and the new parts are `SearchBox.tsx` and `FilterMenu.tsx`. The page and settings tests also cover remembering on and off across visits.",
+          "commit": "2280a15631b09e45f2e550dad05425eb678f8237",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/EmptyState.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/FilterMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/SearchBox.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useSettings.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/filters.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/filters.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 918,
+            "deletions": 58
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/components/Button.tsx",
+        "src/components/Toolbar.test.tsx",
+        "src/components/Toolbar.tsx",
+        "src/lib/settings.ts",
+        "src/pages/DocumentsPage.test.tsx",
+        "src/pages/DocumentsPage.tsx",
+        "src/pages/SettingsPage.test.tsx",
+        "src/pages/SettingsPage.tsx",
+        "src/styles/components.css",
+        "src/types.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 8,
+        "conflictHunks": 13,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "src/components/Button.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 2,
+                "hunkDetails": [
+                  {
+                    "startLine": 1,
+                    "oursLines": 1,
+                    "theirsLines": 1
+                  }
+                ]
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 12,
+                "hunkDetails": [
+                  {
+                    "startLine": 16,
+                    "oursLines": 6,
+                    "theirsLines": 6
+                  }
+                ]
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "type": "both modified",
+                "hunks": 3,
+                "conflictingLines": 43,
+                "hunkDetails": [
+                  {
+                    "startLine": 4,
+                    "oursLines": 3,
+                    "theirsLines": 4
+                  },
+                  {
+                    "startLine": 34,
+                    "oursLines": 5,
+                    "theirsLines": 6
+                  },
+                  {
+                    "startLine": 90,
+                    "oursLines": 19,
+                    "theirsLines": 6
+                  }
+                ]
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 6,
+                "hunkDetails": [
+                  {
+                    "startLine": 11,
+                    "oursLines": 1,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 41,
+                    "oursLines": 2,
+                    "theirsLines": 2
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 3,
+                "hunkDetails": [
+                  {
+                    "startLine": 9,
+                    "oursLines": 2,
+                    "theirsLines": 1
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 26,
+                "hunkDetails": [
+                  {
+                    "startLine": 38,
+                    "oursLines": 8,
+                    "theirsLines": 18
+                  }
+                ]
+              },
+              {
+                "path": "src/styles/components.css",
+                "type": "both modified",
+                "hunks": 3,
+                "conflictingLines": 116,
+                "hunkDetails": [
+                  {
+                    "startLine": 159,
+                    "oursLines": 7,
+                    "theirsLines": 52
+                  },
+                  {
+                    "startLine": 225,
+                    "oursLines": 4,
+                    "theirsLines": 5
+                  },
+                  {
+                    "startLine": 243,
+                    "oursLines": 23,
+                    "theirsLines": 25
+                  }
+                ]
+              },
+              {
+                "path": "src/types.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 12,
+                "hunkDetails": [
+                  {
+                    "startLine": 32,
+                    "oursLines": 2,
+                    "theirsLines": 10
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1634
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1464,
+            "tests": {
+              "passed": 63,
+              "failed": 0,
+              "total": 63
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 358
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1235,
+            "tests": {
+              "passed": 66,
+              "failed": 0,
+              "total": 66
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [
+            "ExportMenu"
+          ],
+          "feature-b": [
+            "FilterMenu",
+            "SearchBox"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "EXPORT_FORMATS",
+            "EXPORT_LABELS",
+            "ExportFormat",
+            "ExportMenu",
+            "ExportMenuProps",
+            "ExportRecord",
+            "csvField",
+            "downloadFile",
+            "exportFileName",
+            "exportMimeType",
+            "markdownCell",
+            "orderExportFormats",
+            "serializeDocuments",
+            "toCsv",
+            "toExportRecord",
+            "toJson",
+            "toMarkdown"
+          ],
+          "feature-b": [
+            "AppStorage",
+            "DOCUMENT_KINDS",
+            "DocumentFilters",
+            "FILTERS_STORAGE_KEY",
+            "FilterMenu",
+            "SearchBox",
+            "countActiveFilters",
+            "emptyFilters",
+            "filterDocuments",
+            "forgetFilters",
+            "hasSearch",
+            "isFiltering",
+            "isRecord",
+            "loadFilters",
+            "normalizeFilters",
+            "saveFilters",
+            "toggleKind"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 89907,
+        "ok": true,
+        "numTurns": 28,
+        "costUsd": 0.6002974000000001,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 16,
+          "outputTokens": 10703,
+          "cacheReadInputTokens": 261147,
+          "cacheCreationInputTokens": 41743
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration; for f in src/components/Button.tsx src/components/Toolbar.test.tsx src/components/Toolbar.tsx src/lib/setting"
+          },
+          {
+            "tool": "Bash",
+            "target": "python3 - <<'EOF'\nimport re\ndef sub(path, old, new):\n    s=open(path).read()\n    assert s.count(old)==1, (path, old[:40])\n    open(path,'w').write(s.replace(old,new))\n\nsub('src/types.ts', \"\"\"<<<<<<< H"
+          }
+        ],
+        "finalMessage": "The merge is finished: all eight conflicted files are resolved and nothing from either branch was dropped. `npm run build` succeeds and `npm test` passes all 95 tests in 11 files. No conflict markers are left in `src/`. I didn't touch staging or the commit.\n\nHow each conflict was settled:\n- **`types.ts` and `lib/settings.ts`**: `Settings` now has both new fields, `defaultExportFormat` (feature-a, default `'csv'`) and `rememberFilters` (feature-b, default `false`). `normalizeSettings` validates both, and the `DocumentFilters` type from feature-b is kept.\n- **`Toolbar.tsx`**: it has everything from both branches. From feature-b: the search box and filter menu in the middle, plus the \"n of total\" count while filtering. From feature-a: the Export menu. Export sits just before \"New document\" in the end group, which is the order feature-a's test checks.\n- **`Toolbar.test.tsx`**: I added the props each branch's helpers were missing, since the props both branches added are required. The simple render now also gets the filter props, and the filter-testing harness now also gets the export props. It also keeps feature-a's `count` parameter, which the \"disables Export when nothing is listed\" test needs.\n- **`Button.tsx`**: I kept feature-a's `ComponentPropsWithRef<'button'>`. It already includes `ref`, so feature-b's separate `ref?: Ref<HTMLButtonElement>` line was redundant and is gone.\n- **`DocumentsPage.tsx`**: it imports both the export helpers and the filter helpers.\n- **`SettingsPage.test.tsx`**: all three tests are kept: the export-format reload test and the two \"Remember search and filters\" tests.\n- **`components.css`**: both rule sets are written out in full: the dropdown `.menu*` styles and the search box and filter menu styles. In the conflict, `.menu` and `.filter-menu__panel` had been sharing one positioning block; each now has its own complete copy.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 404
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1681,
+            "tests": {
+              "passed": 95,
+              "failed": 0,
+              "total": 95
+            }
+          }
+        }
+      },
+      "outcome": "textual-conflict"
+    },
+    {
+      "index": 5,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 336002,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 196897,
+          "ok": true,
+          "numTurns": 38,
+          "costUsd": 0.995741,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 36,
+            "outputTokens": 21882,
+            "cacheReadInputTokens": 704505,
+            "cacheCreationInputTokens": 52132
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "cd \"$PWD\"; git ls-files | grep -v node_modules | head -100; cat package.json; ls; cat CLAUDE.md 2>/dev/null"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd src; for f in types.ts components/*.tsx hooks/*.tsx lib/documents.ts lib/settings.ts lib/format.ts lib/settings.test.ts pages/*.tsx test/*; do echo \"=== $f\"; cat $f; done"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd src && tail -n +1 types.ts components/*.tsx hooks/*.tsx lib/documents.ts lib/settings.ts lib/format.ts lib/settings.test.ts pages/*.tsx test/* ../README.md"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='src/types.ts'\ns=open(p).read()\ns=s.replace(\"\"\"export type Density = 'comfortable' | 'compact';\n\"\"\",\"\"\"export type Density = 'comfortable' | 'compact';\n\nexport type Expor"
+            }
+          ],
+          "finalMessage": "The Export menu is in place. `npm test` passes (58 tests: the original 34 plus 24 new ones) and `npm run build` passes. Nothing is committed and no dependencies were added. I tested it with unit tests in jsdom only; I didn't open the app in a browser, so the actual file download and the dropdown's look are untested.\n\n**How it works**\n- **Export button:** it sits right before \"New document\" and is disabled when the list is empty. It opens a menu with the default format first, labelled \"(default)\". Picking a format downloads `documents.csv`, `documents.json` or `documents.md`, with the documents in the order currently shown.\n- **Keyboard and closing:** the menu closes when you pick a format, on Escape, on a click outside it, and when you Tab away. From the keyboard:\n  - Enter, Space or ↓ opens the menu on the first item; ↑ opens it on the last.\n  - ↑/↓ move between items and wrap around; Home and End jump to the ends.\n  - Enter or Space picks an item.\n  - Escape and picking a format both put focus back on the Export button.\n  - The button has `aria-haspopup=\"menu\"` and `aria-expanded`.\n- **Settings:** \"Default export format\" is a dropdown in the \"Document list\" section. It is saved with the other settings, and an unknown stored value falls back to CSV.\n- **Styles:** they are in `src/styles/components.css` and use only the existing design tokens, including the `--shadow-popover` token that was already there but unused.\n\n**Choices you may want to change**\n- **Type is exported as the raw value** (`presentation`, `pdf`), not the label shown in the list (\"Presentation\", \"PDF\"). I did this to match your request for the raw ISO date and byte count. Using the label instead is a one-line change in `toExportRecord`.\n- **Field names:**\n  - CSV and Markdown headings: `Title, Type, Owner, Last updated, Size (bytes), Starred`.\n  - JSON keys: `title, type, owner, lastUpdated, sizeBytes, starred`.\n- **CSV:** lines end in `\\r\\n`, the standard for CSV files. Values containing a carriage return are quoted too, as well as those with a comma, a double quote or a newline.\n- **Markdown:** `|` and `\\` are escaped, and line breaks become `<br>` so a title can't break the table.\n\n**Other changes**\n- `Button` now accepts a `ref` so the menu can move focus back to it.\n- `Toolbar` has two new required props, `defaultExportFormat` and `onExport`. Its existing test file was updated to pass them.\n\n**New files**\n- `src/lib/export.ts`: turns documents into CSV, JSON or Markdown.\n- `src/lib/download.ts`: saves the file in the browser.\n- `src/components/ExportMenu.tsx`: the button and menu.\n- `src/lib/export.test.ts`: tests for the serialisation.\n\nMenu, settings and page tests were added to the existing test files. The page test checks that a JSON export follows the on-screen sort order.\n\nExported values that begin with `=`, `+`, `-` or `@` are not escaped, so a spreadsheet may treat a CSV value like that as a formula. You didn't ask for that protection, so I left it out; it's easy to add if documents can come from other people.",
+          "commit": "3109856f4612b87be41dda2e20c4154d2925c247",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/ExportMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/download.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 689,
+            "deletions": 11
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 225218,
+          "ok": true,
+          "numTurns": 33,
+          "costUsd": 1.159165,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 36,
+            "outputTokens": 24948,
+            "cacheReadInputTokens": 861265,
+            "cacheCreationInputTokens": 60976
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/App.tsx src/components/*.tsx src/data/documents.ts src/hooks/*.ts* src/lib/*.ts src/pages/*.tsx src/test/* src/types.ts vite.config.ts tsconfig.json; do echo \"=== $f\"; cat \"$f\";"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\np='src/hooks/useSettings.tsx'\ns=open(p).read()\ns=s.replace(\"\"\"  resetSettings: () => void;\n}\"\"\",\"\"\"  resetSettings: () => void;\n  /** The storage settings are persisted in; other per"
+            }
+          ],
+          "finalMessage": "Search and filters are working on the Documents page, and the \"Remember search and filters\" setting is in place. `npm test` passes (66 tests across 8 files, the old ones included) and `npm run build` succeeds. Nothing is committed and no dependencies were added. I haven't opened it in a browser, so the 720px wrapping and the dropdown position have only been checked through tests, not by eye.\n\n**Where things are**\n- **Filtering logic** is in the new `src/lib/filters.ts`. A document has to match all three: the search text, the selected types, and \"Starred only\". No type ticked means every type is shown. Spaces around the search text are ignored.\n- **Filters dropdown** is the new `src/components/FiltersMenu.tsx`. When it opens, focus moves to the first checkbox; Escape closes it and puts focus back on the button. \"Clear filters\" resets the types and \"Starred only\" but keeps the search text. The empty-state button clears everything.\n- **Toolbar** now has the three groups, the search box with its clear button, and the count. Styles are in `components.css` and use only the existing tokens.\n- **Empty state** for \"nothing matches\" only appears when there are documents but none match. With no documents at all you still get \"No documents yet\".\n\n**Decisions worth checking in review**\n- **Where remembered filters are stored:** the checkbox itself is saved with the other settings. The search text and filters go under a separate key, `folio.documentFilters`, so the settings object holds preferences only. To reach the same storage, the settings context now also exposes `storage`.\n- **When the setting is off,** the Documents page deletes any saved filters when it loads, so a search isn't kept in the browser after you opt out.\n- **\"Filters (n)\"** counts each ticked type plus \"Starred only\", not the search. The \"3 of 10 documents\" form shows when either a search or a filter is active.\n- **Small API changes:** `Toolbar` has a new optional `totalCount` prop (it defaults to `count`, so existing callers still work) and requires `filters` and `onFiltersChange`. I updated the render helper in `Toolbar.test.tsx` to pass them; the existing test cases themselves are unchanged. `Button` now accepts a `ref` so the dropdown can return focus to it, and `EmptyState` has an optional `action` slot.\n- **Accessibility:** the dropdown is marked up as a non-modal dialog (`aria-haspopup=\"dialog\"`) rather than a menu, because it holds plain checkboxes.\n\n**Tests added**\n- `filters.test.ts` covers the filtering logic and saving/loading.\n- `Toolbar.test.tsx` covers search, the clear button, the count, the dropdown contents, Escape, clicking outside and keyboard-only use.\n- The page tests cover filtering, the new empty state, and restoring filters with the setting on and off.\n- The settings tests cover the new checkbox.",
+          "commit": "459facb5a63f56d5a2347bea50e2ba6960f59df5",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/EmptyState.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/FiltersMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useSettings.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/filters.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/filters.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 836,
+            "deletions": 54
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/components/Button.tsx",
+        "src/components/Toolbar.test.tsx",
+        "src/components/Toolbar.tsx",
+        "src/lib/settings.test.ts",
+        "src/lib/settings.ts",
+        "src/pages/DocumentsPage.test.tsx",
+        "src/pages/DocumentsPage.tsx",
+        "src/pages/SettingsPage.test.tsx",
+        "src/pages/SettingsPage.tsx",
+        "src/styles/components.css",
+        "src/types.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 8,
+        "conflictHunks": 15,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "type": "both modified",
+                "hunks": 3,
+                "conflictingLines": 253,
+                "hunkDetails": [
+                  {
+                    "startLine": 5,
+                    "oursLines": 2,
+                    "theirsLines": 3
+                  },
+                  {
+                    "startLine": 27,
+                    "oursLines": 20,
+                    "theirsLines": 13
+                  },
+                  {
+                    "startLine": 124,
+                    "oursLines": 111,
+                    "theirsLines": 104
+                  }
+                ]
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "type": "both modified",
+                "hunks": 3,
+                "conflictingLines": 42,
+                "hunkDetails": [
+                  {
+                    "startLine": 5,
+                    "oursLines": 3,
+                    "theirsLines": 3
+                  },
+                  {
+                    "startLine": 34,
+                    "oursLines": 5,
+                    "theirsLines": 6
+                  },
+                  {
+                    "startLine": 114,
+                    "oursLines": 19,
+                    "theirsLines": 6
+                  }
+                ]
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 9,
+                "hunkDetails": [
+                  {
+                    "startLine": 25,
+                    "oursLines": 5,
+                    "theirsLines": 4
+                  }
+                ]
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 6,
+                "hunkDetails": [
+                  {
+                    "startLine": 11,
+                    "oursLines": 1,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 41,
+                    "oursLines": 2,
+                    "theirsLines": 2
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 3,
+                "hunkDetails": [
+                  {
+                    "startLine": 3,
+                    "oursLines": 1,
+                    "theirsLines": 2
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 3,
+                "hunkDetails": [
+                  {
+                    "startLine": 9,
+                    "oursLines": 2,
+                    "theirsLines": 1
+                  }
+                ]
+              },
+              {
+                "path": "src/styles/components.css",
+                "type": "both modified",
+                "hunks": 3,
+                "conflictingLines": 124,
+                "hunkDetails": [
+                  {
+                    "startLine": 143,
+                    "oursLines": 7,
+                    "theirsLines": 67
+                  },
+                  {
+                    "startLine": 224,
+                    "oursLines": 4,
+                    "theirsLines": 5
+                  },
+                  {
+                    "startLine": 242,
+                    "oursLines": 19,
+                    "theirsLines": 22
+                  }
+                ]
+              },
+              {
+                "path": "src/types.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 4,
+                "hunkDetails": [
+                  {
+                    "startLine": 40,
+                    "oursLines": 2,
+                    "theirsLines": 2
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1701
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1374,
+            "tests": {
+              "passed": 58,
+              "failed": 0,
+              "total": 58
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 372
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1269,
+            "tests": {
+              "passed": 66,
+              "failed": 0,
+              "total": 66
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [
+            "ExportMenu"
+          ],
+          "feature-b": [
+            "FiltersMenu"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "EXPORT_FORMATS",
+            "EXPORT_LABELS",
+            "ExportFile",
+            "ExportFormat",
+            "ExportMenu",
+            "ExportMenuProps",
+            "ExportRecord",
+            "csvValue",
+            "downloadFile",
+            "exportDocuments",
+            "markdownCell",
+            "orderExportFormats",
+            "toCsv",
+            "toExportRecord",
+            "toJson",
+            "toMarkdown"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DocumentFilters",
+            "EMPTY_FILTERS",
+            "FILTERS_STORAGE_KEY",
+            "FiltersMenu",
+            "SettingsStorage",
+            "clearSavedFilters",
+            "countActiveFilters",
+            "filterDocuments",
+            "isFiltering",
+            "loadFilters",
+            "normalizeFilters",
+            "saveFilters",
+            "toggleKind"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 99453,
+        "ok": true,
+        "numTurns": 32,
+        "costUsd": 0.6466324,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 24,
+          "outputTokens": 11042,
+          "cacheReadInputTokens": 430162,
+          "cacheCreationInputTokens": 42458
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration; for f in src/types.ts src/lib/settings.ts src/lib/settings.test.ts src/components/Toolbar.tsx src/components/"
+          },
+          {
+            "tool": "Bash",
+            "target": "python3 - <<'EOF'\nimport re\np='src/types.ts'; s=open(p).read()\ns=s.replace(\"\"\"<<<<<<< HEAD\n  /** Listed first\"\"\",\"\"\"  /** Listed first\"\"\").replace(\"\"\"=======\n  /** Restore\"\"\",\"\"\"  /** Restore\"\"\").repl"
+          }
+        ],
+        "finalMessage": "I've resolved all eight conflicted files, and the merged code keeps both features: the Export menu from feature-a and the search box and filters from feature-b. `npm run build` succeeds and `npm test` passes all 90 tests in 9 files. No conflict markers remain in `src/`. I didn't touch staging or the commit, so you still need to mark the files resolved (`git add`) and run `git commit` to finish the merge.\n\n- **`src/types.ts`, `src/lib/settings.ts`**: `Settings` now has both new fields, `defaultExportFormat` (defaults to `'csv'`) and `rememberFilters` (defaults to `false`). `normalizeSettings` checks each one on its own.\n- **`src/lib/settings.test.ts`**: both new tests are kept as separate `it` blocks.\n- **`src/components/Toolbar.tsx`**: I kept feature-b's layout, with the toolbar split into start, middle and end groups and the search box and Filters button in the middle. The Export menu sits in the end group, right before \"New document\", which is where feature-a's test expects it. The toolbar now takes both branches' props: `totalCount`, `filters`, `onFiltersChange`, `defaultExportFormat` and `onExport`.\n- **`src/components/Toolbar.test.tsx`**: both test helpers now pass every required prop, filters and export alike, and all test groups from both branches are kept: export menu, count, search and filters.\n- **`src/pages/DocumentsPage.tsx` / `.test.tsx`**: the only conflicts were in the imports, and I kept both sides. Export uses `visibleDocuments`, so it downloads only what the search and filters show, in the order shown. It is disabled when nothing is listed.\n- **`src/styles/components.css`**: both sides had edited the same popup-box rules. Feature-a's applied to the Export menu, feature-b's to the Filters panel. I gave each its own complete rule, alongside feature-b's search box and narrow-screen styles.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 543
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1756,
+            "tests": {
+              "passed": 90,
+              "failed": 0,
+              "total": 90
+            }
+          }
+        }
+      },
+      "outcome": "textual-conflict"
+    }
+  ]
+}

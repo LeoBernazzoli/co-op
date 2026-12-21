@@ -1,0 +1,49 @@
+
+> coop-bench-app@0.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 <workspace>/integration
+
+ ❯ src/pages/InsightsPage.test.tsx (6 tests | 6 failed) 26ms
+   ❯ InsightsPage (6)
+     × shows the document count, starred count and total size 11ms
+     × lists every type by total size, including types with no documents 2ms
+     × lists the largest documents with type and size 2ms
+     × lists documents updated in the last 30 days, newest first 1ms
+     × says so when nothing was updated in the last 30 days 2ms
+     × summarises the sample documents by default 7ms
+
+ Test Files  1 failed | 8 passed (9)
+      Tests  6 failed | 49 passed (55)
+   Start at  01:25:07
+   Duration  824ms (environment 75%, setup 14%, tests 7%, import 2%, transform 2%)
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 6 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > shows the document count, starred count and total size
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists every type by total size, including types with no documents
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists the largest documents with type and size
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists documents updated in the last 30 days, newest first
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > says so when nothing was updated in the last 30 days
+ FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > summarises the sample documents by default
+TypeError: kindLabel is not a function
+ ❯ src/pages/InsightsPage.tsx:59:67
+     57|               <tr key={total.kind}>
+     58|                 <th scope="row">
+     59|                   <span className={`badge badge--${total.kind}`}>{kind…
+       |                                                                   ^
+     60|                 </th>
+     61|                 <td className="insights__number">{total.count}</td>
+ ❯ InsightsPage src/pages/InsightsPage.tsx:56:21
+ ❯ Object.react_stack_bottom_frame node_modules/react-dom/cjs/react-dom-client.development.js:28571:20
+ ❯ renderWithHooks node_modules/react-dom/cjs/react-dom-client.development.js:8030:22
+ ❯ updateFunctionComponent node_modules/react-dom/cjs/react-dom-client.development.js:10569:19
+ ❯ beginWork node_modules/react-dom/cjs/react-dom-client.development.js:12205:18
+ ❯ runWithFiberInDEV node_modules/react-dom/cjs/react-dom-client.development.js:1048:13
+ ❯ performUnitOfWork node_modules/react-dom/cjs/react-dom-client.development.js:19176:22
+ ❯ workLoopSync node_modules/react-dom/cjs/react-dom-client.development.js:19004:41
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+

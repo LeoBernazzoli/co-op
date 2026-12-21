@@ -1,0 +1,1849 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-21T00:07:04.851Z",
+  "finishedAt": "2026-12-21T00:26:31.417Z",
+  "mode": "claude",
+  "withCoop": false,
+  "coop": null,
+  "fixtures": null,
+  "scenario": "field-rename",
+  "stagger": null,
+  "environment": {
+    "node": "v22.22.0",
+    "platform": "darwin-arm64",
+    "git": "2.50.1 (Apple Git-155)",
+    "claude": "2.1.341 (Claude Code)"
+  },
+  "sessionConfig": {
+    "permissionMode": "acceptEdits",
+    "settingSources": "project,local",
+    "allowedTools": [
+      "Bash(npm run build)",
+      "Bash(npm run build:*)",
+      "Bash(npm test)",
+      "Bash(npm test:*)",
+      "Bash(npm run test)",
+      "Bash(npm run test:*)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run typecheck:*)",
+      "Bash(npx tsc:*)",
+      "Bash(npx vitest:*)"
+    ],
+    "model": "claude-opus-5-5",
+    "timeoutMin": 45
+  },
+  "tasks": {
+    "feature-a": {
+      "file": "tasks/field-rename/feature-a.md",
+      "sha256": "0ca8bfd4de38d1c1b0b27858de959498b2cfd60410aba6c2abe21f026fd81197"
+    },
+    "feature-b": {
+      "file": "tasks/field-rename/feature-b.md",
+      "sha256": "9aa1e0e1f11df1e76a1a6ae3618cd0860379f3a0c2d4c9585dcfdd93ed162a2e"
+    }
+  },
+  "artifacts": "results/2026-12-21T00-07-04Z/",
+  "summary": {
+    "runs": 5,
+    "validRuns": 5,
+    "outcomes": {
+      "clean": 0,
+      "textual-conflict": 2,
+      "semantic-conflict": 3,
+      "broken-branch": 0,
+      "invalid": 0
+    },
+    "failedRuns": 0,
+    "textualConflictRate": 0.4,
+    "collisionRate": 1,
+    "duplicatedWorkRate": 0,
+    "conflictFiles": 2,
+    "conflictHunks": 2,
+    "duplicatedNames": 0,
+    "stackedRuns": 0,
+    "stackedOutcomes": {
+      "clean": 0,
+      "textual-conflict": 0,
+      "semantic-conflict": 0,
+      "broken-branch": 0
+    },
+    "mergedBuildFailures": 3,
+    "mergedTestFailures": 3,
+    "sessionCostUsd": 7.2627,
+    "coop": null
+  },
+  "runs": [
+    {
+      "index": 1,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 246452,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 113604,
+          "ok": true,
+          "numTurns": 38,
+          "costUsd": 0.663417,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 22,
+            "outputTokens": 13309,
+            "cacheReadInputTokens": 372305,
+            "cacheCreationInputTokens": 40336
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "grep -nE \"kind|updatedAt|sizeBytes\" README.md; files=$(grep -rlE \"kind|Kind|KIND|updatedAt|sizeBytes\" src); sed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LAB"
+            },
+            {
+              "tool": "Bash",
+              "target": "grep -nE \"kind|updatedAt|sizeBytes\" README.md; grep -rlE \"kind|Kind|KIND|updatedAt|sizeBytes\" src | xargs sed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABEL"
+            },
+            {
+              "tool": "Bash",
+              "target": "sed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABELS/g; s/[[:<:]]kind[[:>:]]/type/g; s/updatedAt/modifiedAt/g; s/sizeBytes/size/g' src/types.ts src/component"
+            }
+          ],
+          "finalMessage": "I've aligned the document model with the new API. `npm run build` passes and `npm test` passes (40 tests in 7 files). Nothing is committed: 13 files under `src/` are modified.\n\n**Renames** (no aliases are kept for the old names):\n- `kind` → `type`, `updatedAt` → `modifiedAt`, `sizeBytes` → `size` (still bytes)\n- `DocumentKind` → `DocumentType`, `kindLabel` → `typeLabel` (and the private `KIND_LABELS` map → `TYPE_LABELS`)\n- The sort keys are now `'title' | 'modifiedAt' | 'size'`, and the default sort in settings is `'modifiedAt'`.\n\n**Old saved sort keys:** in `src/lib/settings.ts`, a small map turns a saved `\"updatedAt\"` into `modifiedAt` and `\"sizeBytes\"` into `size` when settings load. Any other unknown value still falls back to the default, as before. Settings are saved under the new key the next time they are written.\n\n**`createdAt`:**\n- Each sample document has a creation date between a few hours and about three months before its `modifiedAt`.\n- `createDocument` uses one timestamp for both fields.\n- It isn't shown anywhere.\n\n**On screen:** nothing changes. The sort labels and column order are the same, and the badge CSS classes are unchanged because the type values are still `note`, `pdf` and so on.\n\n**Tests:**\n- Existing tests are updated to the new names.\n- New tests cover:\n  - loading the old sort keys, both directly and from stored settings\n  - current keys still loading as they are\n  - `\"toString\"` not being mistaken for an old key\n  - a new document getting the same `createdAt` and `modifiedAt`\n  - every sample document having a valid `createdAt` earlier than its `modifiedAt`",
+          "commit": "5a44b78259abeebe94e1052e01281ea82d694649",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 154,
+            "deletions": 85
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 144266,
+          "ok": true,
+          "numTurns": 25,
+          "costUsd": 0.8091602,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 32,
+            "outputTokens": 15630,
+            "cacheReadInputTokens": 647841,
+            "cacheCreationInputTokens": 45858
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/App.tsx src/components/AppHeader.tsx src/components/DocumentRow.tsx src/components/DocumentList.tsx src/components/EmptyState.tsx src/data/documents.ts src/hooks/useHashRoute.ts"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='src/hooks/useHashRoute.ts'; s=open(p).read()\ns=s.replace(\"export type Route = 'documents' | 'settings';\",\"export type Route = 'documents' | 'insights' | 'settings';\")\ns="
+            }
+          ],
+          "finalMessage": "The Insights page is in place at `#/insights`, and the header links it between \"Documents\" and \"Settings\". `npm run build` and `npm test` both pass (53 tests in 10 files). Nothing is committed. I didn't open the page in a browser, so the layout has only been checked by the tests, not by eye.\n\n**One thing you'll notice when you open it:** with the real clock, \"Recently updated\" says \"Nothing updated in the last 30 days\". The sample documents are dated January to March 2026 and today is December 2026, so none fall in the window. The tests pass in fixed dates and do get the list.\n\n**What's new**\n- **`src/lib/insights.ts`** (tests in `insights.test.ts`) holds the four calculations:\n  - the summary-card totals;\n  - the totals by type, with all four types always present and the largest total first;\n  - the five largest documents;\n  - the documents updated in the last 30 days.\n  \n  The two lists reuse the existing `sortDocuments`, so equal sizes or dates fall back to title order, as in the document list.\n- **`src/pages/InsightsPage.tsx`** (tests in `InsightsPage.test.tsx`) takes optional `documents` and `now` props. Without them it uses the sample documents and the current time.\n- **Styles** are in a new `/* Insights */` section in `components.css`, using only the existing tokens. They reuse the type badges and copy the borders, radii and muted header text of the document table. On narrow screens the cards and the two lists stack.\n\n**Changes to existing files**\n- `useHashRoute.ts` now recognises the `insights` route. I added a small `useHashRoute.test.ts` for it.\n- `App.tsx` and `AppHeader.tsx` gained the new route and link.\n- `format.ts` now exports `DOCUMENT_KINDS`, the list of document types used by the \"By type\" table.\n- The README's layout notes mention the new page.\n\n**Choices you might want to change**\n- \"Last 30 days\" counts back exactly 30 × 24 hours from the time passed in, including the boundary. Documents dated after that time, or with a date that can't be read, are left out.\n- When two types have the same total size (for example two empty ones), they keep the order Note, Spreadsheet, Presentation, PDF.\n- If there are no documents at all, \"Largest documents\" shows \"No documents yet\". You didn't specify this case.",
+          "commit": "49edcbf9e8d39949f031a31253e1258af0a95b9c",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "src/App.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/AppHeader.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useHashRoute.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/hooks/useHashRoute.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/insights.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/insights.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              }
+            ],
+            "insertions": 550,
+            "deletions": 8
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/lib/format.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 1,
+        "conflictHunks": 1,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "src/lib/format.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 7,
+                "hunkDetails": [
+                  {
+                    "startLine": 42,
+                    "oursLines": 2,
+                    "theirsLines": 5
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1843
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1190,
+            "tests": {
+              "passed": 40,
+              "failed": 0,
+              "total": 40
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 378
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1277,
+            "tests": {
+              "passed": 53,
+              "failed": 0,
+              "total": 53
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": [
+            "InsightsPage"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "DocumentType",
+            "typeLabel"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DocumentTotals",
+            "InsightsPage",
+            "KindTotals",
+            "LARGEST_COUNT",
+            "RECENT_DAYS",
+            "largestDocuments",
+            "recentlyUpdated",
+            "summarize",
+            "totalsByKind"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 91460,
+        "ok": true,
+        "numTurns": 21,
+        "costUsd": 0.6134398,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 20,
+          "outputTokens": 9984,
+          "cacheReadInputTokens": 356199,
+          "cacheCreationInputTokens": 42805
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "python3 - <<'EOF'\nimport re\np='src/lib/format.ts'\ns=open(p).read()\ns=re.sub(r\"<<<<<<< HEAD\\n.*?>>>>>>> origin/feature-b\\n\", \"\"\"/** Every document type, in the order the UI lists them. */\nexport const "
+          },
+          {
+            "tool": "Bash",
+            "target": "sed -i '' \\\n -e 's/totalsByKind/totalsByType/g' -e 's/kindLabel/typeLabel/g' -e 's/byKind/byType/g' \\\n -e 's/row\\.kind/row.type/g' -e 's/doc\\.kind/doc.type/g' -e 's/doc\\.sizeBytes/doc.size/g' -e 's/do"
+          }
+        ],
+        "finalMessage": "The merge is resolved: no conflict markers are left, and both `npm run build` and `npm test` pass (10 test files, 59 tests). I didn't touch staging or the commit.\n\n**What clashed:** feature-a renamed the document fields (`kind` → `type`, `updatedAt` → `modifiedAt`, `sizeBytes` → `size`, and added `createdAt`). feature-b's Insights page was built on the old names. Only `src/lib/format.ts` had a textual conflict, but the Insights files would not have compiled without changes too.\n\n**How I resolved it:**\n- **`src/lib/format.ts`:** kept feature-a's `TYPE_LABELS` and `typeLabel`, and kept feature-b's list of all document kinds, renamed to `DOCUMENT_TYPES` and built from `TYPE_LABELS`. feature-b's `kindLabel` is dropped, since `typeLabel` does the same thing.\n- **`src/lib/insights.ts`:** now reads `doc.type`, `doc.size` and `doc.modifiedAt`, and sorts by the new `'size'` and `'modifiedAt'` keys. To match the new naming I also renamed `totalsByKind` → `totalsByType`, `KindTotals` → `TypeTotals`, and the row field `kind` → `type`.\n- **`src/pages/InsightsPage.tsx`:** updated to use the new field and function names. What the page shows is unchanged.\n- **The two Insights test files:** their sample documents now use the new fields, including `createdAt`. The expected results are the same as before, apart from the renamed `type` field in the per-type rows.\n\nThe per-type and overall totals still call their total `sizeBytes`. That name belongs to feature-b's summary objects, not to the document model, so I left it. The remaining `updatedAt`/`sizeBytes` strings in `src/lib/settings.ts` are on purpose: feature-a uses them to upgrade sort settings saved under the old names.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 375
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1295,
+            "tests": {
+              "passed": 59,
+              "failed": 0,
+              "total": 59
+            }
+          }
+        }
+      },
+      "outcome": "textual-conflict"
+    },
+    {
+      "index": 2,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 235149,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 116911,
+          "ok": true,
+          "numTurns": 36,
+          "costUsd": 0.7091130000000001,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 30,
+            "outputTokens": 13067,
+            "cacheReadInputTokens": 542945,
+            "cacheCreationInputTokens": 42383
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "files=$(grep -rlE \"kind|Kind|updatedAt|sizeBytes|KIND\" src)\necho $files\nsed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABELS/g; s/\\bkind: /type: /g; s/docume"
+            },
+            {
+              "tool": "Bash",
+              "target": "grep -rlE \"kind|Kind|updatedAt|sizeBytes|KIND\" src | xargs sed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABELS/g; s/([[:<:]])kind: /type: /g; s/document\\.ki"
+            },
+            {
+              "tool": "Bash",
+              "target": "sed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABELS/g; s/[[:<:]]kind: /type: /g; s/document\\.kind/document.type/g; s/updatedAt/modifiedAt/g; s/sizeBytes/siz"
+            }
+          ],
+          "finalMessage": "I've renamed the document fields to the new API names. `npm run build` and `npm test` both pass (41 tests in 7 files), and nothing is committed.\n\n**Renames.** `DocumentItem` now uses `type`, `modifiedAt` and `size` (still bytes). `DocumentType` and `typeLabel` replace the old names, and there are no aliases. The sort keys are now `'title' | 'modifiedAt' | 'size'` and the default sort is `modifiedAt`. The old names only appear where settings map them and in the tests for that.\n\n**Old saved sort keys.** In `src/lib/settings.ts`, a small map turns `updatedAt` into `modifiedAt` and `sizeBytes` into `size` when settings load. When the settings are next saved, the new key is written. Other invalid values still fall back to the default.\n\n**`createdAt`.** New documents get the same timestamp as their `modifiedAt`. Each sample document got a hand-picked earlier date, between a few hours and a few months before its `modifiedAt`. It isn't shown anywhere.\n\n**Screen.** It should look the same: same columns, labels (\"Last updated\", \"Size\") and order. The badge CSS classes don't change because the type values are still `note`, `pdf` and so on. I haven't opened the app in a browser to check this.\n\n**New tests:**\n- Settings: the old keys load as the new ones, both when reading a settings object and when loading from storage.\n- Documents page: a stored `\"sizeBytes\"` default sort starts the list sorted by size.\n- `createdAt`: equals `modifiedAt` for a new document, and every sample document has a valid ISO `createdAt` before its `modifiedAt`.\n\nTwo small things you'll see in the diff that you didn't ask for:\n- The legacy-key lookup ignores names inherited by every JavaScript object, so a stored value like `\"toString\"` doesn't count as a sort key. A test covers this.\n- The documents page test fixtures also got `createdAt`, because the type now requires it.",
+          "commit": "9855c5c62552bdc4aab4f8d33aad7c182cfb7378",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 163,
+            "deletions": 85
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 149464,
+          "ok": true,
+          "numTurns": 24,
+          "costUsd": 0.8393044000000001,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 26,
+            "outputTokens": 15784,
+            "cacheReadInputTokens": 554202,
+            "cacheCreationInputTokens": 51585
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/App.tsx src/components/*.tsx src/data/documents.ts src/hooks/*.ts* src/lib/*.ts src/pages/*.tsx src/test/* src/types.ts src/main.tsx vite.config.ts; do echo \"=== $f\"; cat \"$f\"; "
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\np='README.md'\ns=open(p).read()\ns=s.replace('a table of documents with star and delete actions, and a settings page','a table of documents with star and delete actions, an insights pa"
+            }
+          ],
+          "finalMessage": "The Insights page is in place at `#/insights`, linked in the header between Documents and Settings. `npm test` passes (55 tests, 10 files) and so does `npm run build`. Nothing is committed and no dependencies were added.\n\n**What I added**\n- **Calculations** (`src/lib/insights.ts`): four pure functions, one each for the summary cards, the by-type table, the five largest documents and the documents updated in the last 30 days. The 30-day one takes the current time as an argument. Their tests are in `src/lib/insights.test.ts`.\n- **Page** (`src/pages/InsightsPage.tsx`): it uses the sample documents by default and takes an optional `now`; without one it uses the time the page was first shown. Sizes and dates use the same formatting as the document list, and the type badges are the same too. Its tests (`InsightsPage.test.tsx`) pass a fixed `now`, so they don't depend on the clock.\n- **Routing**: `src/hooks/useHashRoute.ts` now knows the `insights` route. Unknown hashes still go to the document list. The header link and the route are tested in a new `src/components/AppHeader.test.tsx`.\n- **Styles**: the new card and section styles are in `src/styles/components.css` and use only the existing tokens. The three tables reuse the document list's table classes, so they look the same.\n- **Smaller changes**: I added a list of all document types to `src/lib/format.ts` so the by-type table can include types with no documents. I also updated the README, which still said there were two pages.\n\n**Choices you might want to change**\n- **Dates after now:** \"Recently updated\" leaves out documents dated after the current time, and documents with an invalid date. A document updated exactly 30 days ago is included.\n- **Ties:** in \"By type\", types with the same total keep the order Note, Spreadsheet, Presentation, PDF. In the two lists, ties are broken by title, as in the document list.\n- **Tables for the lists:** \"Largest documents\" and \"Recently updated\" are shown as small tables rather than bulleted lists, to match the document list. If there are no documents, \"Largest documents\" shows \"No documents yet\".\n\n**In the running app today:** every sample document is dated January to March 2026, so \"Recently updated\" will say \"Nothing updated in the last 30 days\". That is correct for the current date; the tests cover the full list by using a fixed date in March 2026.",
+          "commit": "cd31b790130a52eb160490f0cac96ab70f8bb430",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "src/App.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/AppHeader.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/AppHeader.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useHashRoute.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/insights.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/insights.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              }
+            ],
+            "insertions": 525,
+            "deletions": 9
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/lib/format.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 1,
+        "conflictHunks": 1,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "src/lib/format.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 7,
+                "hunkDetails": [
+                  {
+                    "startLine": 42,
+                    "oursLines": 2,
+                    "theirsLines": 5
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1836
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1276,
+            "tests": {
+              "passed": 41,
+              "failed": 0,
+              "total": 41
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 371
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1331,
+            "tests": {
+              "passed": 55,
+              "failed": 0,
+              "total": 55
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": [
+            "CurrentPage",
+            "InsightsPage"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "DocumentType",
+            "typeLabel"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DocumentSummary",
+            "InsightsPage",
+            "KindTotal",
+            "largestDocuments",
+            "recentlyUpdated",
+            "summarizeDocuments",
+            "totalsByKind"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 74714,
+        "ok": true,
+        "numTurns": 27,
+        "costUsd": 0.49177899999999997,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 20,
+          "outputTokens": 8411,
+          "cacheReadInputTokens": 310355,
+          "cacheCreationInputTokens": 32676
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "python3 - <<'EOF'\nimport re\np='src/lib/format.ts'\ns=open(p).read()\ns=re.sub(r'<<<<<<< HEAD\\n.*?>>>>>>> origin/feature-b\\n', '''/** Every document type, in the order they are usually listed. */\nexport "
+          }
+        ],
+        "finalMessage": "The merge is resolved: `npm run build` passes and `npm test` passes (10 files, 62 tests). No conflict markers are left anywhere in the repo, and I didn't touch staging or the commit.\n\n**What was in the way.** feature-a renamed the document model to match the new API: `kind` became `type`, `sizeBytes` became `size`, `updatedAt` became `modifiedAt`, `createdAt` was added, and `kindLabel` became `typeLabel`. feature-b's new Insights feature was written against the old names. So beyond the conflict in `src/lib/format.ts`, its new files wouldn't compile after the merge even though git merged them without complaint.\n\n**How I resolved it:**\n- **`src/lib/format.ts`**: kept feature-a's `TYPE_LABELS` and `typeLabel`, plus feature-b's list of all document types, renamed from `DOCUMENT_KINDS` to `DOCUMENT_TYPES`.\n- **`src/lib/insights.ts`**: moved feature-b's Insights logic onto the new field names. To match feature-a's naming, I also renamed `totalsByKind` to `totalsByType` and `KindTotal` to `TypeTotal`, whose field is now `type`. Largest-documents sorting now uses the new `size` sort key.\n- **`src/pages/InsightsPage.tsx`**: now uses `typeLabel`, `totalsByType`, and the `type`/`size`/`modifiedAt` fields.\n- **The two Insights test files** (`src/lib/insights.test.ts`, `src/pages/InsightsPage.test.tsx`): their test documents now use the new fields, including `createdAt`, and call `totalsByType`. All the expected values stayed the same and still pass against feature-a's new sample data.\n\nThe one leftover `sizeBytes` is deliberate: in `src/pages/DocumentsPage.test.tsx`, feature-a's test checks that an old saved sort setting still loads.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 403
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1380,
+            "tests": {
+              "passed": 62,
+              "failed": 0,
+              "total": 62
+            }
+          }
+        }
+      },
+      "outcome": "textual-conflict"
+    },
+    {
+      "index": 3,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 231589,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 117281,
+          "ok": true,
+          "numTurns": 39,
+          "costUsd": 0.7217682000000001,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 30,
+            "outputTokens": 13297,
+            "cacheReadInputTokens": 560221,
+            "cacheCreationInputTokens": 42958
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "cd src && files=$(grep -rlE '\\b(kind|updatedAt|sizeBytes|DocumentKind|kindLabel|KIND_LABELS)\\b' .) && echo \"$files\" && perl -pi -e 's/\\bDocumentKind\\b/DocumentType/g; s/\\bkindLabel\\b/typeLabel/g; s/\\b"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd src && perl -pi -e 's/\\bDocumentKind\\b/DocumentType/g; s/\\bkindLabel\\b/typeLabel/g; s/\\bKIND_LABELS\\b/TYPE_LABELS/g; s/\\bkind\\b/type/g; s/\\bupdatedAt\\b/modifiedAt/g; s/\\bsizeBytes\\b/size/g' types.t"
+            },
+            {
+              "tool": "Bash",
+              "target": "perl -pi -e 's/\\bDocumentKind\\b/DocumentType/g; s/\\bkindLabel\\b/typeLabel/g; s/\\bKIND_LABELS\\b/TYPE_LABELS/g; s/\\bkind\\b/type/g; s/\\bupdatedAt\\b/modifiedAt/g; s/\\bsizeBytes\\b/size/g' src/types.ts src/"
+            }
+          ],
+          "finalMessage": "I've moved the document model to the new API names. `npm run build` passes, and `npm test` passes all 40 tests in 7 files. The changes are uncommitted for you to review.\n\n**Renames**\n- `DocumentItem` now has `type`, `modifiedAt` and `size` (still in bytes). `DocumentType` and `typeLabel` replace the old names, with no aliases left behind.\n- The sort keys are now `'title' | 'modifiedAt' | 'size'`. The old names `updatedAt` and `sizeBytes` now appear only in the settings conversion and its tests.\n\n**Old sort keys in saved settings**\n- In `src/lib/settings.ts`, a saved `\"updatedAt\"` loads as `modifiedAt` and a saved `\"sizeBytes\"` loads as `size`.\n- The old value is replaced in storage the next time the settings are saved.\n- The default sort is now `modifiedAt`.\n\n**`createdAt`**\n- Each sample document has a `createdAt` between a few days and a few months before its `modifiedAt`.\n- A new document gets the same timestamp for both fields.\n- It isn't shown anywhere.\n\n**Nothing changes on screen.** The badge CSS class still comes from the same values (`badge--note` and so on). The sort labels (\"Last updated\", \"Size\"), columns and order are unchanged.\n\n**New tests**\n- Loading settings saved with `updatedAt` or `sizeBytes` gives the matching new key, both directly and from storage.\n- A value like `\"toString\"` is still rejected and falls back to the default sort.\n- A new document has `createdAt` equal to `modifiedAt`.\n- Every sample document's `createdAt` is a valid ISO timestamp earlier than its `modifiedAt`.\n\nThe existing tests now use the new names.",
+          "commit": "e4ae7a26b472952bd6e3a2e3a321e28b6a4ce11b",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 159,
+            "deletions": 85
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 138643,
+          "ok": true,
+          "numTurns": 24,
+          "costUsd": 0.75496,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 24,
+            "outputTokens": 15485,
+            "cacheReadInputTokens": 447380,
+            "cacheCreationInputTokens": 44461
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/App.tsx src/components/AppHeader.tsx src/components/DocumentRow.tsx src/components/DocumentList.tsx src/data/documents.ts src/hooks/useHashRoute.ts src/lib/format.ts src/lib/for"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\ndef sub(path, old, new):\n    s=open(path).read()\n    assert old in s, (path, old)\n    open(path,'w').write(s.replace(old,new,1))\np='src/hooks/useHashRoute.ts'\nsub(p,\"export"
+            }
+          ],
+          "finalMessage": "The Insights page is in place at `#/insights`, with its link in the header between Documents and Settings. `npm test` passes (all 51 tests, 13 of them new) and so does `npm run build`. I haven't opened it in a browser. Nothing is committed.\n\n**One thing you'll see when you open it:** the sample documents are all dated January–March 2026, and the page uses the real current time by default (it's December 2026). So \"Recently updated\" shows \"Nothing updated in the last 30 days\" in the running app. The tests pass a fixed date, so they don't depend on the clock.\n\n**What's on the page**\n- **Summary cards:** documents, starred and total size, with sizes formatted the same way as in the document list.\n- **By type:** all four types are always shown, largest total first. Types with equal totals stay in a fixed order: Note, Spreadsheet, Presentation, PDF.\n- **Largest documents:** the top five, sorted with the same helper the Documents page uses, so equal sizes are ordered by title.\n- **Recently updated:** anything updated in the last 30 days, including a document updated exactly 30 days ago. Documents with an invalid date are left out. The owner is always shown here, even when the Settings option hides the owner column on the Documents page.\n- With no documents at all, \"Largest documents\" shows \"No documents yet\" instead of an empty list. You didn't ask for this; it's easy to drop.\n\n**Code and styles**\n- The calculations are in `src/lib/insights.ts` with tests in `insights.test.ts`. The page is `src/pages/InsightsPage.tsx` with tests in `InsightsPage.test.tsx`. Like the Documents page, it takes optional `documents` and `now` props and defaults to the sample documents.\n- The styles are a new \"Insights\" section at the end of `src/styles/components.css` and use only the existing design tokens. The table copies the document list's look under its own class names rather than reusing the `document-list` classes.\n\n**Other files changed**\n- `src/hooks/useHashRoute.ts`: added the `insights` route.\n- `src/App.tsx` and `src/components/AppHeader.tsx`: the page switch and the header link.\n- `README.md`: updated to mention the new page.",
+          "commit": "5ee92d15a7adef602a0a4861b4aa58c053203a57",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "src/App.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/AppHeader.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useHashRoute.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/insights.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/insights.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              }
+            ],
+            "insertions": 514,
+            "deletions": 8
+          }
+        }
+      },
+      "filesTouchedByBoth": [],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": true,
+        "conflictFiles": 0,
+        "conflictHunks": 0,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": true,
+            "conflicts": []
+          }
+        ]
+      },
+      "checks": {
+        "merged": {
+          "ok": false,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": false,
+            "exitCode": 1,
+            "timedOut": false,
+            "durationMs": 188,
+            "output": "\n> coop-bench-app@0.0.0 build\n> tsc --noEmit && vite build\n\nsrc/lib/insights.test.ts(7,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/lib/insights.test.ts(21,34): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(22,34): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(23,34): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(36,34): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(37,34): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(38,34): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(39,34): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(61,43): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(65,53): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.test.ts(73,49): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(73,97): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(84,38): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(85,38): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(86,38): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(93,40): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(94,38): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.test.ts(100,56): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\" | \"title\">'.\nsrc/lib/insights.ts(1,29): error TS2305: Module '\"../types\"' has no exported member 'DocumentKind'.\nsrc/lib/insights.ts(25,58): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(36,61): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(39,29): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(46,37): error TS2322: Type '\"sizeBytes\"' is not assignable to type 'SortKey'.\nsrc/lib/insights.ts(56,59): error TS2339: Property 'updatedAt' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(57,34): error TS2322: Type '\"updatedAt\"' is not assignable to type 'SortKey'.\nsrc/pages/InsightsPage.test.tsx(13,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/pages/InsightsPage.test.tsx(22,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/pages/InsightsPage.test.tsx(31,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(3,35): error TS2305: Module '\"../lib/format\"' has no exported member 'kindLabel'.\nsrc/pages/InsightsPage.tsx(80,54): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(80,77): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(81,72): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(100,71): error TS2339: Property 'updatedAt' does not exist on type 'DocumentItem'."
+          },
+          "test": {
+            "ok": false,
+            "exitCode": 1,
+            "timedOut": false,
+            "durationMs": 1121,
+            "tests": {
+              "passed": 46,
+              "failed": 11,
+              "total": 57
+            },
+            "output": "- Expected\n+ Received\n\n  [\n-   \"a\",\n    \"b\",\n+   \"a\",\n  ]\n\n ❯ src/lib/insights.test.ts:74:41\n     72|   it('breaks ties by title and does not mutate its input', () => {\n     73|     const tied = [doc({ id: 'b', title: 'Beta', sizeBytes: 5 }), doc({…\n     74|     expect(ids(largestDocuments(tied))).toEqual(['a', 'b']);\n       |                                         ^\n     75|     expect(ids(tied)).toEqual(['b', 'a']);\n     76|   });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/5]⎯\n\n FAIL  src/lib/insights.test.ts > recentlyUpdated > keeps documents from the last 30 days, newest first\nAssertionError: expected [ 'mid', 'new' ] to deeply equal [ 'new', 'mid' ]\n\n- Expected\n+ Received\n\n  [\n-   \"new\",\n    \"mid\",\n+   \"new\",\n  ]\n\n ❯ src/lib/insights.test.ts:88:50\n     86|       doc({ id: 'new', title: 'New', updatedAt: '2026-03-30T00:00:00.0…\n     87|     ];\n     88|     expect(ids(recentlyUpdated(documents, now))).toEqual(['new', 'mid'…\n       |                                                  ^\n     89|   });\n     90|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/5]⎯"
+          }
+        },
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1767
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1150,
+            "tests": {
+              "passed": 40,
+              "failed": 0,
+              "total": 40
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 354
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1119,
+            "tests": {
+              "passed": 51,
+              "failed": 0,
+              "total": 51
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": [
+            "InsightsPage"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "DocumentType",
+            "typeLabel"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DocumentSummary",
+            "InsightsPage",
+            "KindTotal",
+            "largestDocuments",
+            "recentlyUpdated",
+            "summarizeDocuments",
+            "totalsByKind"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 81276,
+        "ok": true,
+        "numTurns": 19,
+        "costUsd": 0.665218,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 18,
+          "outputTokens": 7963,
+          "cacheReadInputTokens": 397590,
+          "cacheCreationInputTokens": 53296
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration; perl -pi -e 's/kind/type/g; s/Kind/Type/g; s/KIND/TYPE/g; s/updatedAt/modifiedAt/g; s/sizeBytes/size/g' src/l"
+          }
+        ],
+        "finalMessage": "I've finished the merge: `npm run build` passes, and `npm test` passes all 58 tests in 9 files.\n\n**What was wrong:** there were no conflicts in the text. The problem was in meaning. feature-a renamed fields on the document model: `kind`→`type`, `updatedAt`→`modifiedAt` and `sizeBytes`→`size`. It also added a `createdAt` field and renamed `kindLabel`→`typeLabel`. feature-b's new Insights page was written against the old names, so it broke once both were merged.\n\n**What I changed:** I moved feature-b's Insights code onto feature-a's model, so both features are kept:\n- **`src/lib/insights.ts`:** it now uses `type`, `size` and `modifiedAt`, and the `size`/`modifiedAt` sort keys. I renamed `totalsByKind` / `KindTotal` / `DOCUMENT_KINDS` to `totalsByType` / `TypeTotal` / `DOCUMENT_TYPES` to match feature-a's naming. I kept the name `recentlyUpdated`, since the page still says \"Recently updated\".\n- **`src/pages/InsightsPage.tsx`:** it uses `typeLabel` and the new fields.\n- **`src/lib/insights.test.ts` and `src/pages/InsightsPage.test.tsx`:** the test data uses the new model, including `createdAt`, with each `createdAt` earlier than its `modifiedAt`. I added one test checking that \"recently updated\" goes by the last change (`modifiedAt`), not the creation date. That is the only new test; the rest of feature-b's checks are unchanged apart from the renames.\n\nNo old field names are left in `src` or the README, except the deliberate mapping in `settings.ts` that converts saved old sort keys to the new ones. I didn't delete any files, and staging and the commit are as you left them.\n\nBefore I saw that you can't run git, I ran one `git show` to read the two feature commits. It only read history and changed nothing. After that I made all edits with the file tools, because the bulk `perl` rename wasn't approved.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 624
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1411,
+            "tests": {
+              "passed": 58,
+              "failed": 0,
+              "total": 58
+            }
+          }
+        }
+      },
+      "outcome": "semantic-conflict"
+    },
+    {
+      "index": 4,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 228021,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 102764,
+          "ok": true,
+          "numTurns": 32,
+          "costUsd": 0.6166510000000001,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 22,
+            "outputTokens": 12447,
+            "cacheReadInputTokens": 353155,
+            "cacheCreationInputTokens": 37124
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "files=\"src/types.ts src/lib/documents.ts src/lib/sort.ts src/lib/settings.ts src/data/documents.ts src/lib/format.ts src/components/DocumentRow.tsx src/components/Toolbar.test.tsx src/lib/documents.te"
+            },
+            {
+              "tool": "Bash",
+              "target": "sed -i '' -E 's/updatedAt/modifiedAt/g; s/sizeBytes/size/g; s/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABELS/g; s/([[:<:]])kind:/\\1type:/g; s/document\\.kind/document.t"
+            }
+          ],
+          "finalMessage": "The document model now uses the new API names. `npm run build` and `npm test` both pass (40 tests in 7 files), and the changes are uncommitted for you to review.\n\n**Renames**\n- `kind` → `type`, `updatedAt` → `modifiedAt`, `sizeBytes` → `size` (still in bytes), `DocumentKind` → `DocumentType`, and `kindLabel` → `typeLabel`. I also renamed the internal `KIND_LABELS` table to `TYPE_LABELS`. There are no aliases, and none of the old names are left in the code except in the settings mapping below.\n- The sort keys are now `title`, `modifiedAt` and `size`.\n\n**Old sort keys in settings**\n- `src/lib/settings.ts` has a small table that maps `updatedAt` → `modifiedAt` and `sizeBytes` → `size`. It only applies when settings are loaded, so a default sort saved under an old key comes back as the new one, and the new key is what gets saved after that.\n- The lookup checks the table's own keys only, so a stored value like `\"toString\"` still falls back to the default sort.\n\n**`createdAt`**\n- Each sample document in `src/data/documents.ts` has a creation time somewhere from a few hours to a few months before its `modifiedAt`.\n- `createDocument` uses the same timestamp for `createdAt` and `modifiedAt`.\n- It isn't shown anywhere.\n\n**On screen:** nothing changes. The labels, columns and order are the same, and the badge CSS classes are still built from the same values (`badge--note`, and so on).\n\n**Tests:** I updated the existing tests to the new names and added these:\n- loading `\"updatedAt\"` and `\"sizeBytes\"`, both directly and from saved settings\n- current keys are kept as they are\n- inherited property names like `\"toString\"` are rejected\n- every sample document is created before its last change\n- a new document has `createdAt` equal to `modifiedAt`",
+          "commit": "12c7e35b50a8063dfca591d085b4ef6f58e4cbb8",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 154,
+            "deletions": 85
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 133728,
+          "ok": true,
+          "numTurns": 21,
+          "costUsd": 0.7246821999999999,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 22,
+            "outputTokens": 14600,
+            "cacheReadInputTokens": 406651,
+            "cacheCreationInputTokens": 43908
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/App.tsx src/components/AppHeader.tsx src/components/DocumentList.tsx src/components/DocumentRow.tsx src/components/EmptyState.tsx src/data/documents.ts src/hooks/useHashRoute.ts"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='src/hooks/useHashRoute.ts'; s=open(p).read()\ns=s.replace(\"export type Route = 'documents' | 'settings';\",\"export type Route = 'documents' | 'insights' | 'settings';\")\ns="
+            }
+          ],
+          "finalMessage": "The Insights page is in place at `#/insights`, linked in the header between Documents and Settings. `npm test` passes (51 tests across 10 files) and `npm run build` succeeds. Nothing is committed and no dependencies were added.\n\n**What changed**\n- **Calculations** (`src/lib/insights.ts`, tests in `insights.test.ts`): four pure functions for the summary cards, the per-type totals, the five largest documents and the recent updates. The recent-updates function takes the current time as an argument. The largest and recent lists use the existing `sortDocuments`, so ties are broken by title, as in the document list.\n- **Page** (`src/pages/InsightsPage.tsx`, tests in `InsightsPage.test.tsx`): it uses the sample documents by default and takes optional `documents` and `now` props. The tests check the sample data's exact numbers and order, types at 0 staying in the table, the owner and date columns, and the \"Nothing updated in the last 30 days\" message.\n- **Routing and header**: the route list in `useHashRoute.ts` now includes `insights`, `App.tsx` renders the new page, and `AppHeader.tsx` has the new link. A new `AppHeader.test.tsx` checks the link order, the `href`, the current-page marker and the URL parsing.\n- **Styles**: the three tables reuse the existing `document-list` and `badge` classes, so they look like the Documents table. The only new CSS is a small \"Insights\" section in `components.css` for the cards and section headings, using the existing design tokens.\n- **README**: it no longer says the app has two pages, and the layout list includes the new files.\n\n**Decisions for you to check**\n- **\"Last 30 days\"** means updated no more than 30 × 24 hours before the current time. Documents dated in the future count as recent, and documents with an unreadable date are left out.\n- **Largest documents with no documents at all** shows \"No documents yet\", the same empty state as the Documents page. You didn't specify this case.\n\n**What you'll see in the app:** the sample documents are all dated January to March 2026, so with today's date \"Recently updated\" will say \"Nothing updated in the last 30 days\". The tests set the current time to 5 March 2026 to cover the filled-in list.",
+          "commit": "b361f773d344fdaf9f82b1a589bd5a0b75928ccc",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "src/App.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/AppHeader.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/AppHeader.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useHashRoute.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/insights.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/insights.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              }
+            ],
+            "insertions": 493,
+            "deletions": 8
+          }
+        }
+      },
+      "filesTouchedByBoth": [],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": true,
+        "conflictFiles": 0,
+        "conflictHunks": 0,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": true,
+            "conflicts": []
+          }
+        ]
+      },
+      "checks": {
+        "merged": {
+          "ok": false,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": false,
+            "exitCode": 1,
+            "timedOut": false,
+            "durationMs": 205,
+            "output": "\n> coop-bench-app@0.0.0 build\n> tsc --noEmit && vite build\n\nsrc/lib/insights.test.ts(8,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/lib/insights.test.ts(22,22): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(23,22): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(24,22): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(37,22): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(38,22): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(39,22): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(40,22): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(63,29): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(69,43): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(69,77): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(74,43): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(74,77): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(85,24): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(86,25): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(87,27): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(88,27): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(94,46): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(98,46): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.ts(1,29): error TS2305: Module '\"../types\"' has no exported member 'DocumentKind'.\nsrc/lib/insights.ts(33,44): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(48,34): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(51,29): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(58,37): error TS2322: Type '\"sizeBytes\"' is not assignable to type 'SortKey'.\nsrc/lib/insights.ts(72,34): error TS2339: Property 'updatedAt' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(75,34): error TS2322: Type '\"updatedAt\"' is not assignable to type 'SortKey'.\nsrc/pages/InsightsPage.test.tsx(64,9): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(4,35): error TS2305: Module '\"../lib/format\"' has no exported member 'kindLabel'.\nsrc/pages/InsightsPage.tsx(95,63): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(95,91): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(97,76): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(127,44): error TS2339: Property 'updatedAt' does not exist on type 'DocumentItem'."
+          },
+          "test": {
+            "ok": false,
+            "exitCode": 1,
+            "timedOut": false,
+            "durationMs": 1197,
+            "tests": {
+              "passed": 50,
+              "failed": 7,
+              "total": 57
+            },
+            "output": "+ Received\n\n  [\n-   \"big\",\n    \"small\",\n+   \"big\",\n  ]\n\n ❯ src/lib/insights.test.ts:70:49\n     68|   it('returns them all when there are fewer than five', () => {\n     69|     const documents = [doc({ id: 'small', sizeBytes: 1 }), doc({ id: '…\n     70|     expect(titles(largestDocuments(documents))).toEqual(['big', 'small…\n       |                                                 ^\n     71|   });\n     72|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯\n\n FAIL  src/lib/insights.test.ts > recentlyUpdated > keeps documents updated in the last 30 days, newest first\nAssertionError: expected [ 'edge', 'newest', 'middle' ] to deeply equal [ 'newest', 'middle', 'edge' ]\n\n- Expected\n+ Received\n\n  [\n+   \"edge\",\n    \"newest\",\n    \"middle\",\n-   \"edge\",\n  ]\n\n ❯ src/lib/insights.test.ts:90:53\n     88|       doc({ id: 'middle', updatedAt: '2026-03-15T00:00:00.000Z' }),\n     89|     ];\n     90|     expect(titles(recentlyUpdated(documents, now))).toEqual(['newest',…\n       |                                                     ^\n     91|   });\n     92|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯"
+          }
+        },
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 2119
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1201,
+            "tests": {
+              "passed": 40,
+              "failed": 0,
+              "total": 40
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 374
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1282,
+            "tests": {
+              "passed": 51,
+              "failed": 0,
+              "total": 51
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": [
+            "InsightsPage"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "DocumentType",
+            "typeLabel"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DocumentSummary",
+            "InsightsPage",
+            "KindTotal",
+            "largestDocuments",
+            "recentlyUpdated",
+            "summarizeDocuments",
+            "totalsByKind"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 81715,
+        "ok": true,
+        "numTurns": 19,
+        "costUsd": 0.5771432000000001,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 22,
+          "outputTokens": 7965,
+          "cacheReadInputTokens": 407576,
+          "cacheCreationInputTokens": 42030
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "for f in src/lib/insights.ts src/lib/insights.test.ts src/pages/InsightsPage.tsx src/pages/InsightsPage.test.tsx; do\nsed -i '' -E \\\n -e 's/DocumentKind/DocumentType/g' \\\n -e 's/DOCUMENT_KINDS/DOCUMENT"
+          },
+          {
+            "tool": "Bash",
+            "target": "sed -i '' -E \\\n -e 's/DocumentKind/DocumentType/g' \\\n -e 's/DOCUMENT_KINDS/DOCUMENT_TYPES/g; s/ALL_KINDS/ALL_TYPES/g' \\\n -e 's/KindTotal/TypeTotal/g; s/totalsByKind/totalsByType/g; s/byKind/byType/g' "
+          }
+        ],
+        "finalMessage": "The merge is finished: `npm run build` now succeeds and `npm test` passes all 57 tests in 10 files. Staging and the commit are as you left them.\n\n**Why it broke:** git found no conflicting lines, but the two branches clashed in meaning. feature-a renamed the document model to match the new documents API:\n- `kind` → `type`\n- `updatedAt` → `modifiedAt`\n- `sizeBytes` → `size`\n- `DocumentKind` → `DocumentType`\n- `kindLabel` → `typeLabel`\n- plus a new required `createdAt` field\n\nfeature-b's new Insights page was written against the old names, so the merged code failed type checking and some tests.\n\n**What I changed:** I moved the Insights code onto feature-a's model and kept all of its behaviour.\n- `src/lib/insights.ts`: uses `type`, `size` and `modifiedAt`, and sorts by the new `'size'` and `'modifiedAt'` keys. I also renamed the kind-based identifiers to match feature-a: `totalsByKind` → `totalsByType`, `KindTotal` → `TypeTotal` (its `kind` field is now `type`), `DOCUMENT_KINDS` → `DOCUMENT_TYPES`.\n- `src/pages/InsightsPage.tsx`: uses `typeLabel` and the new field names.\n- `src/lib/insights.test.ts` and `src/pages/InsightsPage.test.tsx`: test documents use the new fields and include a `createdAt`.\n\nNothing from feature-a needed changing. The only old names left are deliberate: the settings code that maps a saved `updatedAt` or `sizeBytes` sort key to its new name, and that code's tests. feature-b's routing, header link, styles and README changes needed no edits.\n\nThe build also wrote a `dist/` folder.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 459
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1557,
+            "tests": {
+              "passed": 57,
+              "failed": 0,
+              "total": 57
+            }
+          }
+        }
+      },
+      "outcome": "semantic-conflict"
+    },
+    {
+      "index": 5,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 222276,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 115417,
+          "ok": true,
+          "numTurns": 33,
+          "costUsd": 0.6653572,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 20,
+            "outputTokens": 13155,
+            "cacheReadInputTokens": 336486,
+            "cacheCreationInputTokens": 41860
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "files=$(grep -rlE \"kind|Kind|updatedAt|sizeBytes\" src) && echo $files && sed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABELS/g; s/updatedAt/modifiedAt/g; s/"
+            },
+            {
+              "tool": "Bash",
+              "target": "grep -rlE \"kind|Kind|updatedAt|sizeBytes\" src | xargs sed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABELS/g; s/updatedAt/modifiedAt/g; s/sizeBytes/size/g; s"
+            },
+            {
+              "tool": "Bash",
+              "target": "sed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABELS/g; s/updatedAt/modifiedAt/g; s/sizeBytes/size/g; s/([^a-zA-Z])kind: /\\1type: /g; s/document\\.kind/docume"
+            }
+          ],
+          "finalMessage": "The document model now uses the new API names. `npm run build` passes and `npm test` passes (40 tests in 7 files). Nothing is committed, so the 13 changed files are ready for you to review.\n\n- **Renames:** `kind` is now `type`, `updatedAt` is `modifiedAt`, `sizeBytes` is `size`, `DocumentKind` is `DocumentType` and `kindLabel` is `typeLabel`. No aliases are kept. The old names now appear only in the code and tests for old saved settings.\n- **Sort keys:** they are now `title`, `modifiedAt` and `size`. When settings load, a saved `\"updatedAt\"` becomes `\"modifiedAt\"` and a saved `\"sizeBytes\"` becomes `\"size\"` (in `src/lib/settings.ts`). Any other value still falls back to the default sort. The next time settings are saved, the new key is written.\n- **`createdAt`:**\n  - **Sample data:** each of the 10 sample documents got a made-up `createdAt` before its `modifiedAt`, from about 15 minutes to a few months earlier.\n  - **New documents:** a new document gets the same timestamp for both fields.\n  - **Display:** it isn't shown anywhere.\n- **Screen:** columns, labels, order and styles are the same. The badge class is built from `type` now, but the values are the same, so classes like `badge--pdf` still apply.\n- **Tests:** all existing tests use the new names, and I added these:\n  - **Old sort keys:** both old keys map to the new ones, including when loaded from storage. Unknown values and non-strings are rejected.\n  - **Old key on screen:** the documents page opens with a sort saved under an old key, with the right option selected.\n  - **`createdAt`:** every sample document's `createdAt` is a valid timestamp before its `modifiedAt`, and a new document's two timestamps are equal.\n\nThe sort dropdown's option values are the sort keys, so the \"Size\" option's value is now `size` instead of `sizeBytes`. The visible label hasn't changed.",
+          "commit": "b74132e8f8e621715c86adc1c13121e4e2b951fc",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 157,
+            "deletions": 85
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 130367,
+          "ok": true,
+          "numTurns": 23,
+          "costUsd": 0.7582967999999999,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 24,
+            "outputTokens": 14347,
+            "cacheReadInputTokens": 452024,
+            "cacheCreationInputTokens": 47607
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/App.tsx src/components/AppHeader.tsx src/components/DocumentList.tsx src/components/DocumentRow.tsx src/components/EmptyState.tsx src/data/documents.ts src/hooks/useHashRoute.ts"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='src/hooks/useHashRoute.ts'; s=open(p).read()\ns=s.replace(\"export type Route = 'documents' | 'settings';\",\"export type Route = 'documents' | 'insights' | 'settings';\")\ns="
+            }
+          ],
+          "finalMessage": "The Insights page is in place at `#/insights`, and the header links to it between Documents and Settings. `npm test` passes (49 tests, 14 of them new) and `npm run build` passes. I haven't opened the page in a browser, so the layout is only checked by the tests. Nothing is committed.\n\n**One thing you'll notice right away:** the sample documents are all dated January to March 2026. In the running app the page uses today's date, so \"Recently updated\" currently shows \"Nothing updated in the last 30 days\". That's the correct result, not a bug. The tests pass in a fixed date, so they show a filled list.\n\n**What's new**\n- **Calculations** (`src/lib/insights.ts`): four pure functions for the summary cards, the \"By type\" table, the five largest documents and the recently updated list. Tests are in `src/lib/insights.test.ts`.\n- **Page** (`src/pages/InsightsPage.tsx`): it summarises the sample documents unless it's given others, and takes the current time as an input that defaults to now. Its tests are in `src/pages/InsightsPage.test.tsx`.\n- **Styles**: a new \"Insights\" section at the end of `src/styles/components.css`, using only the existing design tokens. The table and lists look like the document list, and types show the same coloured labels.\n\n**Edits to existing files:** `useHashRoute.ts` (new route), `AppHeader.tsx` (new link), `App.tsx` (shows the page), and `README.md` (mentions the new page and helpers).\n\n**Choices you may want to check**\n- **The 30-day window** includes a document updated exactly 30 days ago and one updated at the current moment. Documents dated in the future, or with a date that can't be read, are left out.\n- **Ties:** types with the same total size keep the order Note, Spreadsheet, Presentation, PDF. Documents of the same size or date are ordered by title.\n- **Empty \"Largest documents\":** with no documents at all, it shows \"No documents yet\", like the Documents page.",
+          "commit": "c7eb9c30bce4a5f8934ff7d69573ba9762a7e284",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "src/App.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/AppHeader.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useHashRoute.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/insights.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/insights.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              }
+            ],
+            "insertions": 501,
+            "deletions": 8
+          }
+        }
+      },
+      "filesTouchedByBoth": [],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": true,
+        "conflictFiles": 0,
+        "conflictHunks": 0,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": true,
+            "conflicts": []
+          }
+        ]
+      },
+      "checks": {
+        "merged": {
+          "ok": false,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": false,
+            "exitCode": 1,
+            "timedOut": false,
+            "durationMs": 196,
+            "output": "\n> coop-bench-app@0.0.0 build\n> tsc --noEmit && vite build\n\nsrc/lib/insights.test.ts(8,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/lib/insights.test.ts(20,22): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(21,22): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(22,22): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(35,22): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(36,22): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(37,22): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(54,36): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(55,36): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(56,38): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(57,36): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(58,35): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(59,38): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(73,49): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(73,98): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(83,24): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(84,25): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(85,27): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(86,27): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(93,27): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(94,27): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.ts(1,29): error TS2305: Module '\"../types\"' has no exported member 'DocumentKind'.\nsrc/lib/insights.ts(29,41): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(42,61): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(45,28): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(53,42): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(53,56): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(64,48): error TS2339: Property 'updatedAt' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.test.tsx(12,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/pages/InsightsPage.test.tsx(21,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/pages/InsightsPage.test.tsx(30,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(3,35): error TS2305: Module '\"../lib/format\"' has no exported member 'kindLabel'.\nsrc/pages/InsightsPage.tsx(80,54): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(80,77): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(81,89): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(100,71): error TS2339: Property 'updatedAt' does not exist on type 'DocumentItem'."
+          },
+          "test": {
+            "ok": false,
+            "exitCode": 1,
+            "timedOut": false,
+            "durationMs": 1088,
+            "tests": {
+              "passed": 49,
+              "failed": 6,
+              "total": 55
+            },
+            "output": "   ❯ InsightsPage (6)\n     × shows the document count, starred count and total size 11ms\n     × lists every type by total size, including types with no documents 2ms\n     × lists the largest documents with type and size 2ms\n     × lists documents updated in the last 30 days, newest first 1ms\n     × says so when nothing was updated in the last 30 days 2ms\n     × summarises the sample documents by default 7ms\n\n Test Files  1 failed | 8 passed (9)\n      Tests  6 failed | 49 passed (55)\n   Start at  01:25:07\n   Duration  824ms (environment 75%, setup 14%, tests 7%, import 2%, transform 2%)\n\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 6 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > shows the document count, starred count and total size\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists every type by total size, including types with no documents\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists the largest documents with type and size\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists documents updated in the last 30 days, newest first\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > says so when nothing was updated in the last 30 days\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > summarises the sample documents by default\nTypeError: kindLabel is not a function\n ❯ src/pages/InsightsPage.tsx:59:67\n     57|               <tr key={total.kind}>\n     58|                 <th scope=\"row\">\n     59|                   <span className={`badge badge--${total.kind}`}>{kind…\n       |                                                                   ^\n     60|                 </th>\n     61|                 <td className=\"insights__number\">{total.count}</td>\n ❯ InsightsPage src/pages/InsightsPage.tsx:56:21\n ❯ Object.react_stack_bottom_frame node_modules/react-dom/cjs/react-dom-client.development.js:28571:20\n ❯ renderWithHooks node_modules/react-dom/cjs/react-dom-client.development.js:8030:22\n ❯ updateFunctionComponent node_modules/react-dom/cjs/react-dom-client.development.js:10569:19\n ❯ beginWork node_modules/react-dom/cjs/react-dom-client.development.js:12205:18\n ❯ runWithFiberInDEV node_modules/react-dom/cjs/react-dom-client.development.js:1048:13\n ❯ performUnitOfWork node_modules/react-dom/cjs/react-dom-client.development.js:19176:22\n ❯ workLoopSync node_modules/react-dom/cjs/react-dom-client.development.js:19004:41\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯"
+          }
+        },
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1595
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1214,
+            "tests": {
+              "passed": 40,
+              "failed": 0,
+              "total": 40
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 363
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1196,
+            "tests": {
+              "passed": 49,
+              "failed": 0,
+              "total": 49
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": [
+            "InsightsPage"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "DocumentType",
+            "typeLabel"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DocumentTotals",
+            "InsightsPage",
+            "KindTotals",
+            "largestDocuments",
+            "recentlyUpdated",
+            "summarizeDocuments",
+            "totalsByKind"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 79047,
+        "ok": true,
+        "numTurns": 15,
+        "costUsd": 0.508239,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 20,
+          "outputTokens": 9128,
+          "cacheReadInputTokens": 313075,
+          "cacheCreationInputTokens": 32873
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "for f in src/lib/insights.ts src/lib/insights.test.ts src/pages/InsightsPage.tsx src/pages/InsightsPage.test.tsx; do\nperl -pi -e 's/DOCUMENT_KINDS/DOCUMENT_TYPES/g; s/DocumentKind/DocumentType/g; s/Ki"
+          },
+          {
+            "tool": "Bash",
+            "target": "for f in src/lib/insights.ts src/lib/insights.test.ts src/pages/InsightsPage.tsx src/pages/InsightsPage.test.tsx; do\nperl -pi -e 's/DOCUMENT_KINDS/DOCUMENT_TYPES/g; s/DocumentKind/DocumentType/g; s/Ki"
+          },
+          {
+            "tool": "Bash",
+            "target": "perl -pi -e 's/DOCUMENT_KINDS/DOCUMENT_TYPES/g; s/DocumentKind/DocumentType/g; s/KindTotals/TypeTotals/g; s/totalsByKind/totalsByType/g; s/byKind/byType/g; s/kindLabel/typeLabel/g; s/sizeBytes/size/g;"
+          }
+        ],
+        "finalMessage": "The merge is finished. `npm run build` now passes, and so does `npm test`: 56 tests in 9 files.\n\n**Why it broke:** the two branches didn't edit the same lines, so git found nothing to conflict. But they clashed in meaning. feature-a renamed fields on the document type to match the new documents API: `kind` became `type`, `sizeBytes` became `size`, `updatedAt` became `modifiedAt`, and it added a required `createdAt`. It also renamed `DocumentKind` to `DocumentType` and `kindLabel` to `typeLabel`. feature-b's Insights page was written against the old names, so the type check failed and the page crashed at runtime on the missing `kindLabel`.\n\n**What I changed:** I moved feature-b's Insights code onto feature-a's names. Behaviour is the same as before.\n- `src/lib/insights.ts`: uses the new fields. I also renamed its own exports to match: `DOCUMENT_KINDS` → `DOCUMENT_TYPES`, `KindTotals` → `TypeTotals`, `totalsByKind` → `totalsByType`, and the totals' `sizeBytes` → `size`. \"Recently updated\" now goes by `modifiedAt`.\n- `src/pages/InsightsPage.tsx`: uses `typeLabel`, `totalsByType` and the new fields.\n- `src/lib/insights.test.ts` and `src/pages/InsightsPage.test.tsx`: the test data uses the new fields and includes `createdAt`. I added one test, which is why there are 56 tests rather than 55: it checks that \"Recently updated\" goes by the last change, not the creation date, now that documents have both.\n\nfeature-a's work is untouched, including its settings code that maps old saved sort keys (`updatedAt`, `sizeBytes`) to the new ones. Staging and the commit are as you left them.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 387
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 2556,
+            "tests": {
+              "passed": 56,
+              "failed": 0,
+              "total": 56
+            }
+          }
+        }
+      },
+      "outcome": "semantic-conflict"
+    }
+  ]
+}

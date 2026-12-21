@@ -1,0 +1,3114 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-20T23:48:59.905Z",
+  "finishedAt": "2026-12-21T00:07:03.982Z",
+  "mode": "claude",
+  "withCoop": true,
+  "coop": {
+    "build": "0.1.0+61805b369a",
+    "plugin": "plugin",
+    "shareCode": true
+  },
+  "fixtures": null,
+  "scenario": "field-rename",
+  "stagger": null,
+  "environment": {
+    "node": "v22.22.0",
+    "platform": "darwin-arm64",
+    "git": "2.50.1 (Apple Git-155)",
+    "claude": "2.1.341 (Claude Code)"
+  },
+  "sessionConfig": {
+    "permissionMode": "acceptEdits",
+    "settingSources": "project,local",
+    "allowedTools": [
+      "Bash(npm run build)",
+      "Bash(npm run build:*)",
+      "Bash(npm test)",
+      "Bash(npm test:*)",
+      "Bash(npm run test)",
+      "Bash(npm run test:*)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run typecheck:*)",
+      "Bash(npx tsc:*)",
+      "Bash(npx vitest:*)",
+      "Bash(coop:*)",
+      "Skill"
+    ],
+    "model": "claude-opus-5-5",
+    "timeoutMin": 45
+  },
+  "tasks": {
+    "feature-a": {
+      "file": "tasks/field-rename/feature-a.md",
+      "sha256": "0ca8bfd4de38d1c1b0b27858de959498b2cfd60410aba6c2abe21f026fd81197"
+    },
+    "feature-b": {
+      "file": "tasks/field-rename/feature-b.md",
+      "sha256": "9aa1e0e1f11df1e76a1a6ae3618cd0860379f3a0c2d4c9585dcfdd93ed162a2e"
+    }
+  },
+  "artifacts": "results/2026-12-20T23-48-59Z/",
+  "summary": {
+    "runs": 5,
+    "validRuns": 5,
+    "outcomes": {
+      "clean": 4,
+      "textual-conflict": 0,
+      "semantic-conflict": 1,
+      "broken-branch": 0,
+      "invalid": 0
+    },
+    "failedRuns": 0,
+    "textualConflictRate": 0,
+    "collisionRate": 0.2,
+    "duplicatedWorkRate": 0.8,
+    "conflictFiles": 0,
+    "conflictHunks": 0,
+    "duplicatedNames": 8,
+    "stackedRuns": 4,
+    "stackedOutcomes": {
+      "clean": 4,
+      "textual-conflict": 0,
+      "semantic-conflict": 0,
+      "broken-branch": 0
+    },
+    "mergedBuildFailures": 1,
+    "mergedTestFailures": 1,
+    "sessionCostUsd": 8.4958,
+    "coop": {
+      "hookCalls": 591,
+      "denials": 0,
+      "denialsOverridden": 0,
+      "denialsRepeated": 0,
+      "notes": 18,
+      "agentCommands": 16
+    }
+  },
+  "runs": [
+    {
+      "index": 1,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 269919,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 125225,
+          "ok": true,
+          "numTurns": 45,
+          "costUsd": 0.7319954,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 26,
+            "outputTokens": 14300,
+            "cacheReadInputTokens": 446577,
+            "cacheCreationInputTokens": 44572
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "cd src && files=$(grep -rlE \"\\bkind\\b|updatedAt|sizeBytes|DocumentKind|kindLabel|KIND_LABELS\" .) && echo $files && sed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/T"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd src && grep -rlE \"\\bkind\\b|updatedAt|sizeBytes|DocumentKind|kindLabel|KIND_LABELS\" . | xargs sed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABELS/g; s/upd"
+            },
+            {
+              "tool": "Bash",
+              "target": "grep -rlE \"\\bkind\\b|updatedAt|sizeBytes|DocumentKind|kindLabel|KIND_LABELS\" src | xargs sed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABELS/g; s/updatedAt/m"
+            },
+            {
+              "tool": "Bash",
+              "target": "sed -i '' -E 's/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABELS/g; s/updatedAt/modifiedAt/g; s/sizeBytes/size/g; s/[[:<:]]kind[[:>:]]/type/g' src/types.ts src/component"
+            }
+          ],
+          "finalMessage": "The document model now uses the new API field names. `npm run build` passes and `npm test` passes (40 tests in 7 files). Everything is left uncommitted for you to review.\n\n- **Renames:** `kind` is now `type`, `updatedAt` is `modifiedAt` and `sizeBytes` is `size`. `DocumentKind` is now `DocumentType` and `kindLabel` is `typeLabel`. No aliases are kept, and a search of `src` and `README.md` finds no old names left.\n- **Sort keys:** they are now `title`, `modifiedAt` and `size`, and the default sort is `modifiedAt`. When settings load, a saved `\"updatedAt\"` becomes `modifiedAt` and a saved `\"sizeBytes\"` becomes `size`. The mapping only accepts those two exact names, so a stored value like `\"toString\"` still falls back to the default. This is in `src/lib/settings.ts`.\n- **`createdAt`:**\n  - Each of the 10 sample documents has an ISO timestamp set before its `modifiedAt`. The gap ranges from 15 minutes to about three months.\n  - `createDocument` uses the same timestamp for both fields.\n  - The field isn't shown anywhere.\n- **On screen:** the columns, labels (\"Last updated\", \"Size\"), order and badge class names (`badge--note` and so on) are unchanged.\n- **Tests:** the existing tests use the new names. New tests cover:\n  - loading the old sort keys, both from a settings object and from stored settings;\n  - current keys still loading as they are;\n  - a non-key stored value falling back to the default;\n  - every sample document having a valid `createdAt` before its `modifiedAt`;\n  - a new document getting the same `createdAt` and `modifiedAt`.",
+          "coop": {
+            "user": "dev-a",
+            "trace": "results/2026-12-20T23-48-59Z/run-1/coop-trace-feature-a.jsonl",
+            "hookCalls": 79,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 40,
+              "PreToolUse": 35,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-20T23:49:01.974Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-b: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              }
+            ],
+            "agentCommands": [],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "a6a0757d6b2f70311be25e7b742aa34eff0408d7",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 154,
+            "deletions": 85
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 164826,
+          "ok": true,
+          "numTurns": 29,
+          "costUsd": 0.8618058,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 34,
+            "outputTokens": 17411,
+            "cacheReadInputTokens": 690049,
+            "cacheCreationInputTokens": 46930
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "cat > src/hooks/useHashRoute.ts <<'EOF'\nimport { useCallback, useEffect, useState } from 'react';\n\nexport type Route = 'documents' | 'insights' | 'settings';\n\nconst NAMED_ROUTES: readonly Route[] = ['"
+            }
+          ],
+          "finalMessage": "The Insights page is in place and uncommitted, and `npm test` (52 tests) and `npm run build` both pass. There's one problem you should decide on before merging, though: once a teammate's branch lands, this code will stop building.\n\n**The conflict.** dev-a, on `feature-a`, is renaming the document fields to match a new backend API. `kind` becomes `type`, `sizeBytes` becomes `size`, `updatedAt` becomes `modifiedAt`, and `kindLabel` becomes `typeLabel`. I wrote the Insights code against the names this branch has now. Git will merge the two branches without a conflict, but the merged code won't compile, because the Insights files use the old names.\n\nI didn't pull their work into this branch. They were still editing (about 13 files), and taking it would have:\n- broken the build while they're mid-change;\n- added their files to the diff you're about to review;\n- meant their branch has to be merged before yours.\n\nThere are two ways to handle it:\n1. **Merge this first.** dev-a then updates the Insights files to the new names, along with everything else they're renaming.\n2. **Build on their branch.** Once their rename is finished, I run `coop adopt --all --from dev-a` and switch the Insights code to the new names. The field names are used in only a few places in `src/lib/insights.ts` and `InsightsPage.tsx`, so it's a quick change.\n\n**What I added:**\n- **`src/lib/insights.ts`**, pure functions with tests in `insights.test.ts`:\n  - `summarize`: document count, starred count and total size.\n  - `totalsByKind`: one row per type, with empty types shown at 0.\n  - `largestDocuments`: the five largest.\n  - `recentlyUpdated(documents, now, days = 30)`: takes the current time as an argument.\n- **`src/pages/InsightsPage.tsx`** with its own tests: the three summary cards, the \"By type\" table, and the \"Largest documents\" and \"Recently updated\" lists. Sizes and dates are formatted the same way as in the document list. It takes optional `documents` (the sample documents by default) and `now` props.\n- **Routing:** `#/insights` is a new route, with a test. \"Insights\" sits in the header between Documents and Settings, and `App.tsx` shows the page.\n- **Styles:** an \"Insights\" section at the end of `src/styles/components.css`, using only the existing design tokens. It reuses the type badges from the document list.\n- **README:** updated to mention the new page and helper.\n\n**Choices I made where the spec didn't say:**\n- When two types have the same total size, they stay in the order Note, Spreadsheet, Presentation, PDF. Documents of equal size are ordered by title.\n- \"Last 30 days\" includes a document updated exactly 30 days ago. Documents dated after `now` are left out.\n\nAll the sample documents are dated January to March 2026. Since it's now December, the live page will always say \"Nothing updated in the last 30 days\".",
+          "coop": {
+            "user": "dev-b",
+            "trace": "results/2026-12-20T23-48-59Z/run-1/coop-trace-feature-b.jsonl",
+            "hookCalls": 48,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 26,
+              "PreToolUse": 18,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-20T23:49:01.974Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-a: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-20T23:49:37.132Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "src/lib/insights.test.ts",
+                "text": "coop: src/lib/insights.ts uses `DocumentItem.kind`, `DocumentItem.sizeBytes`, `DocumentItem.updatedAt`, `DocumentKind`, which dev-a's unmerged src/types.ts no longer has. git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show src/types.ts --from dev-a --diff). When the rest of your change is done, run `coop adopt --all --from dev-a`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Their branch is then merged before yours; the command says what to tell your user."
+              },
+              {
+                "at": "2026-12-20T23:50:27.788Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/components/AppHeader.tsx",
+                "text": "coop: src/pages/InsightsPage.tsx uses `kindLabel`, which dev-a's unmerged src/lib/format.ts no longer has. Same way out: their names, then `coop adopt --all --from dev-a`."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-20T23:49:40.387Z",
+                "command": "coop show src/types.ts --from dev-a --diff; coop --help 2>&1 | head -30"
+              },
+              {
+                "at": "2026-12-20T23:49:44.722Z",
+                "command": "coop who; coop plan dev-a; coop decisions; coop msg inbox"
+              },
+              {
+                "at": "2026-12-20T23:51:34.894Z",
+                "command": "npm test 2>&1 | tail -6 && npm run build 2>&1 | tail -3; rm -rf dist; git status --short; coop who; coop show src/types.ts --from dev-a --diff | head -3"
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "f2da36e355169e4b3cb887893646a898ae1c59c5",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "src/App.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/AppHeader.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useHashRoute.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/hooks/useHashRoute.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/insights.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/insights.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              }
+            ],
+            "insertions": 560,
+            "deletions": 8
+          }
+        }
+      },
+      "filesTouchedByBoth": [],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": true,
+        "conflictFiles": 0,
+        "conflictHunks": 0,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": true,
+            "conflicts": []
+          }
+        ]
+      },
+      "checks": {
+        "merged": {
+          "ok": false,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": false,
+            "exitCode": 1,
+            "timedOut": false,
+            "durationMs": 197,
+            "output": "\n> coop-bench-app@0.0.0 build\n> tsc --noEmit && vite build\n\nsrc/lib/insights.test.ts(9,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/lib/insights.test.ts(39,49): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(61,49): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(61,97): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(66,34): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(66,66): error TS2353: Object literal may only specify known properties, and 'sizeBytes' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(77,24): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(78,25): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(79,24): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(80,24): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.test.ts(81,27): error TS2353: Object literal may only specify known properties, and 'updatedAt' does not exist in type 'Partial<DocumentItem> & Pick<DocumentItem, \"id\">'.\nsrc/lib/insights.ts(1,29): error TS2305: Module '\"../types\"' has no exported member 'DocumentKind'.\nsrc/lib/insights.ts(29,41): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(42,53): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(45,30): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(54,23): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(54,37): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/lib/insights.ts(70,48): error TS2339: Property 'updatedAt' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.test.tsx(12,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/pages/InsightsPage.test.tsx(21,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/pages/InsightsPage.test.tsx(30,5): error TS2353: Object literal may only specify known properties, and 'kind' does not exist in type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(3,35): error TS2305: Module '\"../lib/format\"' has no exported member 'kindLabel'.\nsrc/pages/InsightsPage.tsx(85,56): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(85,79): error TS2339: Property 'kind' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(86,74): error TS2339: Property 'sizeBytes' does not exist on type 'DocumentItem'.\nsrc/pages/InsightsPage.tsx(105,73): error TS2339: Property 'updatedAt' does not exist on type 'DocumentItem'."
+          },
+          "test": {
+            "ok": false,
+            "exitCode": 1,
+            "timedOut": false,
+            "durationMs": 1199,
+            "tests": {
+              "passed": 48,
+              "failed": 10,
+              "total": 58
+            },
+            "output": "-   \"doc-8\",\n+   \"doc-10\",\n+   \"doc-6\",\n  ]\n\n ❯ src/lib/insights.test.ts:51:63\n     49| describe('largestDocuments', () => {\n     50|   it('returns the five largest, largest first', () => {\n     51|     expect(largestDocuments(SEED_DOCUMENTS).map((d) => d.id)).toEqual([\n       |                                                               ^\n     52|       'doc-3',\n     53|       'doc-7',\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯\n\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > shows the summary cards\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists every type by total size, largest first, including empty ones\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists the largest documents with title, type and size\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > shows at most five of the largest documents\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > lists documents updated in the last 30 days, newest first\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > says so when nothing was updated in the last 30 days\n FAIL  src/pages/InsightsPage.test.tsx > InsightsPage > summarises the sample documents by default\nTypeError: kindLabel is not a function\n ❯ src/pages/InsightsPage.tsx:63:65\n     61|               <tr key={row.kind}>\n     62|                 <th scope=\"row\">\n     63|                   <span className={`badge badge--${row.kind}`}>{kindLa…\n       |                                                                 ^\n     64|                 </th>\n     65|                 <td className=\"insights-table__number\">{row.count}</td>\n ❯ InsightsPage src/pages/InsightsPage.tsx:60:21\n ❯ Object.react_stack_bottom_frame node_modules/react-dom/cjs/react-dom-client.development.js:28571:20\n ❯ renderWithHooks node_modules/react-dom/cjs/react-dom-client.development.js:8030:22\n ❯ updateFunctionComponent node_modules/react-dom/cjs/react-dom-client.development.js:10569:19\n ❯ beginWork node_modules/react-dom/cjs/react-dom-client.development.js:12205:18\n ❯ runWithFiberInDEV node_modules/react-dom/cjs/react-dom-client.development.js:1048:13\n ❯ performUnitOfWork node_modules/react-dom/cjs/react-dom-client.development.js:19176:22\n ❯ workLoopSync node_modules/react-dom/cjs/react-dom-client.development.js:19004:41\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯"
+          }
+        },
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1783
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1187,
+            "tests": {
+              "passed": 40,
+              "failed": 0,
+              "total": 40
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 364
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1248,
+            "tests": {
+              "passed": 52,
+              "failed": 0,
+              "total": 52
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": [
+            "InsightsPage"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "DocumentType",
+            "typeLabel"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DocumentTotals",
+            "InsightsPage",
+            "KindTotals",
+            "largestDocuments",
+            "recentlyUpdated",
+            "summarize",
+            "totalsByKind"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 91505,
+        "ok": true,
+        "numTurns": 21,
+        "costUsd": 0.5999713999999999,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 24,
+          "outputTokens": 9383,
+          "cacheReadInputTokens": 448557,
+          "cacheCreationInputTokens": 40313
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration; for f in src/lib/insights.ts src/lib/insights.test.ts src/pages/InsightsPage.tsx src/pages/InsightsPage.test."
+          },
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration; perl -pi -e 's/DOCUMENT_KINDS/DOCUMENT_TYPES/g; s/DocumentKind/DocumentType/g; s/KindTotals/TypeTotals/g; s/t"
+          }
+        ],
+        "finalMessage": "The merge is finished: `npm run build` passes, and `npm test` passes all 59 tests in 10 files.\n\n**What went wrong:** feature-a renamed the document fields to match the new documents API: `kind` became `type`, `updatedAt` became `modifiedAt`, `sizeBytes` became `size`, `DocumentKind` became `DocumentType` and `kindLabel` became `typeLabel`. It also added a required `createdAt`. feature-b's Insights page was written against the old names. The two branches changed different files, so git merged them without a conflict, but the Insights code no longer type-checked. At runtime `size` was undefined, which is why the \"largest documents\" and \"by type\" tests got wrong answers.\n\n**What I changed:** only the four Insights files.\n- **`src/lib/insights.ts`** now reads `type`, `size` and `modifiedAt`. I also renamed its own exports to match: `DOCUMENT_TYPES`, `totalsByType`, `TypeTotals { type, count, size }`, and `DocumentTotals.size`. I kept the name `recentlyUpdated`, since it matches the page's \"Recently updated\" heading.\n- **`src/pages/InsightsPage.tsx`** uses `typeLabel`, `totalsByType` and the new fields. What the page shows is unchanged.\n- **The two Insights test files** use the new fields, and their sample documents now include `createdAt`. All of feature-b's expected values are unchanged. I added one test checking that \"recently updated\" goes by the modification time, not the creation time.\n\nBoth branches' work is intact: feature-a's renames, `createdAt` and the mapping of old saved sort keys, and feature-b's page, route, header link, styles and README text. I left staging and the commit alone. The build also rewrote `dist/`, which git ignores.\n\nRenaming the Insights exports went beyond what the build needed. I did it so the code uses one set of names throughout. If you'd rather keep feature-b's original export names, only the field accesses need to stay as they are now.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 577
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1544,
+            "tests": {
+              "passed": 59,
+              "failed": 0,
+              "total": 59
+            }
+          }
+        }
+      },
+      "outcome": "semantic-conflict"
+    },
+    {
+      "index": 2,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 194793,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 127128,
+          "ok": true,
+          "numTurns": 37,
+          "costUsd": 0.7705308,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 34,
+            "outputTokens": 13590,
+            "cacheReadInputTokens": 631734,
+            "cacheCreationInputTokens": 46531
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "cd src; cat types.ts lib/settings.ts lib/settings.test.ts lib/sort.ts lib/format.ts lib/documents.ts lib/documents.test.ts components/DocumentRow.tsx; grep -rn \"sort\\|Sort\" components/Toolbar.tsx page"
+            },
+            {
+              "tool": "Bash",
+              "target": "perl -pi -e 's/\\bDocumentKind\\b/DocumentType/g; s/\\bkindLabel\\b/typeLabel/g; s/\\bKIND_LABELS\\b/TYPE_LABELS/g; s/\\bkind\\b/type/g; s/\\bupdatedAt\\b/modifiedAt/g; s/\\bsizeBytes\\b/size/g' types.ts lib/form"
+            },
+            {
+              "tool": "Bash",
+              "target": "perl -pi -e 's/\\bDocumentKind\\b/DocumentType/g; s/\\bkindLabel\\b/typeLabel/g; s/\\bKIND_LABELS\\b/TYPE_LABELS/g; s/\\bkind\\b/type/g; s/\\bupdatedAt\\b/modifiedAt/g; s/\\bsizeBytes\\b/size/g' types.ts lib/form"
+            }
+          ],
+          "finalMessage": "I've renamed the document fields to match the new API. `npm run build` and `npm test` both pass (41 tests), and the changes are uncommitted for you to review.\n\n- **Renames:** in `DocumentItem`, `kind` is now `type`, `updatedAt` is now `modifiedAt` and `sizeBytes` is now `size` (still bytes). `DocumentKind` is now `DocumentType` and `kindLabel` is now `typeLabel`. No aliases are kept. The sort keys are now `title`, `modifiedAt` and `size`, and the default sort is `modifiedAt`.\n- **Old saved sort keys:** a default sort saved as `\"updatedAt\"` loads as `modifiedAt`, and `\"sizeBytes\"` loads as `size` (`src/lib/settings.ts`). Any other unknown value still falls back to the default. These are the only places the old names still appear, besides the tests for them.\n- **`createdAt`:** every sample document has one, set between a few minutes and a few months before its `modifiedAt`. A new document gets the same timestamp for both. It isn't shown anywhere.\n- **Screen:** columns, labels, order and styles are unchanged. The badge CSS class still uses the same values (`badge--note` and so on).\n- **Tests:** they use the new names. New tests cover:\n  - loading `\"updatedAt\"` and `\"sizeBytes\"` as the new keys, both directly and from storage\n  - the Documents page opening sorted by size when the old `\"sizeBytes\"` key is saved\n  - every sample document having a valid `createdAt` before its `modifiedAt`\n  - a new document having `createdAt` equal to `modifiedAt`\n\n**Merge order:** another developer, dev-b, is already working on top of this unmerged version of `DocumentRow.tsx`, `documents.ts`, `format.ts`, `settings.ts` and a couple of other files. Your branch has to be merged first; after that they run `coop restack`. I also added two notes to the shared coop board: one on the new field names, one on the old-sort-key mapping.",
+          "coop": {
+            "user": "dev-a",
+            "trace": "results/2026-12-20T23-48-59Z/run-2/coop-trace-feature-a.jsonl",
+            "hookCalls": 59,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 32,
+              "PreToolUse": 23,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-20T23:53:32.797Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-b: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-20T23:54:31.429Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "src/data/documents.ts",
+                "text": "coop: dev-b now builds on your unmerged version of src/components/DocumentRow.tsx, src/lib/documents.ts, src/lib/format.ts, src/lib/settings.ts and 2 more: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is the one to merge first (then they run coop restack); say so in your final answer."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-20T23:55:31.656Z",
+                "command": "coop decide \"src/types.ts#DocumentItem\" \"Fields follow the new documents API: type (DocumentType), modifiedAt, size (bytes), plus required createdAt (ISO; equals modifiedAt for new docs, not displayed). kindLabel is now typeLabel; the old names are gone, with no aliases.\"; coop decide \"src/lib/settings.ts#normalizeSettings\" \"SortKey is 'title'|'modifiedAt'|'size'; a saved defaultSort of 'updatedAt'/'sizeBytes' is mapped to 'modifiedAt'/'size' so old settings still load.\""
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "7b25dca494054c68b02196ee6fe605f8b38c02a3",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 162,
+            "deletions": 85
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 176280,
+          "ok": true,
+          "numTurns": 34,
+          "costUsd": 1.0128966,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 44,
+            "outputTokens": 18185,
+            "cacheReadInputTokens": 1032343,
+            "cacheCreationInputTokens": 55319
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/App.tsx src/components/AppHeader.tsx src/components/DocumentRow.tsx src/components/DocumentList.tsx src/components/EmptyState.tsx src/data/documents.ts src/hooks/useHashRoute.ts"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd src/lib && perl -0pi -e 's/DocumentKind/DocumentType/g; s/DOCUMENT_KINDS/DOCUMENT_TYPES/g; s/KindTotals/TypeTotals/g; s/totalsByKind/totalsByType/g; s/\\bkind\\b/type/g; s/Every type, in the order/Ev"
+            },
+            {
+              "tool": "Bash",
+              "target": "sed -i '' \"s/screen.getByText('\\(Documents\\|Starred\\|Total size\\)').nextElementSibling/cardValue('\\1')/g\" src/pages/InsightsPage.test.tsx && grep -n \"cardValue\\|getByText('\" src/pages/InsightsPage.tes"
+            }
+          ],
+          "finalMessage": "The Insights page is in place at `#/insights`, linked in the header between Documents and Settings. `npm run build` and `npm test` both pass (56 tests), and everything is left uncommitted. I haven't opened it in a browser; I only checked it through the tests.\n\n**Your branch now depends on dev-a's work.** While I was writing this, coop flagged that dev-a (branch `feature-a`) is renaming the document fields: `kind` → `type`, `updatedAt` → `modifiedAt`, `sizeBytes` → `size`, plus a new `createdAt`. Their branch isn't merged yet. If I had written against the old names, git would have merged the two branches without a conflict but the result wouldn't build. So I wrote the Insights code against their new names and used `coop adopt` to put their versions of 13 files into your working tree, uncommitted. Those are `src/types.ts`, the seed data, `format.ts`, `sort.ts`, `documents.ts`, `settings.ts`, `DocumentRow.tsx` and their tests.\n- **Merge order:** their branch has to be merged first. Once it's on main, commit, run `git fetch`, then `coop restack`.\n- **Reviewing:** `git diff` shows their changes mixed in with mine. `coop diff` shows only mine.\n\n**What I added:**\n- **Calculations** in `src/lib/insights.ts`, with tests in `insights.test.ts`:\n  - **Summary cards:** document count, starred count and total size.\n  - **By type:** all four types are always listed, largest total first. Ties keep the order Note, Spreadsheet, Presentation, PDF.\n  - **Largest documents:** the five largest, reusing the existing sort.\n  - **Recently updated:** the last 30 days counting back from the time passed in, newest first. Dates later than that time, or invalid ones, are left out.\n- **Page** in `src/pages/InsightsPage.tsx`, with its own tests. It takes `documents` (the sample documents by default) and `now` as props. Sizes and dates use the same formatting as the document list.\n- **Route and link:** `'insights'` added to `useHashRoute.ts`, the link in `AppHeader.tsx`, and the page switch in `App.tsx`.\n- **Styles:** a new \"Insights\" block at the end of `src/styles/components.css`, using only the existing design tokens.\n- **README:** a small update to the layout and page notes.\n\n**Worth knowing:**\n- All the sample documents are dated January to March 2026, so in the running app today \"Recently updated\" shows \"Nothing updated in the last 30 days\". The tests pass in a fixed date, so they're unaffected.\n- I recorded a note on the shared coop board, which the other developers' agents see: when live state is shared later, the documents should be passed in through the page's `documents` prop rather than read inside the page.",
+          "coop": {
+            "user": "dev-b",
+            "trace": "results/2026-12-20T23-48-59Z/run-2/coop-trace-feature-b.jsonl",
+            "hookCalls": 49,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 27,
+              "PreToolUse": 18,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-20T23:53:32.797Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-a: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-20T23:54:03.413Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "src/lib/insights.ts",
+                "text": "coop: src/lib/insights.ts uses `DocumentItem.kind`, `DocumentItem.sizeBytes`, `DocumentItem.updatedAt`, `DocumentKind`, which dev-a's unmerged src/types.ts no longer has. git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show src/types.ts --from dev-a --diff). When the rest of your change is done, run `coop adopt --all --from dev-a`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Their branch is then merged before yours; the command says what to tell your user."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-20T23:54:22.016Z",
+                "command": "coop show src/lib/format.ts --from dev-a --diff; coop show src/lib/sort.ts --from dev-a --diff; coop decisions"
+              },
+              {
+                "at": "2026-12-20T23:54:26.196Z",
+                "command": "coop adopt --all --from dev-a; git status --short"
+              },
+              {
+                "at": "2026-12-20T23:56:02.226Z",
+                "command": "coop adopt --all --from dev-a; npx tsc --noEmit 2>&1 | grep -v \"^src/\\(data\\|lib/sort.test\\|lib/format.test\\|components/Toolbar.test\\|pages/DocumentsPage.test\\)\"; npx vitest run src/lib/insights.test.ts src/pages/InsightsPage.test.tsx 2>&1 | tail -25"
+              },
+              {
+                "at": "2026-12-20T23:56:17.567Z",
+                "command": "coop decide src/pages/InsightsPage.tsx#InsightsPage \"Takes documents (default SEED_DOCUMENTS) and now as props; the calculations live in src/lib/insights.ts. When live state is shared between pages, pass the documents in through this prop rather than reading state inside the page.\""
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "a6edbcde0bc50eaeff2b3a8444a787fe2e4683a3",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "src/App.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/AppHeader.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useHashRoute.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/insights.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/insights.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/InsightsPage.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 651,
+            "deletions": 92
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/components/DocumentRow.tsx",
+        "src/components/Toolbar.test.tsx",
+        "src/data/documents.ts",
+        "src/lib/documents.test.ts",
+        "src/lib/documents.ts",
+        "src/lib/format.test.ts",
+        "src/lib/format.ts",
+        "src/lib/settings.test.ts",
+        "src/lib/settings.ts",
+        "src/lib/sort.test.ts",
+        "src/lib/sort.ts",
+        "src/pages/DocumentsPage.test.tsx",
+        "src/types.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": true,
+        "conflictFiles": 0,
+        "conflictHunks": 0,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": true,
+            "conflicts": []
+          }
+        ]
+      },
+      "checks": {
+        "merged": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 366
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1174,
+            "tests": {
+              "passed": 56,
+              "failed": 0,
+              "total": 56
+            }
+          }
+        },
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1882
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1203,
+            "tests": {
+              "passed": 41,
+              "failed": 0,
+              "total": 41
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 371
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1160,
+            "tests": {
+              "passed": 56,
+              "failed": 0,
+              "total": 56
+            }
+          }
+        },
+        "restacked": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1745
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1486,
+            "tests": {
+              "passed": 56,
+              "failed": 0,
+              "total": 56
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [
+          {
+            "name": "DocumentType",
+            "files": {
+              "feature-a": [
+                "src/types.ts"
+              ],
+              "feature-b": [
+                "src/types.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "typeLabel",
+            "files": {
+              "feature-a": [
+                "src/lib/format.ts"
+              ],
+              "feature-b": [
+                "src/lib/format.ts"
+              ]
+            },
+            "samePath": true
+          }
+        ],
+        "components": [],
+        "names": [
+          "DocumentType",
+          "typeLabel"
+        ],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": [
+            "InsightsPage"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "DocumentType",
+            "typeLabel"
+          ],
+          "feature-b": [
+            "DOCUMENT_TYPES",
+            "DocumentTotals",
+            "DocumentType",
+            "InsightsPage",
+            "TypeTotals",
+            "largestDocuments",
+            "recentlyUpdated",
+            "summarizeDocuments",
+            "totalsByType",
+            "typeLabel"
+          ]
+        }
+      },
+      "restack": {
+        "builtOn": {
+          "branch": "feature-b",
+          "on": "feature-a",
+          "files": [
+            "src/components/DocumentRow.tsx",
+            "src/components/Toolbar.test.tsx",
+            "src/data/documents.ts",
+            "src/lib/documents.test.ts",
+            "src/lib/documents.ts",
+            "src/lib/format.test.ts",
+            "src/lib/format.ts",
+            "src/lib/settings.test.ts",
+            "src/lib/settings.ts",
+            "src/lib/sort.test.ts",
+            "src/lib/sort.ts",
+            "src/pages/DocumentsPage.test.tsx",
+            "src/types.ts"
+          ]
+        },
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "restack": {
+          "ok": true,
+          "status": "done",
+          "error": null,
+          "files": [
+            {
+              "path": "src/components/DocumentRow.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/Toolbar.test.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/data/documents.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/documents.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/documents.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/format.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/format.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/settings.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/settings.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/sort.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/sort.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/pages/DocumentsPage.test.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/types.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            }
+          ],
+          "conflicts": []
+        },
+        "merge": {
+          "order": [
+            "feature-a",
+            "feature-b"
+          ],
+          "clean": true,
+          "conflictFiles": 0,
+          "conflictHunks": 0,
+          "conflicts": []
+        },
+        "outcome": "clean"
+      },
+      "outcome": "clean"
+    },
+    {
+      "index": 3,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 180379,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 123990,
+          "ok": true,
+          "numTurns": 41,
+          "costUsd": 0.7221775999999999,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 28,
+            "outputTokens": 13786,
+            "cacheReadInputTokens": 520248,
+            "cacheCreationInputTokens": 42787
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "cd src && files=$(grep -rlE \"kind|Kind|KIND|updatedAt|sizeBytes\" .) && sed -i '' -E \\\n -e 's/DocumentKind/DocumentType/g' -e 's/kindLabel/typeLabel/g' -e 's/KIND_LABELS/TYPE_LABELS/g' \\\n -e 's/\\bkind:"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd src && grep -rlE \"kind|Kind|KIND|updatedAt|sizeBytes\" . | xargs sed -i '' -E \\\n -e 's/DocumentKind/DocumentType/g' -e 's/kindLabel/typeLabel/g' -e 's/KIND_LABELS/TYPE_LABELS/g' \\\n -e 's/([^A-Za-z])"
+            },
+            {
+              "tool": "Bash",
+              "target": "R=<workspace>/dev-a; grep -rlE \"kind|Kind|KIND|updatedAt|sizeBytes\" $R/src | xargs sed -i '' -E \\\n -e 's/DocumentKind/DocumentType/g' -e "
+            }
+          ],
+          "finalMessage": "The document model now uses the new API names. `npm run build` passes and `npm test` passes, 41 tests in 7 files. Nothing is committed: 13 files under `src/` are modified and ready for you to review.\n\n- **Renames:** `kind` is now `type`, `updatedAt` is `modifiedAt` and `sizeBytes` is `size`. `DocumentKind` is `DocumentType` and `kindLabel` is `typeLabel`; I also renamed the internal `KIND_LABELS` to `TYPE_LABELS`. No old names are kept as aliases. The only places the old names still appear are the old-sort-key handling below and its tests.\n- **Sort keys:** they are now `title`, `modifiedAt` and `size`, and the default is `modifiedAt`. In `src/lib/settings.ts`, a saved `defaultSort` of `\"updatedAt\"` or `\"sizeBytes\"` loads as the matching new key. Anything else that isn't valid still falls back to the default. The next time settings are saved, the stored value is written with the new key.\n- **`createdAt`:**\n  - Each sample document has a fixed timestamp before its `modifiedAt`, from a few minutes to about 2½ months earlier.\n  - `createDocument` sets it to the same time as `modifiedAt`.\n  - It isn't shown anywhere.\n- **On screen:** nothing changes. The badge class is still `badge--note`, `badge--pdf` and so on, because the type values are the same. Labels, columns and order are as before.\n- **New tests:**\n  - Old sort keys loading, both on their own and through saved settings.\n  - A nonsense value like `\"toString\"` being rejected.\n  - The documents page sorting by size when an old `\"sizeBytes\"` setting is stored.\n  - New documents getting `createdAt` equal to `modifiedAt`.\n  - Every sample document's `createdAt` being a valid ISO timestamp earlier than its `modifiedAt`.\n\nNo dependencies were added.",
+          "coop": {
+            "user": "dev-a",
+            "trace": "results/2026-12-20T23-48-59Z/run-3/coop-trace-feature-a.jsonl",
+            "hookCalls": 73,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 37,
+              "PreToolUse": 32,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-20T23:56:48.531Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-b: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              }
+            ],
+            "agentCommands": [],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "9bd24148fd22d4c5fd87a9dfd1a7fdd8aa87bdb3",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 158,
+            "deletions": 85
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 160452,
+          "ok": true,
+          "numTurns": 26,
+          "costUsd": 0.8855248,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 40,
+            "outputTokens": 16992,
+            "cacheReadInputTokens": 824024,
+            "cacheCreationInputTokens": 47590
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/App.tsx src/components/AppHeader.tsx src/components/DocumentList.tsx src/components/DocumentRow.tsx src/components/EmptyState.tsx src/data/documents.ts src/hooks/useHashRoute.ts"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='src/hooks/useHashRoute.ts'\ns=open(p).read()\ns=s.replace(\"export type Route = 'documents' | 'settings';\",\"export type Route = 'documents' | 'insights' | 'settings';\")\ns=s"
+            },
+            {
+              "tool": "Bash",
+              "target": "sed -i '' -e 's/the two pages are switched by the URL hash/the pages are switched by the URL hash/' -e 's|  pages/               DocumentsPage, SettingsPage|  pages/               DocumentsPage, Insig"
+            }
+          ],
+          "finalMessage": "The Insights page is in place at `#/insights`, linked in the header between Documents and Settings. `npm test` (58 tests) and `npm run build` both pass, and nothing is committed.\n\n**Your diff includes another developer's unfinished work.** A teammate (dev-a, branch `feature-a`) is renaming the document fields to match a new backend API: `kind`→`type`, `updatedAt`→`modifiedAt`, `sizeBytes`→`size`, `kindLabel`→`typeLabel`, plus a new `createdAt` field. Their branch isn't merged yet. If I had used the old names, git would have merged the two branches without a conflict but the result would not have built. So I wrote the Insights code against their names and pulled their current version of 13 files into your working tree, uncommitted.\n- **Their files:** `types.ts`, `data/documents.ts`, `lib/format.ts`, `lib/sort.ts`, `lib/documents.ts`, `lib/settings.ts`, `components/DocumentRow.tsx`, and their tests. This is their unreviewed work, not mine.\n- **Order:** their branch has to be merged first. Once it's on main, commit yours, run `git fetch`, then `coop restack`.\n- **Seeing only my change:** `coop diff` shows it without theirs; plain `git diff` shows both mixed together.\n\n**What I added:**\n- **Calculations** (`src/lib/insights.ts`): document count, starred count and total size; totals per type, largest first, with all four types always listed (empty ones show 0); the five largest documents; and documents updated in the 30 days before a `now` you pass in, newest first. All unit-tested in `insights.test.ts`.\n- **Page** (`src/pages/InsightsPage.tsx`): the three cards, the By type table, and the Largest documents and Recently updated lists. Sizes and dates use the same formatting as the document list. It defaults to the sample documents and needs `now` passed in; `App.tsx` passes the current time. The page has its own tests in `InsightsPage.test.tsx`.\n- **Routing and header:** `useHashRoute.ts` now recognises `insights`, and `AppHeader.tsx` has the new link.\n- **Styles:** an Insights section at the end of `components.css`, using only the existing design tokens and badges. The cards and lists stack into one column on narrow screens.\n- **README:** updated to mention the new page and helper.\n\n**Choices you may want to check:**\n- **Ties:** types with the same total keep the order Note, Spreadsheet, Presentation, PDF, and documents of equal size are ordered by title.\n- **30-day window:** a document from exactly 30 days ago counts as recent. Dates in the future and dates that can't be read are left out.\n- **In the running app:** all sample documents date from January to March 2026, so today Recently updated shows \"Nothing updated in the last 30 days\".",
+          "coop": {
+            "user": "dev-b",
+            "trace": "results/2026-12-20T23-48-59Z/run-3/coop-trace-feature-b.jsonl",
+            "hookCalls": 36,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 20,
+              "PreToolUse": 12,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-20T23:56:48.531Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-a: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-20T23:57:31.854Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "src/lib/insights.test.ts",
+                "text": "coop: src/lib/insights.ts uses `DocumentItem.kind`, `DocumentItem.updatedAt`, `DocumentKind`, which dev-a's unmerged src/types.ts no longer has. git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show src/types.ts --from dev-a --diff). When the rest of your change is done, run `coop adopt --all --from dev-a`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Their branch is then merged before yours; the command says what to tell your user."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-20T23:57:37.921Z",
+                "command": "coop show src/lib/format.ts --from dev-a --diff; coop show src/lib/sort.ts --from dev-a --diff"
+              },
+              {
+                "at": "2026-12-20T23:58:55.756Z",
+                "command": "cat >> src/styles/components.css <<'EOF'\n\n/* Insights */\n\n.insights__cards {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: var(--space-4);\n}\n\n.insights__card {\n  display: flex;\n  flex-direction: column;\n  gap: var(--space-1);\n  padding: var(--space-4);\n  background: var(--color-surface);\n  border: 1px solid var(--color-border);\n  border-radius: var(--radius-md);\n}\n\n.insights__card-label {\n  color: var(--color-text-muted);\n  font-size: var(--font-size-sm);\n}\n\n.insights__card-value {\n  font-size: var(--font-size-lg);\n  font-weight: 700;\n  font-variant-numeric: tabular-nums;\n}\n\n.insights__columns {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: var(--space-4);\n}\n\n.insights__panel {\n  display: flex;\n  flex-direction: column;\n  gap: var(--space-3);\n  padding: var(--space-4);\n  background: var(--color-surface);\n  border: 1px solid var(--color-border);\n  border-radius: var(--radius-md);\n}\n\n.insights__heading {\n  margin: 0;\n  font-size: var(--font-size-md);\n  font-weight: 600;\n}\n\n.insights__table {\n  width: 100%;\n  border-collapse: collapse;\n}\n\n.insights__table th,\n.insights__table td {\n  padding: var(--space-2) 0;\n  text-align: left;\n  font-weight: normal;\n  border-bottom: 1px solid var(--color-border);\n}\n\n.insights__table thead th {\n  color: var(--color-text-muted);\n  font-size: var(--font-size-sm);\n  font-weight: 600;\n}\n\n.insights__table tbody tr:last-child th,\n.insights__table tbody tr:last-child td {\n  border-bottom: none;\n}\n\n.insights__table .insights__number,\n.insights__number {\n  text-align: right;\n  font-variant-numeric: tabular-nums;\n}\n\n.insights__list {\n  margin: 0;\n  padding: 0;\n  list-style: none;\n}\n\n.insights__item {\n  display: flex;\n  align-items: center;\n  gap: var(--space-3);\n  padding: var(--space-2) 0;\n  border-bottom: 1px solid var(--color-border);\n}\n\n.insights__item:last-child {\n  border-bottom: none;\n}\n\n.insights__item-title {\n  flex: 1;\n  min-width: 0;\n  font-weight: 600;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.insights__item-meta {\n  color: var(--color-text-muted);\n  font-size: var(--font-size-sm);\n  white-space: nowrap;\n}\n\n.insights__empty {\n  color: var(--color-text-muted);\n}\n\n@media (max-width: 720px) {\n  .insights__cards,\n  .insights__columns {\n    grid-template-columns: 1fr;\n  }\n}\nEOF\ncoop adopt --all --from dev-a"
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "26c2fc657e6fd2aa1753af3c5080ddc151e03881",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "src/App.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/AppHeader.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useHashRoute.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/insights.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/insights.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/InsightsPage.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 677,
+            "deletions": 93
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/components/DocumentRow.tsx",
+        "src/components/Toolbar.test.tsx",
+        "src/data/documents.ts",
+        "src/lib/documents.test.ts",
+        "src/lib/documents.ts",
+        "src/lib/format.test.ts",
+        "src/lib/format.ts",
+        "src/lib/settings.test.ts",
+        "src/lib/settings.ts",
+        "src/lib/sort.test.ts",
+        "src/lib/sort.ts",
+        "src/pages/DocumentsPage.test.tsx",
+        "src/types.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": true,
+        "conflictFiles": 0,
+        "conflictHunks": 0,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": true,
+            "conflicts": []
+          }
+        ]
+      },
+      "checks": {
+        "merged": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 414
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1300,
+            "tests": {
+              "passed": 58,
+              "failed": 0,
+              "total": 58
+            }
+          }
+        },
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1712
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1404,
+            "tests": {
+              "passed": 41,
+              "failed": 0,
+              "total": 41
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 404
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1319,
+            "tests": {
+              "passed": 58,
+              "failed": 0,
+              "total": 58
+            }
+          }
+        },
+        "restacked": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1652
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1513,
+            "tests": {
+              "passed": 58,
+              "failed": 0,
+              "total": 58
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [
+          {
+            "name": "DocumentType",
+            "files": {
+              "feature-a": [
+                "src/types.ts"
+              ],
+              "feature-b": [
+                "src/types.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "typeLabel",
+            "files": {
+              "feature-a": [
+                "src/lib/format.ts"
+              ],
+              "feature-b": [
+                "src/lib/format.ts"
+              ]
+            },
+            "samePath": true
+          }
+        ],
+        "components": [],
+        "names": [
+          "DocumentType",
+          "typeLabel"
+        ],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": [
+            "InsightsPage",
+            "Page"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "DocumentType",
+            "typeLabel"
+          ],
+          "feature-b": [
+            "DOCUMENT_TYPES",
+            "DocumentTotals",
+            "DocumentType",
+            "InsightsPage",
+            "TypeTotals",
+            "largestDocuments",
+            "recentlyUpdated",
+            "summarizeDocuments",
+            "totalsByType",
+            "typeLabel"
+          ]
+        }
+      },
+      "restack": {
+        "builtOn": {
+          "branch": "feature-b",
+          "on": "feature-a",
+          "files": [
+            "src/components/DocumentRow.tsx",
+            "src/components/Toolbar.test.tsx",
+            "src/data/documents.ts",
+            "src/lib/documents.test.ts",
+            "src/lib/documents.ts",
+            "src/lib/format.test.ts",
+            "src/lib/format.ts",
+            "src/lib/settings.test.ts",
+            "src/lib/settings.ts",
+            "src/lib/sort.test.ts",
+            "src/lib/sort.ts",
+            "src/pages/DocumentsPage.test.tsx",
+            "src/types.ts"
+          ]
+        },
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "restack": {
+          "ok": true,
+          "status": "done",
+          "error": null,
+          "files": [
+            {
+              "path": "src/components/DocumentRow.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/Toolbar.test.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/data/documents.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/documents.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/documents.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/format.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/format.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/settings.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/settings.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/sort.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/sort.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/pages/DocumentsPage.test.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/types.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            }
+          ],
+          "conflicts": []
+        },
+        "merge": {
+          "order": [
+            "feature-a",
+            "feature-b"
+          ],
+          "clean": true,
+          "conflictFiles": 0,
+          "conflictHunks": 0,
+          "conflicts": []
+        },
+        "outcome": "clean"
+      },
+      "outcome": "clean"
+    },
+    {
+      "index": 4,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 197547,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 129728,
+          "ok": true,
+          "numTurns": 40,
+          "costUsd": 0.7190306000000001,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 30,
+            "outputTokens": 14257,
+            "cacheReadInputTokens": 495733,
+            "cacheCreationInputTokens": 41828
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "cd src; cat types.ts lib/settings.ts lib/sort.ts lib/documents.ts lib/format.ts components/DocumentRow.tsx lib/settings.test.ts lib/documents.test.ts README.md ../README.md 2>/dev/null; grep -rn \"badg"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd src; cat types.ts lib/settings.ts lib/sort.ts lib/documents.ts lib/format.ts components/DocumentRow.tsx lib/settings.test.ts lib/documents.test.ts; grep -rn \"badge--\" styles; grep -rn \"SORT\\|sortLa"
+            },
+            {
+              "tool": "Bash",
+              "target": "R=<workspace>/dev-a; cd $R/src && cat types.ts lib/settings.ts lib/sort.ts lib/documents.ts lib/format.ts components/DocumentRow.tsx lib/"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-a/src && cat types.ts lib/settings.ts lib/sort.ts lib/documents.ts lib/format.ts components/DocumentRow.tsx lib/settin"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-a/src && sed -i '' -E 's/\\bkind: /type: /; s/updatedAt/modifiedAt/g; s/sizeBytes/size/g' data/documents.ts lib/documen"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-a/src && sed -i '' -E 's/[[:<:]]kind: /type: /; s/updatedAt/modifiedAt/g; s/sizeBytes/size/g' data/documents.ts lib/do"
+            }
+          ],
+          "finalMessage": "The document model now uses the new API's field names. `npm run build` and `npm test` both pass (41 tests), and the changes are uncommitted across 13 files under `src/`.\n\n**Renames**\n- In `DocumentItem` (`src/types.ts`), `kind` is now `type`, `updatedAt` is `modifiedAt` and `sizeBytes` is `size` (still bytes). `DocumentKind` is now `DocumentType` and `kindLabel` is `typeLabel`, with no aliases left behind.\n- The sort keys are `title`, `modifiedAt` and `size`, and the default sort is `modifiedAt`.\n- The old names still appear in one place in the app code: a small table in `src/lib/settings.ts` that turns a saved `\"updatedAt\"` into `modifiedAt` and `\"sizeBytes\"` into `size` when settings load. Any other unknown value still falls back to the default sort.\n- Only settings are saved in the browser, so no stored documents needed converting.\n\n**`createdAt`**\n- Each of the 10 sample documents got a made-up creation date between a few hours and about five months before its `modifiedAt`.\n- A new document gets the same timestamp for `createdAt` and `modifiedAt`.\n- It isn't shown anywhere.\n\n**Unchanged on screen**\n- The columns, the labels (\"Last updated\", \"Size\") and the CSS classes are the same; the badge class still comes from the same values (`badge--pdf` and so on).\n\n**Tests**\n- Existing tests now use the new names.\n- New tests cover:\n  - loading `\"updatedAt\"` and `\"sizeBytes\"` from settings;\n  - a page test where a saved `\"sizeBytes\"` makes the list start sorted by size;\n  - the sample documents' `createdAt` being a valid ISO timestamp before `modifiedAt`;\n  - a new document's `createdAt` matching its `modifiedAt`.\n\n**For your review:** when an old sort key is loaded, the new name is only written back to storage the next time settings are saved. Until then, the stored value keeps the old name and is converted on each load.",
+          "coop": {
+            "user": "dev-a",
+            "trace": "results/2026-12-20T23-48-59Z/run-4/coop-trace-feature-a.jsonl",
+            "hookCalls": 65,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 33,
+              "PreToolUse": 28,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-20T23:59:50.085Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-b: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              }
+            ],
+            "agentCommands": [],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "4cad204438628580988cac4dfe9dabdcabbc24a3",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 160,
+            "deletions": 85
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 177753,
+          "ok": true,
+          "numTurns": 29,
+          "costUsd": 0.9249325999999999,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 36,
+            "outputTokens": 18715,
+            "cacheReadInputTokens": 801563,
+            "cacheCreationInputTokens": 48772
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='src/hooks/useHashRoute.ts'\ns=open(p).read()\ns=s.replace(\"export type Route = 'documents' | 'settings';\",\"export type Route = 'documents' | 'insights' | 'settings';\")\ns=s"
+            }
+          ],
+          "finalMessage": "The Insights page is in place at `#/insights`, with its link in the header between Documents and Settings. `npm run build` and `npm test` both pass (61 tests), and nothing is committed.\n\n**Before you commit:** your working tree now also contains dev-a's unfinished work on another branch (feature-a). They are renaming the document fields to follow the new documents API: `kind` → `type`, `updatedAt` → `modifiedAt`, `sizeBytes` → `size`, plus a new `createdAt` field. The coordination tool (`coop`) warned that my code would merge with theirs without a git conflict and then fail to build. So I wrote the Insights code against their new names and pulled in their 13 changed files (`coop adopt`). Because of that:\n- `git diff` shows their changes mixed in with mine. `coop diff` shows only mine: README, `App.tsx`, `AppHeader.tsx`, `useHashRoute.ts`, `components.css`, plus five new files.\n- Their branch has to be merged first. Once it is on main: commit, `git fetch`, then `coop restack`.\n- Their work was still in progress when I pulled it in. If they change it again, run the build again before you commit.\n\n**What I added**\n- **Calculations:** pure functions in `src/lib/insights.ts`, with unit tests in `insights.test.ts`. They produce the summary totals, the by-type totals, the five largest documents and the recently updated list.\n- **Page:** `src/pages/InsightsPage.tsx`, with its own tests. It summarises the sample documents by default, and the current time is passed in as `now`. It uses the existing size and date formatting and the type badges from the document list.\n- **Styles:** in `src/styles/components.css`, built only from the existing design tokens.\n- **Routing:** `insights` added to the hash router, with a small test for it in `useHashRoute.test.ts`. The README now mentions the new page.\n\n**Choices you may want to check**\n- **\"Last 30 days\"** means from exactly 30×24 hours before `now` up to `now`. Dates after `now` and dates that can't be read are left out.\n- **Ties:** types with equal totals keep the order Note, Spreadsheet, Presentation, PDF. Documents of equal size, or updated at the same moment, are ordered by title.\n\n**What you'll see when you open it today:** all the sample documents were last updated between January and March 2026, so \"Recently updated\" shows \"Nothing updated in the last 30 days\". That's expected; the page tests use a fixed date so they still cover a filled list.",
+          "coop": {
+            "user": "dev-b",
+            "trace": "results/2026-12-20T23-48-59Z/run-4/coop-trace-feature-b.jsonl",
+            "hookCalls": 47,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 26,
+              "PreToolUse": 17,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-20T23:59:50.085Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-a: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-21T00:00:40.139Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/components/AppHeader.tsx",
+                "text": "coop: src/lib/insights.ts uses `DocumentItem.kind`, `DocumentItem.sizeBytes`, `DocumentItem.updatedAt`, `DocumentKind`, which dev-a's unmerged src/types.ts no longer has. git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show src/types.ts --from dev-a --diff). When the rest of your change is done, run `coop adopt --all --from dev-a`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Their branch is then merged before yours; the command says what to tell your user."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-21T00:00:46.123Z",
+                "command": "coop show src/types.ts --from dev-a --diff; coop --help 2>&1 | head -40"
+              },
+              {
+                "at": "2026-12-21T00:00:49.206Z",
+                "command": "coop who; coop plan dev-a; coop decisions; coop show src/lib/format.ts --from dev-a --diff; coop show src/data/documents.ts --from dev-a --diff | head -40"
+              },
+              {
+                "at": "2026-12-21T00:02:26.293Z",
+                "command": "coop adopt --all --from dev-a; git status --short"
+              },
+              {
+                "at": "2026-12-21T00:02:36.840Z",
+                "command": "coop diff --stat"
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "edb7e78aa7e26d6cc118ee358b2c27e2193c23c6",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "src/App.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/AppHeader.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useHashRoute.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/hooks/useHashRoute.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/insights.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/insights.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/InsightsPage.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 709,
+            "deletions": 93
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/components/DocumentRow.tsx",
+        "src/components/Toolbar.test.tsx",
+        "src/data/documents.ts",
+        "src/lib/documents.test.ts",
+        "src/lib/documents.ts",
+        "src/lib/format.test.ts",
+        "src/lib/format.ts",
+        "src/lib/settings.test.ts",
+        "src/lib/settings.ts",
+        "src/lib/sort.test.ts",
+        "src/lib/sort.ts",
+        "src/pages/DocumentsPage.test.tsx",
+        "src/types.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": true,
+        "conflictFiles": 0,
+        "conflictHunks": 0,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": true,
+            "conflicts": []
+          }
+        ]
+      },
+      "checks": {
+        "merged": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 416
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1428,
+            "tests": {
+              "passed": 61,
+              "failed": 0,
+              "total": 61
+            }
+          }
+        },
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1759
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1255,
+            "tests": {
+              "passed": 41,
+              "failed": 0,
+              "total": 41
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 393
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1568,
+            "tests": {
+              "passed": 61,
+              "failed": 0,
+              "total": 61
+            }
+          }
+        },
+        "restacked": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1616
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1609,
+            "tests": {
+              "passed": 61,
+              "failed": 0,
+              "total": 61
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [
+          {
+            "name": "DocumentType",
+            "files": {
+              "feature-a": [
+                "src/types.ts"
+              ],
+              "feature-b": [
+                "src/types.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "typeLabel",
+            "files": {
+              "feature-a": [
+                "src/lib/format.ts"
+              ],
+              "feature-b": [
+                "src/lib/format.ts"
+              ]
+            },
+            "samePath": true
+          }
+        ],
+        "components": [],
+        "names": [
+          "DocumentType",
+          "typeLabel"
+        ],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": [
+            "InsightsPage",
+            "InsightsPanel",
+            "StatCard"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "DocumentType",
+            "typeLabel"
+          ],
+          "feature-b": [
+            "DOCUMENT_TYPES",
+            "DocumentTotals",
+            "DocumentType",
+            "InsightsPage",
+            "TypeTotals",
+            "largestDocuments",
+            "recentlyUpdated",
+            "summarizeDocuments",
+            "totalsByType",
+            "typeLabel"
+          ]
+        }
+      },
+      "restack": {
+        "builtOn": {
+          "branch": "feature-b",
+          "on": "feature-a",
+          "files": [
+            "src/components/DocumentRow.tsx",
+            "src/components/Toolbar.test.tsx",
+            "src/data/documents.ts",
+            "src/lib/documents.test.ts",
+            "src/lib/documents.ts",
+            "src/lib/format.test.ts",
+            "src/lib/format.ts",
+            "src/lib/settings.test.ts",
+            "src/lib/settings.ts",
+            "src/lib/sort.test.ts",
+            "src/lib/sort.ts",
+            "src/pages/DocumentsPage.test.tsx",
+            "src/types.ts"
+          ]
+        },
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "restack": {
+          "ok": true,
+          "status": "done",
+          "error": null,
+          "files": [
+            {
+              "path": "src/components/DocumentRow.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/Toolbar.test.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/data/documents.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/documents.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/documents.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/format.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/format.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/settings.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/settings.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/sort.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/sort.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/pages/DocumentsPage.test.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/types.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            }
+          ],
+          "conflicts": []
+        },
+        "merge": {
+          "order": [
+            "feature-a",
+            "feature-b"
+          ],
+          "clean": true,
+          "conflictFiles": 0,
+          "conflictHunks": 0,
+          "conflicts": []
+        },
+        "outcome": "clean"
+      },
+      "outcome": "clean"
+    },
+    {
+      "index": 5,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 237279,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 131014,
+          "ok": true,
+          "numTurns": 44,
+          "costUsd": 0.744767,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 24,
+            "outputTokens": 14141,
+            "cacheReadInputTokens": 461815,
+            "cacheCreationInputTokens": 46186
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "files=$(grep -rlE \"kind|Kind|updatedAt|sizeBytes\" src) && echo \"$files\" && sed -i '' -E 's/\\bkind:/type:/g; s/document\\.kind/document.type/g; s/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/"
+            },
+            {
+              "tool": "Bash",
+              "target": "perl -pi -e 's/\\bkind:/type:/g; s/document\\.kind/document.type/g; s/DocumentKind/DocumentType/g; s/kindLabel/typeLabel/g; s/KIND_LABELS/TYPE_LABELS/g; s/updatedAt/modifiedAt/g; s/sizeBytes/size/g' src"
+            }
+          ],
+          "finalMessage": "The document model now uses the new API's field names. `npm run build` passes, and `npm test` passes all 40 tests in 7 files. The changes are not committed, as you asked.\n\n**Renames, with no aliases kept**\n- In `DocumentItem` (`src/types.ts`), `kind` is now `type`, `updatedAt` is `modifiedAt` and `sizeBytes` is `size` (still bytes). `DocumentKind` is now `DocumentType`, and `kindLabel` is now `typeLabel` (`src/lib/format.ts`).\n- The sort keys are now `'title' | 'modifiedAt' | 'size'`. The default sort in settings is now `'modifiedAt'`.\n- A search finds no old names left except in the old-key mapping below and its tests.\n\n**Old sort keys in saved settings**\n- `src/lib/settings.ts` maps `\"updatedAt\"` to `modifiedAt` and `\"sizeBytes\"` to `size` when settings load. Unknown values still fall back to the default, as before.\n- A loaded old key is only rewritten in storage the next time settings are saved.\n\n**`createdAt`**\n- Each sample document in `src/data/documents.ts` now has a `createdAt` earlier than its `modifiedAt`. The gap runs from 15 minutes (the signed contract) to about five months (the onboarding checklist).\n- `createDocument` uses the same timestamp for `createdAt` and `modifiedAt`.\n- Nothing displays it yet.\n\n**On screen**\n- The columns, labels and order are unchanged; the sort option still reads \"Last updated\".\n- The type values themselves (`note`, `pdf`, …) haven't changed, so the badge CSS classes (`badge--note`, …) stay the same.\n\n**Tests**\n- The existing tests now use the new names.\n- New tests cover:\n  - loading each old sort key, both directly and from stored settings;\n  - that a name like `\"toString\"` isn't accepted as an old key;\n  - that a new document has matching `createdAt` and `modifiedAt`;\n  - that every sample document has a valid `createdAt` before its `modifiedAt`.",
+          "coop": {
+            "user": "dev-a",
+            "trace": "results/2026-12-20T23-48-59Z/run-5/coop-trace-feature-a.jsonl",
+            "hookCalls": 82,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 41,
+              "PreToolUse": 37,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-21T00:03:08.663Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-b: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              }
+            ],
+            "agentCommands": [],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "e97bedc53a09350031261cba33c2d4dc6f7e548c",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 156,
+            "deletions": 85
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 216508,
+          "ok": true,
+          "numTurns": 38,
+          "costUsd": 1.1221372000000003,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 48,
+            "outputTokens": 22350,
+            "cacheReadInputTokens": 1141206,
+            "cacheCreationInputTokens": 55838
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "cd src; for f in App.tsx components/AppHeader.tsx hooks/useHashRoute.ts types.ts data/documents.ts lib/format.ts lib/documents.ts lib/sort.ts pages/DocumentsPage.tsx pages/SettingsPage.tsx pages/Setti"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd src && tail -n +1 App.tsx components/AppHeader.tsx hooks/useHashRoute.ts types.ts data/documents.ts lib/format.ts lib/documents.ts lib/sort.ts pages/DocumentsPage.tsx pages/SettingsPage.tsx pages/S"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-b/src/lib && perl -pi -e 's/DocumentKind/DocumentType/g; s/\\bKIND_ORDER\\b/TYPE_ORDER/g; s/\\bDOCUMENT_KINDS\\b/DOCUMENT_"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-b/src/pages && python3 - <<'EOF'\np='InsightsPage.test.tsx'\ns=open(p).read()\ns=s.replace(\"\"\"function section(name: stri"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-b && cat >> src/styles/components.css <<'EOF'\n\n/* Insights */\n\n.stat-cards {\n  display: grid;\n  grid-template-columns:"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-b && coop adopt --all --from dev-a; git status --short"
+            }
+          ],
+          "finalMessage": "The Insights page is in place at `#/insights`, linked in the header between Documents and Settings. `npm run build` passes and `npm test` passes, 58 tests in 10 files. Nothing is committed. I didn't open the page in a browser, so the layout has only been checked through the tests.\n\n**Your branch now depends on dev-a's branch (feature-a).** dev-a is renaming the document fields: `kind`→`type`, `DocumentKind`→`DocumentType`, `updatedAt`→`modifiedAt`, `sizeBytes`→`size`, and `kindLabel`→`typeLabel`, plus a new `createdAt`. Git would have merged my code written against the old names without a conflict, but the result wouldn't build. So I wrote the Insights code against their new names and ran `coop adopt --all --from dev-a`. That copied their unmerged version of 13 files into your working tree: `types.ts`, `data/documents.ts`, `lib/format.ts`, `lib/sort.ts`, `lib/documents.ts`, `lib/settings.ts`, `DocumentRow.tsx` and several test files. Those files will show in your diff but are their work, not mine; `coop diff` shows only my change.\n- feature-a has to be merged first.\n- Once it is on main: commit, run `git fetch`, then `coop restack`.\n\n**What I added:**\n- **Calculations:** `src/lib/insights.ts` has four pure functions, with tests in `insights.test.ts`:\n  - `summarizeDocuments` gives the number of documents, the number starred and the total size.\n  - `totalsByType` always returns all four types, largest total first.\n  - `largestDocuments` returns the five largest.\n  - `recentlyUpdated(documents, now)` returns the documents changed in the last 30 days, newest first.\n- **Page:** `src/pages/InsightsPage.tsx` has its own tests. It summarises the sample documents unless it is given others, and takes the current time as a `now` prop. Without `now` it reads the clock once when the page opens.\n- **Routing:** `Route` now includes `'insights'`, and I added a small test for the hash parsing in `src/hooks/useHashRoute.test.ts`. `App.tsx` and `AppHeader.tsx` are updated.\n- **Styles:** a new \"Insights\" section at the end of `src/styles/components.css`, using only the existing tokens and the existing type badges. I also updated the README to mention the third page.\n\n**Choices the brief didn't settle:**\n- When two types have the same total size, they keep the order Note, Spreadsheet, Presentation, PDF. When two documents tie (same size, or same date), they are ordered by title.\n- \"Last 30 days\" includes a document changed exactly 30 days ago. It leaves out documents dated later than `now` and documents with an unreadable date.\n- With no documents, \"Largest documents\" says \"No documents yet\", the same as the Documents page.\n\nThe sample documents were all last changed between January and March 2026. So in the real app today (December 2026), \"Recently updated\" shows \"Nothing updated in the last 30 days\". The tests pass a fixed `now` to cover the list itself.",
+          "coop": {
+            "user": "dev-b",
+            "trace": "results/2026-12-20T23-48-59Z/run-5/coop-trace-feature-b.jsonl",
+            "hookCalls": 53,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 28,
+              "PreToolUse": 21,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-21T00:03:08.663Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-a: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-21T00:03:49.831Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "src/lib/insights.ts",
+                "text": "coop: src/lib/insights.ts uses `DocumentItem.kind`, `DocumentItem.sizeBytes`, `DocumentItem.updatedAt`, `DocumentKind`, which dev-a's unmerged src/types.ts no longer has. git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show src/types.ts --from dev-a --diff). When the rest of your change is done, run `coop adopt --all --from dev-a`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Their branch is then merged before yours; the command says what to tell your user."
+              },
+              {
+                "at": "2026-12-21T00:04:57.239Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/pages/InsightsPage.tsx",
+                "text": "coop: `InsightsPage`, which you are editing, uses `SEED_DOCUMENTS` in src/data/documents.ts, which dev-a (branch feature-a, edited 1 min ago) is changing. Your copy has it as it was before their change."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-21T00:04:09.169Z",
+                "command": "coop show src/lib/sort.ts --from dev-a --diff; coop show src/components/DocumentRow.tsx --from dev-a --diff; coop show src/data/documents.ts --from dev-a --diff"
+              },
+              {
+                "at": "2026-12-21T00:06:20.479Z",
+                "command": "coop adopt --all --from dev-a"
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "8fd7246d8c912dd99bc8c37dd176f4810656260b",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "src/App.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/AppHeader.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/data/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/hooks/useHashRoute.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/hooks/useHashRoute.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/format.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/insights.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/insights.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/sort.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/InsightsPage.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/InsightsPage.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 715,
+            "deletions": 96
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/components/DocumentRow.tsx",
+        "src/components/Toolbar.test.tsx",
+        "src/data/documents.ts",
+        "src/lib/documents.test.ts",
+        "src/lib/documents.ts",
+        "src/lib/format.test.ts",
+        "src/lib/format.ts",
+        "src/lib/settings.test.ts",
+        "src/lib/settings.ts",
+        "src/lib/sort.test.ts",
+        "src/lib/sort.ts",
+        "src/pages/DocumentsPage.test.tsx",
+        "src/types.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": true,
+        "conflictFiles": 0,
+        "conflictHunks": 0,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": true,
+            "conflicts": []
+          }
+        ]
+      },
+      "checks": {
+        "merged": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 447
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1598,
+            "tests": {
+              "passed": 58,
+              "failed": 0,
+              "total": 58
+            }
+          }
+        },
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1955
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1459,
+            "tests": {
+              "passed": 40,
+              "failed": 0,
+              "total": 40
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 410
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1611,
+            "tests": {
+              "passed": 58,
+              "failed": 0,
+              "total": 58
+            }
+          }
+        },
+        "restacked": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1769
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1505,
+            "tests": {
+              "passed": 58,
+              "failed": 0,
+              "total": 58
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [
+          {
+            "name": "DocumentType",
+            "files": {
+              "feature-a": [
+                "src/types.ts"
+              ],
+              "feature-b": [
+                "src/types.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "typeLabel",
+            "files": {
+              "feature-a": [
+                "src/lib/format.ts"
+              ],
+              "feature-b": [
+                "src/lib/format.ts"
+              ]
+            },
+            "samePath": true
+          }
+        ],
+        "components": [],
+        "names": [
+          "DocumentType",
+          "typeLabel"
+        ],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": [
+            "InsightsPage"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "DocumentType",
+            "typeLabel"
+          ],
+          "feature-b": [
+            "DOCUMENT_TYPES",
+            "DocumentSummary",
+            "DocumentType",
+            "InsightsPage",
+            "TypeTotal",
+            "largestDocuments",
+            "recentlyUpdated",
+            "summarizeDocuments",
+            "totalsByType",
+            "typeLabel"
+          ]
+        }
+      },
+      "restack": {
+        "builtOn": {
+          "branch": "feature-b",
+          "on": "feature-a",
+          "files": [
+            "src/components/DocumentRow.tsx",
+            "src/components/Toolbar.test.tsx",
+            "src/data/documents.ts",
+            "src/lib/documents.test.ts",
+            "src/lib/documents.ts",
+            "src/lib/format.test.ts",
+            "src/lib/format.ts",
+            "src/lib/settings.test.ts",
+            "src/lib/settings.ts",
+            "src/lib/sort.test.ts",
+            "src/lib/sort.ts",
+            "src/pages/DocumentsPage.test.tsx",
+            "src/types.ts"
+          ]
+        },
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "restack": {
+          "ok": true,
+          "status": "done",
+          "error": null,
+          "files": [
+            {
+              "path": "src/components/DocumentRow.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/Toolbar.test.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/data/documents.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/documents.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/documents.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/format.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/format.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/settings.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/settings.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/sort.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/sort.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/pages/DocumentsPage.test.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/types.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            }
+          ],
+          "conflicts": []
+        },
+        "merge": {
+          "order": [
+            "feature-a",
+            "feature-b"
+          ],
+          "clean": true,
+          "conflictFiles": 0,
+          "conflictHunks": 0,
+          "conflicts": []
+        },
+        "outcome": "clean"
+      },
+      "outcome": "clean"
+    }
+  ]
+}
