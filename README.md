@@ -77,7 +77,7 @@ Set up a co-op relay for my team on this machine, from https://github.com/LeoBer
 3. Make a team token: 32 random bytes in hex, written to ~/.coop/token, readable only by me (chmod 600). Never print the token.
 4. Start the relay in the background so it keeps running after this session:
    COOP_TOKEN="$(cat ~/.coop/token)" nohup node ~/co-op-relay/packages/server/dist/coop-server.cjs --host 0.0.0.0 >> ~/.coop/relay.log 2>&1 &
-5. Check ~/.coop/relay.log to see that it is listening on port 7667, then tell me the address my teammates should use: ws://<this machine's address on our network>:7667.
+5. Check ~/.coop/relay.log to see that it is listening on port 7667. If a firewall on this machine refuses incoming connections, tell me the command that opens TCP port 7667 to our network, and run it only if I say so. Then tell me the address my teammates should use: ws://<this machine's address on our network>:7667.
 ```
 
 Then send your teammates that address, and the token (`cat ~/.coop/token`) by a private channel.
