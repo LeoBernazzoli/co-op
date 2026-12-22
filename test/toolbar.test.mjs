@@ -140,6 +140,9 @@ test('the regrouping is stopped on the toolbar the other already changed, and to
   for (const file of [EXPORT, TOOLBAR, PAGE]) await sees(b, 'dev-a', file);
   await wrote(b, SEARCH, B_SEARCH);
 
+  // As an agent does: the read fetches dev-a's version, so the trial at the write has time on a slow machine too (#97).
+  await b.hook('PreToolUse', { tool: 'Read', file: TOOLBAR });
+  await b.coop('merge-check', TOOLBAR);
   const stopped = denied(await writing(b, TOOLBAR, bToolbar(false)));
   assert.match(stopped, /^coop: stop before editing src\/Toolbar\.tsx\. A trial merge says this edit, as written, would not merge/);
   assert.match(stopped, /Both of you rewrite the same lines here, so no placement of this edit merges[^\n]*\n {4}coop adopt --all --from dev-a\n/);
