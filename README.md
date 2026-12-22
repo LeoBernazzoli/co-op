@@ -149,6 +149,26 @@ npm install && npm run build && node scripts/live-world.mjs
 
 It prints two commands and two prompts to paste: you play both Alice and Bob, whose agents want the same line of the same file, and then you merge them. Nothing is installed in your Claude Code, and Ctrl-C deletes the playground.
 
+## Update or remove it
+
+A new version changes nothing until you ask for it. To update, run these and start Claude Code again:
+
+```bash
+claude plugin marketplace update coop
+claude plugin update coop@coop
+```
+
+The relay: `cd ~/co-op-relay && git pull && npm install && npm run build`, then stop it and start it again as you did the first time. The [release notes](https://github.com/LeoBernazzoli/co-op/releases) say when that is needed.
+
+To remove it, run these and quit Claude Code:
+
+```bash
+claude plugin uninstall coop@coop
+claude plugin marketplace remove coop
+```
+
+What is left: `"Bash(coop:*)"` in `.claude/settings.json`, and co-op's own files in `.git/coop/`, which you can delete once your branches are merged. A background process that is still running stops by itself after 30 minutes. On the relay's machine, stop the relay and delete `~/co-op-relay` and `~/.coop`.
+
 ## Privacy, in short
 
 - **What leaves your machine:** your name, file paths and branch names, the names of the functions you changed (TypeScript, JavaScript and Python; of other files, just the path), your plan and task list, your current prompt, decisions and notes. Only to your team's relay. To keep prompts or plans at home, start Claude Code with `COOP_SHARE_PROMPT=false` or `COOP_SHARE_PLAN=false` in its environment.
@@ -160,7 +180,7 @@ If the relay or co-op is down, every tool call goes through as if co-op were not
 
 ## Status
 
-This is co-op 1.2. It is tested end to end, and 1.0 was released once every benchmark run in a fresh batch, 15 out of 15, ended in a clean merge at no more than 15% extra cost. Since then it has also been [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and on a TypeScript repository of over a thousand files. Every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues).
+This is co-op 1.2. It is tested end to end, and 1.0 was released once every benchmark run in a fresh batch, 15 out of 15, ended in a clean merge at no more than 15% extra cost. Since then it has also been [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and on a TypeScript repository of over a thousand files. Every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues). Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Everything else, from every setting to the security model: **[the full guide](docs/guide.md)**.
 
