@@ -1,0 +1,305 @@
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+index 68037e0..df1d167 100644
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@ -32,5 +32,20 @@ class CliTest(unittest.TestCase):
+         self.assertEqual(self.toolshed("overdue"), ["L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $1.50"])
+         self.assertEqual(self.toolshed("usage")[0], "Cordless drill  1 loans, 20 days out")
+ 
++    def test_prints_a_member_statement(self) -> None:
++        self.assertEqual(
++            self.toolshed("statement", "M0001"),
++            ["Amara Okafor", "L0001  Cordless drill  taken 2026-02-28, due 2026-03-14, -6 days left, $1.50", "1 open, 1 late, fees $1.50"],
++        )
++        self.assertEqual(
++            self.toolshed("statement", "M0003"),
++            ["Lucia Ferri", "L0003  Hedge trimmer  taken 2026-02-18, returned 2026-02-27, 2 days late, $0.50", "0 open, 0 late, fees $0.50"],
++        )
++
++    def test_a_statement_without_loans_says_so(self) -> None:
++        self.toolshed("join", "Noor Haddad")
++        self.assertEqual(self.toolshed("statement", "M0004"), ["Noor Haddad", "No loans"])
++        self.assertEqual(self.toolshed("statement", "M9999", code=1), ["error: no member with id 'M9999'"])
++
+     def test_an_error_is_one_line_and_exit_code_1(self) -> None:
+         self.assertEqual(self.toolshed("lend", "T0001", "M0002", code=1), ["error: Cordless drill is already on loan"])
+diff --git a/tests/test_http.py b/tests/test_http.py
+index 9564afe..c8711af 100644
+--- a/tests/test_http.py
++++ b/tests/test_http.py
+@@ -39,6 +39,29 @@ class HttpTest(unittest.TestCase):
+         self.storage.save_loan(make_loan(due=date(2026, 3, 18)))
+         self.assertEqual(self.request("GET", "/overdue"), (200, [{"loan": "L0001", "member": "Amara Okafor", "item": "Cordless drill", "due": "2026-03-18", "days": 2, "fee": 50}]))
+ 
++    def test_a_member_statement(self) -> None:
++        self.storage.save_loan(make_loan("L0001", due=date(2026, 3, 18)))
++        self.storage.save_loan(make_loan("L0002", "T0002", returned=date(2026, 3, 10)))
++        self.assertEqual(
++            self.request("GET", "/members/M0001/statement"),
++            (
++                200,
++                {
++                    "member": {"id": "M0001", "name": "Amara Okafor", "level": "supporter", "blocked": False},
++                    "open": [{"loan": "L0001", "item": "Cordless drill", "taken": "2026-03-01", "due": "2026-03-18", "days_left": -2, "fee": 50}],
++                    "returned": [{"loan": "L0002", "item": "Claw hammer", "taken": "2026-03-01", "returned": "2026-03-10", "days_late": 2, "fee": 50}],
++                    "totals": {"open": 1, "late": 1, "fees": 100},
++                },
++            ),
++        )
++
++    def test_a_statement_without_loans_is_empty(self) -> None:
++        self.assertEqual(
++            self.request("GET", "/members/M0002/statement")[1],
++            {"member": {"id": "M0002", "name": "Jonas Weber", "level": "basic", "blocked": False}, "open": [], "returned": [], "totals": {"open": 0, "late": 0, "fees": 0}},
++        )
++        self.assertEqual(self.request("GET", "/members/M9999/statement"), (404, {"error": "no member with id 'M9999'"}))
++
+     def test_errors_have_a_status_and_a_reason(self) -> None:
+         self.assertEqual(self.request("GET", "/members/M9999"), (404, {"error": "no member with id 'M9999'"}))
+         self.assertEqual(self.request("GET", "/nowhere")[0], 404)
+diff --git a/tests/test_statement.py b/tests/test_statement.py
+new file mode 100644
+index 0000000..cb60f5a
+--- /dev/null
++++ b/tests/test_statement.py
+@@ -0,0 +1,52 @@
++import unittest
++from datetime import date
++
++from tests.helpers import TODAY, make_loan, make_storage
++from toolshed.errors import NotFound
++from toolshed.reports.statement import statement
++from toolshed.rules.fees import late_fee
++
++
++class StatementTest(unittest.TestCase):
++    def setUp(self) -> None:
++        self.storage = make_storage()
++        self.storage.save_loan(make_loan("L0001", "T0002", "M0002", due=date(2026, 3, 18)))
++        self.storage.save_loan(make_loan("L0002", "T0001", "M0001"))
++        self.storage.save_loan(make_loan("L0003", "T0003", "M0001", returned=date(2026, 3, 11)))
++        self.storage.save_loan(make_loan("L0004", "T0002", "M0001", taken=date(2026, 3, 15), due=date(2026, 3, 29)))
++        self.storage.save_loan(make_loan("L0005", "T0002", "M0001", taken=date(2026, 2, 1), due=date(2026, 2, 15), returned=date(2026, 2, 14)))
++
++    def test_lists_the_open_loans_the_one_due_first_at_the_top(self) -> None:
++        report = statement(self.storage, "M0001", TODAY)
++        self.assertEqual(report.member.name, "Amara Okafor")
++        self.assertEqual(
++            [(line.loan_id, line.item, line.taken, line.due, line.days_left, line.fee) for line in report.open],
++            [
++                ("L0002", "Cordless drill", date(2026, 3, 1), date(2026, 3, 8), -12, 300),
++                ("L0004", "Claw hammer", date(2026, 3, 15), date(2026, 3, 29), 9, 0),
++            ],
++        )
++
++    def test_lists_the_returned_loans_the_latest_return_at_the_top(self) -> None:
++        report = statement(self.storage, "M0001", TODAY)
++        self.assertEqual(
++            [(line.loan_id, line.item, line.taken, line.returned, line.days_late, line.fee) for line in report.returned],
++            [
++                ("L0003", "Hedge trimmer", date(2026, 3, 1), date(2026, 3, 11), 3, 75),
++                ("L0005", "Claw hammer", date(2026, 2, 1), date(2026, 2, 14), 0, 0),
++            ],
++        )
++
++    def test_totals_count_the_open_and_late_loans_and_sum_every_fee(self) -> None:
++        totals = statement(self.storage, "M0001", TODAY).totals
++        self.assertEqual((totals.open, totals.late, totals.fees), (2, 1, 375))
++        self.assertEqual(totals.fees, sum(late_fee(loan, TODAY) for loan in self.storage.list_loans(member_id="M0001")))
++
++    def test_a_member_without_loans_gets_an_empty_statement(self) -> None:
++        report = statement(make_storage(), "M0002", TODAY)
++        self.assertEqual((report.open, report.returned), ([], []))
++        self.assertEqual((report.totals.open, report.totals.late, report.totals.fees), (0, 0, 0))
++
++    def test_an_unknown_member_is_not_found(self) -> None:
++        with self.assertRaisesRegex(NotFound, "no member with id 'M9999'"):
++            statement(self.storage, "M9999", TODAY)
+diff --git a/toolshed/cli.py b/toolshed/cli.py
+index 87f2a8b..88d25ed 100644
+--- a/toolshed/cli.py
++++ b/toolshed/cli.py
+@@ -11,6 +11,7 @@ from toolshed.errors import ToolshedError
+ from toolshed.http import create_app
+ from toolshed.money import format_cents
+ from toolshed.reports.overdue import overdue
++from toolshed.reports.statement import Statement, statement
+ from toolshed.reports.usage import usage
+ from toolshed.seed import seed
+ from toolshed.services import CatalogService, LoanService, MemberService
+@@ -46,6 +47,9 @@ def build_parser() -> argparse.ArgumentParser:
+     commands.add_parser("overdue", help="list the loans past their due date")
+     commands.add_parser("usage", help="list how much each item is used")
+ 
++    member_statement = commands.add_parser("statement", help="what a member has borrowed and owes")
++    member_statement.add_argument("member")
++
+     serve = commands.add_parser("serve", help="run the JSON API")
+     serve.add_argument("--port", type=int, default=8000)
+     return parser
+@@ -77,10 +81,25 @@ def run(args: argparse.Namespace, storage: Storage, out: TextIO) -> None:
+     elif args.command == "usage":
+         for row in usage(storage, today):
+             print(f"{row.item}  {row.loans} loans, {row.days_out} days out", file=out)
++    elif args.command == "statement":
++        _print_statement(statement(storage, args.member, today), out)
+     elif args.command == "serve":
+         make_server("127.0.0.1", args.port, create_app(storage)).serve_forever()
+ 
+ 
++def _print_statement(report: Statement, out: TextIO) -> None:
++    print(report.member.name, file=out)
++    if not report.open and not report.returned:
++        print("No loans", file=out)
++        return
++    for line in report.open:
++        print(f"{line.loan_id}  {line.item}  taken {line.taken}, due {line.due}, {line.days_left} days left, {format_cents(line.fee)}", file=out)
++    for back in report.returned:
++        print(f"{back.loan_id}  {back.item}  taken {back.taken}, returned {back.returned}, {back.days_late} days late, {format_cents(back.fee)}", file=out)
++    totals = report.totals
++    print(f"{totals.open} open, {totals.late} late, fees {format_cents(totals.fees)}", file=out)
++
++
+ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> int:
+     args = build_parser().parse_args(argv)
+     storage = SqliteStorage(args.db)
+diff --git a/toolshed/http/app.py b/toolshed/http/app.py
+index b2e4524..e407229 100644
+--- a/toolshed/http/app.py
++++ b/toolshed/http/app.py
+@@ -7,8 +7,9 @@ from urllib.parse import parse_qs
+ 
+ from toolshed.errors import Conflict, Invalid, NotFound
+ from toolshed.http.router import Router
+-from toolshed.http.serialize import item_json, loan_json, member_json, overdue_json
++from toolshed.http.serialize import item_json, loan_json, member_json, overdue_json, statement_json
+ from toolshed.reports.overdue import overdue
++from toolshed.reports.statement import statement
+ from toolshed.services import CatalogService, LoanService, MemberService
+ from toolshed.storage import Storage
+ 
+@@ -32,6 +33,9 @@ class Api:
+     def get_member(self, query: dict[str, str], body: Any, id: str) -> tuple[int, Any]:
+         return 200, member_json(self._members.get(id))
+ 
++    def member_statement(self, query: dict[str, str], body: Any, id: str) -> tuple[int, Any]:
++        return 200, statement_json(statement(self._storage, id, self._today()))
++
+     def lend(self, query: dict[str, str], body: Any) -> tuple[int, Any]:
+         if not isinstance(body, dict) or not isinstance(body.get("item"), str) or not isinstance(body.get("member"), str):
+             raise Invalid('expected {"item": id, "member": id}')
+@@ -53,6 +57,7 @@ def create_app(storage: Storage, today: Callable[[], date] = date.today) -> Call
+     router = Router()
+     router.add("GET", "/items", api.list_items)
+     router.add("GET", "/members/<id>", api.get_member)
++    router.add("GET", "/members/<id>/statement", api.member_statement)
+     router.add("POST", "/loans", api.lend)
+     router.add("POST", "/loans/<id>/return", api.give_back)
+     router.add("POST", "/loans/<id>/renew", api.renew)
+diff --git a/toolshed/http/serialize.py b/toolshed/http/serialize.py
+index ecea124..b7790a2 100644
+--- a/toolshed/http/serialize.py
++++ b/toolshed/http/serialize.py
+@@ -4,6 +4,7 @@ from typing import Any
+ 
+ from toolshed.models import Item, Loan, Member
+ from toolshed.reports.overdue import OverdueRow
++from toolshed.reports.statement import Statement
+ 
+ 
+ def item_json(item: Item, available: bool) -> dict[str, Any]:
+@@ -28,3 +29,18 @@ def loan_json(loan: Loan) -> dict[str, Any]:
+ 
+ def overdue_json(row: OverdueRow) -> dict[str, Any]:
+     return {"loan": row.loan_id, "member": row.member, "item": row.item, "due": row.due.isoformat(), "days": row.days, "fee": row.fee}
++
++
++def statement_json(report: Statement) -> dict[str, Any]:
++    return {
++        "member": member_json(report.member),
++        "open": [
++            {"loan": line.loan_id, "item": line.item, "taken": line.taken.isoformat(), "due": line.due.isoformat(), "days_left": line.days_left, "fee": line.fee}
++            for line in report.open
++        ],
++        "returned": [
++            {"loan": line.loan_id, "item": line.item, "taken": line.taken.isoformat(), "returned": line.returned.isoformat(), "days_late": line.days_late, "fee": line.fee}
++            for line in report.returned
++        ],
++        "totals": {"open": report.totals.open, "late": report.totals.late, "fees": report.totals.fees},
++    }
+diff --git a/toolshed/reports/statement.py b/toolshed/reports/statement.py
+new file mode 100644
+index 0000000..bb4a4bf
+--- /dev/null
++++ b/toolshed/reports/statement.py
+@@ -0,0 +1,70 @@
++from dataclasses import dataclass
++from datetime import date
++
++from toolshed.errors import NotFound
++from toolshed.models import Member
++from toolshed.rules.fees import days_late, late_fee
++from toolshed.storage import Storage
++
++
++@dataclass(frozen=True)
++class OpenLine:
++    loan_id: str
++    item: str
++    taken: date
++    due: date
++    days_left: int
++    fee: int
++
++
++@dataclass(frozen=True)
++class ReturnedLine:
++    loan_id: str
++    item: str
++    taken: date
++    returned: date
++    days_late: int
++    fee: int
++
++
++@dataclass(frozen=True)
++class Totals:
++    open: int
++    late: int
++    fees: int
++
++
++@dataclass(frozen=True)
++class Statement:
++    member: Member
++    open: list[OpenLine]
++    returned: list[ReturnedLine]
++    totals: Totals
++
++
++def statement(storage: Storage, member_id: str, today: date) -> Statement:
++    """What a member has borrowed and owes: the open loans, the one due first at the top, then the returned ones, the latest return first."""
++    member = storage.get_member(member_id)
++    if member is None:
++        raise NotFound("member", member_id)
++    names = {item.id: item.name for item in storage.list_items()}
++    loans = storage.list_loans(member_id=member_id)
++    open_lines = [
++        OpenLine(loan.id, names[loan.item_id], loan.taken, loan.due, (loan.due - today).days, late_fee(loan, today))
++        for loan in loans
++        if loan.is_open
++    ]
++    returned_lines = [
++        ReturnedLine(loan.id, names[loan.item_id], loan.taken, loan.returned, days_late(loan, today), late_fee(loan, today))
++        for loan in loans
++        if loan.returned is not None
++    ]
++    open_lines.sort(key=lambda line: (line.due, line.loan_id))
++    returned_lines.sort(key=lambda line: line.loan_id)
++    returned_lines.sort(key=lambda line: line.returned, reverse=True)
++    totals = Totals(
++        open=len(open_lines),
++        late=sum(1 for loan in loans if loan.is_overdue(today)),
++        fees=sum(line.fee for line in open_lines) + sum(line.fee for line in returned_lines),
++    )
++    return Statement(member, open_lines, returned_lines, totals)

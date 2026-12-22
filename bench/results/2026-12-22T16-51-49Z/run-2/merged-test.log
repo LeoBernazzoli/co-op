@@ -1,0 +1,73 @@
+........E...............E....................EEE...........
+======================================================================
+ERROR: test_statement (tests.test_cli.CliTest.test_statement)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_cli.py", line 36, in test_statement
+    self.assertEqual(self.toolshed("statement", "M0001"), ["Amara Okafor", "L0001  Cordless drill  taken 2026-02-28, due 2026-03-14, 6 days late, $1.50", "1 open, 1 late, fees $1.50"])
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/test_cli.py", line 20, in toolshed
+    self.assertEqual(main(["--db", self.db, "--today", today, *args], out), code)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/toolshed/cli.py", line 108, in main
+    run(args, storage, out)
+  File "<workspace>/integration/toolshed/cli.py", line 85, in run
+    print_statement(statement(storage, args.member, today), out)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/toolshed/reports/statement.py", line 55, in statement
+    OpenLine(loan.id, names[loan.item_id], loan.taken, loan.due, (loan.due - today).days, late_fee(loan, today))
+                                           ^^^^^^^^^^
+AttributeError: 'Loan' object has no attribute 'taken'
+
+======================================================================
+ERROR: test_a_member_statement (tests.test_http.HttpTest.test_a_member_statement)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_http.py", line 43, in test_a_member_statement
+    self.storage.save_loan(make_loan("L0001", due=date(2026, 3, 18)))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'due'
+
+======================================================================
+ERROR: test_statement_counts_a_loan_due_today_as_not_late (tests.test_reports.ReportsTest.test_statement_counts_a_loan_due_today_as_not_late)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_reports.py", line 49, in test_statement_counts_a_loan_due_today_as_not_late
+    report = statement(self.storage, "M0002", date(2026, 3, 18))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/toolshed/reports/statement.py", line 55, in statement
+    OpenLine(loan.id, names[loan.item_id], loan.taken, loan.due, (loan.due - today).days, late_fee(loan, today))
+                                           ^^^^^^^^^^
+AttributeError: 'Loan' object has no attribute 'taken'
+
+======================================================================
+ERROR: test_statement_fees_are_capped_by_the_rules (tests.test_reports.ReportsTest.test_statement_fees_are_capped_by_the_rules)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_reports.py", line 53, in test_statement_fees_are_capped_by_the_rules
+    report = statement(self.storage, "M0001", date(2026, 12, 31))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/toolshed/reports/statement.py", line 55, in statement
+    OpenLine(loan.id, names[loan.item_id], loan.taken, loan.due, (loan.due - today).days, late_fee(loan, today))
+                                           ^^^^^^^^^^
+AttributeError: 'Loan' object has no attribute 'taken'
+
+======================================================================
+ERROR: test_statement_lists_open_loans_due_first_then_returns_latest_first (tests.test_reports.ReportsTest.test_statement_lists_open_loans_due_first_then_returns_latest_first)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_reports.py", line 34, in test_statement_lists_open_loans_due_first_then_returns_latest_first
+    self.storage.save_loan(make_loan("L0004", "T0002", "M0001", taken=date(2026, 3, 15), due=date(2026, 3, 29)))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'taken'
+
+----------------------------------------------------------------------
+Ran 59 tests in 0.065s
+
+FAILED (errors=5)

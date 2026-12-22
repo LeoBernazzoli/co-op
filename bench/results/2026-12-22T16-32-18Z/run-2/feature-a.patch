@@ -1,0 +1,505 @@
+diff --git a/tests/helpers.py b/tests/helpers.py
+index 4b68571..dbebfeb 100644
+--- a/tests/helpers.py
++++ b/tests/helpers.py
+@@ -9,7 +9,7 @@ TODAY = date(2026, 3, 20)
+ 
+ 
+ def make_loan(id: str = "L0001", item_id: str = "T0001", member_id: str = "M0001", **fields: object) -> Loan:
+-    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "taken": date(2026, 3, 1), "due": date(2026, 3, 8), **fields})
++    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+ 
+ 
+ def make_storage() -> MemoryStorage:
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+index 68037e0..220df59 100644
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@ -26,10 +26,10 @@ class CliTest(unittest.TestCase):
+     def test_lends_renews_and_takes_back(self) -> None:
+         self.assertEqual(self.toolshed("lend", "T0002", "M0002"), ["L0004  due 2026-03-27"])
+         self.assertEqual(self.toolshed("renew", "L0004", today="2026-03-25"), ["L0004  due 2026-04-01"])
+-        self.assertEqual(self.toolshed("return", "L0004", today="2026-04-03"), ["L0004  returned 2026-04-03, fee $0.50"])
++        self.assertEqual(self.toolshed("return", "L0004", today="2026-04-03"), ["L0004  returned 2026-04-03, fee $0.60"])
+ 
+     def test_reports(self) -> None:
+-        self.assertEqual(self.toolshed("overdue"), ["L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $1.50"])
++        self.assertEqual(self.toolshed("overdue"), ["L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $3.00"])
+         self.assertEqual(self.toolshed("usage")[0], "Cordless drill  1 loans, 20 days out")
+ 
+     def test_an_error_is_one_line_and_exit_code_1(self) -> None:
+diff --git a/tests/test_eligibility.py b/tests/test_eligibility.py
+index 37bafad..33230b0 100644
+--- a/tests/test_eligibility.py
++++ b/tests/test_eligibility.py
+@@ -6,27 +6,35 @@ from toolshed.models import Item, Member
+ from toolshed.rules.eligibility import refusal
+ 
+ DRILL = Item("T0001", "Cordless drill", "power")
++TRIMMER = Item("T0003", "Hedge trimmer", "garden")
++ITEMS = {item.id: item for item in (DRILL, TRIMMER)}
+ JONAS = Member("M0002", "Jonas Weber")
+ LATER = date(2026, 4, 1)
+ 
+ 
+ class RefusalTest(unittest.TestCase):
+     def test_nothing_against_it(self) -> None:
+-        self.assertIsNone(refusal(JONAS, DRILL, [], TODAY))
++        self.assertIsNone(refusal(JONAS, DRILL, [], ITEMS, TODAY))
+ 
+     def test_a_blocked_member_and_a_retired_item(self) -> None:
+-        self.assertEqual(refusal(Member("M1", "Ann", blocked=True), DRILL, [], TODAY), "Ann is blocked")
+-        self.assertEqual(refusal(JONAS, Item("T1", "Old saw", "hand", retired=True), [], TODAY), "Old saw is retired")
++        self.assertEqual(refusal(Member("M1", "Ann", blocked=True), DRILL, [], ITEMS, TODAY), "Ann is blocked")
++        self.assertEqual(refusal(JONAS, Item("T1", "Old saw", "hand", retired=True), [], ITEMS, TODAY), "Old saw is retired")
+ 
+     def test_an_overdue_loan(self) -> None:
+-        self.assertEqual(refusal(JONAS, DRILL, [make_loan()], TODAY), "Jonas Weber has an overdue loan")
++        self.assertEqual(refusal(JONAS, DRILL, [make_loan()], ITEMS, TODAY), "Jonas Weber has an overdue loan")
+ 
+     def test_the_number_of_open_loans_by_level(self) -> None:
+-        loans = [make_loan(id=f"L{n}", due=LATER) for n in range(3)]
+-        self.assertEqual(refusal(JONAS, DRILL, loans, TODAY), "Jonas Weber already has 3 open loans")
+-        self.assertIsNone(refusal(Member("M1", "Ann", "supporter"), DRILL, loans, TODAY))
++        loans = [make_loan(id=f"L{n}", due_on=LATER) for n in range(3)]
++        self.assertEqual(refusal(JONAS, DRILL, loans, ITEMS, TODAY), "Jonas Weber already has 3 open loans")
++        self.assertIsNone(refusal(Member("M1", "Ann", "supporter"), DRILL, loans, ITEMS, TODAY))
+ 
+     def test_too_much_in_fees(self) -> None:
+-        late = [make_loan(id=f"L{n}", returned=date(2026, 3, 31)) for n in range(2)]
+-        self.assertEqual(refusal(JONAS, DRILL, late, LATER), "Jonas Weber owes too much in late fees")
+-        self.assertIsNone(refusal(JONAS, DRILL, late[:1], LATER))
++        # 23 days late, 22 of them charged: 770 cents for each trimmer
++        late = [make_loan(id=f"L{n}", item_id="T0003", returned_on=date(2026, 3, 31)) for n in range(2)]
++        self.assertEqual(refusal(JONAS, DRILL, late, ITEMS, LATER), "Jonas Weber owes too much in late fees")
++        self.assertIsNone(refusal(JONAS, DRILL, late[:1], ITEMS, LATER))
++
++    def test_the_fees_owed_are_charged_by_the_category_of_each_loan(self) -> None:
++        # the same 22 charged days cost 1320 cents for a drill
++        late = [make_loan(item_id="T0001", returned_on=date(2026, 3, 31))]
++        self.assertEqual(refusal(JONAS, TRIMMER, late, ITEMS, LATER), "Jonas Weber owes too much in late fees")
+diff --git a/tests/test_fees.py b/tests/test_fees.py
+index 0907d30..41df385 100644
+--- a/tests/test_fees.py
++++ b/tests/test_fees.py
+@@ -2,21 +2,40 @@ import unittest
+ from datetime import date
+ 
+ from tests.helpers import make_loan
++from toolshed.models import Item
+ from toolshed.rules.fees import MAX_FEE, days_late, late_fee
+ 
++HAMMER = Item("T0002", "Claw hammer", "hand")
++DRILL = Item("T0001", "Cordless drill", "power")
++TRIMMER = Item("T0003", "Hedge trimmer", "garden")
++
+ 
+ class LateFeeTest(unittest.TestCase):
+     def test_nothing_until_the_due_date(self) -> None:
+-        self.assertEqual(late_fee(make_loan(), date(2026, 3, 8)), 0)
++        self.assertEqual(late_fee(make_loan(), DRILL, date(2026, 3, 8)), 0)
++
++    def test_the_first_day_late_is_free_in_every_category(self) -> None:
++        for item in (HAMMER, DRILL, TRIMMER):
++            with self.subTest(item.category):
++                self.assertEqual(days_late(make_loan(), date(2026, 3, 9)), 1)
++                self.assertEqual(late_fee(make_loan(), item, date(2026, 3, 9)), 0)
++
++    def test_two_days_late_cost_one_days_fee(self) -> None:
++        self.assertEqual(late_fee(make_loan(), HAMMER, date(2026, 3, 10)), 20)
+ 
+-    def test_grows_by_the_day_while_the_loan_is_open(self) -> None:
+-        self.assertEqual(late_fee(make_loan(), date(2026, 3, 9)), 25)
+-        self.assertEqual(late_fee(make_loan(), date(2026, 3, 12)), 100)
++    def test_the_daily_fee_depends_on_the_category(self) -> None:
++        today = date(2026, 3, 12)
++        self.assertEqual(days_late(make_loan(), today), 4)
++        self.assertEqual(late_fee(make_loan(), HAMMER, today), 60)
++        self.assertEqual(late_fee(make_loan(), DRILL, today), 180)
++        self.assertEqual(late_fee(make_loan(), TRIMMER, today), 105)
+ 
+     def test_stops_at_the_return(self) -> None:
+-        loan = make_loan(returned=date(2026, 3, 10))
++        loan = make_loan(returned_on=date(2026, 3, 10))
+         self.assertEqual(days_late(loan, date(2026, 4, 1)), 2)
+-        self.assertEqual(late_fee(loan, date(2026, 4, 1)), 50)
++        self.assertEqual(late_fee(loan, DRILL, date(2026, 4, 1)), 60)
+ 
+     def test_has_a_ceiling(self) -> None:
+-        self.assertEqual(late_fee(make_loan(), date(2027, 3, 8)), MAX_FEE)
++        for item in (HAMMER, DRILL, TRIMMER):
++            with self.subTest(item.category):
++                self.assertEqual(late_fee(make_loan(), item, date(2027, 3, 8)), MAX_FEE)
+diff --git a/tests/test_http.py b/tests/test_http.py
+index 9564afe..25cfd39 100644
+--- a/tests/test_http.py
++++ b/tests/test_http.py
+@@ -36,8 +36,8 @@ class HttpTest(unittest.TestCase):
+         self.assertEqual((status, loan["returned"], loan["fee"]), (200, "2026-03-20", 0))
+ 
+     def test_lists_what_is_overdue(self) -> None:
+-        self.storage.save_loan(make_loan(due=date(2026, 3, 18)))
+-        self.assertEqual(self.request("GET", "/overdue"), (200, [{"loan": "L0001", "member": "Amara Okafor", "item": "Cordless drill", "due": "2026-03-18", "days": 2, "fee": 50}]))
++        self.storage.save_loan(make_loan(due_on=date(2026, 3, 18)))
++        self.assertEqual(self.request("GET", "/overdue"), (200, [{"loan": "L0001", "member": "Amara Okafor", "item": "Cordless drill", "due": "2026-03-18", "days": 2, "fee": 60}]))
+ 
+     def test_errors_have_a_status_and_a_reason(self) -> None:
+         self.assertEqual(self.request("GET", "/members/M9999"), (404, {"error": "no member with id 'M9999'"}))
+diff --git a/tests/test_loans.py b/tests/test_loans.py
+index 8b4444a..15af4a2 100644
+--- a/tests/test_loans.py
++++ b/tests/test_loans.py
+@@ -13,8 +13,8 @@ class LoanServiceTest(unittest.TestCase):
+         self.loans = LoanService(make_storage())
+ 
+     def test_lends_until_the_members_due_date(self) -> None:
+-        self.assertEqual(self.loans.lend("T0001", "M0001", DAY).due, date(2026, 3, 15))
+-        self.assertEqual(self.loans.lend("T0002", "M0002", DAY).due, date(2026, 3, 8))
++        self.assertEqual(self.loans.lend("T0001", "M0001", DAY).due_on, date(2026, 3, 15))
++        self.assertEqual(self.loans.lend("T0002", "M0002", DAY).due_on, date(2026, 3, 8))
+ 
+     def test_an_item_is_lent_to_one_member_at_a_time(self) -> None:
+         loan = self.loans.lend("T0001", "M0001", DAY)
+@@ -26,14 +26,14 @@ class LoanServiceTest(unittest.TestCase):
+     def test_the_return_reports_the_fee(self) -> None:
+         loan = self.loans.lend("T0002", "M0002", DAY)
+         closed, fee = self.loans.give_back(loan.id, date(2026, 3, 12))
+-        self.assertEqual((closed.returned, fee), (date(2026, 3, 12), 100))
++        self.assertEqual((closed.returned_on, fee), (date(2026, 3, 12), 60))
+         with self.assertRaises(Conflict):
+             self.loans.give_back(loan.id, date(2026, 3, 13))
+ 
+     def test_a_renewal_counts_from_the_day_it_is_made(self) -> None:
+         loan = self.loans.lend("T0002", "M0002", DAY)
+         renewed = self.loans.renew(loan.id, date(2026, 3, 6))
+-        self.assertEqual((renewed.due, renewed.renewals), (date(2026, 3, 13), 1))
++        self.assertEqual((renewed.due_on, renewed.renewals), (date(2026, 3, 13), 1))
+         with self.assertRaises(Conflict):
+             self.loans.renew(loan.id, date(2026, 3, 14))
+ 
+diff --git a/tests/test_periods.py b/tests/test_periods.py
+index e285ee5..d964cde 100644
+--- a/tests/test_periods.py
++++ b/tests/test_periods.py
+@@ -22,4 +22,4 @@ class CanRenewTest(unittest.TestCase):
+         self.assertFalse(can_renew(make_loan(renewals=2), date(2026, 3, 2)))
+ 
+     def test_not_after_the_return(self) -> None:
+-        self.assertFalse(can_renew(make_loan(returned=date(2026, 3, 2)), date(2026, 3, 3)))
++        self.assertFalse(can_renew(make_loan(returned_on=date(2026, 3, 2)), date(2026, 3, 3)))
+diff --git a/tests/test_reports.py b/tests/test_reports.py
+index c779045..7fc6507 100644
+--- a/tests/test_reports.py
++++ b/tests/test_reports.py
+@@ -9,15 +9,15 @@ from toolshed.reports.usage import usage
+ class ReportsTest(unittest.TestCase):
+     def setUp(self) -> None:
+         self.storage = make_storage()
+-        self.storage.save_loan(make_loan("L0001", "T0002", "M0002", due=date(2026, 3, 18)))
++        self.storage.save_loan(make_loan("L0001", "T0002", "M0002", due_on=date(2026, 3, 18)))
+         self.storage.save_loan(make_loan("L0002", "T0001", "M0001"))
+-        self.storage.save_loan(make_loan("L0003", "T0003", "M0001", returned=date(2026, 3, 11)))
++        self.storage.save_loan(make_loan("L0003", "T0003", "M0001", returned_on=date(2026, 3, 11)))
+ 
+     def test_overdue_lists_open_loans_the_latest_first(self) -> None:
+         rows = overdue(self.storage, TODAY)
+-        self.assertEqual([(row.loan_id, row.item, row.days, row.fee) for row in rows], [("L0002", "Cordless drill", 12, 300), ("L0001", "Claw hammer", 2, 50)])
++        self.assertEqual([(row.loan_id, row.item, row.days, row.fee) for row in rows], [("L0002", "Cordless drill", 12, 660), ("L0001", "Claw hammer", 2, 20)])
+ 
+     def test_usage_counts_the_days_out(self) -> None:
+-        self.storage.save_loan(make_loan("L0004", "T0003", "M0002", taken=date(2026, 3, 15), returned=date(2026, 3, 16)))
++        self.storage.save_loan(make_loan("L0004", "T0003", "M0002", lent_on=date(2026, 3, 15), returned_on=date(2026, 3, 16)))
+         rows = usage(self.storage, TODAY)
+         self.assertEqual([(row.item, row.loans, row.days_out) for row in rows], [("Claw hammer", 1, 19), ("Cordless drill", 1, 19), ("Hedge trimmer", 2, 11)])
+diff --git a/tests/test_storage.py b/tests/test_storage.py
+index b99104b..64f6825 100644
+--- a/tests/test_storage.py
++++ b/tests/test_storage.py
+@@ -27,7 +27,7 @@ class StorageContract:
+         self._parents()
+         self.storage.save_loan(make_loan())
+         self.assertEqual(self.storage.get_loan("L0001"), make_loan())
+-        closed = make_loan(returned=date(2026, 3, 5), renewals=1)
++        closed = make_loan(returned_on=date(2026, 3, 5), renewals=1)
+         self.storage.save_loan(closed)
+         self.assertEqual(self.storage.list_loans(), [closed])
+ 
+diff --git a/toolshed/cli.py b/toolshed/cli.py
+index 87f2a8b..a03c131 100644
+--- a/toolshed/cli.py
++++ b/toolshed/cli.py
+@@ -64,13 +64,13 @@ def run(args: argparse.Namespace, storage: Storage, out: TextIO) -> None:
+         print(f"{member.id}  {member.name}", file=out)
+     elif args.command == "lend":
+         loan = LoanService(storage).lend(args.item, args.member, today)
+-        print(f"{loan.id}  due {loan.due}", file=out)
++        print(f"{loan.id}  due {loan.due_on}", file=out)
+     elif args.command == "return":
+         loan, fee = LoanService(storage).give_back(args.loan, today)
+-        print(f"{loan.id}  returned {loan.returned}, fee {format_cents(fee)}", file=out)
++        print(f"{loan.id}  returned {loan.returned_on}, fee {format_cents(fee)}", file=out)
+     elif args.command == "renew":
+         loan = LoanService(storage).renew(args.loan, today)
+-        print(f"{loan.id}  due {loan.due}", file=out)
++        print(f"{loan.id}  due {loan.due_on}", file=out)
+     elif args.command == "overdue":
+         for late in overdue(storage, today):
+             print(f"{late.loan_id}  {late.member}  {late.item}  due {late.due}, {late.days} days late, {format_cents(late.fee)}", file=out)
+diff --git a/toolshed/http/serialize.py b/toolshed/http/serialize.py
+index ecea124..34181a8 100644
+--- a/toolshed/http/serialize.py
++++ b/toolshed/http/serialize.py
+@@ -19,9 +19,9 @@ def loan_json(loan: Loan) -> dict[str, Any]:
+         "id": loan.id,
+         "item": loan.item_id,
+         "member": loan.member_id,
+-        "taken": loan.taken.isoformat(),
+-        "due": loan.due.isoformat(),
+-        "returned": loan.returned.isoformat() if loan.returned else None,
++        "taken": loan.lent_on.isoformat(),
++        "due": loan.due_on.isoformat(),
++        "returned": loan.returned_on.isoformat() if loan.returned_on else None,
+         "renewals": loan.renewals,
+     }
+ 
+diff --git a/toolshed/models/loan.py b/toolshed/models/loan.py
+index 3a62e5a..a464a11 100644
+--- a/toolshed/models/loan.py
++++ b/toolshed/models/loan.py
+@@ -4,19 +4,19 @@ from datetime import date
+ 
+ @dataclass(frozen=True)
+ class Loan:
+-    """An item in a member's hands, until `returned` is set."""
++    """An item in a member's hands, until `returned_on` is set."""
+ 
+     id: str
+     item_id: str
+     member_id: str
+-    taken: date
+-    due: date
+-    returned: date | None = None
++    lent_on: date
++    due_on: date
++    returned_on: date | None = None
+     renewals: int = 0
+ 
+     @property
+     def is_open(self) -> bool:
+-        return self.returned is None
++        return self.returned_on is None
+ 
+     def is_overdue(self, today: date) -> bool:
+-        return self.is_open and today > self.due
++        return self.is_open and today > self.due_on
+diff --git a/toolshed/reports/overdue.py b/toolshed/reports/overdue.py
+index b516d07..66add2c 100644
+--- a/toolshed/reports/overdue.py
++++ b/toolshed/reports/overdue.py
+@@ -24,9 +24,9 @@ def overdue(storage: Storage, today: date) -> list[OverdueRow]:
+             loan_id=loan.id,
+             member=members[loan.member_id].name,
+             item=items[loan.item_id].name,
+-            due=loan.due,
++            due=loan.due_on,
+             days=days_late(loan, today),
+-            fee=late_fee(loan, today),
++            fee=late_fee(loan, items[loan.item_id], today),
+         )
+         for loan in storage.list_loans()
+         if loan.is_overdue(today)
+diff --git a/toolshed/reports/usage.py b/toolshed/reports/usage.py
+index 98dea21..4397874 100644
+--- a/toolshed/reports/usage.py
++++ b/toolshed/reports/usage.py
+@@ -18,7 +18,7 @@ def usage(storage: Storage, today: date) -> list[UsageRow]:
+     days: Counter[str] = Counter()
+     for loan in storage.list_loans():
+         loans[loan.item_id] += 1
+-        days[loan.item_id] += ((loan.returned or today) - loan.taken).days
++        days[loan.item_id] += ((loan.returned_on or today) - loan.lent_on).days
+     names = {item.id: item.name for item in storage.list_items()}
+     rows = [UsageRow(names[item_id], count, days[item_id]) for item_id, count in loans.items()]
+     return sorted(rows, key=lambda row: (-row.days_out, row.item))
+diff --git a/toolshed/rules/eligibility.py b/toolshed/rules/eligibility.py
+index f15a788..35f73aa 100644
+--- a/toolshed/rules/eligibility.py
++++ b/toolshed/rules/eligibility.py
+@@ -1,6 +1,6 @@
+ """Who may borrow what."""
+ 
+-from collections.abc import Sequence
++from collections.abc import Mapping, Sequence
+ from datetime import date
+ 
+ from toolshed.models import Item, Loan, Member
+@@ -10,8 +10,11 @@ MAX_OPEN_LOANS = {"basic": 3, "supporter": 6}
+ FEE_LIMIT = 1000
+ 
+ 
+-def refusal(member: Member, item: Item, loans: Sequence[Loan], today: date) -> str | None:
+-    """Why the member may not take the item now, or None. `loans` are all of the member's loans."""
++def refusal(member: Member, item: Item, loans: Sequence[Loan], items: Mapping[str, Item], today: date) -> str | None:
++    """Why the member may not take the item now, or None.
++
++    `loans` are all of the member's loans, and `items` holds the item of each of them by id.
++    """
+     if member.blocked:
+         return f"{member.name} is blocked"
+     if item.retired:
+@@ -21,6 +24,6 @@ def refusal(member: Member, item: Item, loans: Sequence[Loan], today: date) -> s
+         return f"{member.name} has an overdue loan"
+     if len(open_loans) >= MAX_OPEN_LOANS[member.level]:
+         return f"{member.name} already has {len(open_loans)} open loans"
+-    if sum(late_fee(loan, today) for loan in loans) > FEE_LIMIT:
++    if sum(late_fee(loan, items[loan.item_id], today) for loan in loans) > FEE_LIMIT:
+         return f"{member.name} owes too much in late fees"
+     return None
+diff --git a/toolshed/rules/fees.py b/toolshed/rules/fees.py
+index 7be6110..60c50de 100644
+--- a/toolshed/rules/fees.py
++++ b/toolshed/rules/fees.py
+@@ -2,18 +2,22 @@
+ 
+ from datetime import date
+ 
+-from toolshed.models import Loan
++from toolshed.models import Item, Loan
+ 
+-DAILY_FEE = 25
++DAILY_FEES = {"hand": 20, "power": 60, "garden": 35}
++"""Cents per day late, by item category."""
++FREE_DAYS = 1
++"""The first days late cost nothing, whatever the category."""
+ MAX_FEE = 1500
+ 
+ 
+ def days_late(loan: Loan, today: date) -> int:
+-    """Days past the due date: until the return, or until today while the loan is open."""
+-    end = loan.returned or today
+-    return max(0, (end - loan.due).days)
++    """Days past the due date, the free one included: until the return, or until today while the loan is open."""
++    end = loan.returned_on or today
++    return max(0, (end - loan.due_on).days)
+ 
+ 
+-def late_fee(loan: Loan, today: date) -> int:
+-    """Cents owed for a loan, zero when it is or was on time."""
+-    return min(MAX_FEE, days_late(loan, today) * DAILY_FEE)
++def late_fee(loan: Loan, item: Item, today: date) -> int:
++    """Cents owed for a loan of `item`: zero when it is or was on time, or late by the free day only."""
++    charged = max(0, days_late(loan, today) - FREE_DAYS)
++    return min(MAX_FEE, charged * DAILY_FEES[item.category])
+diff --git a/toolshed/rules/periods.py b/toolshed/rules/periods.py
+index 0661bc4..bde44bf 100644
+--- a/toolshed/rules/periods.py
++++ b/toolshed/rules/periods.py
+@@ -12,8 +12,8 @@ def loan_days(member: Member) -> int:
+     return LOAN_DAYS[member.level]
+ 
+ 
+-def due_date(member: Member, taken: date) -> date:
+-    return taken + timedelta(days=loan_days(member))
++def due_date(member: Member, lent_on: date) -> date:
++    return lent_on + timedelta(days=loan_days(member))
+ 
+ 
+ def can_renew(loan: Loan, today: date) -> bool:
+diff --git a/toolshed/services/loans.py b/toolshed/services/loans.py
+index 0193037..0c63cc6 100644
+--- a/toolshed/services/loans.py
++++ b/toolshed/services/loans.py
+@@ -27,7 +27,9 @@ class LoanService:
+     def lend(self, item_id: str, member_id: str, today: date) -> Loan:
+         item = self._catalog.get(item_id)
+         member = self._members.get(member_id)
+-        reason = refusal(member, item, self._storage.list_loans(member_id=member_id), today)
++        past = self._storage.list_loans(member_id=member_id)
++        items = {loan.item_id: self._catalog.get(loan.item_id) for loan in past}
++        reason = refusal(member, item, past, items, today)
+         if reason:
+             raise Conflict(reason)
+         if not self._catalog.is_available(item):
+@@ -36,8 +38,8 @@ class LoanService:
+             id=next_id("L", (loan.id for loan in self._storage.list_loans())),
+             item_id=item.id,
+             member_id=member.id,
+-            taken=today,
+-            due=due_date(member, today),
++            lent_on=today,
++            due_on=due_date(member, today),
+         )
+         self._storage.save_loan(loan)
+         return loan
+@@ -46,15 +48,15 @@ class LoanService:
+         """Closes the loan. Returns it with the late fee in cents."""
+         loan = self.get(loan_id)
+         if not loan.is_open:
+-            raise Conflict(f"loan {loan.id} was returned on {loan.returned}")
+-        closed = replace(loan, returned=today)
++            raise Conflict(f"loan {loan.id} was returned on {loan.returned_on}")
++        closed = replace(loan, returned_on=today)
+         self._storage.save_loan(closed)
+-        return closed, late_fee(closed, today)
++        return closed, late_fee(closed, self._catalog.get(closed.item_id), today)
+ 
+     def renew(self, loan_id: str, today: date) -> Loan:
+         loan = self.get(loan_id)
+         if not can_renew(loan, today):
+             raise Conflict(f"loan {loan.id} cannot be renewed")
+-        renewed = replace(loan, due=due_date(self._members.get(loan.member_id), today), renewals=loan.renewals + 1)
++        renewed = replace(loan, due_on=due_date(self._members.get(loan.member_id), today), renewals=loan.renewals + 1)
+         self._storage.save_loan(renewed)
+         return renewed
+diff --git a/toolshed/storage/schema.py b/toolshed/storage/schema.py
+index 0564772..76b81ba 100644
+--- a/toolshed/storage/schema.py
++++ b/toolshed/storage/schema.py
+@@ -17,9 +17,9 @@ CREATE TABLE IF NOT EXISTS loans (
+     id TEXT PRIMARY KEY,
+     item_id TEXT NOT NULL REFERENCES items(id),
+     member_id TEXT NOT NULL REFERENCES members(id),
+-    taken TEXT NOT NULL,
+-    due TEXT NOT NULL,
+-    returned TEXT,
++    lent_on TEXT NOT NULL,
++    due_on TEXT NOT NULL,
++    returned_on TEXT,
+     renewals INTEGER NOT NULL
+ );
+ CREATE INDEX IF NOT EXISTS loans_by_member ON loans(member_id);
+diff --git a/toolshed/storage/sqlite.py b/toolshed/storage/sqlite.py
+index 944dae9..de11b11 100644
+--- a/toolshed/storage/sqlite.py
++++ b/toolshed/storage/sqlite.py
+@@ -36,14 +36,14 @@ class SqliteStorage:
+ 
+     def save_loan(self, loan: Loan) -> None:
+         self._write(
+-            "INSERT OR REPLACE INTO loans (id, item_id, member_id, taken, due, returned, renewals) VALUES (?, ?, ?, ?, ?, ?, ?)",
++            "INSERT OR REPLACE INTO loans (id, item_id, member_id, lent_on, due_on, returned_on, renewals) VALUES (?, ?, ?, ?, ?, ?, ?)",
+             (
+                 loan.id,
+                 loan.item_id,
+                 loan.member_id,
+-                loan.taken.isoformat(),
+-                loan.due.isoformat(),
+-                loan.returned.isoformat() if loan.returned else None,
++                loan.lent_on.isoformat(),
++                loan.due_on.isoformat(),
++                loan.returned_on.isoformat() if loan.returned_on else None,
+                 loan.renewals,
+             ),
+         )
+@@ -77,8 +77,8 @@ def _loan(row: sqlite3.Row) -> Loan:
+         id=row["id"],
+         item_id=row["item_id"],
+         member_id=row["member_id"],
+-        taken=date.fromisoformat(row["taken"]),
+-        due=date.fromisoformat(row["due"]),
+-        returned=date.fromisoformat(row["returned"]) if row["returned"] else None,
++        lent_on=date.fromisoformat(row["lent_on"]),
++        due_on=date.fromisoformat(row["due_on"]),
++        returned_on=date.fromisoformat(row["returned_on"]) if row["returned_on"] else None,
+         renewals=row["renewals"],
+     )

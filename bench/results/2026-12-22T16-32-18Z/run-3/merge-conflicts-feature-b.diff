@@ -1,0 +1,31 @@
+diff --cc tests/test_http.py
+index 25cfd39,5c67787..0000000
+--- a/tests/test_http.py
++++ b/tests/test_http.py
+@@@ -38,6 -38,23 +38,26 @@@ class HttpTest(unittest.TestCase)
+      def test_lists_what_is_overdue(self) -> None:
+          self.storage.save_loan(make_loan(due_on=date(2026, 3, 18)))
+          self.assertEqual(self.request("GET", "/overdue"), (200, [{"loan": "L0001", "member": "Amara Okafor", "item": "Cordless drill", "due": "2026-03-18", "days": 2, "fee": 60}]))
+++<<<<<<< HEAD
+++=======
++ 
++     def test_a_member_statement(self) -> None:
++         self.storage.save_loan(make_loan("L0001", "T0001", "M0001", due_on=date(2026, 3, 18)))
++         self.storage.save_loan(make_loan("L0002", "T0002", "M0001", returned_on=date(2026, 3, 11)))
++         status, report = self.request("GET", "/members/M0001/statement")
++         self.assertEqual(status, 200)
++         self.assertEqual(report["member"], {"id": "M0001", "name": "Amara Okafor", "level": "supporter", "blocked": False})
++         self.assertEqual(report["open"], [{"loan": "L0001", "item": "Cordless drill", "taken": "2026-03-01", "due": "2026-03-18", "days_left": -2, "fee": 60}])
++         self.assertEqual(report["returned"], [{"loan": "L0002", "item": "Claw hammer", "taken": "2026-03-01", "returned": "2026-03-11", "days_late": 3, "fee": 40}])
++         self.assertEqual(report["totals"], {"open": 1, "late": 1, "fees": 100})
++ 
++     def test_a_statement_without_loans_or_member(self) -> None:
++         self.assertEqual(
++             self.request("GET", "/members/M0002/statement"),
++             (200, {"member": {"id": "M0002", "name": "Jonas Weber", "level": "basic", "blocked": False}, "open": [], "returned": [], "totals": {"open": 0, "late": 0, "fees": 0}}),
++         )
++         self.assertEqual(self.request("GET", "/members/M9999/statement"), (404, {"error": "no member with id 'M9999'"}))
+++>>>>>>> origin/feature-b
+  
+      def test_errors_have_a_status_and_a_reason(self) -> None:
+          self.assertEqual(self.request("GET", "/members/M9999"), (404, {"error": "no member with id 'M9999'"}))

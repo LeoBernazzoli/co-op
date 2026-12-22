@@ -1,0 +1,112 @@
+........E...............E..................EEEEEE........
+======================================================================
+ERROR: test_statement_lists_the_loans_and_the_totals (tests.test_cli.CliTest.test_statement_lists_the_loans_and_the_totals)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_cli.py", line 37, in test_statement_lists_the_loans_and_the_totals
+    self.toolshed("statement", "M0001"),
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/test_cli.py", line 20, in toolshed
+    self.assertEqual(main(["--db", self.db, "--today", today, *args], out), code)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/toolshed/cli.py", line 108, in main
+    run(args, storage, out)
+  File "<workspace>/integration/toolshed/cli.py", line 85, in run
+    print_statement(statement(storage, args.member, today), out)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/toolshed/reports/statement.py", line 52, in statement
+    open_rows = sorted(
+                ^^^^^^^
+  File "<workspace>/integration/toolshed/reports/statement.py", line 54, in <genexpr>
+    OpenRow(loan.id, names[loan.item_id], loan.taken, loan.due, (loan.due - today).days, late_fee(loan, today))
+                                          ^^^^^^^^^^
+AttributeError: 'Loan' object has no attribute 'taken'
+
+======================================================================
+ERROR: test_a_member_statement (tests.test_http.HttpTest.test_a_member_statement)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_http.py", line 43, in test_a_member_statement
+    self.storage.save_loan(make_loan("L0001", due=date(2026, 3, 18)))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'due'
+
+======================================================================
+ERROR: test_a_member_without_loans_gets_an_empty_statement (tests.test_reports.StatementTest.test_a_member_without_loans_gets_an_empty_statement)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_reports.py", line 33, in setUp
+    self.storage.save_loan(make_loan("L0001", "T0002", "M0002", due=date(2026, 3, 18)))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'due'
+
+======================================================================
+ERROR: test_an_unknown_member_is_not_found (tests.test_reports.StatementTest.test_an_unknown_member_is_not_found)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_reports.py", line 33, in setUp
+    self.storage.save_loan(make_loan("L0001", "T0002", "M0002", due=date(2026, 3, 18)))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'due'
+
+======================================================================
+ERROR: test_fees_are_the_late_fee_rule (tests.test_reports.StatementTest.test_fees_are_the_late_fee_rule)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_reports.py", line 33, in setUp
+    self.storage.save_loan(make_loan("L0001", "T0002", "M0002", due=date(2026, 3, 18)))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'due'
+
+======================================================================
+ERROR: test_lists_open_loans_due_first_at_the_top (tests.test_reports.StatementTest.test_lists_open_loans_due_first_at_the_top)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_reports.py", line 33, in setUp
+    self.storage.save_loan(make_loan("L0001", "T0002", "M0002", due=date(2026, 3, 18)))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'due'
+
+======================================================================
+ERROR: test_lists_returned_loans_the_latest_return_first (tests.test_reports.StatementTest.test_lists_returned_loans_the_latest_return_first)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_reports.py", line 33, in setUp
+    self.storage.save_loan(make_loan("L0001", "T0002", "M0002", due=date(2026, 3, 18)))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'due'
+
+======================================================================
+ERROR: test_totals_count_open_and_late_loans_and_sum_every_fee (tests.test_reports.StatementTest.test_totals_count_open_and_late_loans_and_sum_every_fee)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_reports.py", line 33, in setUp
+    self.storage.save_loan(make_loan("L0001", "T0002", "M0002", due=date(2026, 3, 18)))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'due'
+
+----------------------------------------------------------------------
+Ran 57 tests in 0.088s
+
+FAILED (errors=8)
