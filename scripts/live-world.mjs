@@ -1,11 +1,9 @@
-// A playground for trying co-op with real Claude Code sessions: one origin
-// repository, two clones (alice and bob) and a relay. Prints how to reach them
-// and keeps the relay running until interrupted.
+// A playground for trying co-op alone, with two real Claude Code sessions: one origin
+// repository, two clones (alice and bob) and a relay. Prints what to paste where, and
+// keeps the relay running until interrupted.
 //
 //   node scripts/live-world.mjs
-//
-// Then, in each clone, with the printed environment:
-//   claude --plugin-dir <this repo>/plugin
+import { join } from 'node:path';
 import { COOP, makeWorld, run, startRelay } from '../test/helpers.mjs';
 
 const TOKEN = 'live-token';
@@ -41,7 +39,42 @@ const world = await makeWorld(
 );
 const relay = await startRelay(world.dir, TOKEN);
 
-console.log(JSON.stringify({ dir: world.dir, clones: world.clones, server: relay.url, token: TOKEN }));
+const claude = (name) =>
+  `cd "${world.clones[name]}" && COOP_SERVER=${relay.url} COOP_TOKEN=${TOKEN} COOP_USER=${name} COOP_SHARE_CODE=true ` +
+  `claude --plugin-dir "${join(import.meta.dirname, '..', 'plugin')}" --allowedTools "Bash(coop:*)" "Bash(git add:*)" "Bash(git commit:*)" "Bash(git fetch:*)"`;
+console.log(`
+The playground is ready. Leave this running; Ctrl-C deletes it.
+
+1. In a second terminal, be Alice:
+
+${claude('alice')}
+
+   and paste:  Add a dark mode button to the toolbar, right after New. App keeps the theme in state. Commit when done.
+
+2. At the same time, in a third terminal, be Bob:
+
+${claude('bob')}
+
+   and paste:  Add a search box to the toolbar, right after New. App keeps the query in state. Commit when done.
+
+   Both want the same line. Ask either of them for \`coop view\` to watch it on the board.
+
+3. Merge. One agent built on the other's work, and both say whose branch goes first.
+
+   If it is Alice's:
+
+git -C "${world.clones.alice}" push origin feat/alice:main
+
+   then tell Bob:  Alice's branch is on main now. Run git fetch and coop restack.
+
+   If it is Bob's:
+
+git -C "${world.clones.bob}" push origin feat/bob:main
+
+   then tell Alice:  Bob's branch is on main now. Run git fetch and coop restack.
+
+   The second branch now merges without a conflict, with both features in it.
+`);
 
 const stop = async () => {
   // The daemons of the clones, the relay, then the repository and its clones in the temporary folder.
