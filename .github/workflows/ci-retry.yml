@@ -1,0 +1,34 @@
+name: ci retry
+
+# GitHub cancels a job that finds no macOS runner in 15 minutes, and main turns
+# red with no test failing. A ci run on main where jobs were cancelled and none
+# failed is started again, twice at most.
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    # The branch filter also matches a fork's own `main`: pull requests are left out here.
+    if: >-
+      github.event.workflow_run.event != 'pull_request' &&
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - run: |
+          # A job that never got a runner has no steps; one that someone cancelled has.
+          jobs=$(gh run view "$RUN" --json jobs --jq '[.jobs[] | select(.conclusion != "success")] | if length > 0 and all(.conclusion == "cancelled" and (.steps | length) == 0) then "retry" else "leave" end')
+          echo "$jobs"
+          if [ "$jobs" = retry ]; then gh run rerun "$RUN" --failed; fi
