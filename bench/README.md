@@ -131,6 +131,27 @@ The exit code is 0 when the experiment ran, whatever it found. It is 1 when a ru
 
 ## Results so far
 
+co-op 1.0 was released on a batch of five runs in each of `toolbar`, `field-rename` and `module-split`: 15 clean merges out of 15, against none without co-op.
+
+### Other languages and sizes, 2026-12-22
+
+Three more scenarios, with `claude-opus-5-5`, co-op 1.1 and code sharing. Costs and times are to a merged result: when the merge is not clean, they include a third session that finishes it.
+
+| Scenario | Runs, each side | Clean merges without co-op | Clean merges with co-op | Cost with co-op | Time with co-op |
+| --- | --- | --- | --- | --- | --- |
+| `py-service`: Python, 44 modules | 5 | 0 of 5 | **5 of 5** | $2.26, 9% more | 263 s, 12 s longer |
+| `go-inventory`: Go, 27 files | 1 | 0 of 1 | 1 of 1 | $5.02, 12% less | 737 s, 154 s shorter |
+| `ts-monorepo`: TypeScript, 1,230 files | 2 with, 1 without | 0 of 1 | 2 of 2 | $3.47, 19% less | 387 s, 176 s shorter |
+
+- **Python needed a fix.** In the first run with co-op, not counted in the table, git merged the branches and 6 of 55 tests failed: co-op did not compare fields and parameters in Python (#107). The five runs are with the fix.
+- **Go is compared per file only**: co-op does not read its declarations. In this run that was enough. One run does not say it always is.
+- One or two runs show that something works, not what it costs: the difference between two runs of one scenario is easily 15%.
+- 44 of the 52 packages of `ts-monorepo` are generated from one template: it is a large repository, not a varied one.
+
+Reports: `py-service` without co-op `2026-12-22T14-41-29Z` and `16-51-49Z`, with it `16-04-40Z` and `16-32-18Z`, before the fix `14-46-00Z`; `go-inventory` `14-50-29Z` and `15-05-29Z`; `ts-monorepo` `15-17-57Z` without, `15-27-50Z` and `16-23-47Z` with.
+
+## The first runs, co-op 0.1
+
 Ten runs, all on 2026-12-14 with `claude-opus-5-5`, on the same app tree and the same prompts (same hashes in the reports), all in the `toolbar` scenario, the only one there was: four without co-op, one with co-op, five with co-op and `--share-code`.
 
 **No run produced a clean merge. Every run with code sharing left a smaller conflict than every run without it.**
@@ -242,7 +263,7 @@ with the prompt on standard input and the clone as working directory.
 
 `--with-coop` changes nothing in the experiment except that the two sessions can see each other through co-op. The task prompts are byte for byte the ones of the baseline and do not mention co-op: the plugin has to make the difference by itself.
 
-`--share-code` adds the one thing the first with-co-op run showed was missing: each agent can read the other's unmerged version of a file, and co-op runs a trial merge against it before and after every edit. [Results so far](#results-so-far) has the five runs made with it.
+`--share-code` adds the one thing the first with-co-op run showed was missing: each agent can read the other's unmerged version of a file, and co-op runs a trial merge against it before and after every edit. [The first runs](#the-first-runs-co-op-01) has the five runs made with it.
 
 On top of a baseline run, each run:
 
@@ -267,7 +288,7 @@ An agent that is stopped where no placement merges can take the other's unmerged
 
 If `coop restack` refuses or finds conflicts, the branch is merged as it is, and what happened is recorded. The outcome of this second merge is reported **next to** the run's outcome, never instead of it: `outcome` stays what two branches merged the plain way give, in every run, so runs with and without this stay comparable. `restack.outcome` answers the other question: what the team gets if it follows the procedure co-op asks for.
 
-No run in [Results so far](#results-so-far) has this measurement: they were made before it existed. It is tested without sessions (`test/bench-restack.test.mjs`): two clones, one built on the other, a plain merge that conflicts and a restacked one that does not.
+No run in [The first runs](#the-first-runs-co-op-01) has this measurement: they were made before it existed. It is tested without sessions (`test/bench-restack.test.mjs`): two clones, one built on the other, a plain merge that conflicts and a restacked one that does not.
 
 ## The report
 
