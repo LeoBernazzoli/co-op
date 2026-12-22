@@ -4,11 +4,12 @@
 // exit code instead of taking the test runner with it.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { removeTree } from './helpers.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const GIT_TS = pathToFileURL(join(ROOT, 'packages', 'daemon', 'src', 'git.ts')).href;
@@ -31,14 +32,13 @@ test('gitResult survives a git that exits without reading its input', () => {
 });
 
 // A pinentry nobody can see: the signer outlives the git that is stopped, and holds its output open.
-// It leaves the folder first: Windows does not delete one that a program is running in.
 test('gitResult ends in time when the signing program hangs', async (t) => {
   const { gitResult } = await import(GIT_TS);
   const dir = mkdtempSync(join(tmpdir(), 'coop-sign-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }));
+  t.after(() => removeTree(dir));
   execFileSync('git', ['init', '--quiet', dir]);
   const tree = execFileSync('git', ['-C', dir, 'write-tree'], { encoding: 'utf8' }).trim();
-  writeFileSync(join(dir, 'signer'), '#!/bin/sh\ncd /\nexec sleep 5\n', { mode: 0o755 });
+  writeFileSync(join(dir, 'signer'), '#!/bin/sh\nexec sleep 5\n', { mode: 0o755 });
   const started = Date.now();
   const args = ['-c', 'user.name=x', '-c', 'user.email=x@example.invalid', '-c', 'gpg.format=openpgp', '-c', `gpg.program=${join(dir, 'signer')}`, 'commit-tree', '-S', tree, '-m', 'x'];
   const result = await gitResult(dir, args, { timeoutMs: 500 });
