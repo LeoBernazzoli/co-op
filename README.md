@@ -46,6 +46,18 @@ co-op never locks a file and never approves anything for you. It stops an edit a
 
 Next to each Claude Code runs a small co-op program. It reads your git changes and keeps in touch with a **relay**, a small server your team runs that passes messages between checkouts. Before every edit and every read, Claude Code asks it whether there is anything to know. Usually there is nothing, and it says nothing.
 
+## Which languages?
+
+Any repository works, because co-op tries real git merges on whole files. How much more it understands depends on the language:
+
+| | TypeScript, JavaScript, Python | Everything else |
+| --- | --- | --- |
+| Who is changing which file, plans, notes, decisions | yes | yes |
+| Trying the merge before an edit, `coop adopt`, `coop restack` | yes | yes |
+| Which **function** a teammate is changing | yes | no, only the file |
+| A warning when your code uses something a teammate removed or renamed | yes | no |
+| Bringing along the files that an adopted file imports | yes | no: name them, or `coop adopt --all` |
+
 ## Does it help?
 
 We measure it. A small React app gets three pairs of feature requests that clash on purpose, each pair in its own way. Each pair goes to two Claude Code agents at the same time, each in its own copy of the repository, and then git merges their two branches. Without co-op, the merge conflicts, and someone still has to fix it before the team has both features: a third agent does that, and its cost counts.
