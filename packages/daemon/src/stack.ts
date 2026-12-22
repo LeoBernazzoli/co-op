@@ -433,6 +433,18 @@ export function landedShare(fork: string | null, versions: readonly string[], ta
 /** From this share on, a snapshot counts as part of the commit. */
 export const LANDED = 0.6;
 
+/**
+ * Whether `text` has in it what a commit made of a file. The lines it added must be there: that the lines it
+ * removed are gone says nothing, because `text` may have rewritten them its own way.
+ */
+export function carries(before: string | null, after: string | null, text: string | null): boolean {
+  if (text === after) return true;
+  if (text === null || after === null) return false;
+  const [was, now] = [lineCounts(before), lineCounts(text)];
+  const added = more(was, lineCounts(after));
+  return shared(added, more(was, now)) >= LANDED * Math.max(1, size(added)) && landedScore(before, after, text) >= LANDED;
+}
+
 // ---- what a file needs of the other files someone changed -----------------------------------------
 
 /**

@@ -48,6 +48,7 @@ import {
   diffBetween,
   fileAt,
   fileDiff,
+  fileSteps,
   fileHunks,
   gitResult,
   gitVersion,
@@ -65,7 +66,7 @@ import {
   type FileHunks,
 } from './git.ts';
 import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, asFile, importSpecifiers, landedShare, siblingsOf, snapshotHash } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, importSpecifiers, landedShare, siblingsOf, snapshotHash } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   describeNote,
@@ -547,6 +548,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const stack = new Stack(repo, log);
   /** The commit this checkout's own changes are measured against: where it left main, with what the branch builds on. */
   let ownBase: string | null = null;
+  /** The commit of main this branch is on, as of the last scan. */
+  let ownFork: string | null = null;
+  /** What commits made of a file, by range and path: see `sharedBase`. */
+  const fileStepsOf = new Map<string, ReturnType<typeof fileSteps>>();
+  /** Commits seen in a teammate's version of a file: still theirs when they rewrite those lines later. */
+  const seenIn = new Set<string>();
+  /** Whether a version of theirs is all on main, by the commits here it was compared with: a hook asks git once. */
+  const landedOn = new WeakMap<CodeReply, { on: string; here: boolean }>();
   /** The teammate's checkout this one is taking files from at this moment. */
   let adopting: string | null = null;
   /** The relay link went down since that began: what the board said meanwhile may be missing. */
@@ -700,6 +709,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // What the branch builds on is not this checkout's change: it is measured from there.
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
+      ownFork = fork;
       let files = (await changedFiles(repo.root, base)).slice(0, LIMITS.maxLights);
       const hunks = base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>();
       const taken = stack.adopted(branch);
@@ -1327,6 +1337,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (tool === 'Read') {
           // An edit follows a read: their version is asked for now, so that the trial at the edit does not wait for the link (#43).
           for (const { peer, light } of sharingOn(path)) void theirVersion(peer, light);
+          await noteLanded([path], sleep(TRIAL_WAIT_MS), (id) => builtOn.add(id));
           return context('PreToolUse', [...takeMail(s), noteRead(s, path, hits, now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
         if (!EDIT_TOOLS.has(tool)) return null;
@@ -1338,6 +1349,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           Promise.race([forecastEdit(tool, call, path), deadline.then(() => new Map<string, EditForecast>())]),
           checkImports(deadline, { path, tool, call }),
         ]);
+        await noteLanded([path], deadline, (id) => builtOn.add(id));
         const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
         const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path)).map((hit) => hit.peer.clientId));
         const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
@@ -1349,11 +1361,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           return deny(decision.deny);
         }
         for (const peerClientId of decision.overlapWith) relay.send({ t: 'overlap', path, peerClientId });
+        const near = nearHits(path, targets);
+        const landed = new Set<string>();
+        await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline, (id, other) => landed.add(`${id}|${other}`));
         return context('PreToolUse', [
           ...takeMail(s),
           decision.note,
           noteImports(s, broken),
-          noteNear(s, nearHits(path, targets), now),
+          noteNear(s, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
           noteDecisions(s, await decisionHits(s, path, targets, true), now),
         ]);
       }
@@ -1564,6 +1579,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return stack.snapshot(hash) ?? undefined;
   };
 
+  const toLf = <T extends string | null>(text: T): T => (text?.replace(/\r\n/g, '\n') ?? null) as T;
+  const sameText = (base: string | null, theirs: CodeReply): boolean => toLf(base) === (theirs.status === 'deleted' ? null : toLf(theirs.text));
+
   /** The text of `path` that both this checkout's version and a teammate's come from; null when there was no such file. */
   const sharedBase = async (path: string, theirs: CodeReply, peer: Presence): Promise<string | null> => {
     const snapshot = sharedSnapshot(path, peer);
@@ -1571,8 +1589,58 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // The commit both sides' work started from. Their branch may have left main at a commit
     // this checkout has not fetched: then this checkout's own base is the best guess.
     const ours = await baseCommit(repo.root);
-    const base = ours && theirs.base && ours !== theirs.base ? ((await commonBase(repo.root, ours, theirs.base)) ?? ours) : ours;
-    return base ? fileAt(repo.root, base, path) : null;
+    if (!ours) return null;
+    if (!theirs.base || ours === theirs.base) return fileAt(repo.root, ours, path);
+    const from = (await commonBase(repo.root, ours, theirs.base)) ?? ours;
+    const start = await fileAt(repo.root, from, path);
+    // One side is on a newer main, which may have the other side's work in it (#105): theirs, on the main
+    // this branch is on, or this branch's own commits, on the main they are on. Both sides then have that
+    // work, and what they come from is the old main with it. Read from content: a squash has no history.
+    const to = from === ours ? (head ?? ours) : ours;
+    const range = `${from}..${to}|${path}`;
+    let steps = fileStepsOf.get(range);
+    if (!steps) {
+      if (fileStepsOf.size >= MAX_THEIR_VERSIONS) fileStepsOf.delete(fileStepsOf.keys().next().value as string);
+      fileStepsOf.set(range, (steps = fileSteps(repo.root, from, to, path)));
+    }
+    const text = theirs.status === 'deleted' ? null : toLf(theirs.text);
+    let base = start;
+    for (const { commit, before, after } of await steps) {
+      const key = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
+      if (!seenIn.has(key) && !carries(toLf(before), toLf(after), text)) continue;
+      seenIn.add(key);
+      if (base === before || base === null || before === null || after === null) base = after;
+      else {
+        const merged = await mergeFile(base, before, after);
+        base = merged.conflicts ? after : merged.merged;
+      }
+    }
+    return base;
+  };
+
+  /**
+   * Teammates whose version of `path` has nothing this branch lacks, because it landed on the main this branch
+   * is on. Only from versions already here: a hook never waits for the link to learn it.
+   */
+  const landedHere = async (path: string): Promise<string[]> => {
+    const found: string[] = [];
+    for (const { peer, light } of sharingOn(path)) {
+      const kept = theirVersions.get(`${peer.clientId}|${path}`);
+      if (kept?.touchedAt !== light.touchedAt || !kept.reply.ok || kept.reply.base === ownFork || sharedSnapshot(path, peer) !== undefined) continue;
+      const on = `${ownFork}|${head}`;
+      let known = landedOn.get(kept.reply);
+      if (known?.on !== on) landedOn.set(kept.reply, (known = { on, here: sameText(await sharedBase(path, kept.reply, peer), kept.reply) }));
+      if (known.here) found.push(peer.clientId);
+    }
+    return found;
+  };
+
+  /** `landedHere` for a hook: what is known by `deadline`. The rest is worked out behind it, for the next call. */
+  const noteLanded = (paths: Iterable<string>, deadline: Promise<void>, note: (id: string, path: string) => void): Promise<void> => {
+    const look = async () => {
+      for (const path of paths) for (const id of await landedHere(path)) note(id, path);
+    };
+    return Promise.race([look().catch((error) => log(`could not tell what of teammates' work is on main: ${String(error)}`)), deadline]);
   };
 
   const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence): Promise<Trial> =>
@@ -1601,7 +1669,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const theirs = await theirVersion(peer, light);
       if (!theirs.ok) continue;
       const shared = sharedSnapshot(path, peer);
-      const state = `${digest(mine.text ?? '\0')}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}`;
+      const state = `${digest(mine.text ?? '\0')}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${ownFork}`;
       if (triedAt.get(key) === state) continue;
       const trial = await tryMerge(path, mine.text, theirs, peer);
       triedAt.set(key, state);
@@ -1776,7 +1844,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             if (item && item.from !== peer.clientId) return;
             if (item?.hash !== (reply.status === 'deleted' ? GONE_HASH : snapshotHash(reply.text))) {
               const here = readOwn(light.path);
-              const trial = 'error' in here ? null : await tryMerge(light.path, here.text, reply, peer);
+              const shared = await sharedBase(light.path, reply, peer);
+              // On the main this branch is on: nothing of it is unmerged, and its callers here are main's.
+              if (!item && sameText(shared, reply)) return;
+              const trial = 'error' in here ? null : await trialMerge(here.text, shared, reply.status === 'deleted' ? null : reply.text);
               if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...(trial.whole ? { whole: trial.whole } : {}) });
             }
             if (item || !graph?.isSupported(light.path) || reply.status === 'deleted') return;
