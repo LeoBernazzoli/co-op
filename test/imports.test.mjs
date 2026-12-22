@@ -173,3 +173,22 @@ test('a Python import of a function a teammate no longer has is named', async (t
   assert.doesNotMatch(message, /title/);
   assert.match(message, /coop show pkg\/fmt\.py --from bob --diff/);
 });
+
+test('adopting one Python file brings the files of theirs it imports, new ones included', async (t) => {
+  for (const graph of ['true', 'false']) {
+    const { alice, bob } = await setup(t, { COOP_GRAPH: graph });
+    const theirs = {
+      'page.py': 'import os\nfrom pkg import labels\nfrom pkg.fmt import type_label\n\nprint(labels.NAME, type_label(os.sep))\n',
+      'pkg/labels.py': 'NAME = "x"\n',
+      'pkg/fmt.py': 'def type_label(x):\n    return str(x)\n',
+      'pkg/unrelated.py': 'x = 1\n',
+    };
+    for (const [file, text] of Object.entries(theirs)) writeFileSync(join(bob.clone, file), text);
+    await bob.hook('PostToolUse', { tool: 'Bash' });
+    await waitFor(async () => (await alice.who()).peers.some((p) => p.user === 'bob' && Object.keys(theirs).every((file) => p.lights.some((l) => l.path === file))));
+    const taken = JSON.parse((await alice.coop('adopt', 'page.py', '--from', 'bob', '--json')).stdout);
+    assert.deepEqual(taken.files.map((f) => [f.path, f.because]).sort(), [['page.py', ''], ['pkg/fmt.py', 'page.py'], ['pkg/labels.py', 'page.py']], `graph ${graph}`);
+    assert.equal(readFileSync(join(alice.clone, 'pkg/labels.py'), 'utf8'), theirs['pkg/labels.py']);
+    assert.equal(existsSync(join(alice.clone, 'pkg/unrelated.py')), false);
+  }
+});

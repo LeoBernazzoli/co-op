@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { Language, Parser, type Node } from 'web-tree-sitter';
 import { declaredFields, importedFields, signatures } from './fields.ts';
 import type { FileInfo, SymbolKind } from './model.ts';
+import { pythonModule } from './resolve.ts';
 
 type Grammar = 'typescript' | 'tsx' | 'python';
 
@@ -346,14 +347,6 @@ function extract(root: Node, check?: 'imports' | 'exports'): FileInfo {
 /** Statements whose blocks still run at module level: what they import and define is the module's. */
 const PYTHON_BLOCKS = new Set(['if_statement', 'elif_clause', 'else_clause', 'try_statement', 'except_clause', 'finally_clause', 'with_statement', 'for_statement', 'while_statement', 'block']);
 
-/** `a.b` -> `a/b`, `.mod` -> `./mod`, `..pkg.mod` -> `../pkg/mod`: the form `CodeGraph.resolve` takes. */
-function pythonModule(node: Node): string {
-  if (node.type !== 'relative_import') return node.text.replaceAll('.', '/');
-  const [prefix, rest] = named(node);
-  const dots = prefix?.text.length ?? 1;
-  return (dots === 1 ? './' : '../'.repeat(dots - 1)) + (rest?.text.replaceAll('.', '/') ?? '');
-}
-
 /** The plain names an assignment binds: `A = B = 1`, `a, b = 1, 2`, `x: int`. */
 function pythonTargets(assignment: Node): string[] {
   const names: string[] = [];
@@ -379,7 +372,7 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
         if (owner) continue;
         const module = node.childForFieldName('module_name');
         if (!module && node.type === 'import_from_statement') continue;
-        const from = module ? pythonModule(module) : '';
+        const from = module ? pythonModule(module.text) : '';
         for (const item of node.childrenForFieldName('name')) {
           if (!item) continue;
           const name = item.childForFieldName('name')?.text ?? item.text;
@@ -387,7 +380,7 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
           // `import a.b` binds `a`; what is used through it is in `a/b`.
           // A name imported at module level can be imported from here in turn.
           if (module) info.imports.push({ local: alias ?? name, imported: name, from }), info.reexports.push({ exported: alias ?? name, imported: name, from });
-          else info.imports.push({ local: alias ?? (name.split('.', 1)[0] as string), imported: '*', from: name.replaceAll('.', '/') });
+          else info.imports.push({ local: alias ?? (name.split('.', 1)[0] as string), imported: '*', from: pythonModule(name) });
           info.namedExports?.set(info.imports.at(-1)!.local, null);
         }
         if (named(node).some((child) => child.type === 'wildcard_import')) {

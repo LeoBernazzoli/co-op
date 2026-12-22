@@ -4175,6 +4175,51 @@ function importedFields(root, imports) {
   cursor.delete();
 }
 
+// packages/graph/src/resolve.ts
+import { posix } from "node:path";
+var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
+var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+function pythonModule(name2) {
+  const [, dots = "", rest = ""] = /^(\.*)(.*)$/.exec(name2.replace(/[\s\\]/g, "")) ?? [];
+  return (dots.length > 1 ? "../".repeat(dots.length - 1) : dots && "./") + rest.replaceAll(".", "/");
+}
+function resolveAmong(from, specifier, candidates, aliases) {
+  const bases = [];
+  const python = from.endsWith(".py");
+  if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
+    bases.push(posix.join(posix.dirname(from), specifier));
+  } else if (python) {
+    bases.push(specifier, `src/${specifier}`, posix.join(posix.dirname(from), specifier));
+  } else {
+    aliases = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
+    for (const alias of aliases.paths) {
+      if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
+      if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
+      const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
+      for (const target of alias.targets) bases.push(posix.normalize(target.replace("*", star)));
+    }
+    if (aliases.baseUrl !== null) bases.push(posix.join(aliases.baseUrl, specifier));
+  }
+  for (const base of bases) {
+    const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
+    if (!clean || clean === "." || clean.startsWith("../")) continue;
+    if (python) {
+      const file = [`${clean}/__init__.py`, `${clean}.py`].find((path) => candidates.has(path));
+      if (file) return file;
+      continue;
+    }
+    if (candidates.has(clean)) return clean;
+    for (const extension2 of EXTENSIONS) if (candidates.has(clean + extension2)) return clean + extension2;
+    const extension = posix.extname(clean);
+    for (const source of COMPILED_FROM[extension] ?? []) {
+      const candidate = clean.slice(0, -extension.length) + source;
+      if (candidates.has(candidate)) return candidate;
+    }
+    for (const index of EXTENSIONS) if (candidates.has(`${clean}/index${index}`)) return `${clean}/index${index}`;
+  }
+  return null;
+}
+
 // packages/graph/src/extract.ts
 var GRAMMARS = {
   ".ts": "typescript",
@@ -4452,12 +4497,6 @@ function extract(root, check) {
   return info2;
 }
 var PYTHON_BLOCKS = /* @__PURE__ */ new Set(["if_statement", "elif_clause", "else_clause", "try_statement", "except_clause", "finally_clause", "with_statement", "for_statement", "while_statement", "block"]);
-function pythonModule(node) {
-  if (node.type !== "relative_import") return node.text.replaceAll(".", "/");
-  const [prefix, rest] = named(node);
-  const dots = prefix?.text.length ?? 1;
-  return (dots === 1 ? "./" : "../".repeat(dots - 1)) + (rest?.text.replaceAll(".", "/") ?? "");
-}
 function pythonTargets(assignment) {
   const names = [];
   for (let node = assignment; node?.type === "assignment"; node = node.childForFieldName("right")) {
@@ -4477,13 +4516,13 @@ function extractPython(root, check) {
         if (owner) continue;
         const module2 = node.childForFieldName("module_name");
         if (!module2 && node.type === "import_from_statement") continue;
-        const from = module2 ? pythonModule(module2) : "";
+        const from = module2 ? pythonModule(module2.text) : "";
         for (const item of node.childrenForFieldName("name")) {
           if (!item) continue;
           const name2 = item.childForFieldName("name")?.text ?? item.text;
           const alias = item.childForFieldName("alias")?.text;
           if (module2) info2.imports.push({ local: alias ?? name2, imported: name2, from }), info2.reexports.push({ exported: alias ?? name2, imported: name2, from });
-          else info2.imports.push({ local: alias ?? name2.split(".", 1)[0], imported: "*", from: name2.replaceAll(".", "/") });
+          else info2.imports.push({ local: alias ?? name2.split(".", 1)[0], imported: "*", from: pythonModule(name2) });
           info2.namedExports?.set(info2.imports.at(-1).local, null);
         }
         if (named(node).some((child) => child.type === "wildcard_import")) {
@@ -4516,9 +4555,6 @@ function extractPython(root, check) {
   return info2;
 }
 
-// packages/graph/src/graph.ts
-import { posix } from "node:path";
-
 // packages/graph/src/model.ts
 var TOP_LEVEL = "(top level)";
 var nodeId = (path, symbol) => symbol ? `${path}#${symbol}` : path;
@@ -4548,8 +4584,6 @@ function symbolsAt(info2, ranges, limit = 24) {
 }
 
 // packages/graph/src/graph.ts
-var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
-var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
 var MAX_REEXPORT_DEPTH = 5;
 var CodeGraph = class {
   universe = /* @__PURE__ */ new Set();
@@ -4738,41 +4772,7 @@ ${name2}`;
   // ---- names to nodes ------------------------------------------------------------------------
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from, specifier) {
-    const bases = [];
-    const python = from.endsWith(".py");
-    if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
-      bases.push(posix.join(posix.dirname(from), specifier));
-    } else if (python) {
-      bases.push(specifier, `src/${specifier}`, posix.join(posix.dirname(from), specifier));
-    } else {
-      const aliases = this.aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? this.aliases;
-      for (const alias of aliases.paths) {
-        if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
-        if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
-        const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
-        for (const target of alias.targets) bases.push(posix.normalize(target.replace("*", star)));
-      }
-      if (aliases.baseUrl !== null) bases.push(posix.join(aliases.baseUrl, specifier));
-    }
-    for (const base of bases) {
-      const hit = this.probe(base, python);
-      if (hit) return hit;
-    }
-    return null;
-  }
-  probe(base, python) {
-    const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
-    if (!clean || clean === "." || clean.startsWith("../")) return null;
-    if (python) return [`${clean}.py`, `${clean}/__init__.py`].find((path) => this.universe.has(path)) ?? null;
-    if (this.universe.has(clean)) return clean;
-    for (const extension2 of EXTENSIONS) if (this.universe.has(clean + extension2)) return clean + extension2;
-    const extension = posix.extname(clean);
-    for (const source of COMPILED_FROM[extension] ?? []) {
-      const candidate = clean.slice(0, -extension.length) + source;
-      if (this.universe.has(candidate)) return candidate;
-    }
-    for (const index of EXTENSIONS) if (this.universe.has(`${clean}/index${index}`)) return `${clean}/index${index}`;
-    return null;
+    return resolveAmong(from, specifier, this.universe, this.aliases);
   }
   /** The node that `name`, as exported by `file`, really is: follows default exports, aliases and re-exports. */
   canonical(file, name2, depth) {

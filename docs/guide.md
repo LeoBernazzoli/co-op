@@ -130,7 +130,7 @@ coop graph <file|file#Symbol|Symbol>   a declaration: what it uses, what uses it
 coop decisions [file|file#Symbol|Symbol]   choices already made about that code
 coop show <file|file#Symbol> [--from user] [--diff]   a teammate's unmerged version, if they share it
 coop merge-check [file] [--from user]  a trial merge of your changed files with theirs: each conflict, both sides
-coop adopt <file>... --from <user> build on their unmerged version of those files (and the files of theirs they import)
+coop adopt <file>... --from <user> build on their unmerged version of those files (and the files of theirs they import, in TypeScript, JavaScript and Python)
 coop adopt --all --from <user>     build on their unmerged version of every file they changed
 coop adopt --drop <file>... | --drop --all   stop treating a file as theirs
 coop diff [--stat]                 what this branch changes, without the teammate's work it is built on

@@ -15,7 +15,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import type { Aliases } from '@coop/graph';
+import { pythonModule } from '@coop/graph/resolve';
 import { LIMITS, isSnapshotHash } from '@coop/protocol';
 import { writeBatch, type FileWrite } from './file-batch.ts';
 import { commitWithFiles, setRef } from './git.ts';
@@ -399,50 +399,30 @@ export const LANDED = 0.6;
 
 // ---- what a file needs of the other files someone changed -----------------------------------------
 
-const EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mts', '.mjs', '.cts', '.cjs'];
-const COMPILED_FROM: Record<string, string[]> = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
-
 /**
  * The module names a source text imports, by the look of it: `from '...'`,
  * `import '...'`, `import('...')`, `require('...')`. Coarse on purpose: a name
  * found in a comment costs nothing, because only files the teammate changed
- * are ever looked for.
+ * are ever looked for. In Python: `import a.b`, `from .a import b`, where `b`
+ * may be a module of its own.
  */
-export function importSpecifiers(text: string): string[] {
+export function importSpecifiers(text: string, python = false): string[] {
   const found = new Set<string>();
+  if (python) {
+    const code = text.replace(/#.*/g, '').replace(/\\\r?\n/g, ' ');
+    const names = (list: string): string[] => list.split(',').map((item) => item.trim().split(/\s/, 1)[0] as string).filter(Boolean);
+    for (const [, from, several, some, modules] of code.matchAll(/(?:^|[:;])[ \t]*(?:from[ \t]*([^\s:;]+)[ \t]*import\b[ \t]*(?:\(([^)]{0,9999})\)|([^\n;]+))|import[ \t]+([^\n;]+))/gm)) {
+      if (!from) for (const name of names(modules as string)) found.add(pythonModule(name));
+      else {
+        found.add(pythonModule(from));
+        for (const name of names(several ?? some ?? '')) found.add(`${pythonModule(from)}/${name}`);
+      }
+    }
+    return [...found];
+  }
   const pattern = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|@import\s+(?:url\(\s*)?)(['"])([^'"\n]{1,300})\1/g;
   for (const match of text.matchAll(pattern)) found.add(match[2] as string);
   return [...found];
-}
-
-/** The file among `candidates` that `specifier`, written in `from`, names; null when it names none of them. */
-export function resolveAmong(from: string, specifier: string, candidates: ReadonlySet<string>, aliases: Aliases): string | null {
-  const bases: string[] = [];
-  if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
-    bases.push(posix.join(posix.dirname(from), specifier));
-  } else {
-    aliases = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
-    for (const alias of aliases.paths) {
-      if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
-      if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
-      const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
-      for (const target of alias.targets) bases.push(posix.normalize(target.replace('*', star)));
-    }
-    if (aliases.baseUrl !== null) bases.push(posix.join(aliases.baseUrl, specifier));
-  }
-  for (const base of bases) {
-    const clean = posix.normalize(base).replace(/^\.\//, '').replace(/\/$/, '');
-    if (!clean || clean === '.' || clean.startsWith('../')) continue;
-    if (candidates.has(clean)) return clean;
-    for (const extension of EXTENSIONS) if (candidates.has(clean + extension)) return clean + extension;
-    const extension = posix.extname(clean);
-    for (const source of COMPILED_FROM[extension] ?? []) {
-      const candidate = clean.slice(0, -extension.length) + source;
-      if (candidates.has(candidate)) return candidate;
-    }
-    for (const index of EXTENSIONS) if (candidates.has(`${clean}/index${index}`)) return `${clean}/index${index}`;
-  }
-  return null;
 }
 
 /** Files that go with `path` by name (`Toolbar.test.tsx`, `Toolbar.css` for `Toolbar.tsx`), among `candidates`. */

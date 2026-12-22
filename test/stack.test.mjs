@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gateEdit, hitsOn, newSessionState } from '../packages/daemon/src/policy.ts';
-import { LANDED, importSpecifiers, landedScore, resolveAmong, siblingsOf, snapshotHash } from '../packages/daemon/src/stack.ts';
+import { LANDED, importSpecifiers, landedScore, siblingsOf, snapshotHash } from '../packages/daemon/src/stack.ts';
+import { resolveAmong } from '../packages/graph/src/resolve.ts';
 import { LIMITS, sanitizeCodeRequest, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const text = (...lines) => lines.map((l) => `${l}\n`).join('');
@@ -126,6 +127,21 @@ test('an import leads to a file they changed, or to nothing', () => {
   assert.equal(resolveAmong(from, './Button', theirs, aliases), null, 'a file they did not change');
   assert.equal(resolveAmong(from, 'react', theirs, aliases), null, 'a package');
   assert.equal(resolveAmong(from, '../../../outside', theirs, aliases), null, 'never out of the repository');
+});
+
+test('a Python file leads to the files of theirs it imports, in every form an import takes', () => {
+  const theirs = new Set(['app/format.py', 'app/util/__init__.py', 'app/util/text.py', 'shared/dates.py', 'src/lib/io.py', 'app/local.py', 'app/lazy.py', 'app/both.py', 'app/both/__init__.py', 'top.py', 'os/path.txt']);
+  const needs = (source, from = 'app/page.py') => [...new Set(importSpecifiers(source, true).map((specifier) => resolveAmong(from, specifier, theirs, { baseUrl: null, paths: [] })))].filter(Boolean).sort();
+  assert.deepEqual(needs('from .format import kind_label\n'), ['app/format.py']);
+  assert.deepEqual(needs('import os, shared.dates as d\nimport local\n'), ['app/local.py', 'shared/dates.py'], 'from the root, or next to the script');
+  assert.deepEqual(needs('from lib.io import *\r\n'), ['src/lib/io.py'], 'a src/ layout');
+  assert.deepEqual(needs('from . import (  # ours (all)\n    other,\n    format as f,  # labels\n)\n'), ['app/format.py'], 'a module imported by name');
+  assert.deepEqual(needs('from .util import text, slug\n'), ['app/util/__init__.py', 'app/util/text.py'], 'a name can come from either');
+  assert.deepEqual(needs('from .. import top\nfrom ..format import x\n', 'app/util/text.py'), ['app/format.py']);
+  assert.deepEqual(needs('from shared \\\n    import dates\ndef f():\n    from .lazy import g; import top\n'), ['app/lazy.py', 'shared/dates.py', 'top.py']);
+  assert.deepEqual(needs('try: import top\nexcept ImportError: pass\n'), ['top.py']);
+  assert.deepEqual(needs('from .both import x\n'), ['app/both/__init__.py'], 'a package hides the module of the same name');
+  assert.deepEqual(needs('import os.path\nfrom ....outside import x\nfrom .gone import y\nlabel = "from .format"\n# import top\n'), []);
 });
 
 test('files that go with a file by name are offered, not taken', () => {

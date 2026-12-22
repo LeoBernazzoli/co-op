@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.0.0+94223be09d" : "dev";
+var BUILD = true ? "1.0.0+ea000197a0" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -546,9 +546,9 @@ function findRepo(start) {
 function repoRelative(repo, file) {
   const rel = relative(repo.root, realPath(file));
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
-  const posix3 = sep === "/" ? rel : rel.split(sep).join("/");
-  if (posix3 === ".git" || posix3.startsWith(".git/")) return null;
-  return posix3;
+  const posix4 = sep === "/" ? rel : rel.split(sep).join("/");
+  if (posix4 === ".git" || posix4.startsWith(".git/")) return null;
+  return posix4;
 }
 var stateDir = (repo) => join2(repo.gitDir, "coop");
 var statePath = (repo) => join2(stateDir(repo), "daemon.json");
@@ -700,10 +700,55 @@ import { appendFileSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readF
 import { createServer } from "node:http";
 import { basename as basename2, join as join7 } from "node:path";
 
+// packages/graph/src/resolve.ts
+import { posix } from "node:path";
+var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
+var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+function pythonModule(name) {
+  const [, dots = "", rest = ""] = /^(\.*)(.*)$/.exec(name.replace(/[\s\\]/g, "")) ?? [];
+  return (dots.length > 1 ? "../".repeat(dots.length - 1) : dots && "./") + rest.replaceAll(".", "/");
+}
+function resolveAmong(from, specifier, candidates, aliases) {
+  const bases = [];
+  const python = from.endsWith(".py");
+  if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
+    bases.push(posix.join(posix.dirname(from), specifier));
+  } else if (python) {
+    bases.push(specifier, `src/${specifier}`, posix.join(posix.dirname(from), specifier));
+  } else {
+    aliases = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
+    for (const alias of aliases.paths) {
+      if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
+      if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
+      const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
+      for (const target of alias.targets) bases.push(posix.normalize(target.replace("*", star)));
+    }
+    if (aliases.baseUrl !== null) bases.push(posix.join(aliases.baseUrl, specifier));
+  }
+  for (const base of bases) {
+    const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
+    if (!clean || clean === "." || clean.startsWith("../")) continue;
+    if (python) {
+      const file = [`${clean}/__init__.py`, `${clean}.py`].find((path) => candidates.has(path));
+      if (file) return file;
+      continue;
+    }
+    if (candidates.has(clean)) return clean;
+    for (const extension2 of EXTENSIONS) if (candidates.has(clean + extension2)) return clean + extension2;
+    const extension = posix.extname(clean);
+    for (const source of COMPILED_FROM[extension] ?? []) {
+      const candidate = clean.slice(0, -extension.length) + source;
+      if (candidates.has(candidate)) return candidate;
+    }
+    for (const index of EXTENSIONS) if (candidates.has(`${clean}/index${index}`)) return `${clean}/index${index}`;
+  }
+  return null;
+}
+
 // packages/daemon/src/codegraph.ts
 import { createHash as createHash3 } from "node:crypto";
 import { readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
-import { join as join4, posix } from "node:path";
+import { join as join4, posix as posix2 } from "node:path";
 
 // packages/daemon/src/merge.ts
 import { execFile as execFile2 } from "node:child_process";
@@ -864,25 +909,25 @@ function parseLooseJson(text2) {
 }
 function readOptions(root, file, depth = 0) {
   const config = parseLooseJson(readFileSync4(join4(root, file), "utf8"));
-  const dir = posix.dirname(file);
+  const dir = posix2.dirname(file);
   const merged = {};
   for (const parent of [config.extends].flat()) {
     if (typeof parent !== "string" || !/^\.\.?\//.test(parent) || depth >= 8) continue;
-    const path = posix.join(dir, parent.endsWith(".json") ? parent : `${parent}.json`);
+    const path = posix2.join(dir, parent.endsWith(".json") ? parent : `${parent}.json`);
     try {
       if (!path.startsWith("../")) Object.assign(merged, readOptions(root, path, depth + 1));
     } catch {
     }
   }
   const options = config.compilerOptions ?? {};
-  if (typeof options.baseUrl === "string") merged.baseUrl = posix.join(dir, options.baseUrl.replace(/\\/g, "/"));
+  if (typeof options.baseUrl === "string") merged.baseUrl = posix2.join(dir, options.baseUrl.replace(/\\/g, "/"));
   if (options.paths && typeof options.paths === "object") Object.assign(merged, { paths: options.paths, pathsDir: dir });
   return merged;
 }
 function aliasesIn(root, dir) {
   for (const name of ["tsconfig.json", "jsconfig.json"]) {
     try {
-      const options = readOptions(root, posix.join(dir, name));
+      const options = readOptions(root, posix2.join(dir, name));
       const paths = [];
       for (const [pattern, targets] of Object.entries(options.paths ?? {})) {
         if (!Array.isArray(targets)) continue;
@@ -891,7 +936,7 @@ function aliasesIn(root, dir) {
           prefix: star < 0 ? pattern : pattern.slice(0, star),
           suffix: star < 0 ? "" : pattern.slice(star + 1),
           exact: star < 0,
-          targets: targets.filter((t) => typeof t === "string").map((t) => posix.join(options.baseUrl ?? options.pathsDir ?? ".", t.replace(/\\/g, "/")))
+          targets: targets.filter((t) => typeof t === "string").map((t) => posix2.join(options.baseUrl ?? options.pathsDir ?? ".", t.replace(/\\/g, "/")))
         });
       }
       return { baseUrl: options.baseUrl ?? null, paths };
@@ -901,7 +946,7 @@ function aliasesIn(root, dir) {
   return null;
 }
 function loadAliases(root, files = []) {
-  const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
+  const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix2.dirname(file)));
   const nested = [];
   for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
     const aliases = aliasesIn(root, dir);
@@ -1181,7 +1226,7 @@ var LocalGraph = class _LocalGraph {
 // packages/daemon/src/stack.ts
 import { createHash as createHash4 } from "node:crypto";
 import { mkdirSync as mkdirSync3, readFileSync as readFileSync5, readdirSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join6, posix as posix2 } from "node:path";
+import { join as join6, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
 import { accessSync, chmodSync, constants, linkSync, lstatSync, mkdirSync as mkdirSync2, mkdtempSync as mkdtempSync2, renameSync, rmdirSync, rmSync as rmSync2, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
@@ -1541,47 +1586,29 @@ function landedScore(fork, snapshot, target) {
   return (shared(added, more(before, now)) + shared(removed, more(now, before))) / total;
 }
 var LANDED = 0.6;
-var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
-var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
-function importSpecifiers(text2) {
+function importSpecifiers(text2, python = false) {
   const found = /* @__PURE__ */ new Set();
+  if (python) {
+    const code = text2.replace(/#.*/g, "").replace(/\\\r?\n/g, " ");
+    const names = (list) => list.split(",").map((item) => item.trim().split(/\s/, 1)[0]).filter(Boolean);
+    for (const [, from, several, some, modules] of code.matchAll(/(?:^|[:;])[ \t]*(?:from[ \t]*([^\s:;]+)[ \t]*import\b[ \t]*(?:\(([^)]{0,9999})\)|([^\n;]+))|import[ \t]+([^\n;]+))/gm)) {
+      if (!from) for (const name of names(modules)) found.add(pythonModule(name));
+      else {
+        found.add(pythonModule(from));
+        for (const name of names(several ?? some ?? "")) found.add(`${pythonModule(from)}/${name}`);
+      }
+    }
+    return [...found];
+  }
   const pattern = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|@import\s+(?:url\(\s*)?)(['"])([^'"\n]{1,300})\1/g;
   for (const match of text2.matchAll(pattern)) found.add(match[2]);
   return [...found];
 }
-function resolveAmong(from, specifier, candidates, aliases) {
-  const bases = [];
-  if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
-    bases.push(posix2.join(posix2.dirname(from), specifier));
-  } else {
-    aliases = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
-    for (const alias of aliases.paths) {
-      if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
-      if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
-      const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
-      for (const target of alias.targets) bases.push(posix2.normalize(target.replace("*", star)));
-    }
-    if (aliases.baseUrl !== null) bases.push(posix2.join(aliases.baseUrl, specifier));
-  }
-  for (const base of bases) {
-    const clean = posix2.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
-    if (!clean || clean === "." || clean.startsWith("../")) continue;
-    if (candidates.has(clean)) return clean;
-    for (const extension2 of EXTENSIONS) if (candidates.has(clean + extension2)) return clean + extension2;
-    const extension = posix2.extname(clean);
-    for (const source of COMPILED_FROM[extension] ?? []) {
-      const candidate = clean.slice(0, -extension.length) + source;
-      if (candidates.has(candidate)) return candidate;
-    }
-    for (const index of EXTENSIONS) if (candidates.has(`${clean}/index${index}`)) return `${clean}/index${index}`;
-  }
-  return null;
-}
 function siblingsOf(path, candidates) {
-  const stem = posix2.basename(path).split(".")[0] ?? "";
-  const dir = posix2.dirname(path);
+  const stem = posix3.basename(path).split(".")[0] ?? "";
+  const dir = posix3.dirname(path);
   if (!stem) return [];
-  return [...candidates].filter((other) => other !== path && posix2.basename(other).split(".")[0] === stem && (posix2.dirname(other) === dir || posix2.dirname(other).startsWith(`${dir}/`))).slice(0, LIMITS.maxAdopted);
+  return [...candidates].filter((other) => other !== path && posix3.basename(other).split(".")[0] === stem && (posix3.dirname(other) === dir || posix3.dirname(other).startsWith(`${dir}/`))).slice(0, LIMITS.maxAdopted);
 }
 
 // packages/daemon/src/plan.ts
@@ -3705,7 +3732,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
         got.set(path, { reply: reply2, because });
         if (!deps || all) continue;
-        for (const specifier of importSpecifiers(reply2.text)) {
+        for (const specifier of importSpecifiers(reply2.text, path.endsWith(".py"))) {
           const needs = resolveAmong(path, specifier, theirs, aliases);
           if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path, named: false });
         }

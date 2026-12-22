@@ -1,5 +1,5 @@
 export { isSupported, loadExtractor, type Extractor } from './extract.ts';
-export { CodeGraph, type Aliases } from './graph.ts';
+export { CodeGraph } from './graph.ts';
 export {
   TOP_LEVEL,
   nodeId,
@@ -14,3 +14,4 @@ export {
   type SymbolInfo,
   type SymbolKind,
 } from './model.ts';
+export type { Aliases } from './resolve.ts';

@@ -6,6 +6,7 @@
   "description": "The local code graph: symbols and references read with tree-sitter, built per checkout and never synced.",
   "exports": {
     ".": "./src/index.ts",
-    "./model": "./src/model.ts"
+    "./model": "./src/model.ts",
+    "./resolve": "./src/resolve.ts"
   }
 }
