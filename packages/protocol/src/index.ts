@@ -20,10 +20,14 @@ export const LIMITS = {
   maxMessageBytes: 1024 * 1024,
   /** The most source text one answer to a code request carries. */
   maxCodeBytes: 200 * 1024,
+  /** The most text of the versions below a file that go with it (`under`). */
+  maxUnderBytes: 400 * 1024,
   /** Reading a teammate's unmerged code is on request: a checkout may ask this many times per rolling hour. */
   maxCodeRequestsPerHour: 600,
   /** The most files of a teammate's unmerged work one checkout builds on at a time. */
   maxAdopted: 40,
+  /** The most teammates one branch builds on at a time. All of them travel: a ring must not hide in one left out. */
+  maxBuiltOn: 8,
   maxPlanText: 20_000,
   maxPlanTitle: 160,
   maxPlanTasks: 60,
@@ -74,6 +78,11 @@ export interface PresenceUpdate {
   code?: boolean;
   /** Whose unmerged work this checkout's branch is built on, when it is. */
   builtOn?: BuiltOn;
+  /**
+   * The checkout this one is asking for files to build on at this moment. Said before the first is asked for:
+   * the relay keeps the order, so of several checkouts closing a ring at once the last to say it sees all the others.
+   */
+  taking?: string;
   /** Bumped by the client whenever the content changes. */
   version: number;
 }
@@ -88,6 +97,8 @@ export interface BuiltOn {
   clientId: string;
   user: string;
   files: { path: string; hash: string }[];
+  /** The other teammates it is built on, when there are several. Checkouts and relays from before it see only the first. */
+  also?: BuiltOn[];
 }
 
 export interface Presence extends PresenceUpdate {
@@ -163,6 +174,11 @@ export interface CodeRequest {
   want: 'text' | 'diff' | 'symbol' | 'adopt';
   /** With `adopt`: the asker can also take a deletion (a file that is gone in that version). */
   gone?: boolean;
+  /**
+   * With `adopt`: the asker, and the relay that let this through, know branches built on several others.
+   * Without it a branch that is itself built on a teammate's gives nothing to build on.
+   */
+  stack?: boolean;
 }
 
 /** The answer. The relay passes it on and keeps nothing of it. */
@@ -182,6 +198,13 @@ export interface CodeReply {
   /** For a declaration: its lines in the sender's file. */
   lines: [number, number] | null;
   truncated: boolean;
+  /** To `adopt`: the sender, and the relay, know branches built on several others. */
+  stack?: boolean;
+  /**
+   * To `adopt`, for a file the sender changed on top of a teammate's version: the versions below it, the
+   * lowest first, each made from the one before. Without them nobody can tell whose lines are on main.
+   */
+  under?: string[];
 }
 
 export type ClientMessage =
@@ -261,12 +284,14 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
     });
   }
   const builtOn = sanitizeBuiltOn(r.builtOn);
+  const taking = validId(r.taking);
   return {
     branch: text(r.branch, LIMITS.maxBranchLength),
     what: text(r.what, LIMITS.maxWhatLength),
     lights,
     ...(r.code === true ? { code: true } : {}),
     ...(builtOn ? { builtOn } : {}),
+    ...(taking ? { taking } : {}),
     version: typeof r.version === 'number' && Number.isFinite(r.version) ? r.version : 0,
   };
 }
@@ -274,10 +299,10 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
 /** The name of a snapshot: lowercase hex, as `snapshotHash` in the daemon makes it. */
 export const isSnapshotHash = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{16,64}$/.test(value);
 
-function sanitizeBuiltOn(raw: unknown): BuiltOn | null {
+function sanitizeBuiltOn(raw: unknown, first = true): BuiltOn | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const r = raw as Record<string, unknown>;
-  const clientId = typeof r.clientId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(r.clientId) ? r.clientId : '';
+  const clientId = validId(r.clientId);
   const files: BuiltOn['files'] = [];
   for (const item of (Array.isArray(r.files) ? r.files : []).slice(0, LIMITS.maxAdopted)) {
     if (typeof item !== 'object' || item === null) continue;
@@ -285,7 +310,11 @@ function sanitizeBuiltOn(raw: unknown): BuiltOn | null {
     const path = text(f.path, LIMITS.maxPathLength);
     if (path && isSnapshotHash(f.hash)) files.push({ path, hash: f.hash });
   }
-  return clientId && files.length ? { clientId, user: text(r.user, LIMITS.maxUserLength), files } : null;
+  const also = (first && Array.isArray(r.also) ? r.also : [])
+    .slice(0, LIMITS.maxBuiltOn - 1)
+    .map((item) => sanitizeBuiltOn(item, false))
+    .filter((item) => item !== null);
+  return clientId && files.length ? { clientId, user: text(r.user, LIMITS.maxUserLength), files, ...(also.length ? { also } : {}) } : null;
 }
 
 export function sanitizeUser(raw: unknown): string {
@@ -342,26 +371,27 @@ export function sanitizeDecisionFields(raw: unknown): { id: string; node: string
   return { id, node, text: body, commit: typeof r.commit === 'string' && /^[0-9a-f]{7,40}$/.test(r.commit) ? r.commit : '' };
 }
 
-const requestId = (value: unknown): string => (typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : '');
+const validId = (value: unknown): string => (typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : '');
 
 export function sanitizeCodeRequest(raw: unknown): CodeRequest | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const r = raw as Record<string, unknown>;
-  const id = requestId(r.id);
+  const id = validId(r.id);
   const path = text(r.path, LIMITS.maxPathLength);
   if (!id || !path) return null;
-  return { id, path, symbol: text(r.symbol, LIMITS.maxSymbolLength), want: r.want === 'diff' || r.want === 'symbol' || r.want === 'adopt' ? r.want : 'text', ...(r.gone === true ? { gone: true } : {}) };
+  return { id, path, symbol: text(r.symbol, LIMITS.maxSymbolLength), want: r.want === 'diff' || r.want === 'symbol' || r.want === 'adopt' ? r.want : 'text', ...(r.gone === true ? { gone: true } : {}), ...(r.stack === true ? { stack: true } : {}) };
 }
 
 export function sanitizeCodeReply(raw: unknown): CodeReply | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const r = raw as Record<string, unknown>;
-  const id = requestId(r.id);
+  const id = validId(r.id);
   if (!id) return null;
   const lines = Array.isArray(r.lines) && r.lines.length === 2 && r.lines.every((n) => Number.isInteger(n) && (n as number) > 0) ? (r.lines as [number, number]) : null;
   // Source text is kept byte for byte, only capped: whoever shows it to an agent cleans it for display.
   const body = typeof r.text === 'string' ? r.text : '';
-  const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes;
+  const under = (Array.isArray(r.under) ? r.under : []).map(String);
+  const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) <= LIMITS.maxUnderBytes;
   return {
     id,
     ok: r.ok === true && fits,
@@ -373,5 +403,7 @@ export function sanitizeCodeReply(raw: unknown): CodeReply | null {
     text: fits ? body : '',
     lines,
     truncated: r.truncated === true,
+    ...(r.stack === true ? { stack: true } : {}),
+    ...(fits && under.length ? { under } : {}),
   };
 }
