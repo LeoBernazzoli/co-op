@@ -4,11 +4,13 @@ import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { BUILD } from './config.ts';
 import type { DaemonState } from './daemon.ts';
-import { logPath, stateDir, statePath, type Repo } from './repo.ts';
+import { logPath, placeOf, stateDir, statePath, type Repo } from './repo.ts';
 
+/** The daemon serving this checkout; null when there is none, or the file came with a copy and names another checkout's. */
 export function readState(repo: Repo): DaemonState | null {
   try {
     const state = JSON.parse(readFileSync(statePath(repo), 'utf8')) as DaemonState;
+    if (state.root !== undefined && state.root !== placeOf(repo)) return null;
     return typeof state.port === 'number' && typeof state.secret === 'string' ? state : null;
   } catch {
     return null;

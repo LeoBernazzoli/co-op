@@ -1,0 +1,141 @@
+// Which board a checkout is on, and who is told when it is on none (#120), end to end without Claude.
+import assert from 'node:assert/strict';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+
+const TOKEN = 'board-token';
+const NOWHERE = { url: 'ws://127.0.0.1:9' };
+
+let world;
+let relay;
+let empty;
+const started = [];
+const dev = (...args) => {
+  const d = developer(...args);
+  started.push(d);
+  return d;
+};
+
+before(async () => {
+  world = await makeWorld({ 'a.txt': 'a\n' }, ['dana', 'erin', 'finn', 'gina', 'hugo']);
+  relay = await startRelay(world.dir, TOKEN);
+  empty = mkdtempSync(join(realpathSync(tmpdir()), 'coop-empty-'));
+  await git(empty, 'init', '--quiet');
+});
+
+after(async () => {
+  for (const d of started) await d.stop().catch(() => {});
+  await relay?.stop();
+  world?.cleanup();
+  if (empty) rmSync(empty, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+});
+
+const line = async (d, name) => new RegExp(`^${name}: +(.*)$`, 'm').exec((await d.coop('status')).stdout)?.[1] ?? '';
+const connected = (d) => waitFor(async () => (await line(d, 'relay')).startsWith('connected'), { what: `${d.name} to connect` });
+const stateOf = (clone) => JSON.parse(readFileSync(join(clone, '.git', 'coop', 'daemon.json'), 'utf8'));
+
+test('an ssh alias and a git short name lead to the same board, which status names', { skip: process.platform === 'win32' && 'the stand-in for ssh is a shell script' }, async () => {
+  const { dana, erin } = world.clones;
+  const bin = join(world.dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'ssh'), '#!/bin/sh\n[ "$1" = -G ] || exit 1\ncase "$2" in work) echo "user git"; echo "hostname ssh.github.com";; *) echo "hostname $2";; esac\n');
+  chmodSync(join(bin, 'ssh'), 0o755);
+  const env = { PATH: `${bin}${delimiter}${process.env.PATH}` };
+  await git(dana, 'remote', 'set-url', 'origin', 'git@work:Acme/widgets.git');
+  await git(erin, 'remote', 'set-url', 'origin', 'gh:acme/Widgets');
+  await git(erin, 'config', 'url.https://erin:hunter2@github.com/.insteadOf', 'gh:');
+  const a = dev('dana', dana, relay, TOKEN, env);
+  const b = dev('erin', erin, relay, TOKEN, env);
+  await Promise.all([a.hook('SessionStart'), b.hook('SessionStart')]);
+  await Promise.all([connected(a), connected(b)]);
+  assert.equal(await line(a, 'board'), 'github.com/acme/widgets');
+  assert.equal(await line(b, 'board'), 'github.com/acme/widgets');
+  await waitFor(async () => (await a.who()).peers.some((peer) => peer.user === 'erin'), { what: 'dana to see erin' });
+  assert.doesNotMatch(JSON.stringify(await b.who()) + readFileSync(join(erin, '.git', 'coop', 'daemon.log'), 'utf8'), /hunter2/);
+});
+
+test('the person, not the agent, is told once per session that the relay is not connected', async () => {
+  const d = dev('finn', world.clones.finn, NOWHERE, TOKEN);
+  await d.hook('SessionStart');
+  await waitFor(async () => /cannot reach it/.test(await line(d, 'relay')), { what: 'the failed connection' });
+  assert.deepEqual((await d.hook('UserPromptSubmit', { prompt: 'hello' })).json, {
+    systemMessage: "co-op is not connected to your team's relay: cannot reach it. See: coop status",
+  });
+  assert.equal((await d.hook('UserPromptSubmit', { prompt: 'again' })).stdout, '');
+  assert.equal((await d.hook('Stop')).stdout, '');
+  // A session whose only prompt came while the link was opening is told at the end of its turn.
+  assert.match((await d.hook('Stop', { session: 'other' })).json.systemMessage, /not connected/);
+
+  const local = dev('finn', world.clones.finn, { url: '' }, '');
+  await local.hook('SessionStart');
+  assert.match(await line(local, 'relay'), /^no relay configured/);
+  assert.equal((await local.hook('UserPromptSubmit', { prompt: 'hello' })).stdout, '', 'nothing is missing without a relay');
+});
+
+test('an address without ws://, and a Node.js without WebSocket, are named as the reason', async () => {
+  const d = dev('finn', world.clones.finn, { url: '192.168.1.5:7667' }, TOKEN);
+  await d.hook('SessionStart');
+  await waitFor(async () => (await line(d, 'relay')) === 'NOT connected to 192.168.1.5:7667: its address is not valid: it must start with ws:// or wss:// (fix it, then start a new Claude Code session)', { what: 'the bad address' });
+  await d.stop();
+  const env = { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, NODE_OPTIONS: '--no-experimental-websocket' };
+  await waitFor(async () => /this Node\.js has no WebSocket/.test((await run(process.execPath, [COOP, 'status'], { cwd: world.clones.finn, env })).stdout), { what: 'the missing WebSocket' });
+});
+
+test('a repository with no origin and no commit joins once it has one', async () => {
+  const d = dev('ivan', empty, relay, TOKEN);
+  await d.hook('SessionStart');
+  assert.match(await line(d, 'board'), /^none yet/);
+  assert.match(await line(d, 'relay'), /no origin and no commit yet \(retrying\)$/);
+  const { pid } = stateOf(empty);
+  await git(empty, '-c', 'user.name=i', '-c', 'user.email=i@example.invalid', 'commit', '--quiet', '--allow-empty', '-m', 'first');
+  await connected(d);
+  assert.match(await line(d, 'board'), /^first commit [0-9a-f]{12} \(this repository has no origin\)$/);
+  assert.equal(stateOf(empty).pid, pid, 'the same daemon');
+});
+
+test('a copied checkout is another checkout; a moved one goes on', async () => {
+  const { gina, hugo } = world.clones;
+  const original = dev('gina', gina, relay, TOKEN);
+  await original.hook('SessionStart');
+  await connected(original);
+  await original.hook('UserPromptSubmit', { prompt: 'rework a' });
+  const id = (await original.who()).clientId;
+
+  const copyDir = join(world.dir, 'gina-copy');
+  cpSync(gina, copyDir, { recursive: true });
+  // The copied lock looks like that of a daemon starting right now for a few seconds.
+  utimesSync(join(copyDir, '.git', 'coop', 'daemon.lock'), new Date(0), new Date(0));
+  const copy = dev('gina2', copyDir, relay, TOKEN);
+  await copy.hook('PreToolUse', { tool: 'Read', file: 'a.txt' });
+  await connected(copy);
+  const copyId = (await copy.who()).clientId;
+  assert.notEqual(stateOf(copyDir).pid, stateOf(gina).pid, 'a daemon of its own');
+  assert.notEqual(copyId, id);
+  await waitFor(async () => (await original.who()).peers.some((peer) => peer.clientId === copyId && peer.online), { what: 'the original to see the copy' });
+  const seen = (await copy.who()).peers.find((peer) => peer.clientId === id);
+  assert.equal(seen?.what, 'rework a');
+  assert.equal((await original.who()).peers.find((peer) => peer.clientId === copyId).what, '', "the original's task is not the copy's");
+
+  // The same place through a link is the same checkout, and a restart keeps the id.
+  if (process.platform !== 'win32') {
+    symlinkSync(copyDir, join(world.dir, 'link'));
+    assert.equal((await dev('gina2', join(world.dir, 'link'), relay, TOKEN).who()).clientId, copyId);
+  }
+  await copy.stop();
+  assert.equal((await copy.who()).clientId, copyId);
+
+  // Moved while no daemon runs.
+  const before = dev('hugo', hugo, relay, TOKEN);
+  await before.hook('SessionStart');
+  await connected(before);
+  await before.stop();
+  const there = join(world.dir, 'hugo-moved');
+  renameSync(hugo, there);
+  started.splice(started.indexOf(before), 1);
+  const moved = dev('hugo', there, relay, TOKEN);
+  await moved.hook('SessionStart');
+  await connected(moved);
+});

@@ -132,5 +132,7 @@ test('with no relay the end of a turn is none of coop\'s business', async () => 
   relay = null;
   await waitFor(async () => !(await alice.who()).connected, { what: 'the daemon to notice' });
   await bob.hook('SessionStart');
+  // The person is told that the link is down; the agent is neither held nor told anything.
+  assert.deepEqual(Object.keys((await stop(alone, 'alice-5')).json), ['systemMessage']);
   assert.equal((await stop(alone, 'alice-5')).stdout, '');
 });

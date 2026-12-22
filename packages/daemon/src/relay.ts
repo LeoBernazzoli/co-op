@@ -42,6 +42,10 @@ const REFUSALS: Record<string, string> = {
 };
 
 const UNREACHABLE = 'cannot reach it';
+/** Trying again does not help with these: the settings or the Node.js have to change. */
+const BAD_ADDRESS = 'its address is not valid: it must start with ws:// or wss://';
+const NO_WEBSOCKET = 'this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer';
+export const isFinal = (problem: string): boolean => problem === BAD_ADDRESS || problem === NO_WEBSOCKET;
 
 /**
  * Why a `wss://` relay could not be reached, in fixed words for the same reason as above.
@@ -152,7 +156,8 @@ export class Relay {
     try {
       socket = new WebSocket(this.url);
     } catch (error) {
-      this.handlers.log(`relay: bad url ${this.url}: ${String(error)}`);
+      this.problem = typeof WebSocket === 'undefined' ? NO_WEBSOCKET : BAD_ADDRESS;
+      this.handlers.log(`relay: cannot open ${this.url}: ${String(error)}`);
       return;
     }
     this.socket = socket;

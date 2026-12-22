@@ -39,16 +39,34 @@ test('a path says whether the file holds secrets; source code in a folder named 
   assert.deepEqual(ordinary.filter(secretFile), [], 'sent');
 });
 
-test('SSH and HTTPS remotes of one repository share a room', () => {
-  const forms = [
-    'git@github.com:Acme/widgets.git',
-    'https://github.com/Acme/widgets.git',
-    'https://user:secret@GitHub.com/Acme/widgets',
-    'ssh://git@github.com:22/Acme/widgets.git/',
-  ];
-  for (const form of forms) assert.equal(normalizeRemote(form), 'github.com/Acme/widgets', form);
-  assert.equal(normalizeRemote('/srv/git/widgets.git'), '/srv/git/widgets');
-  assert.notEqual(roomFor('github.com/Acme/widgets'), roomFor('github.com/Acme/other'));
+test('every way of writing one repository gives one board, without the credentials in it', () => {
+  const same = {
+    'github.com/acme/widgets': [
+      'git@github.com:Acme/widgets.git',
+      'git@github.com:/acme/widgets',
+      'github.com:acme/widgets',
+      'https://github.com/Acme/Widgets.git',
+      'https://user:secret@GitHub.com/Acme/widgets',
+      'https://user:sec@ret@github.com/Acme/widgets?private_token=secret',
+      'ssh://git@github.com:22/Acme/widgets.git/',
+      'ssh://git@ssh.github.com:443/acme/widgets.git',
+    ],
+    'dev.azure.com/acme/shop/widgets': [
+      'git@ssh.dev.azure.com:v3/Acme/Shop/widgets',
+      'https://acme@dev.azure.com/acme/shop/_git/widgets',
+      'https://acme.visualstudio.com/DefaultCollection/shop/_git/widgets',
+      'acme@vs-ssh.visualstudio.com:v3/acme/shop/widgets',
+    ],
+    'dev.azure.com/acme/shop/shop': ['https://dev.azure.com/acme/_git/shop', 'git@ssh.dev.azure.com:v3/acme/shop/shop'],
+    'git.acme.test/shop/widgets': ['ssh://git@git.acme.test:7999/shop/widgets.git', 'https://dana@git.acme.test/scm/SHOP/widgets.git'],
+  };
+  for (const [key, forms] of Object.entries(same)) for (const form of forms) assert.equal(normalizeRemote(form), key, form);
+  assert.equal(normalizeRemote('git@work:Acme/widgets.git', 'ssh.github.com'), 'github.com/acme/widgets', 'an ssh alias');
+  // A path on this machine is one spelling already, and its case may matter.
+  assert.equal(normalizeRemote('/srv/Git/widgets.git'), '/srv/Git/widgets');
+  assert.equal(normalizeRemote('file:///srv/Git/widgets.git'), '/srv/Git/widgets');
+  assert.equal(normalizeRemote('C:/Git/widgets.git'), 'C:/Git/widgets');
+  assert.notEqual(roomFor('github.com/acme/widgets'), roomFor('github.com/acme/other'));
   assert.match(roomFor('x'), /^[a-f0-9]{32}$/);
 });
 

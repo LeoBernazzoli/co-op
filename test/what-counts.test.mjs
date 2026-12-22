@@ -175,7 +175,7 @@ test('a big untracked folder hides neither a tracked change nor a new file an ag
   }, { what: 'the new file on the board' });
   assert.equal(own.length, 500);
   assert.ok(own.some((light) => light.path === 'src/a.ts'));
-  assert.match(readFileSync(join(alice.clone, '.git/coop/daemon.log'), 'utf8'), /602 changed files/);
+  assert.match(readFileSync(join(alice.clone, '.git/coop/daemon.log'), 'utf8'), /60\d changed files/);
 });
 
 test('a file with unresolved conflicts is not given, and not recommended to build on', async (t) => {

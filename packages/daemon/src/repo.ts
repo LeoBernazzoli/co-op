@@ -56,8 +56,12 @@ export function repoRelative(repo: Repo, file: string): string | null {
   return posix;
 }
 
+/** Where this checkout really is, in one spelling: what its state files are marked with, since a copied folder brings them along. */
+export const placeOf = (repo: Repo): string => realpathSync.native(repo.root);
+
 export const stateDir = (repo: Repo): string => join(repo.gitDir, 'coop');
 export const statePath = (repo: Repo): string => join(stateDir(repo), 'daemon.json');
 export const lockPath = (repo: Repo): string => join(stateDir(repo), 'daemon.lock');
 export const logPath = (repo: Repo): string => join(stateDir(repo), 'daemon.log');
 export const clientIdPath = (repo: Repo): string => join(stateDir(repo), 'client-id');
+export const clientPlacePath = (repo: Repo): string => join(stateDir(repo), 'client-place');
