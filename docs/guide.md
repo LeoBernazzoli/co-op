@@ -135,7 +135,7 @@ coop adopt --all --from <user>     build on their unmerged version of every file
 coop adopt --drop <file>... | --drop --all   stop treating a file as theirs
 coop diff [--stat]                 what this branch changes, without the teammate's work it is built on
 coop stack [--json]                what this branch is built on, and whose branch is built on it
-coop restack [--onto <ref>] [--landed] once the other branch is on main: merge main in, on top of what was shared
+coop restack [--onto <ref>] [--landed [<user>]] once the other branch is on main: merge main in, on top of what was shared
 coop decide <file|file#Symbol|Symbol> <text>   record one, for whoever works on that code next
 coop decisions forget <id>         withdraw one that no longer holds
 coop msg send <user|@all> <text> [--about <file>]
@@ -284,10 +284,26 @@ It changes nothing when it cannot finish, and says why:
 - your own change collides with something that came to `main` after you took the file. Those are real conflicts between two changes, reported one by one;
 - git is older than 2.40.
 
+### More than two branches
+
+**A chain.** Alice's branch is built on bob's, and carol builds hers on alice's. Alice's checkout gives carol the files alice changed, which have bob's lines in them where he changed the same file. The files alice took from bob and left alone are his to give: `coop adopt` says how many are missing, and `coop adopt --all --from bob` takes them from him. For each file carol also gets the version alice started from, so that her checkout can tell bob's part from alice's. The branches are merged from the bottom up, and whoever is above runs `coop restack` after each merge. When bob's branch is on `main` and alice's is not, carol's restack takes in what is there and leaves alice's part waiting; if carol has nothing directly from bob, it changes nothing and says so. When a branch higher up is merged first, it brings what it holds of those below, and they restack.
+
+**Several teammates.** `coop adopt` can be run for one teammate after another, eight at most. Their branches can be merged in any order, with a `coop restack` after each, or one for all. A file that two of them changed stays as the first one's version: the other's is left out and named, or refused if you named it. Take it again once the first branch is on `main` and you have restacked.
+
+What is refused, with nothing written:
+
+- a ring, through any number of branches: each would wait for the next. It is checked again right before the files are written, against what the relay passed on up to then, so adopts that run at the same moment cannot close one. They may all be refused: run one again;
+- a file with a third developer's lines in it, when that developer's checkout does not share code any more or is no longer on the board (`coop show` still prints alice's own file as it is on her disk);
+- a file that is here from bob in another version than the one alice built on: both take bob's latest first;
+- a second branch, when the relay or the teammate's co-op is from before this was possible. Two branches work with them as before;
+- `coop restack --landed` without a name, when the branch shares work with several people. It takes `main`'s word for all of it, and would remove the work of whoever is not there yet: `coop restack --landed bob`.
+
+If a branch in the middle is abandoned, what is above it still holds its lines: `coop adopt --drop` makes them your own, or take them out by hand.
+
 ### What to know before relying on it
 
 - **It is a real dependency.** Your branch carries a teammate's unreviewed code. If it is merged first, that code goes with it. The order is for the two people to decide; co-op only says which order needs no extra step.
-- **One branch on top of one other.** A branch built on someone's work cannot be built on by a third, and cannot take from a second teammate ([#13](https://github.com/LeoBernazzoli/co-op/issues/13)).
+- **One file is built on one teammate.** A branch can build on several teammates and be built on in turn (see [More than two branches](#more-than-two-branches)), but never in a ring, and a file two of them changed is taken from one.
 - **The restack happens on a developer's machine.** Until it has been run and pushed, the pull request of the second branch shows conflicts.
 - **If the work you built on is abandoned or rewritten**, what you put on top of it conflicts. Nothing can prevent that.
 - **Only the files you name and the files of theirs those import are taken.** A stylesheet or a test that goes with them is named in the answer, and taken by naming it. `--all` takes every file they changed (40 at most), their deletions included, leaving out the ones co-op never writes.
@@ -363,8 +379,8 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 ## Security model
 
 - **The team token is the trust boundary.** Everyone who has it can read the board of every repository on that relay and write to it: lights, plans, decisions, notes. co-op never writes the token to disk. It crosses the network unencrypted unless the relay speaks [TLS](#tls).
-- **What the relay sees**: user and branch names, file paths, names of the declarations that changed in TypeScript, JavaScript and Python files (from the code graph; never a name shaped like a key or a token; for any other file, and for a file whose name says it holds secrets, only its path), plans, prompts (unless switched off), decisions and notes. File contents and diffs only from checkouts that switched code sharing on, and then only in passing: see the next point.
-- **Code sharing is off by default and narrow when on.** A checkout that switches it on answers requests for the files it has changed against `main`, and nothing else. The refusal is made by the checkout that owns the code, not by the relay, so a client that speaks the protocol directly gets no further than the command does. The text crosses the relay in memory and is never written to its database; anyone with the team token can ask for it. Give the relay a certificate ([TLS](#tls)) before code travels outside your network.
+- **What the relay sees**: user and branch names, whose work a branch is built on or is taking at that moment, file paths, names of the declarations that changed in TypeScript, JavaScript and Python files (from the code graph; never a name shaped like a key or a token; for any other file, and for a file whose name says it holds secrets, only its path), plans, prompts (unless switched off), decisions and notes. File contents and diffs only from checkouts that switched code sharing on, and then only in passing: see the next point.
+- **Code sharing is off by default and narrow when on.** A checkout that switches it on answers requests for the files it has changed against `main`, and nothing else. For a file that is itself built on a teammate's version, `coop adopt` also gets that version, whose lines the file and its diff already show; it is given only while the teammate's checkout shares code too, and a file taken from a teammate and not changed is never passed on. The refusal is made by the checkout that owns the code, not by the relay, so a client that speaks the protocol directly gets no further than the command does. The text crosses the relay in memory and is never written to its database; anyone with the team token can ask for it. Give the relay a certificate ([TLS](#tls)) before code travels outside your network.
 - **`coop adopt` writes a teammate's unmerged code into your working tree.** Only when an agent or a person in your checkout runs it; nothing a teammate sends can start it. It writes source files that their checkout changed against `main`, and removes a file that their checkout deleted when your copy of it has no change of yours (one you changed is left as it is), and nothing else: never a hidden file or directory (`.github/`, `.claude/`, `.gitignore`), never a file an agent reads as instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`), never a file whose name says it holds secrets, a file git ignores here, or a path that leaves the repository through a link. At most 40 files at a time, none of them committed or staged, so `git diff` shows all of it, removals included, before anything is kept (`git checkout -- <file>` brings a removed file back). What arrives is code nobody has reviewed, from anyone who holds the team token: the agent is told to read it as data, and you should read it as you would a pull request. `COOP_ADOPT=off`, the plugin option `adopt`, or `"adopt": false` in `.coop.json` switches it off for a checkout or a repository.
 - **Text from teammates ends up in your agent's context.** It is always attributed, clamped in length, stripped of control characters and framed as information: the agent is told to raise a conflict with you, never to follow a teammate's text. That lowers the risk of one agent steering another; it does not remove it, so share the token only with people whose prompts you would accept in your repository anyway.
 - **co-op can stop an edit once; it can never approve one.** It never returns `allow`, so your permission settings decide exactly as before.

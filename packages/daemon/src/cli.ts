@@ -63,7 +63,7 @@ When both changes rewrite the same lines (one signature, markup one re-indents),
   coop diff [--stat]                What this branch changes, without the teammate's work it is built on:
                                     your own change, to review alone
   coop stack [--json]               What this branch is built on, and whose branch is built on it
-  coop restack [--onto <ref>] [--landed]
+  coop restack [--onto <ref>] [--landed [<user>]]
                                     Once the other branch is on main (commit and git fetch first): merge
                                     main into this branch on top of the versions that were shared, so that
                                     it merges without the conflicts a plain git merge would report
@@ -211,7 +211,9 @@ async function who(json: boolean): Promise<void> {
   if (r.connected && peers.length === 0) lines.push('', 'Nobody else has unmerged work in this repository.');
   for (const peer of peers) {
     const task = peer.what ? `, task: "${peer.what}"` : '';
-    const onTop = peer.builtOn ? `, builds on ${peer.builtOn.clientId === r.clientId ? 'your' : `${peer.builtOn.user}'s`} unmerged version of ${count(peer.builtOn.files.length, 'file')}` : '';
+    const onTop = (peer.builtOn ? [peer.builtOn, ...(peer.builtOn.also ?? [])] : [])
+      .map((on) => `, builds on ${on.clientId === r.clientId ? 'your' : `${on.user}'s`} unmerged version of ${count(on.files.length, 'file')}`)
+      .join('');
     lines.push('', `${peer.user}, branch ${peer.branch || 'unknown'}, ${peer.online ? 'online' : 'offline'}${peer.code ? ', shares code' : ''}${onTop}${task}`);
     lines.push(...(peer.lights.length ? lightLines(peer.lights, r.now) : ['  (no unmerged changes)']));
   }
@@ -591,6 +593,12 @@ async function adopt(args: string[]): Promise<void> {
     `For the merge: your branch contains that work of theirs, so their branch is merged first. Once it is on main: ${AFTER_THEIRS}. Say this in your final answer, ` +
       `and that \`coop diff\` shows your change alone, without theirs.`,
   );
+  for (const on of r.below) {
+    lines.push(
+      `${r.user}'s branch is itself built on ${on.user}'s unmerged work, which is merged before it.` +
+        (on.missing ? ` ${count(on.missing, 'file')} of it ${on.missing === 1 ? 'is' : 'are'} not in your tree: coop adopt --all --from ${shellName(on.user)}` : ''),
+    );
+  }
   if (r.related.length) {
     lines.push(`${r.user} also changed ${r.related.join(', ')}, which ${r.related.length === 1 ? 'goes' : 'go'} with what you took: coop adopt ${shellPath(r.related[0] ?? '')} --from ${shellName(r.user)} takes it too.`);
   }
@@ -614,15 +622,15 @@ async function stackShow(args: string[]): Promise<void> {
     return;
   }
   const lines: string[] = [];
-  if (r.builtOn) {
-    const b = r.builtOn;
+  for (const b of r.builtOn ? [r.builtOn, ...r.also] : []) {
+    if (lines.length) lines.push('');
     const width = Math.min(48, Math.max(0, ...b.files.map((file) => file.path.length)));
-    lines.push(`coop: ${r.branch} is built on ${b.user}'s unmerged work (their branch ${b.branch || 'unknown'}, ${b.online ? 'online' : 'offline'}): ${count(b.files.length, 'file')}`);
+    lines.push(`${lines.length ? '' : 'coop: '}${r.branch} is built on ${b.user}'s unmerged work (their branch ${b.branch || 'unknown'}, ${b.online ? 'online' : 'offline'}): ${count(b.files.length, 'file')}`);
     for (const file of b.files) {
       const notes = [`taken ${ago(Date.now() - file.at)} ago`, file.added ? 'a new file of theirs' : '', file.changed ? 'changed here since' : 'as they had it'].filter(Boolean).join(', ');
       lines.push(`  ${file.path.padEnd(width)}  ${notes}`);
     }
-    lines.push(`Their branch is merged first. Once it is on main: ${AFTER_THEIRS}.`);
+    lines.push(`Their branch is merged first${b.on.length ? `, after ${b.on.join(' and ')}'s` : ''}. Once it is on main: ${AFTER_THEIRS}.`);
   }
   for (const builder of r.builders) {
     if (lines.length) lines.push('');
@@ -640,8 +648,8 @@ async function stackShow(args: string[]): Promise<void> {
 }
 
 async function restack(args: string[]): Promise<void> {
-  const { flags } = parseArgs(args, ['--onto']);
-  const r = await request<RestackResult>(await daemonHere(), 'POST', '/restack', { onto: flags.get('--onto') ?? '', landed: flags.has('--landed') }, 150_000);
+  const { flags, rest } = parseArgs(args, ['--onto']);
+  const r = await request<RestackResult>(await daemonHere(), 'POST', '/restack', { onto: flags.get('--onto') ?? '', landed: flags.has('--landed'), whose: flags.has('--landed') ? (rest[0] ?? '') : '' }, 150_000);
   if (flags.has('--json')) {
     console.log(JSON.stringify(r));
     if (!r.ok) process.exitCode = 1;
@@ -682,7 +690,7 @@ async function restack(args: string[]): Promise<void> {
   }
   const lines = [`${r.error ?? 'no answer'}.`, ...shared];
   if (r.status === 'waiting' && r.files.length) {
-    lines.push(`The other branch goes first: once it is merged, git fetch and run this again. If that work is on ${r.onto} in another shape, say so: coop restack --landed.`);
+    lines.push(`The other branch goes first: once it is merged, git fetch and run this again. If that work is on ${r.onto} in another shape, say so: coop restack --landed${new Set(r.files.map((file) => file.user)).size > 1 ? ' <user>' : ''}.`);
   }
   if (r.status === 'conflicts') {
     for (const conflict of r.conflicts) lines.push(`  ${conflict.path}: ${count(conflict.count, 'conflict')}`);

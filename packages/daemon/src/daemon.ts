@@ -29,6 +29,7 @@ import {
   type Note,
   type PeerPlan,
   type PlanTask,
+  type BuiltOn,
   type Presence,
   type ServerMessage,
 } from '@coop/protocol';
@@ -64,7 +65,7 @@ import {
   type FileHunks,
 } from './git.ts';
 import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, asFile, importSpecifiers, landedScore, siblingsOf, snapshotHash } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, asFile, importSpecifiers, landedShare, siblingsOf, snapshotHash } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   describeNote,
@@ -354,6 +355,8 @@ export interface AdoptResult {
   conflicts: { path: string; count: number; upstream?: boolean }[];
   /** Files they changed that go with the files taken by name, and were not taken. */
   related: string[];
+  /** Whose unmerged work their branch is itself built on, and how many files of it are not in this tree. */
+  below: { user: string; missing: number }[];
 }
 
 /** What `coop diff` prints: this branch's own change, without the teammate's work it is built on. */
@@ -373,7 +376,9 @@ export interface StackReport {
   branch: string;
   /** Whether this checkout may build on a teammate's unmerged work at all. */
   adopt: boolean;
-  builtOn: { clientId: string; user: string; branch: string; online: boolean; files: { path: string; hash: string; at: number; added: boolean; changed: boolean }[] } | null;
+  builtOn: { clientId: string; user: string; branch: string; online: boolean; files: { path: string; hash: string; at: number; added: boolean; changed: boolean }[]; on: string[] } | null;
+  /** The same for the other teammates it is built on. */
+  also: NonNullable<StackReport['builtOn']>[];
   builders: { clientId: string; user: string; files: { path: string; hash: string }[] }[];
 }
 
@@ -544,6 +549,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let ownBase: string | null = null;
   /** The teammate's checkout this one is taking files from at this moment. */
   let adopting: string | null = null;
+  /** The relay link went down since that began: what the board said meanwhile may be missing. */
+  let lostLink = false;
   /** When a teammate last took a file of this checkout to build on, by their checkout. */
   const gaveAt = new Map<string, number>();
   const adoptedChecks = new Map<string, NodeJS.Timeout>();
@@ -627,8 +634,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const publish = () => {
     if (!relay?.connected) return;
     const taken = stack.adopted(own.branch);
-    const builtOn = taken[0] ? { clientId: taken[0].from, user: taken[0].user, files: taken.map(({ path, hash }) => ({ path, hash })) } : null;
-    const update = { branch: own.branch, what: currentWhat(), lights: own.lights, ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}) };
+    const [first, ...also] = [...new Set(taken.map((item) => item.from))].map((from) => {
+      const files = taken.filter((item) => item.from === from);
+      return { clientId: from, user: files[0]?.user ?? '', files: files.map(({ path, hash }) => ({ path, hash })) };
+    });
+    const builtOn = first ? { ...first, ...(also.length ? { also } : {}) } : null;
+    const update = { branch: own.branch, what: currentWhat(), lights: own.lights, ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}) };
     const body = JSON.stringify(update);
     if (body === lastPublished) return;
     if (relay.send({ t: 'presence', ...update, version: ++version })) lastPublished = body;
@@ -847,17 +858,54 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
   };
 
+  /** Everyone whose unmerged work a teammate's branch is built on, as their board says. */
+  const buildsOn = (peer: Presence): BuiltOn[] => (peer.builtOn ? [peer.builtOn, ...(peer.builtOn.also ?? [])] : []);
+
+  /**
+   * Whether the branch of checkout `start` is built on that of `target`, through any number of others: the one
+   * directly on top of it, or null. One that is taking files at this moment counts, except `start` from `target`:
+   * of two that take from each other `answerCode` lets one through. `gave`: so does one that this checkout just gave
+   * a file to, whose board may not say so yet.
+   */
+  const pathTo = (start: string, target: string, gave = false): Presence | null => {
+    const queue = [start];
+    for (const id of queue) {
+      const peer = peers.get(id);
+      if (!peer) continue;
+      const on = buildsOn(peer).map((item) => item.clientId);
+      if (peer.online && peer.taking && !(id === start && peer.taking === target)) on.push(peer.taking);
+      if (on.includes(target) || (gave && Date.now() - (gaveAt.get(id) ?? 0) < GAVE_RECENTLY_MS)) return peer;
+      queue.push(...on.filter((next) => !queue.includes(next)));
+    }
+    return null;
+  };
+
+  /** Whose versions of `path` this checkout's copy contains, the one it was taken from first, with each version. */
+  const within = (path: string): { clientId: string; hash: string }[] => {
+    const item = stack.adopted(own.branch).find((entry) => entry.path === path);
+    if (!item) return [];
+    const found = [{ clientId: item.from, hash: item.hash }];
+    for (const hash of [...item.under].reverse()) {
+      const above = peers.get(found.at(-1)?.clientId ?? '');
+      const next = above && buildsOn(above).find((on) => on.files.some((file) => file.path === path));
+      if (!next || next.clientId === clientId) break;
+      found.push({ clientId: next.clientId, hash });
+    }
+    return found;
+  };
+
   /** Their board says their branch is built on files of this checkout: remember which versions, and say it here once. */
   const noteBuilder = (peer: Presence): void => {
-    if (peer.builtOn?.clientId !== clientId || !own.branch) return;
-    const news = stack.confirm(own.branch, peer.clientId, peer.builtOn.files);
+    const mine = buildsOn(peer).find((on) => on.clientId === clientId);
+    if (!mine || !own.branch) return;
+    const news = stack.confirm(own.branch, peer.clientId, mine.files);
     if (news.length === 0) return;
     const shown = news.slice(0, 4).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
     addNotice(
       `builder|${peer.clientId}|${news.join(',')}`,
       `coop: ${peer.user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. ` +
         `Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. ` +
-        `Your branch is the one to merge first (then they run coop restack); say so in your final answer.`,
+        `Your branch is ${stack.adopted(own.branch).length ? 'merged before theirs, and after the one it is built on' : 'the one to merge first'} (then they run coop restack); say so in your final answer.`,
     );
   };
 
@@ -1175,7 +1223,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const hits: NearHit[] = [];
     // A file of theirs this branch is built on is not one step away: it is here, as it was taken,
     // and when theirs moves the one who built on it is told.
-    const taken = new Set(stack.adopted(own.branch).map((item) => `${item.from}|${item.path}`));
+    const taken = new Set(stack.adopted(own.branch).flatMap((item) => within(item.path).map((on) => `${on.clientId}|${item.path}`)));
     for (const peer of peers.values()) {
       for (const light of peer.lights) {
         if (light.kind !== 'edit' || light.path === path || taken.has(`${peer.clientId}|${light.path}`)) continue;
@@ -1275,7 +1323,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!path || !relay?.connected) return null;
         const now = serverNow();
         const hits = hitsOn(path, peers.values(), now);
-        const builtOn = new Set(stack.adopted(own.branch).filter((item) => item.path === path).map((item) => item.from));
+        const builtOn = new Set(within(path).map((on) => on.clientId));
         if (tool === 'Read') {
           // An edit follows a read: their version is asked for now, so that the trial at the edit does not wait for the link (#43).
           for (const { peer, light } of sharingOn(path)) void theirVersion(peer, light);
@@ -1291,7 +1339,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           checkImports(deadline, { path, tool, call }),
         ]);
         const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
-        const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer)).map((hit) => hit.peer.clientId));
+        const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path)).map((hit) => hit.peer.clientId));
         const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
         if (decision.deny) {
           // What the stop just said is not said again when the edit goes through as it is.
@@ -1385,17 +1433,26 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const status: CodeReply['status'] = disk.text === null ? 'deleted' : before === null ? 'added' : 'modified';
 
     if (request.want === 'adopt') {
-      // They are going to build on this version: one branch on top of one other, never a chain or a ring.
+      // They are going to build on this version: never a ring.
       // A deletion is given only to a checkout that says it can take one: an older one would write an empty file.
       if (disk.text === null && !request.gone) return send({ error: `${me} deleted ${request.path}: there is nothing to build on` });
-      const taken = stack.adopted(own.branch)[0];
+      const all = stack.adopted(own.branch);
+      const taken = all.find((item) => item.from === from) ?? (request.stack ? undefined : all[0]);
       if (taken) return send({ error: `${me}'s branch is itself built on ${taken.user}'s unmerged work: coop does not stack on a stack` });
       if (adopting !== null && (adopting !== from || clientId < from)) {
         return send({ error: `${me}'s checkout is taking a teammate's version at this very moment: only one of two branches can be built on the other. Try again in a moment, or settle who goes first with coop msg send` });
       }
+      const ring = all.find((item) => pathTo(item.from, from));
+      if (ring) return send({ error: `${me}'s branch is built on yours, through ${ring.user}'s: yours goes first` });
+      const item = all.find((entry) => entry.path === request.path);
+      // The lines below are a third developer's. They go on only while that checkout shares its code too.
+      const silent = within(request.path).find((on) => peers.get(on.clientId)?.code !== true);
+      if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
+      const under = item ? stack.versions(item.under, item.baseHash) : [];
+      if (!under || under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) > LIMITS.maxUnderBytes) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
-      stack.serve(own.branch, from, user, request.path, disk.text ?? GONE);
-      return send({ ok: true, status, base, text: disk.text ?? '' });
+      stack.serve(own.branch, from, user, request.path, disk.text ?? GONE, item ? [...item.under, item.baseHash] : []);
+      return send({ ok: true, status, base, text: disk.text ?? '', stack: true, ...(under.length ? { under } : {}) });
     }
 
     if (request.want === 'symbol') {
@@ -1434,7 +1491,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!peer.code) return Promise.resolve(failed(`${peer.user} has not switched on code sharing for their checkout`));
     if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
     if ((quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
-    if (!relay?.send({ t: 'code-request', to: peer.clientId, id, path, symbol, want, ...(want === 'adopt' ? { gone: true } : {}) })) return Promise.resolve(failed('not connected to the relay'));
+    if (!relay?.send({ t: 'code-request', to: peer.clientId, id, path, symbol, want, ...(want === 'adopt' ? { gone: true, stack: true } : {}) })) return Promise.resolve(failed('not connected to the relay'));
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         awaitingCode.delete(id);
@@ -1491,9 +1548,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * version is "the file is deleted"; undefined when neither branch is.
    */
   const sharedSnapshot = (path: string, peer: Presence): string | null | undefined => {
-    const taken = stack.adopted(own.branch).find((item) => item.path === path && item.from === peer.clientId);
-    const given = taken || peer.builtOn?.clientId !== clientId ? undefined : peer.builtOn.files.find((file) => file.path === path);
-    const hash = taken?.hash ?? given?.hash;
+    const mine = within(path);
+    let hash = mine.find((on) => on.clientId === peer.clientId)?.hash;
+    // Down from their copy: to a version of this checkout, or to one that both took from a third.
+    const seen = new Set<string>();
+    for (let at: Presence | undefined = peer; at && !hash && !seen.has(at.clientId); ) {
+      seen.add(at.clientId);
+      const on: BuiltOn | undefined = buildsOn(at).find((item) => item.files.some((file) => file.path === path));
+      const version = on?.files.find((file) => file.path === path)?.hash;
+      if (on?.clientId === clientId || mine.some((item) => item.hash === version)) hash = version;
+      at = on && peers.get(on.clientId);
+    }
     if (!hash) return undefined;
     if (hash === GONE_HASH) return null;
     return stack.snapshot(hash) ?? undefined;
@@ -1555,11 +1620,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (warned && Date.now() - warned.at < FOREWARNED_MS && count > 0 && count <= warned.count && (before ?? 0) < count) before = count;
       }
       // The way out of a deletion is to build on their restructure: said in full once per teammate.
-      const restructure = report.whole === 'deleted-there' && canAdoptFrom(peer);
+      const restructure = report.whole === 'deleted-there' && canAdoptFrom(peer, path);
       // So is the way out of two rewrites of the same lines, for the side whose lines are already written.
-      const onTop = !report.whole && count > 0 && canAdoptFrom(peer);
+      const onTop = !report.whole && count > 0 && canAdoptFrom(peer, path);
       const said = restructure ? toldRestructure : toldOnTop;
-      const note = noteTrial(report, before, { movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', above: stack.adopted(own.branch).some((item) => item.from === peer.clientId) });
+      const note = noteTrial(report, before, { movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', above: stack.adopted(own.branch).some((item) => item.from === peer.clientId) && !takenElsewhere(peer, path) });
       if (note && (restructure || onTop)) said.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, count);
@@ -1663,7 +1728,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             Promise.race([version, deadline]).then((there) => {
               if (there == null) return null;
               const missing = graph.removed(source, local, there, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-              return missing.length ? { consumer, source, peer, missing, adoptable: canAdoptFrom(peer) } : null;
+              return missing.length ? { consumer, source, peer, missing, adoptable: canAdoptFrom(peer, source) } : null;
             }),
           );
         }
@@ -1707,6 +1772,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             const { hits } = found;
             if (!reply?.ok || reply.truncated || reply.path !== light.path) return;
             const item = taken.find((entry) => entry.path === light.path);
+            // A file that is here from another teammate: whether the two fit is between those branches.
+            if (item && item.from !== peer.clientId) return;
             if (item?.hash !== (reply.status === 'deleted' ? GONE_HASH : snapshotHash(reply.text))) {
               const here = readOwn(light.path);
               const trial = 'error' in here ? null : await tryMerge(light.path, here.text, reply, peer);
@@ -1879,14 +1946,26 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return place ? ` Their branch has ${place}.` : '';
   };
 
+  /** Why `path` cannot be taken from that teammate because it is here from another one; null when it can. */
+  const takenElsewhere = (peer: Presence, path: string): string | null => {
+    const here = stack.adopted(own.branch).find((item) => item.path === path);
+    if (!here || here.from === peer.clientId) return null;
+    if (within(path).some((on) => on.clientId === peer.clientId)) return `is here inside ${here.user}'s version, which is built on theirs: take it from ${here.user}`;
+    const theirs = buildsOn(peer).find((on) => on.clientId === here.from)?.files.find((file) => file.path === path);
+    // Theirs is made from the very version that is here: it replaces it, and nothing is lost.
+    if (theirs?.hash === here.hash) return null;
+    return theirs
+      ? `is here from ${here.user}, in another version than the one ${peer.user} built on: both of you take ${here.user}'s latest first (coop adopt ${shellPath(path)} --from ${shellName(here.user)})`
+      : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on main and you ran coop restack, take it again`;
+  };
+
   /** Whether this checkout could build on that teammate's version of a file right now. */
-  const canAdoptFrom = (peer: Presence): boolean =>
+  const canAdoptFrom = (peer: Presence, path: string): boolean =>
     config?.adopt === true &&
     peer.online &&
     peer.code === true &&
-    !peer.builtOn &&
-    ![...peers.values()].some((other) => other.builtOn?.clientId === clientId) &&
-    !stack.adopted(own.branch).some((item) => item.from !== peer.clientId);
+    !pathTo(peer.clientId, clientId) &&
+    !takenElsewhere(peer, path);
 
   /**
    * Files this branch took that are part of main as this checkout now has it
@@ -1897,9 +1976,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const done: { path: string; hash: string }[] = [];
     for (const item of stack.adopted(branch)) {
       if (!item.fork || item.fork === fork) continue;
-      const text = stack.snapshot(item.baseHash);
-      if (text === null) continue;
-      const share = landedScore(await fileAt(repo.root, item.fork, item.path), text, await fileAt(repo.root, fork, item.path));
+      const versions = stack.versions(item.under, item.baseHash);
+      if (versions === null) continue;
+      const share = landedShare(await fileAt(repo.root, item.fork, item.path), versions, await fileAt(repo.root, fork, item.path));
       if (share >= LANDED) done.push(item);
     }
     if (done.length === 0) return;
@@ -1976,7 +2055,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * with their declarations and its own old callers does not build.
    */
   const adopt = async (wanted: string[], from: string, deps: boolean, all = false): Promise<AdoptResult> => {
-    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], conflicts: [], related: [] };
+    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], conflicts: [], related: [], below: [] };
     const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error });
     if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json)");
     if (!relay?.connected) return fail('not connected to the relay');
@@ -1997,16 +2076,23 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const who = { user: peer.user, branch: peer.branch };
     if (!peer.code) return fail(`${peer.user} has not switched on code sharing for their checkout`, who);
     if (!peer.online) return fail(`${peer.user}'s checkout is offline`, who);
-    // One branch on top of one other: never a ring, never a chain.
-    const builder = [...peers.values()].find((p) => p.builtOn?.clientId === clientId) ?? [...peers.values()].find((p) => Date.now() - (gaveAt.get(p.clientId) ?? 0) < GAVE_RECENTLY_MS);
-    if (builder) return fail(`${builder.user}'s branch is built on your unmerged work, so yours goes first: it cannot be built on a teammate's at the same time`, who);
-    if (peer.builtOn) return fail(`${peer.user}'s branch is itself built on ${peer.builtOn.user}'s unmerged work: coop does not stack on a stack`, who);
-    const other = stack.adopted(branch).find((item) => item.from !== peer.clientId);
-    if (other) return fail(`this branch is already built on ${other.user}'s unmerged work: one teammate at a time (coop stack shows it)`, who);
+    // Never a ring: each branch in it would wait for the next.
+    const ring = (): string | null => {
+      const builder = pathTo(peer.clientId, clientId, true);
+      if (builder?.clientId === peer.clientId) return `${peer.user}'s branch is built on your unmerged work, so yours goes first: it cannot be built on a teammate's at the same time`;
+      return builder && `${peer.user}'s branch is built on your unmerged work, through ${builder.user}'s, so yours goes first: it cannot be built on theirs`;
+    };
+    const closed = ring();
+    if (closed) return fail(closed, who);
+    const others = new Set(stack.adopted(branch).map((item) => item.from).filter((id) => id !== peer.clientId));
+    if (others.size >= LIMITS.maxBuiltOn) return fail(`this branch is already built on ${others.size} teammates' unmerged work, the most coop keeps track of`, who);
     if (adopting !== null) return fail('another coop adopt is running in this checkout', who);
 
     adopting = peer.clientId;
+    lostLink = false;
     try {
+      // On the board before the first file is asked for: see `taking` in the protocol.
+      publish();
       const theirs = new Set(peer.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
       const aliases = loadAliases(repo.root, await knownFiles(repo.root));
       const got = new Map<string, { reply: CodeReply; because: string }>();
@@ -2019,7 +2105,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who);
         // A file git ignores here would be written where no diff and no commit ever shows it.
         const ignored = (await gitResult(repo.root, ['check-ignore', '-q', '--', path])).code === 0;
-        const problem = unsafeToWrite(path) ?? (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null);
+        const problem = unsafeToWrite(path) ?? (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ?? takenElsewhere(peer, path);
         if (problem && named) return fail(`${path} ${problem}`, who);
         if (problem) {
           skipped.push({ path, why: problem });
@@ -2050,7 +2136,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const common = await commonBase(repo.root, fork, peerFork);
       if (!common) return fail(`cannot find a common base with ${peer.user}: git fetch and try again`, who);
 
-      const writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string })[] = [];
+      const writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[] })[] = [];
       const conflicts: AdoptResult['conflicts'] = [];
       for (const [path, { reply, because }] of got) {
         const mine = readOwn(path);
@@ -2063,6 +2149,25 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const previous = before ? stack.snapshot(before.baseHash) : null;
         if (before && previous === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who);
         const base = before ? asFile(previous as string) : atFork;
+        // What theirs was made from, when that is not this fork: main as it is there, and the teammates they build on.
+        const under = [...(reply.under ?? [])];
+        if (common === fork && peerFork !== fork) {
+          const atTheirs = await adoptionFile(peerFork, path);
+          if (atTheirs === undefined) return fail(`cannot read the base of ${path}: git fetch and try again`, who);
+          if (atTheirs !== atFork) under.unshift(atTheirs ?? GONE);
+        }
+        if (atFork !== ancestor && atFork !== null && ancestor !== null) {
+          for (const [i, version] of under.entries()) {
+            if (version === GONE || version === atFork) continue;
+            const aligned = await mergeFile(atFork, ancestor, version);
+            if (aligned.conflicts) {
+              conflicts.push({ path, count: aligned.conflicts, upstream: true });
+              break;
+            }
+            under[i] = aligned.merged;
+          }
+          if (conflicts.some((conflict) => conflict.path === path)) continue;
+        }
 
         if (reply.status === 'deleted') {
           // Their version has no such file. Here it goes too, unless this checkout changed it:
@@ -2072,8 +2177,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             continue;
           }
           // Not on this checkout's main either: nothing of theirs to take.
-          if (!before && atFork === null) continue;
-          const gone = { path, original: mine.text, snapshot: GONE, onFork: GONE, added: false, because, text: null };
+          if (!before && atFork === null && !reply.under) continue;
+          const gone = { path, original: mine.text, snapshot: GONE, onFork: GONE, under, added: false, because, text: null };
           if (mine.text === null) writes.push({ ...gone, state: 'same' });
           else if (mine.text === base) writes.push({ ...gone, remove: true, state: 'deleted' });
           else writes.push({ ...gone, state: 'orphan' });
@@ -2097,7 +2202,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
 
         // Now replay only this checkout's edits. Keep the original text for the peer.
-        const entry = { path, original: mine.text, snapshot: reply.text, onFork, added: atFork === null, because };
+        const entry = { path, original: mine.text, snapshot: reply.text, onFork, under, added: atFork === null, because };
         if (mine.text === onFork) writes.push({ ...entry, text: null, state: 'same' });
         else if (mine.text === base) writes.push({ ...entry, text: onFork, state: onFork === reply.text ? 'taken' : 'merged' });
         // Deleted or moved here: it stays so, and against their version as the base that deletion merges.
@@ -2122,6 +2227,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const current = readOwn(path);
         if ('error' in current || current.text !== original) return fail(`${path} changed during adoption. Check your changes and try again.`, who);
       }
+      // As late as it can be, with nothing awaited before it is written: a ring that closed meanwhile is on the board by now.
+      const closedNow = ring();
+      if (closedNow) return fail(closedNow, who);
+      if (lostLink) return fail('the relay link went down meanwhile: try again', who);
+      const theirPresence = peers.get(peer.clientId) ?? peer;
+      const below = buildsOn(theirPresence);
+      const several = others.size > 0 || below.length > 0 || [...peers.keys()].some((id) => id !== peer.clientId && pathTo(id, clientId, true));
+      if (several && [...got.values()].some(({ reply }) => !reply.stack)) {
+        return fail(`this would build on more than one branch, and ${peer.user}'s co-op or the relay is too old for that: update them, or wait until one branch is on main`, who);
+      }
       try {
         stack.adopt(branch, peer.clientId, peer.user, fork, writes);
       } catch (error) {
@@ -2132,9 +2247,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       await rescan();
       const taken = new Set(stack.adopted(branch).map((item) => item.path));
       const related = [...new Set(writes.flatMap((write) => siblingsOf(write.path, theirs)))].filter((path) => !taken.has(path) && !unsafeToWrite(path)).slice(0, 8);
-      return { ok: true, ...who, files: writes.map(({ path, state, added, because }) => ({ path, state, added, because })), skipped, conflicts: [], related };
+      return {
+        ok: true,
+        ...who,
+        files: writes.map(({ path, state, added, because }) => ({ path, state, added, because })),
+        skipped,
+        conflicts: [],
+        related,
+        below: below.map((on) => ({ user: on.user, missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
+      };
     } finally {
       adopting = null;
+      publish();
     }
   };
 
@@ -2158,7 +2282,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     await rescan();
     const taken = stack.adopted(own.branch);
     const first = taken[0];
-    const blank: OwnDiff = { ok: false, branch: own.branch, builtOn: first ? { user: first.user, files: taken.length } : null, diff: '', added: [] };
+    const blank: OwnDiff = { ok: false, branch: own.branch, builtOn: first ? { user: [...new Set(taken.map((item) => item.user))].join(' and '), files: taken.length } : null, diff: '', added: [] };
     if (!ownBase) return { ...blank, error: 'no main branch found to compare with' };
     const theirs = new Map(taken.map((item) => [item.path, item]));
     const untracked = await untrackedFiles(repo.root);
@@ -2180,8 +2304,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const stackReport = async (): Promise<StackReport> => {
     await rescan();
     const taken = stack.adopted(own.branch);
-    const first = taken[0];
-    const peer = first ? peers.get(first.from) : undefined;
     const changed = new Set(own.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
     const builders = new Map<string, StackReport['builders'][number]>();
     for (const item of stack.builders(own.branch)) {
@@ -2189,18 +2311,23 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!entry) builders.set(item.to, (entry = { clientId: item.to, user: item.user, files: [] }));
       entry.files.push({ path: item.path, hash: item.hash });
     }
+    const [builtOn = null, ...also] = [...new Set(taken.map((item) => item.from))].map((from) => {
+      const files = taken.filter((item) => item.from === from);
+      const peer = peers.get(from);
+      return {
+        clientId: from,
+        user: files[0]?.user ?? '',
+        branch: peer?.branch ?? '',
+        online: peer?.online ?? false,
+        files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, added: item.added, changed: changed.has(item.path) })),
+        on: peer ? buildsOn(peer).map((item) => item.user) : [],
+      };
+    });
     return {
       branch: own.branch,
       adopt: config?.adopt ?? false,
-      builtOn: first
-        ? {
-            clientId: first.from,
-            user: first.user,
-            branch: peer?.branch ?? '',
-            online: peer?.online ?? false,
-            files: taken.map((item) => ({ path: item.path, hash: item.hash, at: item.at, added: item.added, changed: changed.has(item.path) })),
-          }
-        : null,
+      builtOn,
+      also,
       builders: [...builders.values()],
     };
   };
@@ -2249,7 +2376,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * nothing else, which is what makes it merge. Nothing is touched unless the
    * whole merge is clean.
    */
-  const restack = async (onto: string, force: boolean): Promise<RestackResult> => {
+  const restack = async (onto: string, force: boolean, whose: string): Promise<RestackResult> => {
     const blank: RestackResult = { ok: false, status: 'refused', onto, files: [], conflicts: [], carried: [], misfits: [] };
     const refuse = (error: string, more: Partial<RestackResult> = {}): RestackResult => ({ ...blank, ...more, ok: false, error });
     await rescan();
@@ -2257,13 +2384,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const version = await gitVersion(repo.root);
     if (!version || version[0] < 2 || (version[0] === 2 && version[1] < 40)) return refuse('coop restack needs git 2.40 or later (git merge-tree --merge-base)');
     if (!branch || branch === 'no-commits' || branch.startsWith('detached@')) return refuse('check out the branch to restack first');
-    const known = [
-      ...stack.adopted(branch).map(({ path, hash, baseHash, user }) => ({ path, hash, baseHash, user, role: 'taken' as const })),
-      ...stack.builders(branch).map(({ path, hash, user }) => ({ path, hash, baseHash: hash, user, role: 'given' as const })),
-    ];
+    const taken = stack.adopted(branch).map((item) => ({ ...item, role: 'taken' as const }));
+    const given = stack.builders(branch).map((item) => ({ ...item, baseHash: item.hash, from: item.to, role: 'given' as const }));
+    // A file taken from one and given on to another: the version given has the other in it, so it is looked for first.
+    const passedOn = (item: { path: string }): boolean => taken.some((entry) => entry.path === item.path);
+    const known = [...given.filter(passedOn), ...taken, ...given.filter((item) => !passedOn(item))];
     if (known.length === 0) {
       return refuse('this branch is not built on a teammate\'s unmerged work, and no teammate\'s branch is built on it: a plain git merge is all it needs', { status: 'nothing' });
     }
+    const users = [...new Set(known.map((item) => item.user))];
+    // Said of work that is not there, it would take that work out of this branch.
+    if (force && !whose && users.length > 1) return refuse(`say whose work landed in another shape: coop restack --landed ${users.map(shellName).join(' | ')}`);
+    if (whose && !users.some((user) => user.toLowerCase() === whose.toLowerCase())) return refuse(`this branch shares no unmerged work with ${whose}: ${users.join(', ')}`);
     // A name git could take for an option is not a ref.
     if (onto.startsWith('-')) return refuse(`${onto} is not a ref`);
     const target = onto || (await mainRef(repo.root)) || '';
@@ -2283,23 +2415,36 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // Which of the versions taken or given are part of the target by now.
     const files: RestackResult['files'] = [];
     const bases = new Map<string, string | null>();
-    const landed: { path: string; hash: string }[] = [];
+    const landed: (typeof known)[number][] = [];
     const carried: string[] = [];
+    // Of what waits: how many of the versions below it are on the target.
+    const lower = new Map<string, number>();
     for (const item of known) {
-      const text = stack.snapshot(item.baseHash);
-      if (text === null || bases.has(item.path)) continue;
-      const atFork = await fileAt(repo.root, fork, item.path);
-      const share = landedScore(atFork, text, await fileAt(repo.root, theirs, item.path));
+      const versions = stack.versions(item.under, item.baseHash);
+      const text = versions?.at(-1);
+      if (!versions || text === undefined) continue;
+      if (bases.has(item.path)) {
+        // The version given to a third landed, with this one in it.
+        if (item.role === 'taken') landed.push(item);
+        continue;
+      }
+      const [atFork, atTarget] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path)];
+      const share = landedShare(atFork, versions, atTarget);
       // Not a conflict any more (#75), so it is said: whether their change was moved along cannot be told from here.
       if (item.role === 'taken' && text !== GONE && text !== atFork && (await fileAt(repo.root, head, item.path)) === null) carried.push(item.path);
-      const there = force || share >= LANDED;
+      const there = (force && (!whose || item.user.toLowerCase() === whose.toLowerCase())) || share >= LANDED;
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
         bases.set(item.path, asFile(text));
         landed.push(item);
+      } else if (item.role === 'taken') {
+        let count = item.under.length;
+        while (count > 0 && landedShare(atFork, versions.slice(0, count), atTarget) < LANDED) count--;
+        lower.set(item.path, count);
+        if (count > 0) bases.set(item.path, asFile(versions[count - 1] as string));
       }
     }
-    if (bases.size === 0) {
+    if (landed.length === 0) {
       return result({ status: 'waiting', files, error: `none of the work this branch shares with ${[...new Set(known.map((item) => item.user))].join(', ')} is on ${name} yet` });
     }
     const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join(stateDir(repo), 'restack.index'));
@@ -2319,15 +2464,35 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
     if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split('\n')[0] ?? 'no output'}`, { onto: name, files });
 
-    const users = [...new Set(files.filter((file) => file.landed).map((file) => file.user))].join(', ');
+    const theirNames = [...new Set(files.filter((file) => file.landed).map((file) => file.user))].join(', ');
     const message =
       `Merge ${name} into ${branch}\n\n` +
-      `coop restack: ${bases.size} file(s) of this branch and of ${users}'s were built one on the other before either was merged. ` +
+      `coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were built one on the other before either was merged. ` +
       `They are merged against the version that was shared, not against the commit both branches left main at.\n`;
     const commit = await gitResult(repo.root, ['commit-tree', tree, '-p', head, '-p', theirs, '-m', message]);
     if (commit.code !== 0) return refuse(`could not write the merge commit: ${commit.stderr.trim().split('\n')[0] ?? ''}`, { onto: name, files });
     const moved = await gitResult(repo.root, ['merge', '--ff-only', '--quiet', commit.stdout.trim()], { timeoutMs: 60_000 });
     if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().split('\n')[0] ?? ''}`, { onto: name, files });
+    // What still waits for another teammate's branch is from here on measured from the main that was just merged.
+    const waiting: Parameters<Stack['refork']>[2] = [];
+    for (const item of taken) {
+      const versions = stack.versions(item.under, item.baseHash);
+      const count = lower.get(item.path);
+      if (!versions || count === undefined || (count === 0 && landed.every((file) => file.role === 'taken' && file.from === item.from))) continue;
+      const before = count > 0 ? asFile(versions[count - 1] as string) : await fileAt(repo.root, fork, item.path);
+      const now = await fileAt(repo.root, theirs, item.path);
+      const moved: string[] = [];
+      for (const version of versions.slice(count)) {
+        if (version === GONE || now === before) moved.push(version);
+        else if (now !== null && before !== null) {
+          const merged = await mergeFile(now, before, version);
+          if (!merged.conflicts) moved.push(merged.merged);
+        }
+      }
+      // Where that does not merge it stays as it was: main's lines then count as this branch's, and nothing is lost.
+      if (moved.length === versions.length - count) waiting.push({ path: item.path, text: moved.pop() as string, under: moved });
+    }
+    if (waiting.length) stack.refork(branch, theirs, waiting);
     stack.settle(branch, landed);
     log(`stack: ${branch} restacked on ${name} (${commit.stdout.trim().slice(0, 10)}), ${bases.size} shared file(s)`);
     lastPublished = '';
@@ -2537,8 +2702,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path): path is string => typeof path === 'string').slice(0, LIMITS.maxAdopted);
           reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt(paths, sanitizeUser(body.from), body.deps !== false, body.all === true));
         } else if (route === 'POST /restack') {
-          const body = JSON.parse(await readBody(req)) as { onto?: unknown; landed?: unknown };
-          reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true));
+          const body = JSON.parse(await readBody(req)) as { onto?: unknown; landed?: unknown; whose?: unknown };
+          reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true, sanitizeUser(body.whose)));
         } else if (route === 'GET /diff') {
           reply(res, await ownDiff(url.searchParams.get('stat') === '1'));
         } else if (route === 'GET /stack') {
@@ -2609,6 +2774,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           // Without the relay we know nothing current about anyone: stay silent rather than act on stale lights.
           peers.clear();
           plans.clear();
+          lostLink = true;
         },
         log,
       },

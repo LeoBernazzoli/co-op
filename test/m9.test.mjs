@@ -299,21 +299,14 @@ test('when their version moves, the one who built on it is told, and can take it
   assert.deepEqual(await ownPaths(alice), [TOOLBAR, TYPES]);
 });
 
-test('one branch on top of one other: no ring, no chain', async () => {
+test('one branch on top of the other: no ring', async () => {
   const ring = await bob.coop('adopt', TYPES, '--from', 'alice');
   assert.equal(ring.code, 1);
   assert.match(ring.stderr, /alice's branch is built on your unmerged work, so yours goes first: it cannot be built on a teammate's at the same time/);
-  const chain = await carol.coop('adopt', TYPES, '--from', 'alice');
-  assert.match(chain.stderr, /alice's branch is itself built on bob's unmerged work: coop does not stack on a stack/);
-  assert.equal(source(carol, TYPES), FILES[TYPES]);
-
-  // Someone who speaks the protocol directly gets no further: the checkout that owns the code decides.
+  // Chains, and several teammates at once: test/three.test.mjs (#13).
   await run('mkdir', ['-p', join(carol.clone, 'docs')]);
   await wrote(carol, 'carol-1', NOTES, '# Notes\n\nCarol was here.\n');
   await sees(alice, 'carol', NOTES);
-  const second = await alice.coop('adopt', NOTES, '--from', 'carol');
-  assert.match(second.stderr, /this branch is already built on bob's unmerged work: one teammate at a time/);
-  assert.equal(existsSync(join(alice.clone, NOTES)), false);
 });
 
 test('what a branch is built on outlives the daemon', async () => {

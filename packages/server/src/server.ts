@@ -60,6 +60,13 @@ const HOUR_MS = 3_600_000;
 
 type Row = Record<string, unknown>;
 
+/** The `built_on` column: whose work the branch is built on, and `taking` next to it. */
+const stackFromRow = (row: Row): Pick<Presence, 'builtOn' | 'taking'> => {
+  if (typeof row.built_on !== 'string' || !row.built_on) return {};
+  const { taking, ...builtOn } = JSON.parse(row.built_on);
+  return { ...(builtOn.clientId ? { builtOn } : {}), ...(taking ? { taking } : {}) };
+};
+
 const presenceFromRow = (row: Row): Presence => ({
   clientId: row.client_id as string,
   user: row.user as string,
@@ -67,7 +74,7 @@ const presenceFromRow = (row: Row): Presence => ({
   what: row.what as string,
   lights: JSON.parse(row.lights as string),
   ...(row.code === 1 ? { code: true } : {}),
-  ...(typeof row.built_on === 'string' && row.built_on ? { builtOn: JSON.parse(row.built_on) } : {}),
+  ...stackFromRow(row),
   version: row.version as number,
   online: row.online === 1,
   updatedAt: row.updated_at as number,
@@ -193,7 +200,7 @@ class Store {
            version = excluded.version, online = excluded.online, updated_at = excluded.updated_at, code = excluded.code,
            built_on = excluded.built_on`,
       )
-      .run(room, p.clientId, p.user, p.branch, p.what, JSON.stringify(p.lights), p.version, p.online ? 1 : 0, p.updatedAt, p.code ? 1 : 0, p.builtOn ? JSON.stringify(p.builtOn) : '');
+      .run(room, p.clientId, p.user, p.branch, p.what, JSON.stringify(p.lights), p.version, p.online ? 1 : 0, p.updatedAt, p.code ? 1 : 0, p.builtOn || p.taking ? JSON.stringify({ ...p.builtOn, taking: p.taking }) : '');
   }
 
   /** Drop offline checkouts not seen since `cutoff`, with their plans. Returns what was dropped. */
@@ -362,6 +369,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         what: previous?.what ?? '',
         lights: previous?.lights ?? [],
         ...(previous?.code ? { code: true } : {}),
+        // Until it speaks again: a ring could close while the board has forgotten this.
+        ...(previous?.builtOn ? { builtOn: previous.builtOn } : {}),
         version: previous?.version ?? 0,
         online: true,
         updatedAt: now,

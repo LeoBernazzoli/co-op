@@ -48,6 +48,11 @@ export interface Adopted {
   added: boolean;
   /** The commit this branch had left main at when the file was taken. Empty when unknown. */
   fork: string;
+  /**
+   * The versions theirs was made from, on that same fork, the lowest first: the file as a third teammate had it,
+   * when the branch it was taken from is itself built on one. Empty when theirs was made from main.
+   */
+  under: string[];
 }
 
 /** A version of a file of this branch that a teammate took to build on. */
@@ -60,6 +65,8 @@ export interface Served {
   at: number;
   /** When their own board said their branch is built on this very version; 0 until it does. */
   confirmedAt: number;
+  /** The versions below it that this branch had taken from others: see `Adopted.under`. */
+  under: string[];
 }
 
 interface BranchStack {
@@ -101,6 +108,7 @@ export class Stack {
           const r = typeof item === 'object' && item !== null ? (item as Record<string, unknown>) : null;
           return r && typeof r.path === 'string' && r.path && isSnapshotHash(r.hash) && typeof r.user === 'string' ? r : null;
         };
+        const hashes = (value: unknown): string[] => (Array.isArray(value) ? value.filter(isSnapshotHash) : []);
         const adopted: Adopted[] = [];
         for (const item of Array.isArray(raw.adopted) ? raw.adopted : []) {
           const r = entry(item);
@@ -115,12 +123,13 @@ export class Stack {
             at: Number(r.at) || 0,
             added: r.added === true,
             fork: typeof r.fork === 'string' ? r.fork : '',
+            under: hashes(r.under),
           });
         }
         const served: Served[] = [];
         for (const item of Array.isArray(raw.served) ? raw.served : []) {
           const r = entry(item);
-          if (r && typeof r.to === 'string') served.push({ path: r.path as string, hash: r.hash as string, to: r.to, user: r.user as string, at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0 });
+          if (r && typeof r.to === 'string') served.push({ path: r.path as string, hash: r.hash as string, to: r.to, user: r.user as string, at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, under: hashes(r.under) });
         }
         if (adopted.length || served.length) this.branches.set(branch, { adopted, served });
       }
@@ -157,6 +166,7 @@ export class Stack {
           used.add(item.baseHash);
         }
         for (const item of entry.served) used.add(item.hash);
+        for (const item of [...entry.adopted, ...entry.served]) for (const hash of item.under) used.add(hash);
       }
       for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync(join(this.snapshots, name));
     } catch (error) {
@@ -195,6 +205,12 @@ export class Stack {
     }
   }
 
+  /** A version and those below it, the lowest first; null when one of them is gone from this disk. */
+  versions(under: readonly string[], hash: string): string[] | null {
+    const texts = [...under, hash].map((name) => this.snapshot(name));
+    return texts.every((text) => text !== null) ? texts : null;
+  }
+
   private keep(text: string, changes?: FileWrite[]): string {
     const hash = snapshotHash(text);
     if (this.snapshot(hash) !== null) return hash;
@@ -218,7 +234,7 @@ export class Stack {
    * Install the merged files and their snapshots together. Publish the new stack only after all writes succeed.
    * `text` null leaves the file as it is; `remove` deletes it (their version has no such file: `snapshot` is GONE).
    */
-  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; added: boolean }[]): void {
+  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean }[]): void {
     const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
     const changes: FileWrite[] = [];
     for (const { path, text, remove } of files) {
@@ -227,13 +243,22 @@ export class Stack {
     }
     const paths = new Set(files.map((file) => file.path));
     const at = Date.now();
-    const taken = files.map(({ path, snapshot, onFork, added }) => {
+    const taken = files.map(({ path, snapshot, onFork, under = [], added }) => {
       const hash = this.keep(snapshot, changes);
       const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
-      return { path, hash, baseHash, from, user, at, added, fork };
+      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((text) => this.keep(text, changes)) };
     });
     const adopted = [...entry.adopted.filter((item) => !paths.has(item.path)), ...taken].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
+  }
+
+  /** What still waits for main, as it is on a newer `fork`: what came to main meanwhile is nobody's change here. */
+  refork(branch: string, fork: string, files: { path: string; text: string; under: string[] }[]): void {
+    for (const { path, text, under } of files) {
+      const item = this.branches.get(branch)?.adopted.find((entry) => entry.path === path);
+      if (item) Object.assign(item, { fork, baseHash: this.keep(text), under: under.map((version) => this.keep(version)) });
+    }
+    this.save();
   }
 
   /** Stop treating these files as someone else's: from here on they count as this branch's own changes. */
@@ -254,12 +279,12 @@ export class Stack {
   }
 
   /** A teammate took this version of a file to build on. Returns its hash. */
-  serve(branch: string, to: string, user: string, path: string, text: string): string {
+  serve(branch: string, to: string, user: string, path: string, text: string, under: string[] = []): string {
     const entry = this.branch(branch);
     const hash = this.keep(text);
     const same = entry.served.find((item) => item.to === to && item.path === path && item.hash === hash);
-    if (same) same.at = Date.now();
-    else entry.served.push({ path, hash, to, user, at: Date.now(), confirmedAt: 0 });
+    if (same) Object.assign(same, { at: Date.now(), under });
+    else entry.served.push({ path, hash, to, user, at: Date.now(), confirmedAt: 0, under });
     // Only the latest few versions given to that teammate for that file are worth keeping.
     const versions = entry.served.filter((item) => item.to === to && item.path === path).sort((a, b) => b.at - a.at);
     for (const old of versions.slice(MAX_SERVED_VERSIONS)) entry.served.splice(entry.served.indexOf(old), 1);
@@ -303,9 +328,11 @@ export class Stack {
     const entry = this.branches.get(branch);
     if (!entry) return;
     const is = (item: { path: string; hash: string }) => done.some((file) => file.path === item.path && file.hash === item.hash);
+    // Theirs is on main; what this branch made of it and gave on to a third is not yet.
+    const below = new Set(entry.adopted.filter(is).map((item) => item.path));
     entry.adopted = entry.adopted.filter((item) => !is(item));
     const paths = new Set(done.map((file) => file.path));
-    entry.served = entry.served.filter((item) => !paths.has(item.path));
+    entry.served = entry.served.filter((item) => !paths.has(item.path) || (below.has(item.path) && !is(item)));
     this.save();
   }
 
@@ -392,6 +419,15 @@ export function landedScore(fork: string | null, snapshot: string, target: strin
   // only the exact match above establishes that the snapshot landed.
   if (total === 0) return 0;
   return (shared(added, more(before, now)) + shared(removed, more(now, before))) / total;
+}
+
+/**
+ * The same for the last of several versions made one from the other, the lowest first. Its own change has to be
+ * there too: most of its lines can be on main because the version below landed, and merging against it would then undo the rest.
+ */
+export function landedShare(fork: string | null, versions: readonly string[], target: string | null): number {
+  const [below, top] = [versions.at(-2), versions.at(-1) as string];
+  return Math.min(landedScore(fork, top, target), below === undefined ? 1 : landedScore(asFile(below), top, target));
 }
 
 /** From this share on, a snapshot counts as part of the commit. */
