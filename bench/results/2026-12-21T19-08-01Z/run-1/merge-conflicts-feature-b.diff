@@ -1,0 +1,57 @@
+diff --cc src/components/Toolbar.tsx
+index 17bf5e5,e078084..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -2,9 -2,8 +2,14 @@@ import { useRef } from 'react'
+  import { EMPTY_FILTERS, isFiltering } from '../lib/filters';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { DocumentFilters, ExportFormat, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { DocumentFilters, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
+++>>>>>>> origin/feature-b
+  import { FilterMenu } from './FilterMenu';
+  
+  export interface ToolbarProps {
+@@@ -34,8 -29,6 +39,11 @@@ export function Toolbar(
+    sort,
+    onSortChange,
+    onNewDocument,
+++<<<<<<< HEAD
+ +  defaultExportFormat,
+ +  onExport,
+++=======
+++>>>>>>> origin/feature-b
+  }: ToolbarProps) {
+    const ascending = sort.direction === 'asc';
+    const searchRef = useRef<HTMLInputElement>(null);
+@@@ -110,7 -103,6 +118,10 @@@
+          >
+            {ascending ? '↑' : '↓'}
+          </Button>
+++<<<<<<< HEAD
+ +        <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+++=======
+++>>>>>>> origin/feature-b
+          <Button variant="primary" onClick={onNewDocument}>
+            New document
+          </Button>
+diff --cc src/pages/DocumentsPage.tsx
+index d88faa0,260aa22..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -6,7 -6,6 +6,10 @@@ import { Toolbar } from '../components/
+  import { SEED_DOCUMENTS } from '../data/documents';
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+++<<<<<<< HEAD
+ +import { exportDocuments } from '../lib/export';
+++=======
+++>>>>>>> origin/feature-b
+  import { EMPTY_FILTERS, clearStoredFilters, filterDocuments, loadFilters, saveFilters } from '../lib/filters';
+  import { defaultDirection, sortDocuments } from '../lib/sort';
+  import type { DocumentFilters, DocumentItem, SortOrder } from '../types';

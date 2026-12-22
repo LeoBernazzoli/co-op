@@ -1,0 +1,5 @@
+
+> coop-bench-app@0.0.0 build
+> tsc --noEmit && vite build
+
+src/components/Toolbar.filters.test.tsx(16,10): error TS2739: Type '{ title: string; count: number; totalCount: number; filters: DocumentFilters; onFiltersChange: (next: DocumentFilters) => void; sort: { key: "updatedAt"; direction: "desc"; }; onSortChange: () => void; onNewDocument: () => void; }' is missing the following properties from type 'ToolbarProps': defaultExportFormat, onExport
