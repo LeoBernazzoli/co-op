@@ -32,8 +32,8 @@ const put = (clone, path, text) => {
   writeFileSync(join(clone, path), text);
 };
 
-async function setup(t) {
-  const world = await makeWorld(world0, ['alice', 'bob']);
+async function setup(t, more = {}) {
+  const world = await makeWorld({ ...world0, ...more }, ['alice', 'bob']);
   const token = 'restructure';
   const relay = await startRelay(world.dir, token);
   const alice = developer('alice', world.clones.alice, relay, token, { COOP_SHARE_CODE: 'true' });
@@ -250,7 +250,7 @@ test('built on part of a teammate\'s branch, she deleted files he changed: held 
 });
 
 test('built on a teammate\'s branch, she makes a prop required that his new file does not give: held, and following the text restacks cleanly (#85)', async (t) => {
-  const { alice, bob, sees, adopt, land } = await setup(t);
+  const { alice, bob, sees, adopt, land, said } = await setup(t);
   const his = row.replace('<td>{title}</td>', '<td className="title">{title}</td>');
   put(bob.clone, 'src/components/Row.tsx', his);
   await bob.hook('PostToolUse', { tool: 'Edit', file: 'src/components/Row.tsx' });
@@ -296,8 +296,40 @@ test('built on a teammate\'s branch, she makes a prop required that his new file
   await alice.hook('PostToolUse', { tool: 'Bash' });
   assert.equal((await alice.hook('Stop', { session: 'alice-later' })).json, null, 'it fits now');
   await land();
+  assert.doesNotMatch(said.restack, /do not fit/, 'nothing to say about a merge that fits');
   assert.match(readFileSync(join(alice.clone, 'src/components/Row.sample.tsx'), 'utf8'), /onDelete/);
   assert.match(readFileSync(join(alice.clone, 'src/components/Row.tsx'), 'utf8'), /onDelete: \(\) => void.*className="title"/s);
+});
+
+test('after her last turn he uses her function and component the old way: restack merges and names what does not fit (#87)', async (t) => {
+  const { alice, bob, sees, adopt, land, said } = await setup(t, { 'src/lib/text.ts': 'export const clean = (text: string) => text.trim();\n' });
+  const his = row.replace('<td>{title}</td>', '<td className="title">{title}</td>');
+  put(bob.clone, 'src/components/Row.tsx', his);
+  await bob.hook('PostToolUse', { tool: 'Edit', file: 'src/components/Row.tsx' });
+  await sees(alice, bob, ['src/components/Row.tsx']);
+  assert.equal((await adopt(alice, '--all', '--from', 'bob')).code, 0);
+  put(alice.clone, 'src/components/Row.tsx', his.replace('{ title }: { title: string }', '{ title, onDelete }: { title: string; onDelete: () => void }'));
+  put(alice.clone, 'src/components/List.tsx', list.replace('<Row title={title} />', '<Row title={title} onDelete={() => {}} />'));
+  put(alice.clone, 'src/lib/documents.ts', helpers.replace('create', 'createDocument'));
+  put(alice.clone, 'src/Page.tsx', page.replace('{ create }', '{ createDocument as create }'));
+  // Her new file uses a helper that he removes from a file she did not change.
+  put(alice.clone, 'src/lib/shout.ts', "import { clean } from './text';\nexport const shout = (text: string) => clean(text) + '!';\n");
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  assert.equal((await alice.hook('Stop')).json, null, 'everything he has fits');
+  // Restack is often run later, by a daemon it has to start.
+  await alice.stop();
+
+  put(bob.clone, 'src/components/Row.sample.tsx', "import { Row } from './Row';\nexport const sample = <Row title=\"a\" />;\n");
+  put(bob.clone, 'src/lib/more.ts', "import { create } from './documents';\nexport const more = create('b');\n");
+  // This one fits: a name she kept.
+  put(bob.clone, 'src/lib/fits.ts', "import { remove } from './documents';\nexport const gone = remove('b');\n");
+  put(bob.clone, 'src/lib/text.ts', 'export const tidy = (text: string) => text.trim();\n');
+  await land();
+  assert.match(said.restack, /The merge is made, but these do not fit together/);
+  assert.match(said.restack, /  src\/components\/Row\.sample\.tsx from origin\/main uses `Row` without `onDelete`, which your src\/components\/Row\.tsx now requires\n/);
+  assert.match(said.restack, /  src\/lib\/more\.ts from origin\/main uses `create`, which your src\/lib\/documents\.ts no longer has\n/);
+  assert.match(said.restack, /  your src\/lib\/shout\.ts uses `clean`, which src\/lib\/text\.ts on origin\/main no longer has\n/);
+  assert.doesNotMatch(said.restack, /fits\.ts|List\.tsx|Page\.tsx/);
 });
 
 test('what is said about a deleted file, with and without a way to build on it', () => {
