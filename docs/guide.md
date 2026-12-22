@@ -119,7 +119,7 @@ That rule lets the agent run every command below without asking, including the o
 
 ### Trying it alone
 
-To try it on one machine, `node scripts/live-world.mjs` creates a small repository with two clones (`alice` and `bob`), starts a relay and prints their paths, the relay URL and the token. Leave it running; Ctrl-C stops the relay and the clones' daemons, and deletes the repository and its clones. Start one Claude Code session in each clone with those values: `COOP_SERVER=<relay-url> COOP_TOKEN=live-token COOP_USER=alice claude`. The variables win over the installed plugin's options; without an installed plugin, add `--plugin-dir /path/to/co-op/plugin`.
+To try it on one machine, `node scripts/live-world.mjs` creates a small repository with two clones (`alice` and `bob`) and a relay, and prints a command to start Claude Code in each, a prompt to paste into each, and how to merge the two. Leave it running; Ctrl-C stops the relay and the clones' daemons, and deletes the repository and its clones. The commands use this checkout's plugin through `--plugin-dir` and settings from environment variables, which win over an installed plugin's options.
 
 ## Commands
 

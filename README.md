@@ -140,7 +140,14 @@ Then `/plugin configure coop@coop` in Claude Code for the token, `{ "permissions
 
 </details>
 
-**No teammate handy?** In a clone of this repository, `npm install && npm run build`, then `node scripts/live-world.mjs`. It makes a tiny repository with two clones, `alice` and `bob`, and a relay just for them, and prints their paths, the relay's address and a token. Leave it running (Ctrl-C stops it and deletes the playground), and start Claude Code in each clone to play both parts: `COOP_SERVER=<relay-url> COOP_TOKEN=live-token COOP_USER=alice claude`, and `COOP_USER=bob` in bob's. Not installed the plugin? Add `--plugin-dir <path-to-co-op>/plugin`.
+**No teammate handy?** Try it alone, on a tiny repository made for it:
+
+```bash
+git clone https://github.com/LeoBernazzoli/co-op.git && cd co-op
+npm install && npm run build && node scripts/live-world.mjs
+```
+
+It prints two commands and two prompts to paste: you play both Alice and Bob, whose agents want the same line of the same file, and then you merge them. Nothing is installed in your Claude Code, and Ctrl-C deletes the playground.
 
 ## Privacy, in short
 
