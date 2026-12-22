@@ -332,6 +332,61 @@ test('after her last turn he uses her function and component the old way: restac
   assert.doesNotMatch(said.restack, /fits\.ts|List\.tsx|Page\.tsx/);
 });
 
+test('after her last turn he imports files she moved, and she one he deleted: restack names each import that leads nowhere (#93)', async (t) => {
+  const { alice, bob, sees, adopt, land, said } = await setup(t, {
+    'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }\n',
+    ...Object.fromEntries(['old', 'folder', 'jsx', 'his', 'kept'].map((name) => [`src/lib/${name}.ts`, `export const ${name} = 1;\nexport default ${name};\n`])),
+    'app/__init__.py': 'SIZE = 1\n',
+    ...Object.fromEntries(['old', 'pack', 'inlined', 'redis', 'his'].map((name) => [`app/${name}.py`, `def ${name}():\n    return 1\n`])),
+  });
+  const his = row.replace('<td>{title}</td>', '<td className="title">{title}</td>');
+  put(bob.clone, 'src/components/Row.tsx', his);
+  await bob.hook('PostToolUse', { tool: 'Edit', file: 'src/components/Row.tsx' });
+  await sees(alice, bob, ['src/components/Row.tsx']);
+  assert.equal((await adopt(alice, '--all', '--from', 'bob')).code, 0);
+  const move = (from, to) => {
+    put(alice.clone, to, readFileSync(join(alice.clone, from), 'utf8'));
+    rmSync(join(alice.clone, from));
+  };
+  move('src/lib/old.ts', 'src/moved/old.ts');
+  move('app/old.py', 'app/core/old.py');
+  // Another file answers the same import.
+  move('src/lib/folder.ts', 'src/lib/folder/index.ts');
+  move('src/lib/jsx.ts', 'src/lib/jsx.tsx');
+  move('app/pack.py', 'app/pack/__init__.py');
+  move('app/redis.py', 'app/cache.py');
+  rmSync(join(alice.clone, 'app/inlined.py'));
+  put(alice.clone, 'app/__init__.py', 'SIZE = 1\n\n\ndef inlined():\n    return 1\n');
+  put(alice.clone, 'src/lib/hers.ts', "import { his } from './his';\nimport { kept } from './kept';\nexport const hers = his + kept;\n");
+  put(alice.clone, 'app/hers.py', 'from .his import his\n');
+  await alice.stop();
+
+  const imports = {
+    'named.ts': "import { old } from './old';\nexport const named = old;\n",
+    'default.js': "import old from './old';\nexport const twice = [old, require('./old')];\n",
+    'alias.ts': "export * from '@/lib/old';\n",
+    'effect.ts': "import './old.js';\n",
+    'lazy.ts': "export const lazy = () => import('./old');\n",
+    'fits.ts': "// import { old } from './old';\nimport { folder } from './folder';\nimport { jsx } from './jsx';\nimport React from 'react';\nimport { never } from './never';\nexport const fits = [folder, jsx, React, never];\n",
+  };
+  for (const [name, text] of Object.entries(imports)) put(bob.clone, `src/lib/${name}`, text);
+  put(bob.clone, 'app/named.py', 'from app.old import old\n');
+  put(bob.clone, 'app/module.py', 'def late():\n    from . import old\n    return old\n');
+  put(bob.clone, 'app/fits.py', 'import os\nimport redis\nfrom . import SIZE, inlined, pack\nfrom app.pack import pack as same\n');
+  rmSync(join(bob.clone, 'src/lib/his.ts'));
+  rmSync(join(bob.clone, 'app/his.py'));
+  await land();
+  const named = said.restack.split('\n').filter((line) => line.endsWith('which is not there any more')).sort();
+  assert.deepEqual(named, [
+    '  app/module.py from origin/main imports your app/old.py, which is not there any more',
+    '  app/named.py from origin/main imports your app/old.py, which is not there any more',
+    ...['alias.ts', 'default.js', 'effect.ts', 'lazy.ts', 'named.ts'].map((name) => `  src/lib/${name} from origin/main imports your src/lib/old.ts, which is not there any more`),
+    '  your app/hers.py imports app/his.py on origin/main, which is not there any more',
+    '  your src/lib/hers.ts imports src/lib/his.ts on origin/main, which is not there any more',
+  ], said.restack);
+  assert.doesNotMatch(said.restack, / uses |fits\./);
+});
+
 test('what is said about a deleted file, with and without a way to build on it', () => {
   const report = { path: 'src/Row.tsx', user: 'bob', conflicts: [], whole: 'deleted-there' };
   assert.match(noteTrial(report, undefined), /bob deleted src\/Row\.tsx, which you are changing: that is a conflict at merge time\. Tell your user/);

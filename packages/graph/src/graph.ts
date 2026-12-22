@@ -240,8 +240,8 @@ export class CodeGraph {
   // ---- names to nodes ------------------------------------------------------------------------
 
   /** Resolve an import even when the importing file has not been written yet. */
-  resolve(from: string, specifier: string): string | null {
-    return resolveAmong(from, specifier, this.universe, this.aliases);
+  resolve(from: string, specifier: string, among: ReadonlySet<string> = this.universe): string | null {
+    return resolveAmong(from, specifier, among, this.aliases);
   }
 
   /** The node that `name`, as exported by `file`, really is: follows default exports, aliases and re-exports. */

@@ -326,7 +326,14 @@ function extract(root: Node, check?: 'imports' | 'exports'): FileInfo {
     if (exported === 'default') info.defaultExport = local;
     else if (exported !== local) info.exportAliases[exported] = local;
   }
-  if (check === 'imports') importedFields(root, info.imports);
+  if (check === 'imports') {
+    importedFields(root, info.imports);
+    info.modules = [];
+    for (const node of root.descendantsOfType(['import_statement', 'import_require_clause', 'export_statement', 'call_expression'])) {
+      const from = node && (stringValue(node.childForFieldName('source')) || requested(node));
+      if (from) info.modules.push({ from, names: [] });
+    }
+  }
   if (info.namedExports) {
     const shapes = declaredFields(root);
     const asked = signatures(root, shapes);
@@ -411,5 +418,14 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
     }
   };
   visit(root, null, true);
+  if (check === 'imports') {
+    info.modules = [];
+    for (const node of root.descendantsOfType(['import_statement', 'import_from_statement'])) {
+      const module = node?.childForFieldName('module_name');
+      const names = (node?.childrenForFieldName('name') ?? []).flatMap((item) => (item ? [item.childForFieldName('name')?.text ?? item.text] : []));
+      if (module) info.modules.push({ from: pythonModule(module.text), names });
+      else for (const name of names) info.modules.push({ from: pythonModule(name), names: [] });
+    }
+  }
   return info;
 }

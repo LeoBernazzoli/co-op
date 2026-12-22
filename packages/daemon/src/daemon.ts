@@ -8,7 +8,7 @@
  * therefore never touch the network themselves.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -400,7 +400,7 @@ export interface RestackResult {
   fork?: string;
   /**
    * What git cannot see in the merge it made (#87): a file one side brought uses names the other side's `source`
-   * removed or, with `of`, that function without the props or parameters it now requires. `own`: the file is this branch's.
+   * removed or, with `of`, that function without the props or parameters it now requires. Nothing in `missing`: `source` itself is gone (#93). `own`: the file is this branch's.
    */
   misfits: { path: string; own: boolean; source: string; missing: string[]; of?: string }[];
 }
@@ -2334,7 +2334,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /**
    * Whether the two sides of a merge just made fit together (#87). The files each side brought are read as merged,
-   * and what they import from a file the other side changed is compared between their own side's version of it and the merged one.
+   * and what they import from a file the other side changed is compared between their own side's version of it and the merged one;
+   * a file the other side deleted, that they still import, is named as it is (#93).
    */
   const checkMerged = async (tree: string, head: string, theirs: string): Promise<RestackResult['misfits']> => {
     const graph = code;
@@ -2349,10 +2350,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const own of [false, true]) {
       const [users, sources, side] = own ? [mine, brought, head] : [brought, mine, theirs];
       const before = new Map<string, string | null>();
+      const gone = new Set([...sources].filter((path) => !existsSync(join(repo.root, path))));
       // shortcut: only the first MAX_MERGED_READ files of each side are read; raise it if a larger merge is missed.
       for (const path of [...users].slice(0, MAX_MERGED_READ)) {
         const file = readOwn(path);
         if ('error' in file || file.text === null) continue;
+        for (const source of graph.lost(path, file.text, gone)) misfits.push({ path, own, source, missing: [] });
         for (const [source, imports] of graph.imports(path, file.text)) {
           if (!sources.has(source)) continue;
           const now = readOwn(source);

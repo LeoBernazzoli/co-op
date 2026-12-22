@@ -53,6 +53,8 @@ export interface FileInfo {
   defaultExport: string | null;
   /** exported name -> local symbol, for `export { a as b }`. */
   exportAliases: Record<string, string>;
+  /** Only for an import check. Every module named anywhere in the file, also without a binding (`import './a'`, `export * from './a'`). `names`: Python's `from a import b, c`, where each may be a module of its own. */
+  modules?: { from: string; names: string[] }[];
   /** Only for an export check. Null means the name exists but its fields are unknown. */
   namedExports?: Map<string, Set<string> | null>;
   /** Only for an export check. The exported functions whose signature could be read. */

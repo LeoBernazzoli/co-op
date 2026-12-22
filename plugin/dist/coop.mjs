@@ -476,7 +476,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.1.0+4dfba97ba6" : "dev";
+var BUILD = true ? "1.1.0+0622221eb1" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -706,7 +706,7 @@ function symbolsAt(info, ranges, limit = 24) {
 
 // packages/daemon/src/daemon.ts
 import { createHash as createHash5, randomBytes } from "node:crypto";
-import { appendFileSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync6, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { appendFileSync, existsSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync6, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { createServer } from "node:http";
 import { basename as basename2, join as join7 } from "node:path";
 
@@ -1030,6 +1030,29 @@ var LocalGraph = class _LocalGraph {
       result.get(source).push(item);
     }
     return result;
+  }
+  /** The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93). */
+  lost(path, text2, gone) {
+    const found = /* @__PURE__ */ new Set();
+    if (!gone.size) return found;
+    const dir = posix2.dirname(path);
+    const inPackage = path.endsWith(".py") && this.graph.resolve("x.py", dir) === `${dir}/__init__.py`;
+    for (const { from, names } of this.inspect(path, text2, "imports")?.modules ?? []) {
+      const at = inPackage && !from.startsWith(".") ? "x.py" : path;
+      const now = this.graph.resolve(at, from);
+      const whole = now ? null : this.graph.resolve(at, from, gone);
+      if (whole && !names.length) found.add(whole);
+      for (const name of names) {
+        if (this.graph.resolve(at, `${from}/${name}`)) continue;
+        const source = this.graph.resolve(at, `${from}/${name}`, gone) ?? whole;
+        if (source && !(now && this.mayExport(now, name))) found.add(source);
+      }
+    }
+    return found;
+  }
+  mayExport(path, name) {
+    const exports = this.inspect(path, readFileSync4(join4(this.repo.root, path), "utf8"), "exports")?.namedExports;
+    return !exports || exports.has(name) || exports.has("*");
   }
   /** Only report names present here and absent there. A star re-export could still supply a name. */
   removed(path, here, there, imports) {
@@ -4020,9 +4043,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     for (const own2 of [false, true]) {
       const [users, sources, side] = own2 ? [mine, brought, head2] : [brought, mine, theirs];
       const before = /* @__PURE__ */ new Map();
+      const gone = new Set([...sources].filter((path) => !existsSync(join7(repo.root, path))));
       for (const path of [...users].slice(0, MAX_MERGED_READ)) {
         const file = readOwn(path);
         if ("error" in file || file.text === null) continue;
+        for (const source of graph2.lost(path, file.text, gone)) misfits.push({ path, own: own2, source, missing: [] });
         for (const [source, imports] of graph2.imports(path, file.text)) {
           if (!sources.has(source)) continue;
           const now = readOwn(source);
@@ -4969,6 +4994,7 @@ async function restack(args) {
           "The merge is made, but these do not fit together in the result, which git cannot see:",
           ...r.misfits.map(({ path, own, source, missing, of }) => {
             const [user, provider] = own ? [`your ${path}`, `${source} on ${r.onto}`] : [`${path} from ${r.onto}`, `your ${source}`];
+            if (!missing.length) return `  ${user} imports ${provider}, which is not there any more`;
             return `  ${user} uses ${of ? `\`${of}\` without ${nameList(missing)}, which ${provider} now requires` : `${nameList(missing)}, which ${provider} no longer has`}`;
           }),
           "Fix them on this branch, build and test, and commit before you push it."

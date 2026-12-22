@@ -4481,7 +4481,14 @@ function extract(root, check) {
     if (exported === "default") info2.defaultExport = local;
     else if (exported !== local) info2.exportAliases[exported] = local;
   }
-  if (check === "imports") importedFields(root, info2.imports);
+  if (check === "imports") {
+    importedFields(root, info2.imports);
+    info2.modules = [];
+    for (const node of root.descendantsOfType(["import_statement", "import_require_clause", "export_statement", "call_expression"])) {
+      const from = node && (stringValue(node.childForFieldName("source")) || requested(node));
+      if (from) info2.modules.push({ from, names: [] });
+    }
+  }
   if (info2.namedExports) {
     const shapes = declaredFields(root);
     const asked = signatures(root, shapes);
@@ -4552,6 +4559,15 @@ function extractPython(root, check) {
     }
   };
   visit(root, null, true);
+  if (check === "imports") {
+    info2.modules = [];
+    for (const node of root.descendantsOfType(["import_statement", "import_from_statement"])) {
+      const module2 = node?.childForFieldName("module_name");
+      const names = (node?.childrenForFieldName("name") ?? []).flatMap((item) => item ? [item.childForFieldName("name")?.text ?? item.text] : []);
+      if (module2) info2.modules.push({ from: pythonModule(module2.text), names });
+      else for (const name2 of names) info2.modules.push({ from: pythonModule(name2), names: [] });
+    }
+  }
   return info2;
 }
 
@@ -4771,8 +4787,8 @@ ${name2}`;
   }
   // ---- names to nodes ------------------------------------------------------------------------
   /** Resolve an import even when the importing file has not been written yet. */
-  resolve(from, specifier) {
-    return resolveAmong(from, specifier, this.universe, this.aliases);
+  resolve(from, specifier, among = this.universe) {
+    return resolveAmong(from, specifier, among, this.aliases);
   }
   /** The node that `name`, as exported by `file`, really is: follows default exports, aliases and re-exports. */
   canonical(file, name2, depth) {

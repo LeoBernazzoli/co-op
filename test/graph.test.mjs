@@ -377,7 +377,7 @@ test('Python: declarations with their decorators and members, imports within the
   assert.deepEqual([...api.keys()], ['f', 'A', 'B', 'fast', 'g', 'K']);
   assert(extract('m.py', 'from .a import *\n', 'exports').namedExports.has('*'));
   assert.equal(extract('m.py', 'def g(:\n', 'exports'), null);
-  assert.deepEqual(extract('m.py', 'if T:\n    from .a import f as g\ndef h(): pass\n', 'imports'), { symbols: [], imports: [{ local: 'g', imported: 'f', from: './a' }], reexports: [{ exported: 'g', imported: 'f', from: './a' }], defaultExport: null, exportAliases: {} });
+  assert.deepEqual(extract('m.py', 'if T:\n    from .a import f as g\ndef h(): pass\n', 'imports'), { symbols: [], imports: [{ local: 'g', imported: 'f', from: './a' }], reexports: [{ exported: 'g', imported: 'f', from: './a' }], defaultExport: null, exportAliases: {}, modules: [{ from: './a', names: ['f'] }] });
 });
 
 test('require() and import() with a literal path are imports; anything else is ignored', () => {
