@@ -180,7 +180,7 @@ If the relay or co-op is down, every tool call goes through as if co-op were not
 
 ## Status
 
-This is co-op 1.2. It is tested end to end, and 1.0 was released once every benchmark run in a fresh batch, 15 out of 15, ended in a clean merge at no more than 15% extra cost. Since then it has also been [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and on a TypeScript repository of over a thousand files. Every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues). Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
+This is co-op 1.3. It is tested end to end, and 1.0 was released once every benchmark run in a fresh batch, 15 out of 15, ended in a clean merge at no more than 15% extra cost. Since then it has also been [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and on a TypeScript repository of over a thousand files. Every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues). Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Everything else, from every setting to the security model: **[the full guide](docs/guide.md)**.
 
