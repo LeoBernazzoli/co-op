@@ -564,7 +564,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.2.0+c7a7d0fa49" : "dev";
+var BUILD = true ? "1.2.0+9cb48c974d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2604,7 +2604,7 @@ var MAX_GRAPH_LIST = 40;
 var STALE_AFTER_COMMITS = 30;
 var MAX_DECISIONS_CHECKED = 6;
 var CODE_TIMEOUT_MS = 5e3;
-var TRIAL_WAIT_MS = 1200;
+var TRIAL_WAIT_MS = Number(process.env.COOP_TRIAL_WAIT_MS) || 1200;
 var QUIET_AFTER_TIMEOUT_MS = 3e4;
 var TRIAL_DEBOUNCE_MS = 400;
 var FOREWARNED_MS = 2 * 6e4;
@@ -4745,7 +4745,7 @@ Used by the plugin (not by hand):
   coop daemon --root <dir>
 `;
 var HOOK_DAEMON_START_MS = 2500;
-var HOOK_REQUEST_MS = 2500;
+var HOOK_REQUEST_MS = 2 * TRIAL_WAIT_MS + 100;
 var STOP_REQUEST_MS = 6e3;
 var MAX_FILES_SHOWN = 20;
 var PLAN_PREVIEW_LINES = 40;

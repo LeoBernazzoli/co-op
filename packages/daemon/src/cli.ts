@@ -26,6 +26,7 @@ import {
   type SendResult,
   type ShowResult,
   type StackReport,
+  TRIAL_WAIT_MS,
 } from './daemon.ts';
 import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, codeLines, nameList, shellName, shellPath } from './policy.ts';
@@ -91,7 +92,8 @@ Used by the plugin (not by hand):
 
 /** A hook has a few seconds at most and must never block the agent: bound every wait. */
 const HOOK_DAEMON_START_MS = 2_500;
-const HOOK_REQUEST_MS = 2_500;
+/** The daemon may wait twice within one tool call. */
+const HOOK_REQUEST_MS = 2 * TRIAL_WAIT_MS + 100;
 /** The end of a turn is the one moment worth a longer wait: teammates' versions are tried once more. */
 const STOP_REQUEST_MS = 6_000;
 const MAX_FILES_SHOWN = 20;

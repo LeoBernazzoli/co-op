@@ -127,8 +127,8 @@ const MAX_DECISIONS_CHECKED = 6;
 
 /** How long a teammate's checkout has to answer a request for its code. */
 const CODE_TIMEOUT_MS = 5_000;
-/** How long a tool call waits for a trial merge. A slower answer is not lost: it is said at the next call. */
-const TRIAL_WAIT_MS = 1_200;
+/** How long a tool call waits for a trial merge. A slower answer is not lost: it is said at the next call. The tests give slow machines longer. */
+export const TRIAL_WAIT_MS = Number(process.env.COOP_TRIAL_WAIT_MS) || 1_200;
 /** A checkout that did not answer is not asked again for this long. */
 const QUIET_AFTER_TIMEOUT_MS = 30_000;
 const TRIAL_DEBOUNCE_MS = 400;
