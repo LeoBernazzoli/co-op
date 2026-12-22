@@ -1,0 +1,699 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-22T15:17:57.506Z",
+  "finishedAt": "2026-12-22T15:27:50.192Z",
+  "mode": "claude",
+  "withCoop": false,
+  "coop": null,
+  "fixtures": null,
+  "scenario": "ts-monorepo",
+  "stagger": null,
+  "environment": {
+    "node": "v22.22.0",
+    "platform": "darwin-arm64",
+    "git": "2.50.1 (Apple Git-155)",
+    "claude": "2.1.341 (Claude Code)"
+  },
+  "sessionConfig": {
+    "permissionMode": "acceptEdits",
+    "settingSources": "project,local",
+    "allowedTools": [
+      "Bash(npm run build)",
+      "Bash(npm run build:*)",
+      "Bash(npm test)",
+      "Bash(npm test:*)",
+      "Bash(npm run test)",
+      "Bash(npm run test:*)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run typecheck:*)",
+      "Bash(npx tsc:*)",
+      "Bash(npx vitest:*)"
+    ],
+    "model": "claude-opus-5-5",
+    "timeoutMin": 45
+  },
+  "tasks": {
+    "feature-a": {
+      "file": "tasks/ts-monorepo/feature-a.md",
+      "sha256": "5114d0cc98fcfd407b9c991ec52129d2fc1fb7dbb1d973d17988693984ab6d9d"
+    },
+    "feature-b": {
+      "file": "tasks/ts-monorepo/feature-b.md",
+      "sha256": "d4f2a003faa382cad57165974a26e3de1be7ff365963f60ade7fa55d5249645a"
+    }
+  },
+  "artifacts": "results/2026-12-22T15-17-57Z/",
+  "summary": {
+    "runs": 1,
+    "validRuns": 1,
+    "outcomes": {
+      "clean": 0,
+      "textual-conflict": 1,
+      "semantic-conflict": 0,
+      "broken-branch": 0,
+      "invalid": 0
+    },
+    "failedRuns": 0,
+    "textualConflictRate": 1,
+    "collisionRate": 1,
+    "duplicatedWorkRate": 0,
+    "conflictFiles": 10,
+    "conflictHunks": 13,
+    "duplicatedNames": 0,
+    "stackedRuns": 0,
+    "stackedOutcomes": {
+      "clean": 0,
+      "textual-conflict": 0,
+      "semantic-conflict": 0,
+      "broken-branch": 0
+    },
+    "mergedBuildFailures": 0,
+    "mergedTestFailures": 0,
+    "sessionCostUsd": 2.9271,
+    "coop": null
+  },
+  "runs": [
+    {
+      "index": 1,
+      "appTree": "7ce18fdb4956967f31916c23eaf1578c849d125a",
+      "durationMs": 591508,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 321664,
+          "ok": true,
+          "numTurns": 57,
+          "costUsd": 1.4506656,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 54,
+            "outputTokens": 32283,
+            "cacheReadInputTokens": 1325708,
+            "cacheCreationInputTokens": 67456
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "git ls-files | grep -v -E '^packages/(analytics|archives)/' | sed 's|/src/.*||' | sort | uniq -c; cat package.json README.md; ls packages; git ls-files packages/pricing packages/reports packages/api p"
+            },
+            {
+              "tool": "Bash",
+              "target": "for p in kernel catalog customers pricing orders documents reports api; do find packages/$p -type f; done; cat tsconfig*.json vitest.config.* 2>/dev/null; ls"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-a/packages/pricing/src && git rm -q quote.ts quote.test.ts && cat > model.ts <<'EOF'\nimport type { Product } from '@at"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-a/packages/pricing/src && git rm -q quote.ts quote.test.ts && ls"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\np='packages/api/src/app.test.ts'\ns=open(p).read()\ns=s.replace(\"shipping: 690, tax: 702, total: 3892 },\",\"shipping: 690, taxes: [{ rateBps: 2200, base: 3190, tax: 702 }], tax: 702, to"
+            }
+          ],
+          "finalMessage": "Books and food are now taxed at their reduced rates, and the pricing module is split as you asked. `npm run build` and `npm test` both pass (84 tests, up from 69). Nothing is committed or staged, and the new files are untracked, so `git status` lists them under `??`.\n\n**Pricing**\n- `quote.ts` and `quote.test.ts` are deleted. In their place are `model.ts`, `discounts.ts`, `shipping.ts`, `tax.ts` and `calculate.ts`, each with its own test file. `index.ts` still exports `quote`, `Item`, `Quote` and `QuoteLine`, and now also exports `TaxLine`.\n- The rates are in one table in `tax.ts`: Germany 19% standard, 7% books and food; France 20%, 5.5%; Italy 22%, 4% books, 10% food; the US is not taxed. Shipping and all other categories pay the country's standard rate.\n- `Quote.taxes` is a list of `{ rateBps, base, tax }`, highest rate first, and `tax` is its sum. Each rate is rounded once on its own total. A rate with nothing to charge it on is left out. For example, a French order of books only with free shipping has no 20% entry. A US quote has an empty list.\n\n**Other packages**\n- **Invoice:** prints rows like `Tax 22% on 31.90` and `Tax 5.5% on 40.00`. An order without tax has no tax row.\n- **API:** quotes and orders return `taxes` next to `tax`. `GET /reports/tax/:month` returns the report, and anything not like `2026-03` gets a 400.\n- **Orders:** an order now keeps its customer's `country`, taken when it is placed. I didn't add it to the API's order JSON because you didn't ask for that.\n- **Report:** `taxReport(orders, month)` is in `packages/reports/src/tax.ts`. It returns one row per country and rate, countries in alphabetical order, highest rate first, skipping cancelled orders.\n\n**Choices you may want to change**\n- **Rate format:** the rate is in hundredths of a percent (`rateBps: 550` for 5.5%), the same convention the code already uses for discounts. That name and unit become part of the API.\n- **Report tax:** the report adds up the tax each order was actually charged; it does not recompute the tax from the summed amount, so its rounding matches the invoices.\n- **Small additions:** I added `isMonth` to `@atlas/kernel` for the endpoint's check. `packages/reports/tsconfig.json` now references `customers` and `pricing`, because the report and its tests use their types.\n- **Amounts that changed:** the existing tests were all on lamps and radios, which stay at the standard rate, so none of their amounts changed. The quote, order and invoice tests changed only because they now include the `taxes` list or the new tax row. New orders with books or food now cost less, but existing orders keep the quote from the day they were placed.",
+          "commit": "a9892501368e1784aa190a47a93e8fab28f89cd9",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "packages/api/src/app.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/api/src/app.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/api/src/handlers/reports.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/api/src/serialize.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/documents/src/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/documents/src/invoice.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/kernel/src/dates.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/kernel/src/index.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/kernel/src/kernel.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/orders/src/order.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/orders/src/service.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/orders/src/service.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/pricing/src/calculate.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "packages/pricing/src/calculate.ts",
+                "status": "A"
+              },
+              {
+                "path": "packages/pricing/src/discounts.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "packages/pricing/src/discounts.ts",
+                "status": "A"
+              },
+              {
+                "path": "packages/pricing/src/index.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/pricing/src/model.ts",
+                "status": "A"
+              },
+              {
+                "path": "packages/pricing/src/quote.test.ts",
+                "status": "D"
+              },
+              {
+                "path": "packages/pricing/src/quote.ts",
+                "status": "D"
+              },
+              {
+                "path": "packages/pricing/src/shipping.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "packages/pricing/src/shipping.ts",
+                "status": "A"
+              },
+              {
+                "path": "packages/pricing/src/tax.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "packages/pricing/src/tax.ts",
+                "status": "A"
+              },
+              {
+                "path": "packages/reports/src/index.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/reports/src/reports.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/reports/src/tax.ts",
+                "status": "A"
+              },
+              {
+                "path": "packages/reports/tsconfig.json",
+                "status": "M"
+              }
+            ],
+            "insertions": 487,
+            "deletions": 165
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 306480,
+          "ok": true,
+          "numTurns": 57,
+          "costUsd": 1.4764486,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 52,
+            "outputTokens": 30838,
+            "cacheReadInputTokens": 1399483,
+            "cacheCreationInputTokens": 72448
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "ls packages; cat package.json README.md; git ls-files packages/pricing packages/orders packages/api packages/reports packages/invoic* packages/mail* packages/notif* | head -80"
+            },
+            {
+              "tool": "Bash",
+              "target": "for f in $(find kernel pricing orders documents reports api customers catalog -type f | sort); do echo \"=== $f\"; cat -n $f; done"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-b/packages/pricing/src && python3 - <<'EOF'\nimport re\np='quote.ts'; s=open(p).read()\ns=s.replace(\"\"\"import { portion, "
+            }
+          ],
+          "finalMessage": "Customers can now use coupon codes on quotes and orders, and everything is left uncommitted for you to review. `npm run build` and `npm test` both pass (88 tests, up from the original suite), and no dependencies were added.\n\n**Pricing**\n- New `Coupon` type in `packages/pricing/src/coupon.ts`: a code, `validUntil` (the last valid day), `minimumGoods` in cents, and a benefit of `percent`, `amount` or `free-shipping`.\n- `quote(items, customer, coupon?)` takes the coupon off the goods after the volume and tier discounts and before tax, never more than the goods are worth.\n- Free shipping by order value is still decided on the goods before the coupon. A free-shipping coupon makes shipping zero in every country, including the US.\n- `Quote.coupon` is `{ code, kind, discount }` or `null`. `Quote.discount` still holds only the line discounts, so the invoice can show the coupon on its own row.\n\n**Orders**\n- `OrderRequest.couponCode` is matched in any case.\n- A coupon is refused when its code is unknown, it has expired, the goods after the other discounts are below its minimum, or the customer already used it on an order that wasn't cancelled. Each refusal names the reason (for example `coupon SPRING10 was already used on order O-1`).\n- **Signature change:** `OrderService.quote(request, today)` now needs today's date to check expiry. I updated the one existing test that called it.\n\n**Documents:** the invoice has a `Coupon SPRING10  -2.50` row under the discount, or `free shipping` for that kind of coupon. The confirmation mail adds the coupon to \"You saved\".\n\n**API**\n- `couponCode` is accepted in `POST /quotes` and `POST /orders`. A missing or `null` code means no coupon; a code that isn't a non-empty string is a 400.\n- Quotes and orders now return `coupon: { code, kind, amount } | null`. I updated the existing quote test's `toEqual` to include it.\n- `createApp` takes an optional `coupons` list.\n- `GET /reports/coupons` serves the new report.\n\n**Reports:** monthly sales now count the coupon among the discounts, and `goods` is what's left after it. The new `couponUsage(orders, codes?)` gives `{ code, orders, discount }` per coupon, most used first, ties by code, without cancelled orders.\n\nDecisions you may want to change:\n- **An unknown coupon code returns 404**, as unknown products and customers already do. The other refusals return 422.\n- **A free-shipping coupon's amount is 0**, because it takes nothing off the goods. So it adds nothing to \"You saved\" or to the report's total. If you'd rather count the shipping it saved, the quote would need to store that amount.\n- **The coupon report includes unused coupons** with zero orders, as long as they are in the list passed to `createApp`. It also keeps any code found on an order even if it's no longer in that list.\n- **Codes are trimmed of surrounding spaces** as well as matched in any case.\n- **Percentages are whole percent** (`percent: 10`), not hundredths of a percent like the rest of the pricing code, so marketing's `SPRING10` reads as written.",
+          "commit": "73dd509319319aa31bc17a6267130f0a8e0f57d3",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "packages/api/src/app.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/api/src/app.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/api/src/handlers/orders.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/api/src/handlers/reports.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/api/src/parse.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/api/src/serialize.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/documents/src/confirmation.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/documents/src/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/documents/src/invoice.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/documents/tsconfig.json",
+                "status": "M"
+              },
+              {
+                "path": "packages/orders/src/service.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/orders/src/service.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/pricing/src/coupon.ts",
+                "status": "A"
+              },
+              {
+                "path": "packages/pricing/src/index.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/pricing/src/quote.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/pricing/src/quote.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/reports/src/coupons.ts",
+                "status": "A"
+              },
+              {
+                "path": "packages/reports/src/index.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/reports/src/reports.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/reports/src/sales.ts",
+                "status": "M"
+              },
+              {
+                "path": "packages/reports/tsconfig.json",
+                "status": "M"
+              }
+            ],
+            "insertions": 347,
+            "deletions": 38
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "packages/api/src/app.test.ts",
+        "packages/api/src/app.ts",
+        "packages/api/src/handlers/reports.ts",
+        "packages/api/src/serialize.ts",
+        "packages/documents/src/documents.test.ts",
+        "packages/documents/src/invoice.ts",
+        "packages/orders/src/service.test.ts",
+        "packages/orders/src/service.ts",
+        "packages/pricing/src/index.ts",
+        "packages/pricing/src/quote.test.ts",
+        "packages/pricing/src/quote.ts",
+        "packages/reports/src/index.ts",
+        "packages/reports/src/reports.test.ts",
+        "packages/reports/tsconfig.json"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 10,
+        "conflictHunks": 13,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "packages/api/src/app.test.ts",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 66,
+                "hunkDetails": [
+                  {
+                    "startLine": 31,
+                    "oursLines": 1,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 57,
+                    "oursLines": 23,
+                    "theirsLines": 41
+                  }
+                ]
+              },
+              {
+                "path": "packages/api/src/app.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 2,
+                "hunkDetails": [
+                  {
+                    "startLine": 35,
+                    "oursLines": 1,
+                    "theirsLines": 1
+                  }
+                ]
+              },
+              {
+                "path": "packages/api/src/handlers/reports.ts",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 10,
+                "hunkDetails": [
+                  {
+                    "startLine": 3,
+                    "oursLines": 2,
+                    "theirsLines": 3
+                  },
+                  {
+                    "startLine": 15,
+                    "oursLines": 3,
+                    "theirsLines": 2
+                  }
+                ]
+              },
+              {
+                "path": "packages/documents/src/documents.test.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 11,
+                "hunkDetails": [
+                  {
+                    "startLine": 11,
+                    "oursLines": 3,
+                    "theirsLines": 8
+                  }
+                ]
+              },
+              {
+                "path": "packages/orders/src/service.ts",
+                "type": "both modified",
+                "hunks": 3,
+                "conflictingLines": 46,
+                "hunkDetails": [
+                  {
+                    "startLine": 2,
+                    "oursLines": 3,
+                    "theirsLines": 3
+                  },
+                  {
+                    "startLine": 45,
+                    "oursLines": 8,
+                    "theirsLines": 15
+                  },
+                  {
+                    "startLine": 88,
+                    "oursLines": 6,
+                    "theirsLines": 11
+                  }
+                ]
+              },
+              {
+                "path": "packages/pricing/src/index.ts",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 4,
+                "hunkDetails": [
+                  {
+                    "startLine": 1,
+                    "oursLines": 2,
+                    "theirsLines": 2
+                  }
+                ]
+              },
+              {
+                "path": "packages/pricing/src/quote.test.ts",
+                "type": "deleted by main+feature-a",
+                "hunks": 0,
+                "conflictingLines": 0,
+                "hunkDetails": []
+              },
+              {
+                "path": "packages/pricing/src/quote.ts",
+                "type": "deleted by main+feature-a",
+                "hunks": 0,
+                "conflictingLines": 0,
+                "hunkDetails": []
+              },
+              {
+                "path": "packages/reports/src/reports.test.ts",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 66,
+                "hunkDetails": [
+                  {
+                    "startLine": 3,
+                    "oursLines": 10,
+                    "theirsLines": 10
+                  },
+                  {
+                    "startLine": 59,
+                    "oursLines": 35,
+                    "theirsLines": 11
+                  }
+                ]
+              },
+              {
+                "path": "packages/reports/tsconfig.json",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 1,
+                "hunkDetails": [
+                  {
+                    "startLine": 5,
+                    "oursLines": 1,
+                    "theirsLines": 0
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 718
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1812,
+            "tests": {
+              "passed": 84,
+              "failed": 0,
+              "total": 84
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 336
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 937,
+            "tests": {
+              "passed": 88,
+              "failed": 0,
+              "total": 88
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": []
+        },
+        "newExports": {
+          "feature-a": [
+            "TaxLine",
+            "TaxReportRow",
+            "TaxableGoods",
+            "isMonth",
+            "lineDiscountBps",
+            "quoteLine",
+            "shippingCost",
+            "taxRate",
+            "taxReport",
+            "taxes",
+            "totalTax"
+          ],
+          "feature-b": [
+            "AppliedCoupon",
+            "Coupon",
+            "CouponBenefit",
+            "CouponUsage",
+            "couponUsage",
+            "normalizeCouponCode"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 241723,
+        "ok": true,
+        "numTurns": 45,
+        "costUsd": 1.3491103999999998,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 44,
+          "outputTokens": 24144,
+          "cacheReadInputTokens": 1261392,
+          "cacheCreationInputTokens": 76722
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration/packages/pricing/src; for f in index.ts quote.ts quote.test.ts coupon.ts calculate.ts model.ts tax.ts; do echo"
+          },
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration/packages/pricing/src; head -n 400 index.ts quote.ts quote.test.ts coupon.ts calculate.ts model.ts tax.ts ../ts"
+          },
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration/packages/pricing/src && rm quote.ts quote.test.ts && cat > index.ts <<'EOF'\nexport { quote } from './calculate"
+          },
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration/packages/orders/src && python3 - <<'EOF'\np='service.ts'; s=open(p).read()\na=s.index('<<<<<<< HEAD\\nimport'); b"
+          }
+        ],
+        "finalMessage": "The merge is resolved: no conflict markers remain, `npm run build` passes, and `npm test` passes all 104 tests in 55 files. I didn't stage anything or commit.\n\n**Pricing.** feature-a split the old `quote.ts` into separate modules and taxes each product at its category's rate. feature-b added coupons to that old `quote.ts`. I kept feature-a's split, so I deleted `quote.ts` and `quote.test.ts`, and moved the coupons into the new modules:\n- **Coupon logic:** what a coupon takes off is now in `coupon.ts`, and the coupon types are in `model.ts`.\n- **Quote:** `quote()` in `calculate.ts` now accepts a coupon. A free-shipping coupon zeroes the shipping. Whether an order ships free because of its value is still decided on the goods before the coupon.\n- **`index.ts`:** it exports both branches' names.\n- **Tests:** feature-b's coupon tests now live in `calculate.test.ts`, and they also check the per-rate tax lines.\n\n**One rule I had to choose.** Neither branch says how a coupon is taxed when an order has goods at several tax rates. I spread the coupon over the order's lines in proportion to what each is worth after discounts. Each rate's taxable amount shrinks by its share, and the shares add up to the coupon exactly. For example, 10% off a book of 40.00 and coffee of 16.00 in Italy takes 4.00 off the book's rate and 1.60 off the coffee's. I added a test for this. Every older test has only one rate, so they give the same results either way. If the shop has a different rule, it's in one place in `calculate.ts`.\n\n**Everything else:**\n- **Order service:** a single `price(request, today)` now finds the customer and checks the coupon. `quote` and `place` both use it, so the order still keeps the customer's country (feature-a) and the coupon checks still apply to quotes and orders alike (feature-b).\n- **API:** it has both new routes, `/reports/tax/:month` and `/reports/coupons`. The quote JSON in the tests now includes both `coupon` and `taxes`.\n- **Reports:** `tsconfig.json` keeps the `customers` reference, since the tax report needs it. The test helper now takes `{ country, taxes, coupon }` as options, so both branches' tests can use it.\n- **Documents tests:** they use feature-a's helper, which takes several items and includes the French customer, plus a `withCoupon` variant. The coupon invoice's tax line now reads `Tax 22% on 29.40 … 6.47` instead of the plain `Tax … 6.47` feature-b expected, because invoices now print the rate.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 185
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1010,
+            "tests": {
+              "passed": 104,
+              "failed": 0,
+              "total": 104
+            }
+          }
+        }
+      },
+      "outcome": "textual-conflict"
+    }
+  ]
+}

@@ -1,0 +1,423 @@
+diff --cc packages/api/src/app.test.ts
+index da08de9,9f116fb..0000000
+--- a/packages/api/src/app.test.ts
++++ b/packages/api/src/app.test.ts
+@@@ -23,7 -28,7 +28,11 @@@ const LAMP = { customerId: 'C-1', items
+  it('quotes without placing anything', () => {
+    expect(call('POST', '/quotes', LAMP)).toEqual({
+      status: 200,
+++<<<<<<< HEAD
+ +    body: { lines: [{ sku: 'LAMP-1', name: 'Desk lamp', quantity: 1, unitPrice: 2500, discount: 0, total: 2500 }], subtotal: 2500, discount: 0, shipping: 690, taxes: [{ rateBps: 2200, base: 3190, tax: 702 }], tax: 702, total: 3892 },
+++=======
++     body: { lines: [{ sku: 'LAMP-1', name: 'Desk lamp', quantity: 1, unitPrice: 2500, discount: 0, total: 2500 }], subtotal: 2500, discount: 0, coupon: null, shipping: 690, tax: 702, total: 3892 },
+++>>>>>>> origin/feature-b
+    });
+    expect(call('GET', '/orders/O-1').status).toBe(404);
+    expect(mails).toEqual([]);
+@@@ -45,29 -49,47 +54,73 @@@ it('reports on the orders placed', () =
+    expect(call('GET', '/reports/bestsellers').body).toMatchObject([{ sku: 'LAMP-1', quantity: 1 }]);
+  });
+  
+++<<<<<<< HEAD
+ +it('reports the tax of a month by country and rate', () => {
+ +  call('POST', '/orders', { customerId: 'C-1', items: [{ sku: 'ATLAS-1', quantity: 1 }, { sku: 'COFFEE-1', quantity: 1 }] });
+ +  call('POST', '/orders', { customerId: 'C-2', items: [{ sku: 'COFFEE-1', quantity: 1 }, { sku: 'LAMP-1', quantity: 1 }] });
+ +  call('POST', '/orders', { customerId: 'C-2', items: [{ sku: 'RADIO-1', quantity: 1 }] });
+ +  call('POST', '/orders', { customerId: 'C-3', items: [{ sku: 'LAMP-1', quantity: 1 }] });
+ +  expect(call('POST', '/orders/O-3/cancel').status).toBe(200);
+ +  expect(call('GET', '/reports/tax/2026-03')).toEqual({
+ +    status: 200,
+ +    body: [
+ +      { country: 'DE', rateBps: 1900, base: 2425 + 590, tax: 573 },
+ +      { country: 'DE', rateBps: 700, base: 1552, tax: 109 },
+ +      { country: 'IT', rateBps: 2200, base: 810, tax: 178 },
+ +      { country: 'IT', rateBps: 1000, base: 1600, tax: 160 },
+ +      { country: 'IT', rateBps: 400, base: 4000, tax: 160 },
+ +    ],
+ +  });
+ +  expect(call('GET', '/reports/tax/2026-04')).toEqual({ status: 200, body: [] });
+ +});
+ +
+ +it('refuses a tax report for anything but a month', () => {
+ +  for (const month of ['2026-3', '2026-13', '2026-03-20', 'march']) {
+ +    expect(call('GET', `/reports/tax/${month}`)).toEqual({ status: 400, body: { error: `month must be like 2026-03, not ${month}` } });
+ +  }
+++=======
++ it('quotes and places an order with a coupon, in any case', () => {
++   const coupon = { code: 'SPRING10', kind: 'percent', amount: 250 };
++   expect(call('POST', '/quotes', { ...LAMP, couponCode: 'spring10' })).toMatchObject({ status: 200, body: { coupon, tax: 647, total: 3587 } });
++   expect(call('POST', '/quotes', { ...LAMP, couponCode: null })).toMatchObject({ status: 200, body: { coupon: null, total: 3892 } });
++   expect(call('POST', '/orders', { ...LAMP, couponCode: 'Spring10' })).toMatchObject({ status: 201, body: { id: 'O-1', coupon, total: 3587 } });
++   expect(call('GET', '/orders/O-1').body).toMatchObject({ coupon });
++   expect(mails[0]?.body).toContain('You saved 2.50.');
++   expect(call('GET', '/orders/O-1/invoice').body).toMatchObject({ text: expect.stringMatching(/^Coupon SPRING10 +-2\.50$/m) });
++ });
++ 
++ it('refuses a coupon it cannot take, for a quote as for an order', () => {
++   for (const path of ['/quotes', '/orders']) {
++     expect(call('POST', path, { ...LAMP, couponCode: 'WINTER5' })).toEqual({ status: 404, body: { error: 'unknown coupon WINTER5' } });
++     expect(call('POST', path, { ...LAMP, couponCode: 'old5' })).toEqual({ status: 422, body: { error: 'coupon OLD5 expired on 2026-03-19' } });
++     expect(call('POST', path, { ...LAMP, couponCode: 'SHIPFREE' })).toEqual({ status: 422, body: { error: 'coupon SHIPFREE needs goods worth at least 50.00 after discounts, not 25.00' } });
++   }
++   call('POST', '/orders', { ...LAMP, couponCode: 'SPRING10' });
++   expect(call('POST', '/quotes', { ...LAMP, couponCode: 'SPRING10' })).toEqual({ status: 422, body: { error: 'coupon SPRING10 was already used on order O-1' } });
++   call('POST', '/orders/O-1/cancel');
++   expect(call('POST', '/orders', { ...LAMP, couponCode: 'SPRING10' }).status).toBe(201);
++   expect(call('POST', '/quotes', { ...LAMP, couponCode: 7 })).toEqual({ status: 400, body: { error: 'couponCode must be a code, or null' } });
++   expect(call('POST', '/quotes', { ...LAMP, couponCode: ' ' }).status).toBe(400);
++ });
++ 
++ it('reports on the coupons used, without the cancelled orders', () => {
++   const twoLamps = { customerId: 'C-2', items: [{ sku: 'LAMP-1', quantity: 2 }] };
++   call('POST', '/orders', { ...LAMP, couponCode: 'SPRING10' });
++   call('POST', '/orders', { ...twoLamps, couponCode: 'SPRING10' });
++   call('POST', '/orders', { customerId: 'C-2', items: [{ sku: 'LAMP-1', quantity: 3 }], couponCode: 'SHIPFREE' });
++   call('POST', '/orders', { ...twoLamps, customerId: 'C-3', couponCode: 'SPRING10' });
++   expect(call('POST', '/orders/O-4/cancel').status).toBe(200);
++   expect(call('GET', '/reports/coupons')).toEqual({
++     status: 200,
++     body: [
++       { code: 'SPRING10', orders: 2, discount: 250 + 485 },
++       { code: 'SHIPFREE', orders: 1, discount: 0 },
++       { code: 'OLD5', orders: 0, discount: 0 },
++     ],
++   });
++   // Goods of 25.00, 50.00 and 75.00; a silver customer gets 3% off; the coupons took 2.50 and 4.85.
++   expect(call('GET', '/reports/sales').body).toMatchObject([{ orders: 3, goods: 15_000 - 375 - 735, discounts: 375 + 735 }]);
+++>>>>>>> origin/feature-b
+  });
+  
+  it('tells a malformed request from one that is refused', () => {
+diff --cc packages/api/src/app.ts
+index b5bf1f8,82f19df..0000000
+--- a/packages/api/src/app.ts
++++ b/packages/api/src/app.ts
+@@@ -29,5 -32,5 +32,9 @@@ export function createApp({ catalog, cu
+      .add('GET', '/orders/:id/invoice', order.invoice)
+      .add('GET', '/reports/sales', report.sales)
+      .add('GET', '/reports/bestsellers', report.top)
+++<<<<<<< HEAD
+ +    .add('GET', '/reports/tax/:month', report.tax);
+++=======
++     .add('GET', '/reports/coupons', report.coupons);
+++>>>>>>> origin/feature-b
+  }
+diff --cc packages/api/src/handlers/reports.ts
+index f144e64,7dfc986..0000000
+--- a/packages/api/src/handlers/reports.ts
++++ b/packages/api/src/handlers/reports.ts
+@@@ -1,12 -1,11 +1,23 @@@
+ +import { isMonth } from '@atlas/kernel';
+  import type { OrderRepository } from '@atlas/orders';
+++<<<<<<< HEAD
+ +import { bestsellers, monthlySales, taxReport } from '@atlas/reports';
+ +import { badRequest, type Handler } from '../http';
+++=======
++ import type { Coupon } from '@atlas/pricing';
++ import { bestsellers, couponUsage, monthlySales } from '@atlas/reports';
++ import type { Handler } from '../http';
+++>>>>>>> origin/feature-b
+  
+- export function reportHandlers(orders: OrderRepository) {
++ export function reportHandlers(orders: OrderRepository, coupons: readonly Coupon[]) {
+    const sales: Handler = () => ({ status: 200, body: monthlySales(orders.list()) });
+    const top: Handler = () => ({ status: 200, body: bestsellers(orders.list()) });
+++<<<<<<< HEAD
+ +  const tax: Handler = ({ month = '' }) =>
+ +    isMonth(month) ? { status: 200, body: taxReport(orders.list(), month) } : badRequest(`month must be like 2026-03, not ${month}`);
+ +  return { sales, top, tax };
+++=======
++   const couponReport: Handler = () => ({ status: 200, body: couponUsage(orders.list(), coupons.map((coupon) => coupon.code)) });
++   return { sales, top, coupons: couponReport };
+++>>>>>>> origin/feature-b
+  }
+diff --cc packages/documents/src/documents.test.ts
+index 593bad8,67f1ef5..0000000
+--- a/packages/documents/src/documents.test.ts
++++ b/packages/documents/src/documents.test.ts
+@@@ -4,12 -5,16 +5,23 @@@ import type { Coupon } from '@atlas/pri
+  import { expect, it } from 'vitest';
+  import { confirmationMail, renderInvoice } from './index';
+  
+ -const [alba, nord] = SAMPLE_CUSTOMERS as [Customer, Customer];
+ +const [alba, nord, harbor] = SAMPLE_CUSTOMERS as [Customer, Customer, Customer];
+ +const lumiere: Customer = { id: 'C-4', name: 'Librairie Lumière', country: 'FR', tier: 'standard' };
+  
+++<<<<<<< HEAD
+ +function order(customer: Customer, ...items: [sku: string, quantity: number][]): Order {
+ +  const service = new OrderService({ catalog: new Catalog(SAMPLE_PRODUCTS), customers: new CustomerDirectory([...SAMPLE_CUSTOMERS, lumiere]), orders: new OrderRepository() });
+ +  const placed = service.place({ customerId: customer.id, items: items.map(([sku, quantity]) => ({ sku, quantity })) }, '2026-03-20');
+++=======
++ const COUPONS: Coupon[] = [
++   { code: 'SPRING10', validUntil: '2026-03-31', minimumGoods: 0, benefit: { kind: 'percent', percent: 10 } },
++   { code: 'SHIPFREE', validUntil: '2026-03-31', minimumGoods: 0, benefit: { kind: 'free-shipping' } },
++ ];
++ 
++ function order(customer: Customer, sku: string, quantity: number, couponCode?: string): Order {
++   const service = new OrderService({ catalog: new Catalog(SAMPLE_PRODUCTS), customers: new CustomerDirectory(SAMPLE_CUSTOMERS), orders: new OrderRepository(), coupons: COUPONS });
++   const placed = service.place({ customerId: customer.id, items: [{ sku, quantity }], ...(couponCode ? { couponCode } : {}) }, '2026-03-20');
+++>>>>>>> origin/feature-b
+    if (!placed.ok) throw new Error(placed.error);
+    return placed.value;
+  }
+@@@ -29,34 -34,37 +41,57 @@@ it('prints an invoice', () => 
+    ]);
+  });
+  
+ +it('prints one tax row per rate, the highest first', () => {
+ +  expect(renderInvoice(order(lumiere, ['ATLAS-1', 1]), lumiere).split('\n').slice(-5)).toEqual([
+ +    'Subtotal                                   40.00',
+ +    'Shipping                                    7.90',
+ +    'Tax 20% on 7.90                             1.58',
+ +    'Tax 5.5% on 40.00                           2.20',
+ +    'Total                                      51.68',
+ +  ]);
+ +});
+ +
+ +it('prints no tax row on an order without tax', () => {
+ +  expect(renderInvoice(order(harbor, ['LAMP-1', 1]), harbor).split('\n').slice(-4)).toEqual([
+ +    'Subtotal                                   25.00',
+ +    'Discount                                   -1.75',
+ +    'Shipping                                   19.90',
+ +    'Total                                      43.15',
+ +  ]);
+ +});
+ +
+  it('prints the discount and free shipping when there are any', () => {
+ -  const invoice = renderInvoice(order(nord, 'RADIO-1', 10), nord);
+ +  const invoice = renderInvoice(order(nord, ['RADIO-1', 10]), nord);
+    expect(invoice).toMatch(/^Discount +-48\.00$/m);
+    expect(invoice).toMatch(/^Shipping +free$/m);
+ +  expect(invoice).toMatch(/^Tax 19% on 552\.00 +104\.88$/m);
+  });
+  
++ it('prints the coupon on a row of its own, under the discount', () => {
++   expect(renderInvoice(order(alba, 'LAMP-1', 1, 'spring10'), alba).split('\n').slice(6)).toEqual([
++     'Subtotal                                   25.00',
++     'Coupon SPRING10                            -2.50',
++     'Shipping                                    6.90',
++     'Tax                                         6.47',
++     'Total                                      35.87',
++   ]);
++   const lines = renderInvoice(order(nord, 'RADIO-1', 10, 'SPRING10'), nord).split('\n');
++   expect(lines.findIndex((line) => /^Coupon SPRING10 +-55\.20$/.test(line))).toBe(lines.findIndex((line) => line.startsWith('Discount')) + 1);
++ });
++ 
++ it('prints a free-shipping coupon as such', () => {
++   const invoice = renderInvoice(order(alba, 'LAMP-1', 1, 'SHIPFREE'), alba);
++   expect(invoice).toMatch(/^Coupon SHIPFREE +free shipping$/m);
++   expect(invoice).toMatch(/^Shipping +free$/m);
++ });
++ 
++ it('counts the coupon in what the customer saved', () => {
++   expect(confirmationMail(order(alba, 'LAMP-1', 1, 'SPRING10'), alba).body).toContain('You saved 2.50.');
++   expect(confirmationMail(order(nord, 'RADIO-1', 10, 'SPRING10'), nord).body).toContain('You saved 103.20.');
++ });
++ 
+  it('confirms an order by mail, with what the customer saved', () => {
+ -  expect(confirmationMail(order(alba, 'LAMP-1', 1), alba)).toEqual({
+ +  expect(confirmationMail(order(alba, ['LAMP-1', 1]), alba)).toEqual({
+      subject: 'Your order O-1',
+      body: 'Dear Libreria Alba,\nthank you for your order of 1 x Desk lamp.\nThe total is 38.92, tax included.',
+    });
+diff --cc packages/orders/src/service.ts
+index 85b8f24,067a82f..0000000
+--- a/packages/orders/src/service.ts
++++ b/packages/orders/src/service.ts
+@@@ -1,7 -1,7 +1,13 @@@
+  import type { Catalog } from '@atlas/catalog';
+++<<<<<<< HEAD
+ +import type { Customer, CustomerDirectory } from '@atlas/customers';
+ +import { err, idSequence, ok, type Day, type Result } from '@atlas/kernel';
+ +import { quote, type Item, type Quote } from '@atlas/pricing';
+++=======
++ import type { CustomerDirectory } from '@atlas/customers';
++ import { err, formatCents, idSequence, ok, type Cents, type Day, type Result } from '@atlas/kernel';
++ import { normalizeCouponCode, quote, type Coupon, type Item, type Quote } from '@atlas/pricing';
+++>>>>>>> origin/feature-b
+  import { NEXT_STATUS, type Order, type OrderStatus } from './order';
+  import type { OrderRepository } from './repository';
+  
+@@@ -28,19 -33,26 +39,38 @@@ export class OrderService 
+  
+    constructor(parts: OrderServiceParts) {
+      this.parts = parts;
++     this.coupons = new Map((parts.coupons ?? []).map((coupon) => [normalizeCouponCode(coupon.code), coupon]));
+    }
+  
+++<<<<<<< HEAD
+ +  /** What the order would cost, without placing it. */
+ +  quote(request: OrderRequest): Result<Quote> {
+ +    const priced = this.price(request);
+ +    return priced.ok ? ok(priced.value.quote) : priced;
+ +  }
+ +
+ +  place(request: OrderRequest, today: Day): Result<Order> {
+ +    const priced = this.price(request);
+++=======
++   /** What the order would cost today, without placing it. A quote is refused for the same reasons as an order. */
++   quote(request: OrderRequest, today: Day): Result<Quote> {
++     const customer = this.parts.customers.find(request.customerId);
++     if (!customer.ok) return customer;
++     const items = this.resolve(request.items);
++     if (!items.ok) return items;
++     const plain = quote(items.value, customer.value);
++     if (request.couponCode === undefined) return ok(plain);
++     const coupon = this.usableCoupon(request.couponCode, request.customerId, plain.subtotal - plain.discount, today);
++     if (!coupon.ok) return coupon;
++     return ok(quote(items.value, customer.value, coupon.value));
++   }
++ 
++   place(request: OrderRequest, today: Day): Result<Order> {
++     const priced = this.quote(request, today);
+++>>>>>>> origin/feature-b
+      if (!priced.ok) return priced;
+ -    const order: Order = { id: this.nextId(), customerId: request.customerId, placedOn: today, status: 'placed', quote: priced.value };
+ +    const { customer, quote } = priced.value;
+ +    const order: Order = { id: this.nextId(), customerId: customer.id, country: customer.country, placedOn: today, status: 'placed', quote };
+      this.parts.orders.save(order);
+      return ok(order);
+    }
+@@@ -55,12 -67,17 +85,26 @@@
+      return ok(order);
+    }
+  
+++<<<<<<< HEAD
+ +  private price(request: OrderRequest): Result<{ customer: Customer; quote: Quote }> {
+ +    const customer = this.parts.customers.find(request.customerId);
+ +    if (!customer.ok) return customer;
+ +    const items = this.resolve(request.items);
+ +    if (!items.ok) return items;
+ +    return ok({ customer: customer.value, quote: quote(items.value, customer.value) });
+++=======
++   /** The coupon of a code, if this customer may use it today on goods worth this much after the other discounts. */
++   private usableCoupon(code: string, customerId: string, goods: Cents, today: Day): Result<Coupon> {
++     const coupon = this.coupons.get(normalizeCouponCode(code));
++     if (!coupon) return err(`unknown coupon ${code.trim()}`);
++     if (today > coupon.validUntil) return err(`coupon ${coupon.code} expired on ${coupon.validUntil}`);
++     if (goods < coupon.minimumGoods) return err(`coupon ${coupon.code} needs goods worth at least ${formatCents(coupon.minimumGoods)} after discounts, not ${formatCents(goods)}`);
++     const used = this.parts.orders
++       .ofCustomer(customerId)
++       .find((order) => order.status !== 'cancelled' && order.quote.coupon !== null && normalizeCouponCode(order.quote.coupon.code) === normalizeCouponCode(coupon.code));
++     if (used) return err(`coupon ${coupon.code} was already used on order ${used.id}`);
++     return ok(coupon);
+++>>>>>>> origin/feature-b
+    }
+  
+    private resolve(requested: readonly RequestedItem[]): Result<Item[]> {
+diff --cc packages/pricing/src/index.ts
+index 67e1e88,f1d515a..0000000
+--- a/packages/pricing/src/index.ts
++++ b/packages/pricing/src/index.ts
+@@@ -1,2 -1,2 +1,7 @@@
+++<<<<<<< HEAD
+ +export { quote } from './calculate';
+ +export type { Item, Quote, QuoteLine, TaxLine } from './model';
+++=======
++ export { normalizeCouponCode, type Coupon, type CouponBenefit } from './coupon';
++ export { quote, type AppliedCoupon, type Item, type Quote, type QuoteLine } from './quote';
+++>>>>>>> origin/feature-b
+diff --cc packages/reports/src/reports.test.ts
+index 68a70e7,08beeff..0000000
+--- a/packages/reports/src/reports.test.ts
++++ b/packages/reports/src/reports.test.ts
+@@@ -1,15 -1,14 +1,28 @@@
+ +import type { Country } from '@atlas/customers';
+  import type { Order, OrderStatus } from '@atlas/orders';
+++<<<<<<< HEAD
+ +import type { TaxLine } from '@atlas/pricing';
+ +import { describe, expect, it } from 'vitest';
+ +import { bestsellers, monthlySales, taxReport } from './index';
+ +
+ +let count = 0;
+ +function order(placedOn: string, sku: string, quantity: number, status: OrderStatus = 'paid', country: Country = 'IT', taxes: TaxLine[] = [{ rateBps: 2200, base: quantity * 1000 + 400, tax: 200 }]): Order {
+ +  const subtotal = quantity * 1000;
+ +  const lines = [{ sku, name: `Product ${sku}`, quantity, unitPrice: 1000, discount: 100, total: subtotal - 100 }];
+ +  const tax = taxes.reduce((total, line) => total + line.tax, 0);
+ +  return { id: `O-${++count}`, customerId: 'C-1', country, placedOn, status, quote: { lines, subtotal, discount: 100, shipping: 500, taxes, tax, total: subtotal + 400 + tax } };
+++=======
++ import type { AppliedCoupon } from '@atlas/pricing';
++ import { expect, it } from 'vitest';
++ import { bestsellers, couponUsage, monthlySales } from './index';
++ 
++ let count = 0;
++ function order(placedOn: string, sku: string, quantity: number, status: OrderStatus = 'paid', coupon: AppliedCoupon | null = null): Order {
++   const subtotal = quantity * 1000;
++   const lines = [{ sku, name: `Product ${sku}`, quantity, unitPrice: 1000, discount: 100, total: subtotal - 100 }];
++   const off = coupon?.discount ?? 0;
++   return { id: `O-${++count}`, customerId: 'C-1', placedOn, status, quote: { lines, subtotal, discount: 100, coupon, shipping: 500, tax: 200, total: subtotal - off + 600 } };
+++>>>>>>> origin/feature-b
+  }
+  
+  const ORDERS = [order('2026-03-02', 'A', 1), order('2026-02-10', 'B', 5), order('2026-03-31', 'A', 2), order('2026-03-31', 'B', 9, 'cancelled')];
+@@@ -29,39 -42,15 +56,53 @@@ it('lists the products that sold most'
+    expect(bestsellers(ORDERS, 1)).toHaveLength(1);
+  });
+  
+++<<<<<<< HEAD
+ +describe('the tax report', () => {
+ +  const TAXED = [
+ +    order('2026-03-05', 'A', 1, 'paid', 'IT', [
+ +      { rateBps: 2200, base: 810, tax: 178 },
+ +      { rateBps: 400, base: 4000, tax: 160 },
+ +    ]),
+ +    order('2026-03-06', 'A', 1, 'placed', 'FR', [
+ +      { rateBps: 2000, base: 790, tax: 158 },
+ +      { rateBps: 550, base: 4000, tax: 220 },
+ +    ]),
+ +    order('2026-03-07', 'A', 1, 'shipped', 'IT', [
+ +      { rateBps: 2200, base: 3190, tax: 702 },
+ +      { rateBps: 1000, base: 1600, tax: 160 },
+ +    ]),
+ +    order('2026-03-08', 'A', 1, 'paid', 'DE', [{ rateBps: 700, base: 1600, tax: 112 }]),
+ +    order('2026-03-09', 'A', 1, 'paid', 'US', []),
+ +    order('2026-03-10', 'A', 1, 'cancelled', 'DE', [{ rateBps: 1900, base: 3090, tax: 587 }]),
+ +    order('2026-04-01', 'A', 1, 'paid', 'FR', [{ rateBps: 2000, base: 3290, tax: 658 }]),
+ +  ];
+ +
+ +  it('adds up what was charged on and the tax for each country and rate in the month', () => {
+ +    expect(taxReport(TAXED, '2026-03')).toEqual([
+ +      { country: 'DE', rateBps: 700, base: 1600, tax: 112 },
+ +      { country: 'FR', rateBps: 2000, base: 790, tax: 158 },
+ +      { country: 'FR', rateBps: 550, base: 4000, tax: 220 },
+ +      { country: 'IT', rateBps: 2200, base: 4000, tax: 880 },
+ +      { country: 'IT', rateBps: 1000, base: 1600, tax: 160 },
+ +      { country: 'IT', rateBps: 400, base: 4000, tax: 160 },
+ +    ]);
+ +  });
+ +
+ +  it('counts only the orders of the month, and is empty for a month without any', () => {
+ +    expect(taxReport(TAXED, '2026-04')).toEqual([{ country: 'FR', rateBps: 2000, base: 3290, tax: 658 }]);
+ +    expect(taxReport(TAXED, '2026-05')).toEqual([]);
+ +  });
+++=======
++ it('lists every coupon with its orders and what it took off, the most used first, without the cancelled orders', () => {
++   expect(couponUsage(WITH_COUPONS, ['WINTER5', 'SHIPFREE', 'SPRING10'])).toEqual([
++     { code: 'SPRING10', orders: 2, discount: 780 },
++     { code: 'SHIPFREE', orders: 1, discount: 0 },
++     { code: 'WINTER5', orders: 0, discount: 0 },
++   ]);
++   expect(couponUsage(WITH_COUPONS)).toEqual([
++     { code: 'SPRING10', orders: 2, discount: 780 },
++     { code: 'SHIPFREE', orders: 1, discount: 0 },
++   ]);
++   expect(couponUsage(ORDERS)).toEqual([]);
+++>>>>>>> origin/feature-b
+  });
+diff --cc packages/reports/tsconfig.json
+index 98ee7af,a291e8c..0000000
+--- a/packages/reports/tsconfig.json
++++ b/packages/reports/tsconfig.json
+@@@ -2,7 -2,6 +2,10 @@@
+    "extends": "../../tsconfig.base.json",
+    "references": [
+      { "path": "../kernel" },
+++<<<<<<< HEAD
+ +    { "path": "../customers" },
+++=======
+++>>>>>>> origin/feature-b
+      { "path": "../pricing" },
+      { "path": "../orders" }
+    ]
+* Unmerged path packages/pricing/src/quote.test.ts
+* Unmerged path packages/pricing/src/quote.ts

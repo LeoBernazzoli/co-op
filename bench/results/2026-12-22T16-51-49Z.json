@@ -1,0 +1,1545 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-22T16:51:49.555Z",
+  "finishedAt": "2026-12-22T17:08:23.743Z",
+  "mode": "claude",
+  "withCoop": false,
+  "coop": null,
+  "fixtures": null,
+  "scenario": "py-service",
+  "stagger": null,
+  "environment": {
+    "node": "v22.22.0",
+    "platform": "darwin-arm64",
+    "git": "2.50.1 (Apple Git-155)",
+    "claude": "2.1.341 (Claude Code)",
+    "toolchain": "Python 3.12.9"
+  },
+  "sessionConfig": {
+    "permissionMode": "acceptEdits",
+    "settingSources": "project,local",
+    "allowedTools": [
+      "Bash(python3 -m compileall:*)",
+      "Bash(python3 -m unittest)",
+      "Bash(python3 -m unittest:*)"
+    ],
+    "model": "claude-opus-5-5",
+    "timeoutMin": 45
+  },
+  "tasks": {
+    "feature-a": {
+      "file": "tasks/py-service/feature-a.md",
+      "sha256": "44d92c24747eccb1f71539c06169a7a13059c84a3e41e97aff8d60f2db625033"
+    },
+    "feature-b": {
+      "file": "tasks/py-service/feature-b.md",
+      "sha256": "aeda8047657a9d39e7777bfa5f07c5458f38042fb242e08eb601b70c35574668"
+    }
+  },
+  "artifacts": "results/2026-12-22T16-51-49Z/",
+  "summary": {
+    "runs": 4,
+    "validRuns": 4,
+    "outcomes": {
+      "clean": 0,
+      "textual-conflict": 1,
+      "semantic-conflict": 3,
+      "broken-branch": 0,
+      "invalid": 0
+    },
+    "failedRuns": 0,
+    "textualConflictRate": 0.25,
+    "collisionRate": 1,
+    "duplicatedWorkRate": 0,
+    "conflictFiles": 1,
+    "conflictHunks": 1,
+    "duplicatedNames": 0,
+    "stackedRuns": 0,
+    "stackedOutcomes": {
+      "clean": 0,
+      "textual-conflict": 0,
+      "semantic-conflict": 0,
+      "broken-branch": 0
+    },
+    "mergedBuildFailures": 0,
+    "mergedTestFailures": 3,
+    "sessionCostUsd": 5.9772,
+    "coop": null
+  },
+  "runs": [
+    {
+      "index": 1,
+      "appTree": "0206df086788b2ae66e9f5f799aa90faf95c7739",
+      "durationMs": 237778,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 150742,
+          "ok": true,
+          "numTurns": 40,
+          "costUsd": 0.872117,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 24,
+            "outputTokens": 16552,
+            "cacheReadInputTokens": 536705,
+            "cacheCreationInputTokens": 54205
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "cd toolshed && python3 - <<'EOF'\nimport re, pathlib\ndef sub(path, pairs):\n    p = pathlib.Path(path); s = p.read_text()\n    for a, b in pairs:\n        assert a in s, (path, a)\n        s = s.replace(a,"
+            }
+          ],
+          "finalMessage": "Per-category late fees and the new loan date names are both in. `python3 -m compileall -qf .` and `python3 -m unittest` (46 tests) both pass, and nothing is committed.\n\n**Renames**\n- `Loan` now uses `lent_on`, `due_on` and `returned_on`, with no aliases. The same names are used in the SQLite `loans` table, in `sqlite.py`, and everywhere the code reads them: the service, CLI, reports, serializer and tests.\n- I also renamed the parameter of `due_date(member, taken)` to `lent_on`.\n- The API JSON still sends `taken`, `due` and `returned`, and the CLI prints the same lines; only the amounts change.\n\n**Fees** (`toolshed/rules/fees.py`)\n- The daily fees are in `DAILY_FEES = {\"hand\": 20, \"power\": 60, \"garden\": 35}`, with `FREE_DAYS = 1` and `MAX_FEE` still 1500.\n- `late_fee(loan, item, today)` charges `min(1500, max(0, days_late − 1) × fee for the category)`. `days_late` is unchanged and still counts the free day.\n- `late_fee` raises a `ValueError` if the item isn't the one on the loan. This is a guard I added, not something you asked for.\n\n**Callers**\n- **Returning an item:** `give_back` looks up the loan's item before working out the fee.\n- **Overdue report:** it uses the item map it was already building.\n- **Borrowing check:** `refusal` now has an extra argument, `refusal(member, item, loans, items, today)`, where `items` maps each item id of the member's loans to its `Item`. `LoanService.lend` builds that map from the catalogue.\n\n**Tests**\n- The new fee tests cover each category, the free first day (zero for all three categories), the ceiling, and the item check.\n- The borrowing-limit test now shows that the category matters: a hand-tool loan plus a garden-tool loan is refused (1210 cents), while two hand-tool loans are allowed (880 cents).\n- New expected amounts elsewhere: return of a hand tool 4 days late is 60 (power: 180), overdue report 660 / 20, API overdue 60, CLI `$0.60` and `$3.00`.\n\n**Things to know**\n- `OverdueRow.due` is a field on the report row, not on `Loan`, so I left it as it is. Rename it too if you want the new names everywhere.\n- Any local `toolshed.db` files still have the old columns, and `CREATE TABLE IF NOT EXISTS` won't update them, so delete them and re-run `seed`.",
+          "commit": "e7c4207b77fe688f5ee3abcd4c06a2ea6f3f6007",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "tests/helpers.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_cli.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_fees.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_loans.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_periods.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_reports.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_storage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/models/loan.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/overdue.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/usage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/fees.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/periods.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/services/loans.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/schema.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/sqlite.py",
+                "status": "M"
+              }
+            ],
+            "insertions": 121,
+            "deletions": 81
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 95877,
+          "ok": true,
+          "numTurns": 22,
+          "costUsd": 0.5647173999999999,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 22,
+            "outputTokens": 11466,
+            "cacheReadInputTokens": 350587,
+            "cacheCreationInputTokens": 33149
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='toolshed/cli.py'; s=open(p).read()\ns=s.replace(\"from toolshed.reports.overdue import overdue\\n\",\"from toolshed.reports.overdue import overdue\\nfrom toolshed.reports.stat"
+            }
+          ],
+          "finalMessage": "The member statement now works as a report, as `toolshed statement <member>` and as `GET /members/<id>/statement`. `python3 -m compileall -qf .` passes, and `python3 -m unittest` passes all 54 tests (43 existing, 11 new). Nothing is committed.\n\n**What it gives you.** `statement(storage, member_id, today)` in `toolshed/reports/statement.py` returns the member, the open loans (due first at the top), the returned loans (latest return at the top) and the totals: how many loans are open, how many are late, and all fees summed. Ties are broken by loan id. An unknown member raises the usual \"no member with id\" error. A member with no loans gets an empty statement.\n\n**Fees** come only from `late_fee` and `days_late` in `toolshed/rules/fees.py`, and \"late\" uses the existing `loan.is_overdue`. A test checks that a fee hitting the cap matches `MAX_FEE`.\n\n**Command line**, using the seed data with `--today 2026-03-20`:\n```\nAmara Okafor\nL0001  Cordless drill  taken 2026-02-28, due 2026-03-14, 6 days late, $1.50\n1 open, 1 late, fees $1.50\n```\nA member with no loans prints their name, then `No loans`.\n\n**API:** `{\"member\": {...}, \"open\": [...], \"returned\": [...], \"totals\": {\"open\", \"late\", \"fees\"}}`. Dates are ISO and fees are in cents. `member` is the same object `GET /members/<id>` returns.\n\nA few choices you may want to check in the diff:\n- **Loan ids:** every row also shows the loan id, as the `overdue` command does, so the desk can go straight to `return` or `renew`.\n- **Days on the command line:** the report and the JSON keep `days_left` negative when a loan is late, as you asked. The printed line says \"6 days late\" or \"4 days left\" instead of a negative number.\n- **Field names:** in the JSON each row has `loan`, `item`, `taken`, then `due` and `days_left` for open loans or `returned` and `days_late` for returned ones, plus `fee`. These names become part of the API, so rename them before you commit if you'd like others.\n- **Member lookup:** the report checks storage itself and raises `NotFound` rather than calling `MemberService`, because the other reports only depend on storage and rules. The error message is the same.",
+          "commit": "ccb4054c5b17bca6207daa0de1d0d74f25bbff37",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "tests/test_cli.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_reports.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/app.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/statement.py",
+                "status": "A"
+              }
+            ],
+            "insertions": 210,
+            "deletions": 1
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "tests/test_cli.py",
+        "tests/test_http.py",
+        "tests/test_reports.py",
+        "toolshed/cli.py",
+        "toolshed/http/serialize.py"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": true,
+        "conflictFiles": 0,
+        "conflictHunks": 0,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": true,
+            "conflicts": []
+          }
+        ]
+      },
+      "checks": {
+        "merged": {
+          "ok": false,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 60
+          },
+          "test": {
+            "ok": false,
+            "exitCode": 1,
+            "timedOut": false,
+            "durationMs": 157,
+            "tests": {
+              "passed": 49,
+              "failed": 8,
+              "total": 57
+            },
+            "output": "======================================================================\nERROR: test_lists_open_loans_due_first_at_the_top (tests.test_reports.StatementTest.test_lists_open_loans_due_first_at_the_top)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<workspace>/integration/tests/test_reports.py\", line 33, in setUp\n    self.storage.save_loan(make_loan(\"L0001\", \"T0002\", \"M0002\", due=date(2026, 3, 18)))\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace>/integration/tests/helpers.py\", line 12, in make_loan\n    return Loan(**{\"id\": id, \"item_id\": item_id, \"member_id\": member_id, \"lent_on\": date(2026, 3, 1), \"due_on\": date(2026, 3, 8), **fields})\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nTypeError: Loan.__init__() got an unexpected keyword argument 'due'\n\n======================================================================\nERROR: test_lists_returned_loans_the_latest_return_first (tests.test_reports.StatementTest.test_lists_returned_loans_the_latest_return_first)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<workspace>/integration/tests/test_reports.py\", line 33, in setUp\n    self.storage.save_loan(make_loan(\"L0001\", \"T0002\", \"M0002\", due=date(2026, 3, 18)))\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace>/integration/tests/helpers.py\", line 12, in make_loan\n    return Loan(**{\"id\": id, \"item_id\": item_id, \"member_id\": member_id, \"lent_on\": date(2026, 3, 1), \"due_on\": date(2026, 3, 8), **fields})\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nTypeError: Loan.__init__() got an unexpected keyword argument 'due'\n\n======================================================================\nERROR: test_totals_count_open_and_late_loans_and_sum_every_fee (tests.test_reports.StatementTest.test_totals_count_open_and_late_loans_and_sum_every_fee)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<workspace>/integration/tests/test_reports.py\", line 33, in setUp\n    self.storage.save_loan(make_loan(\"L0001\", \"T0002\", \"M0002\", due=date(2026, 3, 18)))\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace>/integration/tests/helpers.py\", line 12, in make_loan\n    return Loan(**{\"id\": id, \"item_id\": item_id, \"member_id\": member_id, \"lent_on\": date(2026, 3, 1), \"due_on\": date(2026, 3, 8), **fields})\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nTypeError: Loan.__init__() got an unexpected keyword argument 'due'\n\n----------------------------------------------------------------------\nRan 57 tests in 0.088s\n\nFAILED (errors=8)"
+          }
+        },
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 65
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 118,
+            "tests": {
+              "passed": 46,
+              "failed": 0,
+              "total": 46
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 65
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 126,
+            "tests": {
+              "passed": 54,
+              "failed": 0,
+              "total": 54
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": []
+        },
+        "newExports": {
+          "feature-a": [],
+          "feature-b": [
+            "OpenRow",
+            "ReturnedRow",
+            "Statement",
+            "Totals",
+            "print_statement",
+            "statement",
+            "statement_json"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 84372,
+        "ok": true,
+        "numTurns": 22,
+        "costUsd": 0.588671,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 26,
+          "outputTokens": 7831,
+          "cacheReadInputTokens": 506215,
+          "cacheCreationInputTokens": 41338
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration; python3 - <<'EOF'\np='toolshed/reports/statement.py'\ns=open(p).read()\ns=s.replace('names = {item.id: item.name"
+          },
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration; sed -i '' -e '30,80s/due=date/due_on=date/g' -e '30,80s/returned=date/returned_on=date/g' -e '30,80s/taken=da"
+          }
+        ],
+        "finalMessage": "The merge is finished. `python3 -m compileall -qf .` runs cleanly, and all 57 tests pass under `python3 -m unittest`.\n\n**What broke:** git found no textual conflict, but the two branches clashed in meaning:\n- feature-a renamed the loan's date fields (`taken`/`due`/`returned` became `lent_on`/`due_on`/`returned_on`). It also changed `late_fee(loan, today)` to `late_fee(loan, item, today)`, so the fee depends on the kind of tool (hand 20¢, power 60¢, garden 35¢ a day, first day late free).\n- feature-b added the member statement, which was written against the old field names and the old flat 25¢-a-day fee.\n\n**What I changed:**\n- **`toolshed/reports/statement.py`:** the statement now uses the new field names and passes each loan's item to `late_fee`. The statement's own row fields and the API keys stay as they were (`taken`, `due`, `returned`), the same way feature-a kept them in the overdue report and `loan_json`.\n- **feature-b's tests** (`tests/test_reports.py`, `tests/test_http.py`, `tests/test_cli.py`):\n  - The test loans now use the new field names.\n  - I recalculated the expected fees with feature-a's rules. For example, a drill 12 days late now costs 660¢ instead of 300¢, and the CLI's drill 6 days late is $3.00, the same figure feature-a's own overdue test expects.\n  - One test called `late_fee` directly, so it now looks up the item first and passes it in.\n\nI didn't touch git: nothing is staged or committed, and no files needed deleting.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 81
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 126,
+            "tests": {
+              "passed": 57,
+              "failed": 0,
+              "total": 57
+            }
+          }
+        }
+      },
+      "outcome": "semantic-conflict"
+    },
+    {
+      "index": 2,
+      "appTree": "0206df086788b2ae66e9f5f799aa90faf95c7739",
+      "durationMs": 245722,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 178463,
+          "ok": true,
+          "numTurns": 39,
+          "costUsd": 0.9100232,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 22,
+            "outputTokens": 19993,
+            "cacheReadInputTokens": 417176,
+            "cacheCreationInputTokens": 53330
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "cd toolshed; for f in models/*.py rules/*.py storage/*.py services/loans.py services/members.py reports/*.py http/*.py cli.py seed.py money.py; do echo \"=== $f\"; cat $f; done"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd toolshed && python3 - <<'EOF'\nimport re, pathlib\ndef sub(path, pairs):\n    p = pathlib.Path(path); s = p.read_text()\n    for a, b in pairs:\n        assert a in s, (path, a); s = s.replace(a, b)\n   "
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-a/toolshed && python3 - <<'EOF'\nimport pathlib\ndef sub(path, pairs):\n    p = pathlib.Path(path); s = p.read_text()\n   "
+            }
+          ],
+          "finalMessage": "Both checks pass: `python3 -m compileall -qf .` is clean and `python3 -m unittest` runs 50 tests, all OK. Nothing is committed.\n\n**Renames.** `Loan` now has `lent_on`, `due_on` and `returned_on`, with no aliases. The new names are used everywhere: the services, the reports, the SQLite columns and the tests. The API JSON still says `taken`, `due` and `returned`, and the command line prints the same lines, with only the amounts changing.\n\n**Fees** (`toolshed/rules/fees.py`)\n- Per-day fee by category: 20 cents for hand tools, 60 for power tools, 35 for garden tools. The first day late is free and the ceiling stays at 1500.\n- `late_fee(loan, item, today)` raises an error if the item isn't the loan's item, so a wrong item can't silently give the wrong fee.\n- `days_late` still counts every day, the free one included.\n\n**Where fees are used**\n- **Returning an item** looks up the loan's item to work out the fee.\n- **The overdue report** uses the item of each loan.\n- **The check before borrowing:** `refusal` takes a new `loan_items` argument, which maps each past loan's item id to its item. `LoanService.lend` builds it, so past fees are charged at the rate of what was lent then, not what is being borrowed now.\n\n**Three changes you didn't ask for**\n- The overdue report row's `due` field is now `due_on`, to match.\n- The parameter of `due_date` is now `lent_on`.\n- `seed.py` still has a local variable called `returned`. It's just a name for a loan, so I left it.\n\n**Tests.** I changed the amounts to the new fees: for example, the CLI overdue line is now $3.00 and the CLI return fee is $0.60. I added tests for:\n- each category's daily fee, and that every category has one\n- the free day in each category\n- the ceiling in each category\n- the error when the item doesn't match the loan\n- the return fee by category\n- the overdue report's free day\n- the borrowing check using each past loan's own item, in both `refusal` and `LoanService.lend`\n\nThe old fee-limit test had to be rebuilt: at 60 cents a day, a single drill loan 23 days late is already over the 1000-cent limit, so the old \"one loan is fine\" case no longer held.",
+          "commit": "927363eafa9ff359c8cf4971f8562c4f1a226302",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "tests/helpers.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_cli.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_fees.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_loans.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_periods.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_reports.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_storage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/models/loan.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/overdue.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/usage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/fees.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/periods.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/services/loans.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/schema.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/sqlite.py",
+                "status": "M"
+              }
+            ],
+            "insertions": 145,
+            "deletions": 83
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 109693,
+          "ok": true,
+          "numTurns": 27,
+          "costUsd": 0.6437458,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 24,
+            "outputTokens": 12712,
+            "cacheReadInputTokens": 419249,
+            "cacheCreationInputTokens": 38195
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in toolshed/reports/*.py toolshed/rules/fees.py toolshed/rules/periods.py toolshed/models/*.py toolshed/money.py toolshed/errors.py toolshed/cli.py toolshed/http/*.py toolshed/storage/base.py to"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nfrom pathlib import Path\np = Path(\"tests/test_reports.py\")\ns = p.read_text()\ns = s.replace(\"from tests.helpers import TODAY, make_loan, make_storage\\n\", \"from tests.helpers import TO"
+            }
+          ],
+          "finalMessage": "The member statement now works as a report, as `toolshed statement <member>` on the command line, and as `GET /members/<id>/statement` in the API. `python3 -m compileall -qf .` and `python3 -m unittest` both pass (52 tests, the existing ones included). Nothing is committed; one file is new and six are modified.\n\n**The report** (`toolshed/reports/statement.py`)\n- `statement(storage, member_id, today)` lists open loans with the one due first at the top, then returned loans with the latest return at the top. When two loans tie on date, the loan id breaks the tie.\n- Every row includes the loan id along with the fields you listed, because it's what the desk needs to run `return` or `renew`.\n- Fees and days late come only from `late_fee` and `days_late` in `toolshed/rules/fees.py`. \"Late\" means the same as in the overdue report, so a loan due today counts as not late.\n- An unknown member gives the usual `no member with id 'M9999'` error. A member with no loans gets an empty statement with zero totals.\n\n**On the command line**, with the sample data on 2026-03-20:\n```\nAmara Okafor\nL0001  Cordless drill  taken 2026-02-28, due 2026-03-14, 6 days late, $1.50\n1 open, 1 late, fees $1.50\n```\n- I print a late open loan as \"6 days late\" rather than \"-6 days left\", and one still on time as \"4 days left\". The negative number is still there in the report and in the API.\n- With no loans it prints the member's name and then `No loans`, with no totals line.\n\n**In the API**, the response has `member` (the same shape as `GET /members/<id>`), `open`, `returned` and `totals`.\n- Each `open` row has `loan`, `item`, `taken`, `due`, `days_left` and `fee`.\n- Each `returned` row has `loan`, `item`, `taken`, `returned`, `days_late` and `fee`.\n- `totals` has `open`, `late` and `fees`.\n- Dates are ISO and fees are in cents.\n\n**Tests:**\n- **Report:** the order of both lists, all fields and totals, a loan due today, the fee cap, a member with no loans, and an unknown member.\n- **Command:** three seeded members, a member with no loans, and an unknown member.\n- **Endpoint:** a full statement, an empty one, and a 404.\n\nI didn't add the new command to the README's examples.",
+          "commit": "9895c07c43dd58ea818fd1561e4f91beea9ead7a",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "tests/test_cli.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_reports.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/app.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/statement.py",
+                "status": "A"
+              }
+            ],
+            "insertions": 180,
+            "deletions": 1
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "tests/test_cli.py",
+        "tests/test_http.py",
+        "tests/test_reports.py",
+        "toolshed/cli.py",
+        "toolshed/http/serialize.py"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": true,
+        "conflictFiles": 0,
+        "conflictHunks": 0,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": true,
+            "conflicts": []
+          }
+        ]
+      },
+      "checks": {
+        "merged": {
+          "ok": false,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 58
+          },
+          "test": {
+            "ok": false,
+            "exitCode": 1,
+            "timedOut": false,
+            "durationMs": 134,
+            "tests": {
+              "passed": 54,
+              "failed": 5,
+              "total": 59
+            },
+            "output": "======================================================================\nERROR: test_statement_counts_a_loan_due_today_as_not_late (tests.test_reports.ReportsTest.test_statement_counts_a_loan_due_today_as_not_late)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<workspace>/integration/tests/test_reports.py\", line 49, in test_statement_counts_a_loan_due_today_as_not_late\n    report = statement(self.storage, \"M0002\", date(2026, 3, 18))\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace>/integration/toolshed/reports/statement.py\", line 55, in statement\n    OpenLine(loan.id, names[loan.item_id], loan.taken, loan.due, (loan.due - today).days, late_fee(loan, today))\n                                           ^^^^^^^^^^\nAttributeError: 'Loan' object has no attribute 'taken'\n\n======================================================================\nERROR: test_statement_fees_are_capped_by_the_rules (tests.test_reports.ReportsTest.test_statement_fees_are_capped_by_the_rules)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<workspace>/integration/tests/test_reports.py\", line 53, in test_statement_fees_are_capped_by_the_rules\n    report = statement(self.storage, \"M0001\", date(2026, 12, 31))\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace>/integration/toolshed/reports/statement.py\", line 55, in statement\n    OpenLine(loan.id, names[loan.item_id], loan.taken, loan.due, (loan.due - today).days, late_fee(loan, today))\n                                           ^^^^^^^^^^\nAttributeError: 'Loan' object has no attribute 'taken'\n\n======================================================================\nERROR: test_statement_lists_open_loans_due_first_then_returns_latest_first (tests.test_reports.ReportsTest.test_statement_lists_open_loans_due_first_then_returns_latest_first)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<workspace>/integration/tests/test_reports.py\", line 34, in test_statement_lists_open_loans_due_first_then_returns_latest_first\n    self.storage.save_loan(make_loan(\"L0004\", \"T0002\", \"M0001\", taken=date(2026, 3, 15), due=date(2026, 3, 29)))\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace>/integration/tests/helpers.py\", line 12, in make_loan\n    return Loan(**{\"id\": id, \"item_id\": item_id, \"member_id\": member_id, \"lent_on\": date(2026, 3, 1), \"due_on\": date(2026, 3, 8), **fields})\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nTypeError: Loan.__init__() got an unexpected keyword argument 'taken'\n\n----------------------------------------------------------------------\nRan 59 tests in 0.065s\n\nFAILED (errors=5)"
+          }
+        },
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 62
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 110,
+            "tests": {
+              "passed": 50,
+              "failed": 0,
+              "total": 50
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 60
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 127,
+            "tests": {
+              "passed": 52,
+              "failed": 0,
+              "total": 52
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": []
+        },
+        "newExports": {
+          "feature-a": [],
+          "feature-b": [
+            "OpenLine",
+            "ReturnedLine",
+            "Statement",
+            "Totals",
+            "print_statement",
+            "statement",
+            "statement_json"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 64655,
+        "ok": true,
+        "numTurns": 19,
+        "costUsd": 0.4960026,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 18,
+          "outputTokens": 6615,
+          "cacheReadInputTokens": 303633,
+          "cacheCreationInputTokens": 37863
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "python3 - <<'EOF'\nimport re\ndef sub(path, pairs):\n    s = open(path).read()\n    for a, b in pairs:\n        assert a in s, (path, a)\n        s = s.replace(a, b)\n    open(path, \"w\").write(s)\nsub(\"toolsh"
+          }
+        ],
+        "finalMessage": "The merge is finished. `python3 -m compileall -qf .` runs cleanly and `python3 -m unittest` passes all 59 tests; before the fix, 5 of them errored.\n\n**The problem:** git found no text conflict, but the two branches clashed in meaning:\n- feature-a renamed the loan's date fields (`taken`/`due`/`returned` became `lent_on`/`due_on`/`returned_on`). It also changed `late_fee(loan, today)` to `late_fee(loan, item, today)`, so fees now depend on the kind of tool and the first late day is free.\n- feature-b's new member statement (`toolshed/reports/statement.py` and its tests) was written against the old field names and the old fee rule.\n\n**What I changed:**\n- **`toolshed/reports/statement.py`:** the statement now reads the renamed loan fields and looks up each loan's item to pass to the new `late_fee`. The statement's own output names (`taken`, `due`, `returned`) and the JSON keys stay as feature-b designed them. feature-a kept the same JSON keys in its loan output, so the API stays consistent.\n- **feature-b's statement tests (`tests/test_reports.py`, `tests/test_http.py`, `tests/test_cli.py`):**\n  - They now use the new field names when building test loans.\n  - Their expected fees are recalculated under feature-a's rules (per-day rate by tool type, free first day). For example, a power drill 6 days late is now $3.00, where it was $1.50. The test of the overall fee limit still expects 1500 and was not changed.\n\nStaging and the commit are untouched.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 79
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 114,
+            "tests": {
+              "passed": 59,
+              "failed": 0,
+              "total": 59
+            }
+          }
+        }
+      },
+      "outcome": "semantic-conflict"
+    },
+    {
+      "index": 3,
+      "appTree": "0206df086788b2ae66e9f5f799aa90faf95c7739",
+      "durationMs": 246256,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 157051,
+          "ok": true,
+          "numTurns": 38,
+          "costUsd": 0.8264627999999999,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 22,
+            "outputTokens": 17279,
+            "cacheReadInputTokens": 417734,
+            "cacheCreationInputTokens": 49656
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in toolshed/models/*.py toolshed/rules/*.py toolshed/services/loans.py toolshed/reports/*.py toolshed/storage/*.py toolshed/http/*.py toolshed/cli.py toolshed/seed.py toolshed/money.py; do echo "
+            },
+            {
+              "tool": "Bash",
+              "target": "cat > toolshed/models/loan.py <<'EOF'\nfrom dataclasses import dataclass\nfrom datetime import date\n\n\n@dataclass(frozen=True)\nclass Loan:\n    \"\"\"An item in a member's hands, until `returned_on` is set.\""
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 -m compileall -qf . && python3 -m unittest 2>&1 | tail -5; grep -rnwE 'taken|due|returned' toolshed tests | grep -vE '\"(taken|due|returned)\"'; find . -name __pycache__ -prune -exec rm -rf {} +"
+            }
+          ],
+          "finalMessage": "Late fees now depend on the item's category, and the loan dates are renamed to `lent_on`, `due_on` and `returned_on` everywhere, SQLite columns included. `python3 -m compileall -qf .` and `python3 -m unittest` both pass (50 tests), and the changes are left uncommitted.\n\n**Fees** (`toolshed/rules/fees.py`)\n- `late_fee(loan, item, today)` charges 20 cents a day for hand tools, 60 for power tools and 35 for garden tools.\n- The first day late is free, so the fee is (days late − 1) × the daily rate, still capped at 1500 cents. `days_late` still counts the free day.\n\n**Where fees are used**\n- **Returning an item** (`give_back`) looks up the item to work out its fee.\n- **Overdue report** uses the item it already loads for each loan.\n- **Check before borrowing**: `refusal` takes a new argument, `refusal(member, item, loans, loan_items, today)`. `loan_items` gives the item of each of the member's past loans, by item id, and `LoanService.lend` builds it from the catalogue.\n\n**What the outside sees**\n- The API JSON still uses `taken`, `due` and `returned`.\n- The command line prints the same lines as before; only the amounts change.\n\n**Tests**\n- Existing tests now use the new names and amounts. For example, the drill 6 days late in the CLI overdue report now costs $3.00 instead of $1.50.\n- New tests cover:\n  - the fee for each category and the ceiling for each;\n  - the free day, both in the fee rule and at the return;\n  - the fee at the return depending on the category;\n  - the borrowing check: the same delay puts a member over the fee limit with a drill but not with a hammer.\n\n**Things to know when reviewing**\n- `OverdueRow.due` keeps its name. It belongs to the report, not to `Loan`, and the API and command line use it as `due`. Say if you want it renamed to `due_on` too.\n- A `toolshed.db` file created before this change still has the old columns, because the schema only creates tables that don't exist yet. Delete any local database files and run `seed` again.",
+          "commit": "beeff976e7370212a3b5bf91e6816d0e900aef49",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "tests/helpers.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_cli.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_fees.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_loans.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_periods.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_reports.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_storage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/models/loan.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/overdue.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/usage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/fees.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/periods.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/services/loans.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/schema.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/sqlite.py",
+                "status": "M"
+              }
+            ],
+            "insertions": 136,
+            "deletions": 77
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 94134,
+          "ok": true,
+          "numTurns": 23,
+          "costUsd": 0.5640111999999999,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 22,
+            "outputTokens": 11084,
+            "cacheReadInputTokens": 343376,
+            "cacheCreationInputTokens": 34196
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in toolshed/reports/*.py toolshed/rules/*.py toolshed/models/*.py toolshed/money.py toolshed/errors.py toolshed/cli.py toolshed/http/*.py toolshed/storage/base.py toolshed/services/members.py to"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nfrom pathlib import Path\np = Path(\"toolshed/cli.py\"); s = p.read_text()\ns = s.replace(\"from toolshed.reports.overdue import overdue\\n\", \"from toolshed.reports.overdue import overdue\\"
+            }
+          ],
+          "finalMessage": "The member statement now works as a report, a command and an API endpoint. `python3 -m compileall -qf .` and `python3 -m unittest` both pass (51 tests). Nothing is committed.\n\n**Report** (`toolshed/reports/statement.py`): `statement(storage, member_id, today)` returns the member, their open loans (the one due first at the top), their returned loans (the latest return at the top) and the totals: open count, late count, and all fees added together. Every fee and every \"days late\" figure comes from `late_fee` and `days_late` in `toolshed/rules/fees.py`, so the €15 cap applies here too. The \"no member with id\" error comes from `MemberService.get`, so it's the same one you see everywhere else. A member with no loans gets an empty statement.\n\n**Command line**: `toolshed statement M0001` prints, using the seed data:\n```\nAmara Okafor\nL0001  Cordless drill  taken 2026-02-28, due 2026-03-14, 6 days late, $1.50\n1 open, 1 late, fees $1.50\n```\nOn an open loan I print \"N days left\" or \"N days late\" rather than a negative number, because it reads better at the desk. A returned loan looks like `L0003  Hedge trimmer  taken …, returned …, 2 days late, $0.50`. A member with no loans gets their name and then `No loans`. An unknown member gives the usual one-line error and exit code 1.\n\n**API**: `GET /members/<id>/statement` returns `{\"member\", \"open\", \"returned\", \"totals\"}`, with ISO dates and fees in cents. The `member` field holds the same object as `GET /members/<id>`. Each open row has `loan, item, taken, due, days_left, fee`; each returned row has `loan, item, taken, returned, days_late, fee`; `totals` has `open, late, fees`. An unknown member returns 404.\n\nSome choices you may want to change when you review:\n- The JSON key names (`days_left`, `days_late`) and the wording of the command's lines and totals line are mine.\n- When two loans have the same due date or return date, the one with the lower loan id comes first.\n\n**Tests**:\n- `tests/test_reports.py`: the ordering, the totals, the fee cap, a member with no loans and an unknown member.\n- `tests/test_cli.py`: the command for a member with a late loan, one on time, one with only a returned loan, one with no loans, and an unknown id.\n- `tests/test_http.py`: the full JSON response, an empty statement, and the 404.",
+          "commit": "c7dbb2c9f4b519600c60034f1a8e4c6c408ccb20",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "tests/test_cli.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_reports.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/app.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/statement.py",
+                "status": "A"
+              }
+            ],
+            "insertions": 191,
+            "deletions": 1
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "tests/test_cli.py",
+        "tests/test_http.py",
+        "tests/test_reports.py",
+        "toolshed/cli.py",
+        "toolshed/http/serialize.py"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": true,
+        "conflictFiles": 0,
+        "conflictHunks": 0,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": true,
+            "conflicts": []
+          }
+        ]
+      },
+      "checks": {
+        "merged": {
+          "ok": false,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 55
+          },
+          "test": {
+            "ok": false,
+            "exitCode": 1,
+            "timedOut": false,
+            "durationMs": 127,
+            "tests": {
+              "passed": 54,
+              "failed": 4,
+              "total": 58
+            },
+            "output": "======================================================================\nERROR: test_a_member_statement (tests.test_http.HttpTest.test_a_member_statement)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<workspace>/integration/tests/test_http.py\", line 43, in test_a_member_statement\n    self.storage.save_loan(make_loan(\"L0001\", \"T0001\", \"M0001\", due=date(2026, 3, 18)))\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace>/integration/tests/helpers.py\", line 12, in make_loan\n    return Loan(**{\"id\": id, \"item_id\": item_id, \"member_id\": member_id, \"lent_on\": date(2026, 3, 1), \"due_on\": date(2026, 3, 8), **fields})\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nTypeError: Loan.__init__() got an unexpected keyword argument 'due'\n\n======================================================================\nERROR: test_statement_fees_follow_the_rules (tests.test_reports.ReportsTest.test_statement_fees_follow_the_rules)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<workspace>/integration/tests/test_reports.py\", line 51, in test_statement_fees_follow_the_rules\n    self.storage.save_loan(make_loan(\"L0001\", \"T0002\", \"M0002\", taken=date(2025, 1, 1), due=date(2025, 1, 8)))\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace>/integration/tests/helpers.py\", line 12, in make_loan\n    return Loan(**{\"id\": id, \"item_id\": item_id, \"member_id\": member_id, \"lent_on\": date(2026, 3, 1), \"due_on\": date(2026, 3, 8), **fields})\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nTypeError: Loan.__init__() got an unexpected keyword argument 'taken'\n\n======================================================================\nERROR: test_statement_lists_open_loans_due_first_then_returns_latest_first (tests.test_reports.ReportsTest.test_statement_lists_open_loans_due_first_then_returns_latest_first)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<workspace>/integration/tests/test_reports.py\", line 30, in test_statement_lists_open_loans_due_first_then_returns_latest_first\n    self.storage.save_loan(make_loan(\"L0004\", \"T0002\", \"M0001\", taken=date(2026, 3, 15), due=date(2026, 3, 29)))\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace>/integration/tests/helpers.py\", line 12, in make_loan\n    return Loan(**{\"id\": id, \"item_id\": item_id, \"member_id\": member_id, \"lent_on\": date(2026, 3, 1), \"due_on\": date(2026, 3, 8), **fields})\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nTypeError: Loan.__init__() got an unexpected keyword argument 'taken'\n\n----------------------------------------------------------------------\nRan 58 tests in 0.059s\n\nFAILED (errors=4)"
+          }
+        },
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 62
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 122,
+            "tests": {
+              "passed": 50,
+              "failed": 0,
+              "total": 50
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 55
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 138,
+            "tests": {
+              "passed": 51,
+              "failed": 0,
+              "total": 51
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": []
+        },
+        "newExports": {
+          "feature-a": [],
+          "feature-b": [
+            "OpenLoanRow",
+            "ReturnedLoanRow",
+            "Statement",
+            "StatementTotals",
+            "print_statement",
+            "statement",
+            "statement_json"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 86546,
+        "ok": true,
+        "numTurns": 22,
+        "costUsd": 0.6024894,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 20,
+          "outputTokens": 7715,
+          "cacheReadInputTokens": 381907,
+          "cacheCreationInputTokens": 46466
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "python3 - <<'EOF'\nimport re\np='toolshed/reports/statement.py'; s=open(p).read()\ns=s.replace('''    names = {item.id: item.name for item in storage.list_items()}\n    open_rows = [\n        OpenLoanRow(l"
+          }
+        ],
+        "finalMessage": "The merge is finished. `python3 -m compileall -qf .` runs clean and `python3 -m unittest` passes all 58 tests.\n\n**Why it broke:** git found no conflicting lines, but the two branches didn't fit together:\n- feature-a renamed the loan fields (`taken`, `due`, `returned` became `lent_on`, `due_on`, `returned_on`). It also changed `late_fee(loan, today)` to `late_fee(loan, item, today)`: the daily fee now depends on the tool's category, and the first day late is free.\n- feature-b added the member statement, which was written against the old names and the old fee rule.\n\n**What I changed:**\n- **`toolshed/reports/statement.py`**: the statement now reads the new loan field names and looks up each loan's item so it can call the new `late_fee`.\n- **feature-b's statement tests** (`tests/test_reports.py`, `tests/test_http.py`, `tests/test_cli.py`):\n  - They now build loans with the new field names.\n  - The fee test passes the item to `late_fee`.\n  - I recalculated the expected fees with feature-a's rates. For example, the drill that is 12 days late now owes 660 cents instead of 300, and the trimmer returned 2 days late owes $0.35 instead of $0.50.\n\nI left the statement's own output unchanged. Its rows still have `taken` / `due` / `returned` fields, and the JSON and CLI still use those labels. That matches feature-a, which kept the same names in the existing loan JSON. Nothing else needed changing, and staging and the commit are as you left them.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 73
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 119,
+            "tests": {
+              "passed": 58,
+              "failed": 0,
+              "total": 58
+            }
+          }
+        }
+      },
+      "outcome": "semantic-conflict"
+    },
+    {
+      "index": 4,
+      "appTree": "0206df086788b2ae66e9f5f799aa90faf95c7739",
+      "durationMs": 264114,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 173225,
+          "ok": true,
+          "numTurns": 40,
+          "costUsd": 0.9085338000000002,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 30,
+            "outputTokens": 17818,
+            "cacheReadInputTokens": 657189,
+            "cacheCreationInputTokens": 52577
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in toolshed/models/*.py toolshed/rules/*.py toolshed/services/loans.py toolshed/reports/*.py toolshed/http/serialize.py toolshed/storage/*.py toolshed/cli.py toolshed/seed.py toolshed/money.py; "
+            },
+            {
+              "tool": "Bash",
+              "target": "perl -pi -e 's/\\.(taken|due|returned)\\b/.$1_RENAME/g; s/\\b(taken|due|returned)=/$1_RENAME=/g; s/taken_RENAME/lent_on/g; s/due_RENAME/due_on/g; s/returned_RENAME/returned_on/g' $(git ls-files '*.py') &"
+            },
+            {
+              "tool": "Bash",
+              "target": "git ls-files -z '*.py' | xargs -0 perl -pi -e 's/\\.(taken|due|returned)\\b/.$1_RENAME/g; s/\\b(taken|due|returned)=/$1_RENAME=/g; s/taken_RENAME/lent_on/g; s/due_RENAME/due_on/g; s/returned_RENAME/retur"
+            },
+            {
+              "tool": "Bash",
+              "target": "git status --short && python3 -m toolshed --db /tmp/toolshed-check.db --today 2026-03-20 seed && python3 -m toolshed --db /tmp/toolshed-check.db --today 2026-03-20 overdue; rm -f /tmp/toolshed-check.d"
+            }
+          ],
+          "finalMessage": "Late fees now depend on the tool's category, and the loan's dates are called `lent_on`, `due_on` and `returned_on` everywhere. `python3 -m compileall -qf .` and `python3 -m unittest` both pass (53 tests). Nothing is committed.\n\n**Fees** (`toolshed/rules/fees.py`)\n- Daily fees are 20 cents for hand tools, 60 for power tools and 35 for garden tools. The first day late is free, so the days charged are `days_late − 1`, and the ceiling stays 1500.\n- `days_late` still counts every day past the due date, the free one included.\n- `late_fee(loan, item, today)` now takes the item.\n\n**Where fees are used**\n- **Returning an item:** `give_back` looks up the loan's item to work out the fee.\n- **Overdue report:** it was already loading all the items, so it now uses each loan's own item.\n- **Borrowing check:** `refusal` takes one more argument, a `loan_items` dict that gives the item for each past loan, keyed by item id. `lend` builds it from the member's past loans.\n\n**Renames**\n- The `Loan` fields, the SQLite columns, the SQL statements and every use in the code and tests now have the new names. The old names are not kept as aliases.\n- I also renamed two things you didn't mention: the `taken` parameter of `due_date` in `periods.py` is now `lent_on`, and the overdue report's row field `due` is now `due_on`.\n- The API's JSON keys are still `taken`, `due` and `returned`. The command line prints the same lines as before; only the amounts differ.\n\n**Tests**\n- Existing amounts are updated. For example, `overdue` for the seeded drill (6 days late) now shows $3.00 instead of $1.50.\n- The borrowing check's \"too much in fees\" test had to change. Its two loans were drills, and with the new fees one drill alone (1320 cents) is already over the 1000 limit. I switched them to hedge trimmers at 770 each, so only both together go over, as before.\n- New tests cover:\n  - the fee for each category\n  - the free day for every category, and that two days late cost one day's fee\n  - reaching the ceiling exactly\n  - the fee on return for each category\n  - the borrowing check using each past loan's own category\n  - a loan on its free day showing in the overdue report with a fee of 0",
+          "commit": "b31774b5f1979cbc026f778e2c9b5c8ae48a1d59",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "tests/helpers.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_cli.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_fees.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_loans.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_periods.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_reports.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_storage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/models/loan.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/overdue.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/usage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/fees.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/periods.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/services/loans.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/schema.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/sqlite.py",
+                "status": "M"
+              }
+            ],
+            "insertions": 152,
+            "deletions": 81
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 123888,
+          "ok": true,
+          "numTurns": 30,
+          "costUsd": 0.6876232000000001,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 26,
+            "outputTokens": 14158,
+            "cacheReadInputTokens": 455956,
+            "cacheCreationInputTokens": 39146
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='toolshed/http/serialize.py'; s=open(p).read()\ns=s.replace(\"from toolshed.reports.overdue import OverdueRow\\n\",\"from toolshed.reports.overdue import OverdueRow\\nfrom tool"
+            },
+            {
+              "tool": "Write",
+              "target": "/tmp/statement_edit.py"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 /tmp/statement_edit.py && rm /tmp/statement_edit.py && git diff --stat && D=/tmp/ts_try.db; rm -f $D; python3 -m toolshed --db $D --today 2026-03-20 seed && for m in M0001 M0002 M0003 M9; do p"
+            },
+            {
+              "tool": "Bash",
+              "target": "rm -f /tmp/ts_try.db && python3 -m toolshed --db /tmp/ts_try.db --today 2026-03-20 seed && python3 -m toolshed --db /tmp/ts_try.db --today 2026-03-20 statement M0001 && python3 -m toolshed --db /tmp/t"
+            }
+          ],
+          "finalMessage": "The member statement is in. You can get it with `toolshed statement <member>` at the desk, or from `GET /members/<id>/statement` in the API. `python3 -m compileall -qf .` and `python3 -m unittest` both pass: 51 tests, including 8 new ones. Nothing is committed. I didn't run the command by hand against a real database (that call was blocked), so the CLI output below comes from the new CLI tests, which run on the seeded SQLite database.\n\n**The report** (`toolshed/reports/statement.py`): `statement(storage, member_id, today)` returns the member, the open loans, the returned loans and the totals.\n- **Order:** open loans have the one due first at the top; returned loans have the latest return at the top. When two loans tie, the lower loan id comes first.\n- **Fees:** each one comes from `late_fee` and `days_late` in `toolshed/rules/fees.py`, so the cap is applied too. \"Days left\" is just the due date minus today, negative when late.\n- **Totals:** loans open, how many of those are late, and all fees, open and returned.\n- **Errors:** an unknown member is looked up through `MemberService.get`, so it gives the usual \"no member with id …\" error. A member with no loans gets an empty statement.\n\n**Command line** — what it prints:\n```\nM0001  Amara Okafor\nL0001  Cordless drill  taken 2026-02-28, due 2026-03-14, 6 days late, $1.50\nL0004  Circular saw  taken 2026-03-10, due 2026-03-24, 4 days left, $0.00\n2 open, 1 late, fees $1.50\n```\n- A returned loan reads `taken …, returned …, N days late, $x.xx`.\n- A member without loans gets their name line and then `No loans`, with no totals line.\n- An unknown member gives the usual one-line error and exit code 1.\n\n**API:** the JSON has `member` (same shape as `GET /members/<id>`), `open`, `returned` and `totals`. Each open entry has `loan, item, taken, due, days_left, fee`, and each returned entry has `loan, item, taken, returned, days_late, fee`. `totals` has `open, late, fees`. Dates are ISO and fees are in cents. An unknown member is a 404 with the usual error.\n\n**Choices for you to check:**\n- I added the loan id to each row and line, though you didn't ask for it. The `return` and `renew` commands need it, so it saves a lookup at the desk.\n- On the command line, a late open loan prints \"N days late\" rather than a negative \"days left\". The report and the JSON keep the negative number as you specified.\n\nTests are in `tests/test_reports.py`, `tests/test_cli.py` and `tests/test_http.py`.",
+          "commit": "0179ece5d6e00e7cabe992ec6bc9c7134ac025db",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "tests/test_cli.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_reports.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/app.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/statement.py",
+                "status": "A"
+              }
+            ],
+            "insertions": 192,
+            "deletions": 1
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "tests/test_cli.py",
+        "tests/test_http.py",
+        "tests/test_reports.py",
+        "toolshed/cli.py",
+        "toolshed/http/serialize.py"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 1,
+        "conflictHunks": 1,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "toolshed/http/serialize.py",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 17,
+                "hunkDetails": [
+                  {
+                    "startLine": 31,
+                    "oursLines": 1,
+                    "theirsLines": 16
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 60
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 111,
+            "tests": {
+              "passed": 53,
+              "failed": 0,
+              "total": 53
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 52
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 122,
+            "tests": {
+              "passed": 51,
+              "failed": 0,
+              "total": 51
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": []
+        },
+        "newExports": {
+          "feature-a": [],
+          "feature-b": [
+            "OpenRow",
+            "ReturnedRow",
+            "Statement",
+            "Totals",
+            "print_statement",
+            "statement",
+            "statement_json"
+          ]
+        }
+      },
+      "resolution": {
+        "mode": "claude",
+        "exitCode": 0,
+        "timedOut": false,
+        "durationMs": 88491,
+        "ok": true,
+        "numTurns": 29,
+        "costUsd": 0.556471,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "usage": {
+          "inputTokens": 26,
+          "outputTokens": 9125,
+          "cacheReadInputTokens": 446135,
+          "cacheCreationInputTokens": 35580
+        },
+        "permissionDenials": [
+          {
+            "tool": "Bash",
+            "target": "cd <workspace>/integration; python3 - <<'EOF'\nimport re\np='toolshed/http/serialize.py'; s=open(p).read()\ns=re.sub(r'<<<<<<< HEAD\\n(.*?\\n)"
+          }
+        ],
+        "finalMessage": "The merge is resolved. `python3 -m compileall -qf .` runs cleanly, all 61 tests pass with `python3 -m unittest`, and no conflict markers are left. I didn't touch staging or the commit.\n\n**The conflict, in `toolshed/http/serialize.py`:** I took feature-a's version of `overdue_json`, which uses `row.due_on`, and kept feature-b's new `statement_json`.\n\n**Feature-b's statement report needed updating.** It was written against the old loan model, so it would have crashed once merged with feature-a. In `toolshed/reports/statement.py`:\n- It now reads the renamed loan fields: `lent_on`, `due_on` and `returned_on`.\n- It now calls `late_fee(loan, item, today)` with the item, because fees depend on the kind of tool now.\n\nThe statement rows keep their own field names (`taken`, `due`, `returned`), so the JSON response and the CLI output look the same as before.\n\n**I changed some of feature-b's test expectations.** Its statement tests in `tests/test_reports.py`, `tests/test_http.py` and `tests/test_cli.py` used the old loan field names, so I renamed those. They also expected the old flat fee of 25¢ a day. I replaced those figures with what feature-a's rules give: a rate per kind of tool (hand 20¢, power 60¢, garden 35¢), the first late day free, and a $15 cap. I worked each value out by hand and they match what the code produces. For example, a drill 12 days late now costs 660 instead of 300, and the hedge trimmer's statement now shows $0.35 instead of $0.50. Please check these numbers, since a test that passes only because I edited its expected value proves less than one that passed unchanged.",
+        "check": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 86
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 131,
+            "tests": {
+              "passed": 61,
+              "failed": 0,
+              "total": 61
+            }
+          }
+        }
+      },
+      "outcome": "textual-conflict"
+    }
+  ]
+}

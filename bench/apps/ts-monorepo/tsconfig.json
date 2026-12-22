@@ -1,0 +1,13 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/kernel" },
+    { "path": "packages/catalog" },
+    { "path": "packages/customers" },
+    { "path": "packages/pricing" },
+    { "path": "packages/orders" },
+    { "path": "packages/documents" },
+    { "path": "packages/reports" },
+    { "path": "packages/api" }
+  ]
+}

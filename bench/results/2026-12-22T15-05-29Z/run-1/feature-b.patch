@@ -1,0 +1,2005 @@
+diff --git a/README.md b/README.md
+index 39e7922..6533317 100644
+--- a/README.md
++++ b/README.md
+@@ -17,7 +17,7 @@ go run ./cmd/stockroom -file shop.json serve -addr 127.0.0.1:8080
+ ```
+ cmd/stockroom/       main: flags and exit code
+ internal/catalog/    products
+-internal/stock/      the ledger: levels per product, and the movements that made them
++internal/stock/      the ledger: levels per product and location, and the movements that made them
+ internal/orders/     orders, which reserve stock when placed and ship it when fulfilled
+ internal/report/     low stock, stock value
+ internal/snapshot/   the whole state to and from a JSON file
+@@ -26,4 +26,6 @@ internal/cli/        the commands
+ internal/seed/       sample data
+ ```
+ 
++Stock comes in lots: a supplier's lot number, at one location, with an expiry date unless it does not expire. Orders take the lot that expires first and never one that has expired; `write-off` takes what is left of the expired lots off the shelf. The reports go by the totals.
++
+ Money is an integer number of cents. Nothing below `cli` and `httpapi` reads the clock: the time is an argument. The ledger is the only code that changes a level.
+diff --git a/internal/cli/cli.go b/internal/cli/cli.go
+index 0ad4692..5a0002c 100644
+--- a/internal/cli/cli.go
++++ b/internal/cli/cli.go
+@@ -20,8 +20,15 @@ const usage = `usage: stockroom [-file shop.json] <command>
+ 
+   seed                                     add sample data
+   add <sku> <name> <cents> <reorder at>    add a product
+-  receive <sku> <quantity>                 put a delivery on the shelf
+-  levels                                   what there is of each product
++  receive <sku> <location> <quantity> <lot> [<expires>]
++                                           put a delivery of a lot at a location;
++                                           expires is a date, 2026-09-30, left out
++                                           for things that do not expire
++  transfer <sku> <from> <to> <quantity>    move available stock to another location
++  write-off <sku>                          take what is not reserved of the expired
++                                           lots off the shelf
++  levels                                   what there is of each product, where, and
++                                           in which lots
+   order <customer> <sku>=<quantity>...     place an order
+   fulfil <order>                           ship an order
+   cancel <order>                           cancel an order
+@@ -51,14 +58,18 @@ func Run(args []string, out io.Writer, now func() time.Time) error {
+ 		err = add(state, rest)
+ 	case "receive":
+ 		err = receive(state, rest, out, now())
++	case "transfer":
++		err = transfer(state, rest, out, now())
+ 	case "levels":
+-		return levels(state, out)
++		return levels(state, out, now())
+ 	case "order":
+ 		err = place(state, rest, out, now())
+ 	case "fulfil", "cancel":
+ 		err = closeOrder(state, command, rest, out, now())
+ 	case "low":
+ 		return low(state, out)
++	case "write-off":
++		err = writeOff(state, rest, out, now())
+ 	case "serve":
+ 		addr := "127.0.0.1:8080"
+ 		if len(rest) == 2 && rest[0] == "-addr" {
+diff --git a/internal/cli/cli_test.go b/internal/cli/cli_test.go
+index 1313199..a214995 100644
+--- a/internal/cli/cli_test.go
++++ b/internal/cli/cli_test.go
+@@ -29,23 +29,107 @@ func (s shop) want(output string, args ...string) {
+ func TestADayAtTheShop(t *testing.T) {
+ 	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
+ 	s.want("", "add", "TEA", "Green tea", "450", "5")
+-	s.want("TEA: 8 on hand\n", "receive", "TEA", "8")
++	s.want("TEA: 5 on hand at shop, 5 in all\n", "receive", "TEA", "shop", "5", "A", "2026-03-31")
++	s.want("TEA: 3 on hand at warehouse, 8 in all\n", "receive", "TEA", "warehouse", "3", "B", "2026-09-30")
+ 	s.want("O0001: 13.50\n", "order", "Ada", "TEA=3")
+-	s.want("TEA             8 on hand    3 reserved    5 available\n", "levels")
++	s.want("TEA             8 on hand    3 reserved    5 available\n"+
++		"  shop          5 on hand    3 reserved    2 available\n"+
++		"  warehouse     3 on hand    0 reserved    3 available\n"+
++		"    lot A          2026-03-31 at shop          5 on hand    3 reserved    2 available\n"+
++		"    lot B          2026-09-30 at warehouse     3 on hand    0 reserved    3 available\n", "levels")
+ 	s.want("TEA          Green tea: 5 available, reorder at 5\n", "low")
++	s.want("TEA: 1 on hand at warehouse, 7 at shop\n", "transfer", "TEA", "warehouse", "shop", "2")
+ 	s.want("O0001: fulfilled\n", "fulfil", "O0001")
+-	s.want("TEA             5 on hand    0 reserved    5 available\n", "levels")
++	s.want("TEA             5 on hand    0 reserved    5 available\n"+
++		"  shop          4 on hand    0 reserved    4 available\n"+
++		"  warehouse     1 on hand    0 reserved    1 available\n"+
++		"    lot A          2026-03-31 at shop          2 on hand    0 reserved    2 available\n"+
++		"    lot B          2026-09-30 at shop          2 on hand    0 reserved    2 available\n"+
++		"    lot B          2026-09-30 at warehouse     1 on hand    0 reserved    1 available\n", "levels")
++}
++
++func TestLotsAndExpiry(t *testing.T) {
++	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
++	s.want("", "add", "TEA", "Green tea", "450", "5")
++	s.want("", "add", "CUP", "Cup", "900", "1")
++	// The clock of the tests says 20 March 2026: lot OLD has expired.
++	s.want("TEA: 4 on hand at shop, 4 in all\n", "receive", "TEA", "shop", "4", "OLD", "2026-03-19")
++	s.want("TEA: 7 on hand at shop, 7 in all\n", "receive", "TEA", "shop", "3", "NEW", "2026-09-30")
++	s.want("TEA: 9 on hand at shop, 9 in all\n", "receive", "TEA", "shop", "2", "NEW", "2026-09-30")
++	s.want("CUP: 6 on hand at shop, 6 in all\n", "receive", "CUP", "shop", "6", "C1")
++	for _, args := range [][]string{
++		{"receive", "TEA", "shop", "1", "NEW", "2026-10-31"},
++		{"receive", "TEA", "shop", "1", "NEW"},
++		{"receive", "TEA", "shop", "1", "X", "30/09/2026"},
++		{"receive", "TEA", "shop", "1", "X", "2026-09-30", "more"},
++		{"order", "Ada", "TEA=6"},
++		{"write-off"},
++		{"write-off", "RUM"},
++	} {
++		if _, err := s.run(args...); err == nil {
++			t.Errorf("%v: no error", args)
++		}
++	}
++	s.want("O0001: 22.50\n", "order", "Ada", "TEA=5")
++	s.want("CUP             6 on hand    0 reserved    6 available\n"+
++		"  shop          6 on hand    0 reserved    6 available\n"+
++		"    lot C1         -          at shop          6 on hand    0 reserved    6 available\n"+
++		"TEA             9 on hand    5 reserved    4 available\n"+
++		"  shop          9 on hand    5 reserved    4 available\n"+
++		"    lot OLD        2026-03-19 at shop          4 on hand    0 reserved    4 available expired\n"+
++		"    lot NEW        2026-09-30 at shop          5 on hand    5 reserved    0 available\n", "levels")
++	s.want("TEA: 4 written off, 5 on hand\n", "write-off", "TEA")
++	s.want("TEA: 0 written off, 5 on hand\n", "write-off", "TEA")
++	s.want("CUP: 0 written off, 6 on hand\n", "write-off", "CUP")
++}
++
++func TestLocationsAreChecked(t *testing.T) {
++	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
++	s.want("", "add", "TEA", "Green tea", "450", "5")
++	s.want("TEA: 4 on hand at shop, 4 in all\n", "receive", "TEA", "shop", "4", "L1")
++	s.want("O0001: 13.50\n", "order", "Ada", "TEA=3")
++	for _, args := range [][]string{
++		{"receive", "TEA", "", "1", "L1"},
++		{"transfer", "TEA", "shop", "warehouse", "2"},
++		{"transfer", "TEA", "shop", "shop", "1"},
++		{"transfer", "TEA", "shop", "", "1"},
++		{"transfer", "TEA", "shop", "warehouse", "x"},
++	} {
++		if _, err := s.run(args...); err == nil {
++			t.Errorf("%v: no error", args)
++		}
++	}
++	s.want("TEA             4 on hand    3 reserved    1 available\n"+
++		"  shop          4 on hand    3 reserved    1 available\n"+
++		"    lot L1         -          at shop          4 on hand    3 reserved    1 available\n", "levels")
+ }
+ 
+ func TestSeed(t *testing.T) {
+ 	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
+ 	s.want("", "seed")
+ 	s.want("POT-IRON     Iron teapot: 2 available, reorder at 2\nTEA-BLACK    Black tea 100 g: 9 available, reorder at 10\n", "low")
++	// Ada's green tea came from the shop's lot, which expires first, though the warehouse had more.
++	s.want("CUP-BLUE       16 on hand    0 reserved   16 available\n"+
++		"  shop          8 on hand    0 reserved    8 available\n"+
++		"  warehouse     8 on hand    0 reserved    8 available\n"+
++		"    lot CB-01      -          at shop          8 on hand    0 reserved    8 available\n"+
++		"    lot CB-01      -          at warehouse     8 on hand    0 reserved    8 available\n"+
++		"POT-IRON        2 on hand    0 reserved    2 available\n"+
++		"  warehouse     2 on hand    0 reserved    2 available\n"+
++		"    lot PI-07      -          at warehouse     2 on hand    0 reserved    2 available\n"+
++		"TEA-BLACK      12 on hand    3 reserved    9 available\n"+
++		"  shop         12 on hand    3 reserved    9 available\n"+
++		"    lot BT-0305    2027-09-13 at shop         12 on hand    3 reserved    9 available\n"+
++		"TEA-GREEN      36 on hand    0 reserved   36 available\n"+
++		"  shop         12 on hand    0 reserved   12 available\n"+
++		"  warehouse    24 on hand    0 reserved   24 available\n"+
++		"    lot GT-0312    2026-11-13 at shop         12 on hand    0 reserved   12 available\n"+
++		"    lot GT-0319    2027-03-13 at warehouse    24 on hand    0 reserved   24 available\n", "levels")
+ }
+ 
+ func TestErrors(t *testing.T) {
+ 	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
+-	for _, args := range [][]string{{}, {"dance"}, {"receive", "TEA"}, {"receive", "TEA", "1"}, {"order", "Ada", "TEA"}, {"add", "TEA", "Tea", "x", "1"}} {
++	for _, args := range [][]string{{}, {"dance"}, {"receive", "TEA"}, {"receive", "TEA", "1"}, {"receive", "TEA", "shop", "1"}, {"transfer", "TEA", "shop", "1"}, {"transfer", "TEA", "shop", "warehouse", "1"}, {"order", "Ada", "TEA"}, {"add", "TEA", "Tea", "x", "1"}} {
+ 		if _, err := s.run(args...); err == nil {
+ 			t.Errorf("%v: no error", args)
+ 		}
+diff --git a/internal/cli/stock.go b/internal/cli/stock.go
+index 091ac3c..ea2aae9 100644
+--- a/internal/cli/stock.go
++++ b/internal/cli/stock.go
+@@ -7,31 +7,95 @@ import (
+ 
+ 	"stockroom/internal/report"
+ 	"stockroom/internal/snapshot"
++	"stockroom/internal/stock"
+ )
+ 
+ func receive(state *snapshot.State, args []string, out io.Writer, now time.Time) error {
+-	if len(args) != 2 {
++	if len(args) != 4 && len(args) != 5 {
+ 		return errUsage
+ 	}
+ 	product, err := state.Catalog.Get(args[0])
+ 	if err != nil {
+ 		return err
+ 	}
+-	quantity, err := number(args[1])
++	quantity, err := number(args[2])
+ 	if err != nil {
+ 		return err
+ 	}
+-	if err := state.Ledger.Receive(product.SKU, quantity, now); err != nil {
++	var expires time.Time
++	if len(args) == 5 {
++		if expires, err = time.Parse(time.DateOnly, args[4]); err != nil {
++			return fmt.Errorf("%q is not a date such as 2026-09-30", args[4])
++		}
++	}
++	if err := state.Ledger.Receive(product.SKU, args[1], quantity, args[3], expires, now); err != nil {
+ 		return err
+ 	}
+-	fmt.Fprintf(out, "%s: %d on hand\n", product.SKU, state.Ledger.Level(product.SKU).OnHand)
++	level := state.Ledger.Level(product.SKU)
++	fmt.Fprintf(out, "%s: %d on hand at %s, %d in all\n", product.SKU, level.At(args[1]).OnHand, args[1], level.OnHand)
+ 	return nil
+ }
+ 
+-func levels(state *snapshot.State, out io.Writer) error {
++func transfer(state *snapshot.State, args []string, out io.Writer, now time.Time) error {
++	if len(args) != 4 {
++		return errUsage
++	}
++	product, err := state.Catalog.Get(args[0])
++	if err != nil {
++		return err
++	}
++	from, to := args[1], args[2]
++	quantity, err := number(args[3])
++	if err != nil {
++		return err
++	}
++	if err := state.Ledger.Transfer(product.SKU, from, to, quantity, now); err != nil {
++		return err
++	}
++	level := state.Ledger.Level(product.SKU)
++	fmt.Fprintf(out, "%s: %d on hand at %s, %d at %s\n", product.SKU, level.At(from).OnHand, from, level.At(to).OnHand, to)
++	return nil
++}
++
++func levels(state *snapshot.State, out io.Writer, now time.Time) error {
+ 	for _, level := range state.Ledger.Levels() {
+ 		fmt.Fprintf(out, "%-12s %4d on hand %4d reserved %4d available\n", level.SKU, level.OnHand, level.Reserved, level.Available())
++		for _, at := range level.Locations {
++			fmt.Fprintf(out, "  %-10s %4d on hand %4d reserved %4d available\n", at.Location, at.OnHand, at.Reserved, at.Available())
++		}
++		printLots(out, level, now)
++	}
++	return nil
++}
++
++// printLots writes one line for each lot of a level, the one that expires first at the top.
++func printLots(out io.Writer, level stock.Level, now time.Time) {
++	for _, lot := range level.Lots {
++		number, expires, expired := lot.Number, "-", ""
++		if number == stock.FormerLot {
++			number = "-"
++		}
++		if !lot.Expires.IsZero() {
++			expires = lot.Expires.Format(time.DateOnly)
++		}
++		if lot.Expired(now) {
++			expired = " expired"
++		}
++		fmt.Fprintf(out, "    lot %-10s %-10s at %-10s %4d on hand %4d reserved %4d available%s\n",
++			number, expires, lot.Location, lot.OnHand, lot.Reserved, lot.Available(), expired)
++	}
++}
++
++func writeOff(state *snapshot.State, args []string, out io.Writer, now time.Time) error {
++	if len(args) != 1 {
++		return errUsage
++	}
++	product, err := state.Catalog.Get(args[0])
++	if err != nil {
++		return err
+ 	}
++	n := state.Ledger.WriteOff(product.SKU, now)
++	fmt.Fprintf(out, "%s: %d written off, %d on hand\n", product.SKU, n, state.Ledger.Level(product.SKU).OnHand)
+ 	return nil
+ }
+ 
+diff --git a/internal/httpapi/json.go b/internal/httpapi/json.go
+index cd3bc27..35256ef 100644
+--- a/internal/httpapi/json.go
++++ b/internal/httpapi/json.go
+@@ -37,12 +37,18 @@ func respond(w http.ResponseWriter, status int, body any, err error) {
+ 
+ func statusOf(err error) int {
+ 	var shortage *stock.ShortageError
++	var expiry *stock.ExpiryError
+ 	switch {
+ 	case errors.Is(err, catalog.ErrUnknownProduct), errors.Is(err, orders.ErrUnknownOrder):
+ 		return http.StatusNotFound
+ 	case errors.As(err, &shortage), errors.Is(err, orders.ErrNotOpen):
+ 		return http.StatusConflict
+-	case errors.Is(err, errBadRequest), errors.Is(err, stock.ErrQuantity), errors.Is(err, orders.ErrEmpty):
++	case errors.Is(err, errBadRequest), errors.Is(err, stock.ErrQuantity), errors.Is(err, orders.ErrEmpty),
++		errors.Is(err, stock.ErrLocation), errors.Is(err, stock.ErrSameLocation):
++		return http.StatusBadRequest
++	case errors.As(err, &expiry):
++		return http.StatusConflict
++	case errors.Is(err, stock.ErrLot):
+ 		return http.StatusBadRequest
+ 	}
+ 	return http.StatusInternalServerError
+diff --git a/internal/httpapi/server.go b/internal/httpapi/server.go
+index 2fe4998..f27c49b 100644
+--- a/internal/httpapi/server.go
++++ b/internal/httpapi/server.go
+@@ -25,7 +25,9 @@ func New(state *snapshot.State, now func() time.Time, save func() error) http.Ha
+ 	mux.HandleFunc("GET /levels", s.read(s.listLevels))
+ 	mux.HandleFunc("GET /levels/{sku}", s.read(s.getLevel))
+ 	mux.HandleFunc("GET /levels/{sku}/movements", s.read(s.listMovements))
++	mux.HandleFunc("POST /levels/{sku}/write-off", s.write(s.writeOff))
+ 	mux.HandleFunc("POST /levels/{sku}/receive", s.write(s.receive))
++	mux.HandleFunc("POST /levels/{sku}/transfer", s.write(s.transfer))
+ 	mux.HandleFunc("GET /orders", s.read(s.listOrders))
+ 	mux.HandleFunc("POST /orders", s.write(s.placeOrder))
+ 	mux.HandleFunc("POST /orders/{id}/fulfil", s.write(s.fulfilOrder))
+diff --git a/internal/httpapi/server_test.go b/internal/httpapi/server_test.go
+index bc1ea1b..05314e5 100644
+--- a/internal/httpapi/server_test.go
++++ b/internal/httpapi/server_test.go
+@@ -38,23 +38,42 @@ func expect(t *testing.T, h http.Handler, method, path, body string, status int,
+ 
+ func TestStock(t *testing.T) {
+ 	h, saves := shop(t)
+-	expect(t, h, "GET", "/levels/TEA", "", 200, `{"sku":"TEA","onHand":0,"reserved":0,"available":0}`)
+-	expect(t, h, "POST", "/levels/TEA/receive", `{"quantity":8}`, 201, `"onHand":8`)
++	expect(t, h, "GET", "/levels/TEA", "", 200, `{"sku":"TEA","onHand":0,"reserved":0,"available":0,"locations":[],"lots":[]}`)
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","quantity":8,"lot":"L1"}`, 201,
++		`{"sku":"TEA","onHand":8,"reserved":0,"available":8,"locations":[{"location":"shop","onHand":8,"reserved":0,"available":8}],`)
+ 	expect(t, h, "GET", "/levels", "", 200, `[{"sku":"TEA","onHand":8`)
+-	expect(t, h, "GET", "/levels/TEA/movements", "", 200, `"kind":"received"`)
+-	expect(t, h, "POST", "/levels/TEA/receive", `{"quantity":0}`, 400, "must be positive")
+-	expect(t, h, "POST", "/levels/TEA/receive", `{"qty":1}`, 400, "unknown field")
+-	expect(t, h, "POST", "/levels/RUM/receive", `{"quantity":1}`, 404, "unknown product")
++	expect(t, h, "GET", "/levels/TEA/movements", "", 200, `"kind":"received","sku":"TEA","quantity":8,"location":"shop","lot":"L1"}`)
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","quantity":0,"lot":"L1"}`, 400, "must be positive")
++	expect(t, h, "POST", "/levels/TEA/receive", `{"quantity":1,"lot":"L1"}`, 400, "needs a name")
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","qty":1}`, 400, "unknown field")
++	expect(t, h, "POST", "/levels/RUM/receive", `{"location":"shop","quantity":1,"lot":"L1"}`, 404, "unknown product")
+ 	if *saves != 1 {
+ 		t.Errorf("saved %d times, want once", *saves)
+ 	}
+ }
+ 
++func TestTransfer(t *testing.T) {
++	h, saves := shop(t)
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"warehouse","quantity":8,"lot":"L1"}`, 201, "")
++	expect(t, h, "POST", "/levels/TEA/transfer", `{"from":"warehouse","to":"shop","quantity":3}`, 201,
++		`"onHand":8,"reserved":0,"available":8,"locations":[{"location":"shop","onHand":3,"reserved":0,"available":3},{"location":"warehouse","onHand":5,"reserved":0,"available":5}]`)
++	expect(t, h, "GET", "/levels/TEA/movements", "", 200, `"kind":"transferred","sku":"TEA","quantity":3,"location":"warehouse","to":"shop","lot":"L1"}`)
++	expect(t, h, "POST", "/levels/TEA/transfer", `{"from":"shop","to":"warehouse","quantity":4}`, 409, "not enough TEA at shop: asked for 4, 3 available")
++	expect(t, h, "POST", "/levels/TEA/transfer", `{"from":"shop","to":"shop","quantity":1}`, 400, "two different locations")
++	expect(t, h, "POST", "/levels/TEA/transfer", `{"from":"shop","quantity":1}`, 400, "needs a name")
++	expect(t, h, "POST", "/levels/TEA/transfer", `{"from":"shop","to":"warehouse","quantity":0}`, 400, "must be positive")
++	expect(t, h, "POST", "/levels/RUM/transfer", `{"from":"shop","to":"warehouse","quantity":1}`, 404, "unknown product")
++	if *saves != 2 {
++		t.Errorf("saved %d times, want twice", *saves)
++	}
++}
++
+ func TestOrders(t *testing.T) {
+ 	h, _ := shop(t)
+-	expect(t, h, "POST", "/levels/TEA/receive", `{"quantity":8}`, 201, "")
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","quantity":5,"lot":"L1"}`, 201, "")
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"warehouse","quantity":3,"lot":"L1"}`, 201, "")
+ 	expect(t, h, "POST", "/orders", `{"customer":"Ada","lines":[{"sku":"TEA","quantity":3}]}`, 201, `"id":"O0001"`)
+-	expect(t, h, "GET", "/levels/TEA", "", 200, `"available":5`)
++	expect(t, h, "GET", "/levels/TEA", "", 200, `"available":5,"locations":[{"location":"shop","onHand":5,"reserved":3,"available":2},{"location":"warehouse","onHand":3,"reserved":0`)
+ 	expect(t, h, "GET", "/reports/low-stock", "", 200, `"sku":"TEA"`)
+ 	expect(t, h, "POST", "/orders", `{"customer":"Ada","lines":[{"sku":"TEA","quantity":6}]}`, 409, "not enough TEA")
+ 	expect(t, h, "POST", "/orders/O0001/fulfil", "", 201, `"status":"fulfilled"`)
+@@ -62,3 +81,27 @@ func TestOrders(t *testing.T) {
+ 	expect(t, h, "POST", "/orders/O0007/cancel", "", 404, "unknown order")
+ 	expect(t, h, "GET", "/reports/value", "", 200, `{"units":5,"totalCents":2250}`)
+ }
++
++func TestLots(t *testing.T) {
++	h, saves := shop(t)
++	// The clock of the tests says 20 March 2026: lot OLD has expired.
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","quantity":3,"lot":"NEW","expires":"2026-09-30"}`, 201, "")
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","quantity":4,"lot":"OLD","expires":"2026-03-19"}`, 201,
++		`"lots":[{"lot":"OLD","location":"shop","expires":"2026-03-19","expired":true,"onHand":4,"reserved":0,"available":4},`+
++			`{"lot":"NEW","location":"shop","expires":"2026-09-30","expired":false,"onHand":3,"reserved":0,"available":3}]}`)
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","quantity":1,"lot":"NEW","expires":"2026-10-31"}`, 409, "lot NEW of TEA expires 2026-09-30, not 2026-10-31")
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","quantity":1,"lot":"NEW","expires":"30/09/2026"}`, 400, "not a date")
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","quantity":1}`, 400, "needs a lot number")
++	expect(t, h, "GET", "/levels/TEA/movements", "", 200, `"location":"shop","lot":"OLD","expires":"2026-03-19T00:00:00Z"}`)
++	expect(t, h, "POST", "/orders", `{"customer":"Ada","lines":[{"sku":"TEA","quantity":4}]}`, 409, "not enough TEA: asked for 4, 3 available")
++	expect(t, h, "POST", "/orders", `{"customer":"Ada","lines":[{"sku":"TEA","quantity":2}]}`, 201, "")
++	expect(t, h, "POST", "/levels/TEA/write-off", "", 201,
++		`{"writtenOff":4,"level":{"sku":"TEA","onHand":3,"reserved":2,"available":1,`)
++	expect(t, h, "GET", "/levels/TEA/movements", "", 200, `"kind":"written-off","sku":"TEA","quantity":4,"location":"shop","lot":"OLD"`)
++	expect(t, h, "POST", "/levels/TEA/write-off", "", 201, `{"writtenOff":0,`)
++	expect(t, h, "POST", "/levels/RUM/write-off", "", 404, "unknown product")
++	expect(t, h, "GET", "/reports/value", "", 200, `{"units":3,"totalCents":1350}`)
++	if *saves != 5 {
++		t.Errorf("saved %d times, want 5", *saves)
++	}
++}
+diff --git a/internal/httpapi/stock.go b/internal/httpapi/stock.go
+index c6cc142..0a0d5e5 100644
+--- a/internal/httpapi/stock.go
++++ b/internal/httpapi/stock.go
+@@ -1,27 +1,64 @@
+ package httpapi
+ 
+ import (
++	"fmt"
+ 	"net/http"
++	"time"
+ 
+ 	"stockroom/internal/report"
+ 	"stockroom/internal/stock"
+ )
+ 
+ type levelJSON struct {
+-	SKU       string `json:"sku"`
++	SKU       string         `json:"sku"`
++	OnHand    int            `json:"onHand"`
++	Reserved  int            `json:"reserved"`
++	Available int            `json:"available"`
++	Locations []locationJSON `json:"locations"`
++	Lots      []lotJSON      `json:"lots"`
++}
++
++type locationJSON struct {
++	Location  string `json:"location"`
+ 	OnHand    int    `json:"onHand"`
+ 	Reserved  int    `json:"reserved"`
+ 	Available int    `json:"available"`
+ }
+ 
+-func toLevelJSON(l stock.Level) levelJSON {
+-	return levelJSON{SKU: l.SKU, OnHand: l.OnHand, Reserved: l.Reserved, Available: l.Available()}
++// lotJSON is a lot at a location. Expires is a date, 2026-09-30, and missing for things that do not expire.
++type lotJSON struct {
++	Lot       string `json:"lot"`
++	Location  string `json:"location"`
++	Expires   string `json:"expires,omitempty"`
++	Expired   bool   `json:"expired"`
++	OnHand    int    `json:"onHand"`
++	Reserved  int    `json:"reserved"`
++	Available int    `json:"available"`
++}
++
++// toLevelJSON shows a level as it is at a time, which says which lots have expired.
++func toLevelJSON(l stock.Level, now time.Time) levelJSON {
++	locations := []locationJSON{}
++	for _, at := range l.Locations {
++		locations = append(locations, locationJSON{Location: at.Location, OnHand: at.OnHand, Reserved: at.Reserved, Available: at.Available()})
++	}
++	lots := []lotJSON{}
++	for _, lot := range l.Lots {
++		expires := ""
++		if !lot.Expires.IsZero() {
++			expires = lot.Expires.Format(time.DateOnly)
++		}
++		lots = append(lots, lotJSON{Lot: lot.Number, Location: lot.Location, Expires: expires, Expired: lot.Expired(now),
++			OnHand: lot.OnHand, Reserved: lot.Reserved, Available: lot.Available()})
++	}
++	return levelJSON{SKU: l.SKU, OnHand: l.OnHand, Reserved: l.Reserved, Available: l.Available(), Locations: locations, Lots: lots}
+ }
+ 
+ func (s *Server) listLevels(*http.Request) (any, error) {
+ 	levels := []levelJSON{}
++	now := s.now()
+ 	for _, level := range s.state.Ledger.Levels() {
+-		levels = append(levels, toLevelJSON(level))
++		levels = append(levels, toLevelJSON(level, now))
+ 	}
+ 	return levels, nil
+ }
+@@ -31,7 +68,7 @@ func (s *Server) getLevel(r *http.Request) (any, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return toLevelJSON(s.state.Ledger.Level(product.SKU)), nil
++	return toLevelJSON(s.state.Ledger.Level(product.SKU), s.now()), nil
+ }
+ 
+ func (s *Server) listMovements(r *http.Request) (any, error) {
+@@ -48,15 +85,60 @@ func (s *Server) receive(r *http.Request) (any, error) {
+ 		return nil, err
+ 	}
+ 	var body struct {
+-		Quantity int `json:"quantity"`
++		Location string `json:"location"`
++		Quantity int    `json:"quantity"`
++		Lot      string `json:"lot"`
++		// Expires is a date, 2026-09-30, left out for things that do not expire.
++		Expires string `json:"expires"`
++	}
++	if err := decode(r, &body); err != nil {
++		return nil, err
++	}
++	var expires time.Time
++	if body.Expires != "" {
++		if expires, err = time.Parse(time.DateOnly, body.Expires); err != nil {
++			return nil, fmt.Errorf("%w: expires %q is not a date such as 2026-09-30", errBadRequest, body.Expires)
++		}
++	}
++	now := s.now()
++	if err := s.state.Ledger.Receive(product.SKU, body.Location, body.Quantity, body.Lot, expires, now); err != nil {
++		return nil, err
++	}
++	return toLevelJSON(s.state.Ledger.Level(product.SKU), now), nil
++}
++
++// writeOff takes what is not reserved of the expired lots of a product off the shelf.
++func (s *Server) writeOff(r *http.Request) (any, error) {
++	product, err := s.state.Catalog.Get(r.PathValue("sku"))
++	if err != nil {
++		return nil, err
++	}
++	now := s.now()
++	n := s.state.Ledger.WriteOff(product.SKU, now)
++	return struct {
++		WrittenOff int       `json:"writtenOff"`
++		Level      levelJSON `json:"level"`
++	}{n, toLevelJSON(s.state.Ledger.Level(product.SKU), now)}, nil
++}
++
++func (s *Server) transfer(r *http.Request) (any, error) {
++	product, err := s.state.Catalog.Get(r.PathValue("sku"))
++	if err != nil {
++		return nil, err
++	}
++	var body struct {
++		From     string `json:"from"`
++		To       string `json:"to"`
++		Quantity int    `json:"quantity"`
+ 	}
+ 	if err := decode(r, &body); err != nil {
+ 		return nil, err
+ 	}
+-	if err := s.state.Ledger.Receive(product.SKU, body.Quantity, s.now()); err != nil {
++	now := s.now()
++	if err := s.state.Ledger.Transfer(product.SKU, body.From, body.To, body.Quantity, now); err != nil {
+ 		return nil, err
+ 	}
+-	return toLevelJSON(s.state.Ledger.Level(product.SKU)), nil
++	return toLevelJSON(s.state.Ledger.Level(product.SKU), now), nil
+ }
+ 
+ func (s *Server) lowStock(*http.Request) (any, error) {
+diff --git a/internal/orders/service_test.go b/internal/orders/service_test.go
+index fdb4560..76badb1 100644
+--- a/internal/orders/service_test.go
++++ b/internal/orders/service_test.go
+@@ -18,7 +18,7 @@ func shop(t *testing.T) (*Service, *stock.Ledger) {
+ 		t.Fatal(err)
+ 	}
+ 	l := stock.NewLedger()
+-	if err := errors.Join(l.Receive("TEA", 10, noon), l.Receive("CUP", 2, noon)); err != nil {
++	if err := errors.Join(l.Receive("TEA", "shop", 10, "L1", time.Time{}, noon), l.Receive("CUP", "warehouse", 2, "L1", time.Time{}, noon)); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	return NewService(c, l), l
+@@ -75,6 +75,50 @@ func TestFulfilShipsOnce(t *testing.T) {
+ 	}
+ }
+ 
++func TestAnOrderCanTakeStockFromBothLocations(t *testing.T) {
++	s, l := shop(t)
++	if err := l.Receive("TEA", "warehouse", 4, "L1", time.Time{}, noon); err != nil {
++		t.Fatal(err)
++	}
++	order, err := s.Place("Ada", []Request{{"TEA", 12}}, noon)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got := l.Level("TEA"); got.At("shop").Reserved != 10 || got.At("warehouse").Reserved != 2 {
++		t.Errorf("tea = %+v", got)
++	}
++	if _, err := s.Fulfil(order.ID, noon); err != nil {
++		t.Fatal(err)
++	}
++	if got := l.Level("TEA"); got.OnHand != 2 || got.Reserved != 0 || got.At("warehouse").OnHand != 2 {
++		t.Errorf("tea = %+v", got)
++	}
++}
++
++func TestAnOrderIsNeverPromisedExpiredStock(t *testing.T) {
++	s, l := shop(t)
++	if err := l.Receive("CUP", "shop", 3, "OLD", noon.AddDate(0, 0, -1), noon); err != nil {
++		t.Fatal(err)
++	}
++	var shortage *stock.ShortageError
++	if _, err := s.Place("Ada", []Request{{"TEA", 1}, {"CUP", 3}}, noon); !errors.As(err, &shortage) || shortage.Available != 2 {
++		t.Errorf("error = %v, want a shortage with the 2 cups that have not expired", err)
++	}
++	if got := l.Level("TEA"); got.Reserved != 0 {
++		t.Errorf("tea still reserved: %+v", got)
++	}
++	order, err := s.Place("Ada", []Request{{"CUP", 2}}, noon)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := s.Cancel(order.ID, noon); err != nil {
++		t.Fatal(err)
++	}
++	if got := l.Level("CUP"); got.OnHand != 5 || got.Reserved != 0 || got.Promisable(noon) != 2 {
++		t.Errorf("cups = %+v", got)
++	}
++}
++
+ func TestCancelGivesTheStockBack(t *testing.T) {
+ 	s, l := shop(t)
+ 	order, err := s.Place("Ada", []Request{{"TEA", 3}}, noon)
+diff --git a/internal/report/report_test.go b/internal/report/report_test.go
+index ee56174..e67f1cb 100644
+--- a/internal/report/report_test.go
++++ b/internal/report/report_test.go
+@@ -23,7 +23,7 @@ func shop(t *testing.T) (*catalog.Catalog, *stock.Ledger) {
+ 		t.Fatal(err)
+ 	}
+ 	l := stock.NewLedger()
+-	if err := errors.Join(l.Receive("TEA", 10, noon), l.Receive("CUP", 2, noon), l.Reserve("TEA", 5, noon)); err != nil {
++	if err := errors.Join(l.Receive("TEA", "shop", 6, "L1", time.Time{}, noon), l.Receive("TEA", "warehouse", 4, "L1", time.Time{}, noon), l.Receive("CUP", "warehouse", 2, "L1", time.Time{}, noon), l.Reserve("TEA", 5, noon)); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	return c, l
+diff --git a/internal/seed/seed.go b/internal/seed/seed.go
+index ee10b5d..9744327 100644
+--- a/internal/seed/seed.go
++++ b/internal/seed/seed.go
+@@ -11,24 +11,46 @@ import (
+ 
+ var products = []struct {
+ 	catalog.Product
+-	quantity int
++	// shop and warehouse are what was delivered to each.
++	shop, warehouse int
++	// lots are the lot numbers of the deliveries to the shop and to the warehouse.
++	lots [2]string
++	// months are how long after the deliveries each lot expires: 0 for things that do not expire.
++	months [2]int
+ }{
+-	{catalog.Product{SKU: "TEA-GREEN", Name: "Green tea 100 g", PriceCents: 450, ReorderAt: 10}, 40},
+-	{catalog.Product{SKU: "TEA-BLACK", Name: "Black tea 100 g", PriceCents: 420, ReorderAt: 10}, 12},
+-	{catalog.Product{SKU: "CUP-BLUE", Name: "Blue cup", PriceCents: 900, ReorderAt: 6}, 18},
+-	{catalog.Product{SKU: "POT-IRON", Name: "Iron teapot", PriceCents: 5400, ReorderAt: 2}, 2},
++	{catalog.Product{SKU: "TEA-GREEN", Name: "Green tea 100 g", PriceCents: 450, ReorderAt: 10}, 16, 24, [2]string{"GT-0312", "GT-0319"}, [2]int{8, 12}},
++	{catalog.Product{SKU: "TEA-BLACK", Name: "Black tea 100 g", PriceCents: 420, ReorderAt: 10}, 12, 0, [2]string{"BT-0305", ""}, [2]int{18, 0}},
++	{catalog.Product{SKU: "CUP-BLUE", Name: "Blue cup", PriceCents: 900, ReorderAt: 6}, 6, 12, [2]string{"CB-01", "CB-01"}, [2]int{0, 0}},
++	{catalog.Product{SKU: "POT-IRON", Name: "Iron teapot", PriceCents: 5400, ReorderAt: 2}, 0, 2, [2]string{"", "PI-07"}, [2]int{0, 0}},
+ }
+ 
+-// Fill adds the sample products, a delivery of each a week ago, and two orders.
++// Fill adds the sample products, deliveries to the shop and the warehouse a week ago, in lots of which the teas expire,
++// cups brought from the warehouse to the shop's shelf, and two orders.
+ func Fill(c *catalog.Catalog, l *stock.Ledger, o *orders.Service, now time.Time) error {
+ 	for _, p := range products {
+ 		if err := c.Add(p.Product); err != nil {
+ 			return err
+ 		}
+-		if err := l.Receive(p.SKU, p.quantity, now.AddDate(0, 0, -7)); err != nil {
+-			return err
++		for i, delivery := range []struct {
++			location string
++			quantity int
++		}{{"shop", p.shop}, {"warehouse", p.warehouse}} {
++			if delivery.quantity == 0 {
++				continue
++			}
++			delivered := now.AddDate(0, 0, -7)
++			var expires time.Time
++			if p.months[i] != 0 {
++				expires = delivered.AddDate(0, p.months[i], 0)
++			}
++			if err := l.Receive(p.SKU, delivery.location, delivery.quantity, p.lots[i], expires, delivered); err != nil {
++				return err
++			}
+ 		}
+ 	}
++	if err := l.Transfer("CUP-BLUE", "warehouse", "shop", 4, now.AddDate(0, 0, -3)); err != nil {
++		return err
++	}
+ 	first, err := o.Place("Ada Moreau", []orders.Request{{SKU: "TEA-GREEN", Quantity: 4}, {SKU: "CUP-BLUE", Quantity: 2}}, now.AddDate(0, 0, -2))
+ 	if err != nil {
+ 		return err
+diff --git a/internal/snapshot/snapshot_test.go b/internal/snapshot/snapshot_test.go
+index b218af4..3f79a17 100644
+--- a/internal/snapshot/snapshot_test.go
++++ b/internal/snapshot/snapshot_test.go
+@@ -1,13 +1,17 @@
+ package snapshot
+ 
+ import (
++	"errors"
+ 	"os"
+ 	"path/filepath"
+ 	"reflect"
++	"strings"
+ 	"testing"
+ 	"time"
+ 
++	"stockroom/internal/catalog"
+ 	"stockroom/internal/seed"
++	"stockroom/internal/stock"
+ )
+ 
+ func TestSaveAndLoad(t *testing.T) {
+@@ -31,6 +35,121 @@ func TestSaveAndLoad(t *testing.T) {
+ 	}
+ }
+ 
++func TestLocationsGoThroughTheFile(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "shop.json")
++	state, err := Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	noon := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
++	if err := errors.Join(
++		state.Catalog.Add(catalog.Product{SKU: "TEA", Name: "Green tea", PriceCents: 450}),
++		state.Ledger.Receive("TEA", "warehouse", 6, "L1", time.Time{}, noon),
++		state.Ledger.Transfer("TEA", "warehouse", "shop", 2, noon),
++		state.Ledger.Reserve("TEA", 5, noon),
++		Save(path, state),
++	); err != nil {
++		t.Fatal(err)
++	}
++	content, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, want := range []string{`"location": "warehouse"`, `"location": "shop"`, `"to": "shop"`, `"kind": "transferred"`} {
++		if !strings.Contains(string(content), want) {
++			t.Errorf("the file has no %s", want)
++		}
++	}
++	again, err := Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := []stock.LocationLevel{{Location: "shop", OnHand: 2, Reserved: 1}, {Location: "warehouse", OnHand: 4, Reserved: 4}}
++	if got := again.Ledger.Level("TEA").Locations; !reflect.DeepEqual(got, want) {
++		t.Errorf("locations = %+v, want %+v", got, want)
++	}
++}
++
++func TestLoadPutsStockSavedWithoutLocationsInTheShop(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "shop.json")
++	saved := `{"products":[{"sku":"TEA","name":"Green tea","priceCents":450,"reorderAt":0}],
++		"levels":[{"sku":"TEA","onHand":8,"reserved":3}],
++		"movements":[{"at":"2026-03-20T12:00:00Z","kind":"received","sku":"TEA","quantity":8}],
++		"orders":[]}`
++	if err := os.WriteFile(path, []byte(saved), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	state, err := Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	level := state.Ledger.Level("TEA")
++	if want := []stock.LocationLevel{{Location: "shop", OnHand: 8, Reserved: 3}}; level.OnHand != 8 || !reflect.DeepEqual(level.Locations, want) {
++		t.Errorf("level = %+v", level)
++	}
++}
++
++func TestLotsGoThroughTheFile(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "shop.json")
++	state, err := Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	noon := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
++	if err := errors.Join(
++		state.Catalog.Add(catalog.Product{SKU: "TEA", Name: "Green tea", PriceCents: 450}),
++		state.Ledger.Receive("TEA", "shop", 4, "OLD", time.Date(2026, 3, 19, 0, 0, 0, 0, time.UTC), noon),
++		state.Ledger.Receive("TEA", "warehouse", 6, "NEW", time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC), noon),
++		state.Ledger.Receive("TEA", "shop", 2, "NOW", time.Time{}, noon),
++		state.Ledger.Reserve("TEA", 7, noon),
++		Save(path, state),
++	); err != nil {
++		t.Fatal(err)
++	}
++	content, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, want := range []string{`"lot": "NEW"`, `"expires": "2026-09-30T00:00:00Z"`, `"lots": [`} {
++		if !strings.Contains(string(content), want) {
++			t.Errorf("the file has no %s", want)
++		}
++	}
++	again, err := Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got, want := again.Ledger.Level("TEA"), state.Ledger.Level("TEA"); !reflect.DeepEqual(got, want) || len(got.Lots) != 3 {
++		t.Errorf("level = %+v, want %+v", got, want)
++	}
++	// Lot OLD has expired: what is left of it is written off, and the reserved stock was taken from the others.
++	if n := again.Ledger.WriteOff("TEA", noon); n != 4 {
++		t.Errorf("wrote %d off, want 4", n)
++	}
++	// The expiry date of lot NEW is remembered.
++	if err := again.Ledger.Receive("TEA", "shop", 1, "NEW", time.Time{}, noon); err == nil {
++		t.Error("lot NEW was received again without its expiry date")
++	}
++}
++
++func TestLoadPutsStockSavedWithoutLotsInALotThatDoesNotExpire(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "shop.json")
++	saved := `{"products":[{"sku":"TEA","name":"Green tea","priceCents":450,"reorderAt":0}],
++		"levels":[{"sku":"TEA","onHand":8,"reserved":3,"locations":[{"location":"warehouse","onHand":8,"reserved":3}]}],
++		"movements":[],"orders":[]}`
++	if err := os.WriteFile(path, []byte(saved), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	state, err := Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := []stock.Lot{{Number: stock.FormerLot, Location: "warehouse", OnHand: 8, Reserved: 3}}
++	if got := state.Ledger.Level("TEA").Lots; !reflect.DeepEqual(got, want) {
++		t.Errorf("lots = %+v, want %+v", got, want)
++	}
++}
++
+ func TestLoadRefusesABrokenFile(t *testing.T) {
+ 	path := filepath.Join(t.TempDir(), "shop.json")
+ 	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+diff --git a/internal/stock/errors.go b/internal/stock/errors.go
+index 765353e..972389a 100644
+--- a/internal/stock/errors.go
++++ b/internal/stock/errors.go
+@@ -3,18 +3,51 @@ package stock
+ import (
+ 	"errors"
+ 	"fmt"
++	"time"
+ )
+ 
+ // ErrQuantity is returned for a quantity that is not positive.
+ var ErrQuantity = errors.New("the quantity must be positive")
+ 
+-// ShortageError says that there is less of a product than was asked for.
++// ErrLocation is returned for a location without a name.
++var ErrLocation = errors.New("a location needs a name")
++
++// ErrSameLocation is returned for a transfer from a location to itself.
++var ErrSameLocation = errors.New("a transfer needs two different locations")
++
++// ErrLot is returned for a delivery without a lot number.
++var ErrLot = errors.New("a delivery needs a lot number")
++
++// ExpiryError says that a lot was received with another expiry date than it had before.
++type ExpiryError struct {
++	SKU, Lot   string
++	Had, Asked time.Time
++}
++
++func (e *ExpiryError) Error() string {
++	return fmt.Sprintf("lot %s of %s expires %s, not %s", e.Lot, e.SKU, dateText(e.Had), dateText(e.Asked))
++}
++
++func dateText(t time.Time) string {
++	if t.IsZero() {
++		return "never"
++	}
++	return t.Format(time.DateOnly)
++}
++
++// ShortageError says that there is less of a product than was asked for,
++// at one location, or at all of them together when Location is empty.
+ type ShortageError struct {
+ 	SKU       string
++	Location  string
+ 	Asked     int
+ 	Available int
+ }
+ 
+ func (e *ShortageError) Error() string {
+-	return fmt.Sprintf("not enough %s: asked for %d, %d available", e.SKU, e.Asked, e.Available)
++	where := ""
++	if e.Location != "" {
++		where = " at " + e.Location
++	}
++	return fmt.Sprintf("not enough %s%s: asked for %d, %d available", e.SKU, where, e.Asked, e.Available)
+ }
+diff --git a/internal/stock/ledger.go b/internal/stock/ledger.go
+index 0a20384..3ed7db1 100644
+--- a/internal/stock/ledger.go
++++ b/internal/stock/ledger.go
+@@ -1,13 +1,22 @@
+ package stock
+ 
+ import (
++	"cmp"
+ 	"maps"
+ 	"slices"
+ 	"strings"
+ 	"time"
+ )
+ 
+-// Ledger keeps the level of every product and the movements that led to it.
++// FormerLocation is where Restore puts the stock of a level saved before there were locations:
++// until then, everything was on the shop's shelf.
++const FormerLocation = "shop"
++
++// FormerLot is the lot number Restore gives the stock of a level saved before there were lots.
++// It has no expiry date. Receive never takes it, since a delivery needs a lot number.
++const FormerLot = ""
++
++// Ledger keeps the level of every product at every location, and the movements that led to it.
+ // It is not safe for concurrent use.
+ type Ledger struct {
+ 	levels    map[string]*Level
+@@ -20,77 +29,166 @@ func NewLedger() *Ledger {
+ }
+ 
+ // Restore returns a ledger with the levels and movements of an earlier one.
++// The totals of a level, and of its locations, are worked out again from its lots.
++// The stock of a level saved without lots becomes one lot of each location, numbered FormerLot.
+ func Restore(levels []Level, movements []Movement) *Ledger {
+ 	l := NewLedger()
+ 	for _, level := range levels {
++		level.Locations = slices.Clone(level.Locations)
++		if len(level.Locations) == 0 && (level.OnHand != 0 || level.Reserved != 0) {
++			level.Locations = []LocationLevel{{Location: FormerLocation, OnHand: level.OnHand, Reserved: level.Reserved}}
++		}
++		slices.SortFunc(level.Locations, func(a, b LocationLevel) int { return strings.Compare(a.Location, b.Location) })
++		level.Lots = slices.Clone(level.Lots)
++		if len(level.Lots) == 0 {
++			for _, at := range level.Locations {
++				if at.OnHand != 0 || at.Reserved != 0 {
++					level.Lots = append(level.Lots, Lot{Number: FormerLot, Location: at.Location, OnHand: at.OnHand, Reserved: at.Reserved})
++				}
++			}
++		}
++		slices.SortFunc(level.Lots, compareLots)
++		level.total()
+ 		l.levels[level.SKU] = &level
+ 	}
+ 	l.movements = slices.Clone(movements)
+ 	return l
+ }
+ 
+-// Receive puts a delivery on the shelf.
+-func (l *Ledger) Receive(sku string, quantity int, at time.Time) error {
++// Receive puts a delivery of a lot at a location. The expiry date is a day, zero for things that do not expire.
++// A second delivery of a lot adds to it, and must have the same expiry date as the first.
++func (l *Ledger) Receive(sku, location string, quantity int, lot string, expires time.Time, at time.Time) error {
+ 	if quantity <= 0 {
+ 		return ErrQuantity
+ 	}
+-	level, ok := l.levels[sku]
+-	if !ok {
+-		level = &Level{SKU: sku}
+-		l.levels[sku] = level
++	if !named(location) {
++		return ErrLocation
++	}
++	if strings.TrimSpace(lot) == "" {
++		return ErrLot
++	}
++	if !expires.IsZero() {
++		expires = Day(expires)
++	}
++	if had, ok := l.expiry(sku, lot); ok && !had.Equal(expires) {
++		return &ExpiryError{SKU: sku, Lot: lot, Had: had, Asked: expires}
+ 	}
+-	level.OnHand += quantity
+-	l.record(Received, sku, quantity, at)
++	level := l.level(sku)
++	level.lot(location, lot, expires).OnHand += quantity
++	level.total()
++	l.record(Movement{At: at, Kind: Received, SKU: sku, Location: location, Lot: lot, Expires: expires, Quantity: quantity})
+ 	return nil
+ }
+ 
+-// Reserve promises stock to an order. It stays on the shelf until it is shipped.
++// Reserve promises stock to an order. It stays where it is until it is shipped.
++// It takes from the lot that expires first, and from the next when that is not enough; a lot that has expired
++// at the time of the reservation is skipped. Within a lot, it takes from the location with the most available first;
++// locations with as much available go by name. Nothing is reserved when the lots that have not expired are short.
+ func (l *Ledger) Reserve(sku string, quantity int, at time.Time) error {
+ 	if quantity <= 0 {
+ 		return ErrQuantity
+ 	}
++	if promisable := l.Level(sku).Promisable(at); promisable < quantity {
++		return &ShortageError{SKU: sku, Asked: quantity, Available: promisable}
++	}
+ 	level := l.levels[sku]
+-	if level == nil || level.Available() < quantity {
+-		return &ShortageError{SKU: sku, Asked: quantity, Available: l.Level(sku).Available()}
++	order := level.indexes(func(lot Lot) bool { return !lot.Expired(at) && lot.Available() > 0 })
++	slices.SortStableFunc(order, func(i, j int) int {
++		a, b := level.Lots[i], level.Lots[j]
++		return cmp.Or(
++			compareBatches(a, b),
++			cmp.Compare(level.At(b.Location).Available(), level.At(a.Location).Available()),
++			strings.Compare(a.Location, b.Location),
++		)
++	})
++	for _, i := range order {
++		if quantity == 0 {
++			break
++		}
++		lot := &level.Lots[i]
++		n := min(lot.Available(), quantity)
++		lot.Reserved += n
++		l.record(lot.movement(Reserved, sku, n, at))
++		quantity -= n
+ 	}
+-	level.Reserved += quantity
+-	l.record(Reserved, sku, quantity, at)
++	level.total()
+ 	return nil
+ }
+ 
+ // Release takes back a promise: the order was cancelled.
++// It gives back what is reserved in each lot, the one that expires first at the top, until the quantity is reached;
++// within a lot, at each location in the order of their names.
+ func (l *Ledger) Release(sku string, quantity int, at time.Time) error {
++	return l.unreserve(Released, sku, quantity, at)
++}
++
++// Ship takes reserved stock away, from each lot in the same order as Release.
++func (l *Ledger) Ship(sku string, quantity int, at time.Time) error {
++	return l.unreserve(Shipped, sku, quantity, at)
++}
++
++// Transfer moves available stock of a product from one location to another. Reserved stock stays where it is.
++// It moves the lot that expires first, and the next when that is not enough.
++func (l *Ledger) Transfer(sku, from, to string, quantity int, at time.Time) error {
+ 	if quantity <= 0 {
+ 		return ErrQuantity
+ 	}
++	if !named(from) || !named(to) {
++		return ErrLocation
++	}
++	if from == to {
++		return ErrSameLocation
++	}
++	if available := l.Level(sku).At(from).Available(); available < quantity {
++		return &ShortageError{SKU: sku, Location: from, Asked: quantity, Available: available}
++	}
+ 	level := l.levels[sku]
+-	if level == nil || level.Reserved < quantity {
+-		return &ShortageError{SKU: sku, Asked: quantity, Available: l.Level(sku).Reserved}
++	var moved []Lot
++	for _, i := range level.indexes(func(lot Lot) bool { return lot.Location == from && lot.Available() > 0 }) {
++		if quantity == 0 {
++			break
++		}
++		lot := &level.Lots[i]
++		n := min(lot.Available(), quantity)
++		lot.OnHand -= n
++		moved = append(moved, Lot{Number: lot.Number, Expires: lot.Expires, OnHand: n})
++		quantity -= n
+ 	}
+-	level.Reserved -= quantity
+-	l.record(Released, sku, quantity, at)
++	// Adding to the target lots can insert lots, so it waits until the loop over the indexes is done.
++	for _, lot := range moved {
++		level.lot(to, lot.Number, lot.Expires).OnHand += lot.OnHand
++		l.record(Movement{At: at, Kind: Transferred, SKU: sku, Location: from, To: to, Lot: lot.Number, Expires: lot.Expires, Quantity: lot.OnHand})
++	}
++	level.total()
+ 	return nil
+ }
+ 
+-// Ship takes reserved stock off the shelf.
+-func (l *Ledger) Ship(sku string, quantity int, at time.Time) error {
+-	if quantity <= 0 {
+-		return ErrQuantity
+-	}
++// WriteOff takes off the shelf what is not reserved of the lots of a product that have expired at a time,
++// at every location, and returns how much that was. What is reserved in them stays, for the orders to ship or release.
++func (l *Ledger) WriteOff(sku string, at time.Time) int {
+ 	level := l.levels[sku]
+-	if level == nil || level.Reserved < quantity {
+-		return &ShortageError{SKU: sku, Asked: quantity, Available: l.Level(sku).Reserved}
++	if level == nil {
++		return 0
+ 	}
+-	level.OnHand -= quantity
+-	level.Reserved -= quantity
+-	l.record(Shipped, sku, quantity, at)
+-	return nil
++	total := 0
++	for _, i := range level.indexes(func(lot Lot) bool { return lot.Expired(at) && lot.Available() > 0 }) {
++		lot := &level.Lots[i]
++		n := lot.Available()
++		lot.OnHand -= n
++		l.record(lot.movement(WrittenOff, sku, n, at))
++		total += n
++	}
++	level.total()
++	return total
+ }
+ 
+ // Level returns how much of a product there is: nothing, for one that was never received.
+ func (l *Ledger) Level(sku string) Level {
+ 	if level := l.levels[sku]; level != nil {
+-		return *level
++		copied := *level
++		copied.Locations = slices.Clone(level.Locations)
++		copied.Lots = slices.Clone(level.Lots)
++		return copied
+ 	}
+ 	return Level{SKU: sku}
+ }
+@@ -99,7 +197,7 @@ func (l *Ledger) Level(sku string) Level {
+ func (l *Ledger) Levels() []Level {
+ 	levels := []Level{}
+ 	for _, sku := range slices.SortedFunc(maps.Keys(l.levels), strings.Compare) {
+-		levels = append(levels, *l.levels[sku])
++		levels = append(levels, l.Level(sku))
+ 	}
+ 	return levels
+ }
+@@ -115,6 +213,122 @@ func (l *Ledger) Movements(sku string) []Movement {
+ 	return found
+ }
+ 
+-func (l *Ledger) record(kind Kind, sku string, quantity int, at time.Time) {
+-	l.movements = append(l.movements, Movement{At: at, Kind: kind, SKU: sku, Quantity: quantity})
++// unreserve takes reserved stock of each lot, the one that expires first at the top,
++// and within a lot of each location in the order of their names, for a release or a shipment.
++func (l *Ledger) unreserve(kind Kind, sku string, quantity int, at time.Time) error {
++	if quantity <= 0 {
++		return ErrQuantity
++	}
++	level := l.levels[sku]
++	if level == nil || level.Reserved < quantity {
++		return &ShortageError{SKU: sku, Asked: quantity, Available: l.Level(sku).Reserved}
++	}
++	for _, i := range level.indexes(func(lot Lot) bool { return lot.Reserved > 0 }) {
++		if quantity == 0 {
++			break
++		}
++		lot := &level.Lots[i]
++		n := min(lot.Reserved, quantity)
++		lot.Reserved -= n
++		if kind == Shipped {
++			lot.OnHand -= n
++		}
++		l.record(lot.movement(kind, sku, n, at))
++		quantity -= n
++	}
++	level.total()
++	return nil
++}
++
++// expiry returns the expiry date a lot of a product was received with, if it ever was.
++// A lot that was used up is no longer in the level, but its deliveries are still among the movements.
++func (l *Ledger) expiry(sku, number string) (time.Time, bool) {
++	if level := l.levels[sku]; level != nil {
++		for _, lot := range level.Lots {
++			if lot.Number == number {
++				return lot.Expires, true
++			}
++		}
++	}
++	for _, m := range l.movements {
++		if m.Kind == Received && m.SKU == sku && m.Lot == number {
++			return m.Expires, true
++		}
++	}
++	return time.Time{}, false
++}
++
++// level returns the level of a product, adding it when it is new.
++func (l *Ledger) level(sku string) *Level {
++	level, ok := l.levels[sku]
++	if !ok {
++		level = &Level{SKU: sku}
++		l.levels[sku] = level
++	}
++	return level
++}
++
++// location returns the stock of the product at a location, adding the location when it is new.
++// The caller works out the totals again when it is done.
++func (level *Level) location(name string) *LocationLevel {
++	i, found := slices.BinarySearchFunc(level.Locations, name, func(at LocationLevel, name string) int {
++		return strings.Compare(at.Location, name)
++	})
++	if !found {
++		level.Locations = slices.Insert(level.Locations, i, LocationLevel{Location: name})
++	}
++	return &level.Locations[i]
++}
++
++// lot returns a lot at a location, adding it in its place when it is new.
++// The caller works out the totals again when it is done.
++func (level *Level) lot(location, number string, expires time.Time) *Lot {
++	wanted := Lot{Number: number, Location: location, Expires: expires}
++	i, found := slices.BinarySearchFunc(level.Lots, wanted, compareLots)
++	if !found {
++		level.Lots = slices.Insert(level.Lots, i, wanted)
++	}
++	return &level.Lots[i]
++}
++
++// indexes returns the indexes of the lots that match, in their order.
++func (level *Level) indexes(match func(Lot) bool) []int {
++	var found []int
++	for i, lot := range level.Lots {
++		if match(lot) {
++			found = append(found, i)
++		}
++	}
++	return found
++}
++
++// total drops the lots that are empty, and works the totals of each location and of the level out from the others.
++func (level *Level) total() {
++	level.Lots = slices.DeleteFunc(level.Lots, func(lot Lot) bool { return lot.OnHand == 0 })
++	if len(level.Lots) == 0 {
++		level.Lots = nil
++	}
++	for i := range level.Locations {
++		level.Locations[i].OnHand, level.Locations[i].Reserved = 0, 0
++	}
++	level.OnHand, level.Reserved = 0, 0
++	for _, lot := range level.Lots {
++		here := level.location(lot.Location)
++		here.OnHand += lot.OnHand
++		here.Reserved += lot.Reserved
++		level.OnHand += lot.OnHand
++		level.Reserved += lot.Reserved
++	}
++}
++
++func (lot Lot) movement(kind Kind, sku string, quantity int, at time.Time) Movement {
++	return Movement{At: at, Kind: kind, SKU: sku, Location: lot.Location, Lot: lot.Number, Expires: lot.Expires, Quantity: quantity}
++}
++
++func (l *Ledger) record(m Movement) {
++	l.movements = append(l.movements, m)
++}
++
++func named(location string) bool {
++	return strings.TrimSpace(location) != ""
+ }
+diff --git a/internal/stock/ledger_test.go b/internal/stock/ledger_test.go
+index ee72448..2335d57 100644
+--- a/internal/stock/ledger_test.go
++++ b/internal/stock/ledger_test.go
+@@ -12,15 +12,44 @@ var noon = time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+ func filled(t *testing.T) *Ledger {
+ 	t.Helper()
+ 	l := NewLedger()
+-	if err := l.Receive("TEA", 10, noon); err != nil {
++	if err := l.Receive("TEA", "shop", 10, "L1", never, noon); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	return l
+ }
+ 
++// spread has 4 TEA at the shop and 6 in the warehouse.
++func spread(t *testing.T) *Ledger {
++	t.Helper()
++	l := NewLedger()
++	if err := errors.Join(l.Receive("TEA", "warehouse", 6, "L1", never, noon), l.Receive("TEA", "shop", 4, "L1", never, noon)); err != nil {
++		t.Fatal(err)
++	}
++	return l
++}
++
++func wantLocations(t *testing.T, l *Ledger, sku string, want ...LocationLevel) {
++	t.Helper()
++	if got := l.Level(sku).Locations; !reflect.DeepEqual(got, want) {
++		t.Errorf("%s locations = %+v, want %+v", sku, got, want)
++	}
++}
++
++// moves gives the movements of a product without their time.
++func moves(l *Ledger, sku string) []Movement {
++	var found []Movement
++	for _, m := range l.Movements(sku) {
++		m.At = time.Time{}
++		// The tests of locations have every delivery in one lot, L1, that does not expire.
++		m.Lot = ""
++		found = append(found, m)
++	}
++	return found
++}
++
+ func TestReceiveAddsToTheShelf(t *testing.T) {
+ 	l := filled(t)
+-	if err := l.Receive("TEA", 5, noon); err != nil {
++	if err := l.Receive("TEA", "shop", 5, "L1", never, noon); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	if got := l.Level("TEA"); got.OnHand != 15 || got.Available() != 15 {
+@@ -28,6 +57,29 @@ func TestReceiveAddsToTheShelf(t *testing.T) {
+ 	}
+ }
+ 
++func TestReceiveKeepsEachLocationOrderedByName(t *testing.T) {
++	l := spread(t)
++	if got := l.Level("TEA"); got.OnHand != 10 || got.Reserved != 0 {
++		t.Errorf("level = %+v", got)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 4, 0}, LocationLevel{"warehouse", 6, 0})
++	if got := l.Level("TEA").At("cellar"); got != (LocationLevel{Location: "cellar"}) {
++		t.Errorf("cellar = %+v", got)
++	}
++}
++
++func TestReceiveRefusesAnEmptyLocation(t *testing.T) {
++	l := NewLedger()
++	for _, location := range []string{"", "  "} {
++		if err := l.Receive("TEA", location, 1, "L1", never, noon); !errors.Is(err, ErrLocation) {
++			t.Errorf("Receive at %q = %v, want ErrLocation", location, err)
++		}
++	}
++	if n := len(l.Levels()); n != 0 {
++		t.Errorf("%d levels after a refused delivery", n)
++	}
++}
++
+ func TestReserveKeepsTheStockOnTheShelf(t *testing.T) {
+ 	l := filled(t)
+ 	if err := l.Reserve("TEA", 4, noon); err != nil {
+@@ -52,6 +104,63 @@ func TestReserveRefusesMoreThanIsAvailable(t *testing.T) {
+ 	}
+ }
+ 
++func TestReserveTakesFromTheLocationWithTheMostFirst(t *testing.T) {
++	l := spread(t)
++	if err := l.Reserve("TEA", 5, noon); err != nil {
++		t.Fatal(err)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 4, 0}, LocationLevel{"warehouse", 6, 5})
++}
++
++func TestReserveSplitsAnOrderOverLocations(t *testing.T) {
++	l := spread(t)
++	if err := l.Reserve("TEA", 8, noon); err != nil {
++		t.Fatal(err)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 4, 2}, LocationLevel{"warehouse", 6, 6})
++	want := []Movement{
++		{Kind: Received, SKU: "TEA", Location: "warehouse", Quantity: 6},
++		{Kind: Received, SKU: "TEA", Location: "shop", Quantity: 4},
++		{Kind: Reserved, SKU: "TEA", Location: "warehouse", Quantity: 6},
++		{Kind: Reserved, SKU: "TEA", Location: "shop", Quantity: 2},
++	}
++	if got := moves(l, "TEA"); !reflect.DeepEqual(got, want) {
++		t.Errorf("movements = %+v, want %+v", got, want)
++	}
++}
++
++func TestReserveGoesByNameBetweenEqualLocations(t *testing.T) {
++	l := NewLedger()
++	if err := errors.Join(l.Receive("TEA", "warehouse", 3, "L1", never, noon), l.Receive("TEA", "shop", 3, "L1", never, noon), l.Reserve("TEA", 2, noon)); err != nil {
++		t.Fatal(err)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 3, 2}, LocationLevel{"warehouse", 3, 0})
++}
++
++func TestReserveGoesByWhatIsAvailableNotWhatIsOnHand(t *testing.T) {
++	l := spread(t)
++	// The warehouse has 6 on hand but only 1 available after this; the shop has 4.
++	if err := errors.Join(l.Reserve("TEA", 5, noon), l.Reserve("TEA", 3, noon)); err != nil {
++		t.Fatal(err)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 4, 3}, LocationLevel{"warehouse", 6, 5})
++}
++
++func TestReserveIsRefusedOnlyWhenAllLocationsAreShort(t *testing.T) {
++	l := spread(t)
++	var shortage *ShortageError
++	if err := l.Reserve("TEA", 11, noon); !errors.As(err, &shortage) || shortage.Available != 10 || shortage.Location != "" {
++		t.Errorf("error = %v, want a shortage with 10 available in all", err)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 4, 0}, LocationLevel{"warehouse", 6, 0})
++	if n := len(l.Movements("TEA")); n != 2 {
++		t.Errorf("%d movements after a refused reservation, want 2", n)
++	}
++	if err := l.Reserve("TEA", 10, noon); err != nil {
++		t.Errorf("reserving everything: %v", err)
++	}
++}
++
+ func TestReleaseAndShip(t *testing.T) {
+ 	l := filled(t)
+ 	if err := errors.Join(l.Reserve("TEA", 6, noon), l.Release("TEA", 2, noon), l.Ship("TEA", 4, noon)); err != nil {
+@@ -65,6 +174,102 @@ func TestReleaseAndShip(t *testing.T) {
+ 	}
+ }
+ 
++func TestReleaseGoesThroughTheLocationsByName(t *testing.T) {
++	l := spread(t)
++	if err := errors.Join(l.Reserve("TEA", 8, noon), l.Release("TEA", 3, noon)); err != nil {
++		t.Fatal(err)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 4, 0}, LocationLevel{"warehouse", 6, 5})
++	if got := moves(l, "TEA")[4:]; !reflect.DeepEqual(got, []Movement{
++		{Kind: Released, SKU: "TEA", Location: "shop", Quantity: 2},
++		{Kind: Released, SKU: "TEA", Location: "warehouse", Quantity: 1},
++	}) {
++		t.Errorf("releases = %+v", got)
++	}
++}
++
++func TestShipGoesThroughTheLocationsByName(t *testing.T) {
++	l := spread(t)
++	if err := errors.Join(l.Reserve("TEA", 8, noon), l.Ship("TEA", 7, noon)); err != nil {
++		t.Fatal(err)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 2, 0}, LocationLevel{"warehouse", 1, 1})
++	if got := l.Level("TEA"); got.OnHand != 3 || got.Reserved != 1 {
++		t.Errorf("level = %+v", got)
++	}
++	if got := moves(l, "TEA")[4:]; !reflect.DeepEqual(got, []Movement{
++		{Kind: Shipped, SKU: "TEA", Location: "shop", Quantity: 2},
++		{Kind: Shipped, SKU: "TEA", Location: "warehouse", Quantity: 5},
++	}) {
++		t.Errorf("shipments = %+v", got)
++	}
++	var shortage *ShortageError
++	if err := l.Ship("TEA", 2, noon); !errors.As(err, &shortage) || shortage.Available != 1 {
++		t.Errorf("error = %v, want a shortage with 1 reserved", err)
++	}
++}
++
++func TestTransferMovesAvailableStock(t *testing.T) {
++	l := spread(t)
++	if err := l.Transfer("TEA", "warehouse", "shop", 5, noon); err != nil {
++		t.Fatal(err)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 9, 0}, LocationLevel{"warehouse", 1, 0})
++	if got := l.Level("TEA"); got.OnHand != 10 {
++		t.Errorf("level = %+v", got)
++	}
++	if err := l.Transfer("TEA", "shop", "cellar", 9, noon); err != nil {
++		t.Fatal(err)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"cellar", 9, 0}, LocationLevel{"shop", 0, 0}, LocationLevel{"warehouse", 1, 0})
++	want := []Movement{
++		{Kind: Transferred, SKU: "TEA", Location: "warehouse", To: "shop", Quantity: 5},
++		{Kind: Transferred, SKU: "TEA", Location: "shop", To: "cellar", Quantity: 9},
++	}
++	if got := moves(l, "TEA")[2:]; !reflect.DeepEqual(got, want) {
++		t.Errorf("movements = %+v, want %+v", got, want)
++	}
++}
++
++func TestTransferCannotMoveReservedStock(t *testing.T) {
++	l := spread(t)
++	if err := l.Reserve("TEA", 5, noon); err != nil {
++		t.Fatal(err)
++	}
++	var shortage *ShortageError
++	if err := l.Transfer("TEA", "warehouse", "shop", 2, noon); !errors.As(err, &shortage) || shortage.Location != "warehouse" || shortage.Available != 1 {
++		t.Errorf("error = %v, want a shortage at the warehouse with 1 available", err)
++	}
++	if err := l.Transfer("TEA", "cellar", "shop", 1, noon); !errors.As(err, &shortage) || shortage.Available != 0 {
++		t.Errorf("error = %v, want a shortage with 0 available", err)
++	}
++	if err := l.Transfer("RUM", "shop", "warehouse", 1, noon); !errors.As(err, &shortage) {
++		t.Errorf("error = %v, want a shortage", err)
++	}
++	if err := l.Transfer("TEA", "warehouse", "shop", 1, noon); err != nil {
++		t.Errorf("moving what is available: %v", err)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 5, 0}, LocationLevel{"warehouse", 5, 5})
++	if _, ok := l.levels["RUM"]; ok {
++		t.Error("a refused transfer added a product")
++	}
++}
++
++func TestTransferNeedsTwoLocations(t *testing.T) {
++	l := spread(t)
++	for _, c := range []struct {
++		from, to string
++		want     error
++	}{{"", "shop", ErrLocation}, {"shop", "", ErrLocation}, {"shop", "shop", ErrSameLocation}} {
++		if err := l.Transfer("TEA", c.from, c.to, 1, noon); !errors.Is(err, c.want) {
++			t.Errorf("Transfer %q to %q = %v, want %v", c.from, c.to, err, c.want)
++		}
++	}
++	if err := l.Transfer("TEA", "shop", "warehouse", 0, noon); !errors.Is(err, ErrQuantity) {
++		t.Errorf("error = %v, want ErrQuantity", err)
++	}
++}
++
+ func TestQuantitiesArePositive(t *testing.T) {
+ 	l := filled(t)
+ 	for _, move := range []func(string, int, time.Time) error{l.Reserve, l.Release, l.Ship} {
+@@ -72,14 +277,14 @@ func TestQuantitiesArePositive(t *testing.T) {
+ 			t.Errorf("error = %v, want ErrQuantity", err)
+ 		}
+ 	}
+-	if err := l.Receive("TEA", -1, noon); !errors.Is(err, ErrQuantity) {
++	if err := l.Receive("TEA", "shop", -1, "L1", never, noon); !errors.Is(err, ErrQuantity) {
+ 		t.Errorf("error = %v, want ErrQuantity", err)
+ 	}
+ }
+ 
+ func TestMovementsTellTheStory(t *testing.T) {
+ 	l := filled(t)
+-	if err := errors.Join(l.Receive("CUP", 3, noon), l.Reserve("TEA", 2, noon), l.Ship("TEA", 2, noon)); err != nil {
++	if err := errors.Join(l.Receive("CUP", "shop", 3, "L1", never, noon), l.Reserve("TEA", 2, noon), l.Ship("TEA", 2, noon)); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	var kinds []Kind
+@@ -94,9 +299,17 @@ func TestMovementsTellTheStory(t *testing.T) {
+ 	}
+ }
+ 
++func TestLevelIsACopy(t *testing.T) {
++	l := spread(t)
++	l.Level("TEA").Locations[0].OnHand = 100
++	if got := l.Level("TEA").At("shop").OnHand; got != 4 {
++		t.Errorf("the shop has %d after changing a copy, want 4", got)
++	}
++}
++
+ func TestRestoreGivesTheSameLedger(t *testing.T) {
+-	l := filled(t)
+-	if err := l.Reserve("TEA", 2, noon); err != nil {
++	l := spread(t)
++	if err := errors.Join(l.Reserve("TEA", 8, noon), l.Receive("CUP", "warehouse", 2, "L1", never, noon), l.Transfer("CUP", "warehouse", "shop", 1, noon)); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	again := Restore(l.Levels(), l.Movements(""))
+@@ -104,3 +317,19 @@ func TestRestoreGivesTheSameLedger(t *testing.T) {
+ 		t.Errorf("restored %+v, want %+v", again, l)
+ 	}
+ }
++
++func TestRestoreWorksTheTotalsOutFromTheLocations(t *testing.T) {
++	l := Restore([]Level{{SKU: "TEA", OnHand: 99, Locations: []LocationLevel{{"warehouse", 6, 1}, {"shop", 4, 2}}}}, nil)
++	if got := l.Level("TEA"); got.OnHand != 10 || got.Reserved != 3 {
++		t.Errorf("level = %+v", got)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 4, 2}, LocationLevel{"warehouse", 6, 1})
++}
++
++func TestRestorePutsStockWithoutALocationInTheShop(t *testing.T) {
++	l := Restore([]Level{{SKU: "TEA", OnHand: 10, Reserved: 3}}, nil)
++	wantLocations(t, l, "TEA", LocationLevel{FormerLocation, 10, 3})
++	if err := l.Ship("TEA", 3, noon); err != nil {
++		t.Errorf("shipping what was reserved before there were locations: %v", err)
++	}
++}
+diff --git a/internal/stock/level.go b/internal/stock/level.go
+index fd83c55..87513c8 100644
+--- a/internal/stock/level.go
++++ b/internal/stock/level.go
+@@ -1,16 +1,108 @@
+-// Package stock knows how much of each product there is, and why.
++// Package stock knows how much of each product there is, where, and why.
+ package stock
+ 
+-// Level is how much of a product there is.
++import (
++	"cmp"
++	"strings"
++	"time"
++)
++
++// Level is how much of a product there is, in all and at each location.
+ type Level struct {
+ 	SKU string `json:"sku"`
+-	// OnHand is what is on the shelf, reserved or not.
++	// OnHand is what there is at all locations, reserved or not.
+ 	OnHand int `json:"onHand"`
+ 	// Reserved is the part of OnHand that is promised to orders.
+ 	Reserved int `json:"reserved"`
++	// Locations is what there is at each location, ordered by name.
++	Locations []LocationLevel `json:"locations"`
++
++	// Lots is what there is of each lot at each location: the one that expires first at the top,
++	// those without a date last, then by lot number and by location. The locations add them up.
++	Lots []Lot `json:"lots"`
+ }
+ 
+ // Available is what can still be promised.
+ func (l Level) Available() int {
+ 	return l.OnHand - l.Reserved
+ }
++
++// At returns what there is of the product at one location: nothing, for a location that never had it.
++func (l Level) At(location string) LocationLevel {
++	for _, at := range l.Locations {
++		if at.Location == location {
++			return at
++		}
++	}
++	return LocationLevel{Location: location}
++}
++
++// LocationLevel is how much of a product there is at one location.
++type LocationLevel struct {
++	// Location is a short name, such as shop or warehouse.
++	Location string `json:"location"`
++	OnHand   int    `json:"onHand"`
++	Reserved int    `json:"reserved"`
++}
++
++// Available is what can still be promised or moved from the location.
++func (l LocationLevel) Available() int {
++	return l.OnHand - l.Reserved
++}
++
++// Lot is what there is at one location of one lot of a product: a delivery from a supplier,
++// or several with the same lot number.
++type Lot struct {
++	// Number is the supplier's lot number.
++	Number   string `json:"lot"`
++	Location string `json:"location"`
++	// Expires is the last day the lot can be sold, as midnight UTC. Zero for things that do not expire.
++	Expires  time.Time `json:"expires,omitzero"`
++	OnHand   int       `json:"onHand"`
++	Reserved int       `json:"reserved"`
++}
++
++// Available is what of the lot is not promised yet, expired or not.
++func (l Lot) Available() int {
++	return l.OnHand - l.Reserved
++}
++
++// Expired says whether the lot can no longer be sold on the day of at.
++func (l Lot) Expired(at time.Time) bool {
++	return !l.Expires.IsZero() && Day(at).After(l.Expires)
++}
++
++// Promisable is what of the product can still be promised at a time: what is available in lots that have not expired.
++func (l Level) Promisable(at time.Time) int {
++	n := 0
++	for _, lot := range l.Lots {
++		if !lot.Expired(at) {
++			n += lot.Available()
++		}
++	}
++	return n
++}
++
++// Day returns the date of t as midnight UTC, which is how expiry dates are kept.
++func Day(t time.Time) time.Time {
++	y, m, d := t.Date()
++	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
++}
++
++// compareLots orders lots by expiry, those without a date last, then by number and by location.
++func compareLots(a, b Lot) int {
++	return cmp.Or(compareBatches(a, b), strings.Compare(a.Location, b.Location))
++}
++
++// compareBatches orders lots by expiry, those without a date last, then by number, wherever they are.
++func compareBatches(a, b Lot) int {
++	switch {
++	case a.Expires.Equal(b.Expires):
++		return strings.Compare(a.Number, b.Number)
++	case a.Expires.IsZero():
++		return 1
++	case b.Expires.IsZero():
++		return -1
++	}
++	return a.Expires.Compare(b.Expires)
++}
+diff --git a/internal/stock/lots_test.go b/internal/stock/lots_test.go
+new file mode 100644
+index 0000000..ba18408
+--- /dev/null
++++ b/internal/stock/lots_test.go
+@@ -0,0 +1,294 @@
++package stock
++
++import (
++	"errors"
++	"reflect"
++	"testing"
++	"time"
++)
++
++// never is the expiry date of things that do not expire.
++var never time.Time
++
++func day(text string) time.Time {
++	d, err := time.Parse(time.DateOnly, text)
++	if err != nil {
++		panic(err)
++	}
++	return d
++}
++
++// lots has three lots of TEA in the shop: B expires on 30 April, A on 31 March, and C does not expire.
++func lots(t *testing.T) *Ledger {
++	t.Helper()
++	l := NewLedger()
++	if err := errors.Join(
++		l.Receive("TEA", "shop", 5, "B", day("2026-04-30"), noon),
++		l.Receive("TEA", "shop", 3, "C", never, noon),
++		l.Receive("TEA", "shop", 4, "A", day("2026-03-31"), noon),
++	); err != nil {
++		t.Fatal(err)
++	}
++	return l
++}
++
++func wantLots(t *testing.T, l *Ledger, sku string, want ...Lot) {
++	t.Helper()
++	if got := l.Level(sku).Lots; !reflect.DeepEqual(got, want) {
++		t.Errorf("%s lots = %+v, want %+v", sku, got, want)
++	}
++}
++
++// lotMoves gives the kind, lot and quantity of the movements of a product from the nth on.
++func lotMoves(l *Ledger, sku string, from int) []Movement {
++	var found []Movement
++	for _, m := range l.Movements(sku)[from:] {
++		found = append(found, Movement{Kind: m.Kind, Lot: m.Lot, Quantity: m.Quantity})
++	}
++	return found
++}
++
++func TestLevelListsTheLotsThatExpireFirstAtTheTop(t *testing.T) {
++	l := lots(t)
++	if got := l.Level("TEA"); got.OnHand != 12 || got.Reserved != 0 {
++		t.Errorf("level = %+v", got)
++	}
++	wantLots(t, l, "TEA",
++		Lot{Number: "A", Location: "shop", Expires: day("2026-03-31"), OnHand: 4},
++		Lot{Number: "B", Location: "shop", Expires: day("2026-04-30"), OnHand: 5},
++		Lot{Number: "C", Location: "shop", OnHand: 3},
++	)
++}
++
++func TestReceiveAddsToALotWithTheSameExpiryDate(t *testing.T) {
++	l := lots(t)
++	// The time of day of an expiry date does not count.
++	if err := l.Receive("TEA", "shop", 2, "A", day("2026-03-31").Add(15*time.Hour), noon); err != nil {
++		t.Fatal(err)
++	}
++	if got := l.Level("TEA").Lots[0]; got.Number != "A" || got.OnHand != 6 {
++		t.Errorf("lot A = %+v", got)
++	}
++	if n := len(l.Level("TEA").Lots); n != 3 {
++		t.Errorf("%d lots, want 3", n)
++	}
++}
++
++func TestReceiveRefusesALotWithAnotherExpiryDate(t *testing.T) {
++	l := lots(t)
++	var expiry *ExpiryError
++	for _, c := range []struct {
++		lot     string
++		expires time.Time
++	}{{"A", day("2026-04-01")}, {"A", never}, {"C", day("2027-01-01")}} {
++		if err := l.Receive("TEA", "shop", 1, c.lot, c.expires, noon); !errors.As(err, &expiry) {
++			t.Errorf("lot %s expiring %v: error = %v, want an ExpiryError", c.lot, c.expires, err)
++		}
++	}
++	// Nor in another location.
++	if err := l.Receive("TEA", "warehouse", 1, "A", day("2026-04-01"), noon); !errors.As(err, &expiry) {
++		t.Errorf("error = %v, want an ExpiryError", err)
++	}
++	if got := l.Level("TEA"); got.OnHand != 12 {
++		t.Errorf("level = %+v after refused deliveries", got)
++	}
++	// Another product can have a lot with the same number.
++	if err := l.Receive("CUP", "shop", 1, "A", never, noon); err != nil {
++		t.Errorf("lot A of cups: %v", err)
++	}
++}
++
++func TestReceiveRemembersTheExpiryDateOfALotThatWasUsedUp(t *testing.T) {
++	l := lots(t)
++	if err := errors.Join(l.Reserve("TEA", 4, noon), l.Ship("TEA", 4, noon)); err != nil {
++		t.Fatal(err)
++	}
++	if got := l.Level("TEA").Lots[0].Number; got != "B" {
++		t.Fatalf("first lot = %s, want B now that A is gone", got)
++	}
++	var expiry *ExpiryError
++	if err := l.Receive("TEA", "shop", 1, "A", day("2026-05-31"), noon); !errors.As(err, &expiry) {
++		t.Errorf("error = %v, want an ExpiryError", err)
++	}
++	if err := l.Receive("TEA", "shop", 1, "A", day("2026-03-31"), noon); err != nil {
++		t.Errorf("another delivery of lot A: %v", err)
++	}
++}
++
++func TestReceiveNeedsALotNumber(t *testing.T) {
++	l := NewLedger()
++	for _, lot := range []string{"", " "} {
++		if err := l.Receive("TEA", "shop", 1, lot, never, noon); !errors.Is(err, ErrLot) {
++			t.Errorf("lot %q: error = %v, want ErrLot", lot, err)
++		}
++	}
++}
++
++func TestReserveTakesFromTheLotThatExpiresFirst(t *testing.T) {
++	l := lots(t)
++	if err := l.Reserve("TEA", 6, noon); err != nil {
++		t.Fatal(err)
++	}
++	wantLots(t, l, "TEA",
++		Lot{Number: "A", Location: "shop", Expires: day("2026-03-31"), OnHand: 4, Reserved: 4},
++		Lot{Number: "B", Location: "shop", Expires: day("2026-04-30"), OnHand: 5, Reserved: 2},
++		Lot{Number: "C", Location: "shop", OnHand: 3},
++	)
++	want := []Movement{{Kind: Reserved, Lot: "A", Quantity: 4}, {Kind: Reserved, Lot: "B", Quantity: 2}}
++	if got := lotMoves(l, "TEA", 3); !reflect.DeepEqual(got, want) {
++		t.Errorf("movements = %+v, want %+v", got, want)
++	}
++}
++
++func TestReserveTakesTheLotThatExpiresFirstWhereverItIs(t *testing.T) {
++	l := NewLedger()
++	if err := errors.Join(
++		l.Receive("TEA", "shop", 2, "LATE", day("2026-12-31"), noon),
++		l.Receive("TEA", "warehouse", 3, "SOON", day("2026-04-30"), noon),
++		l.Reserve("TEA", 4, noon),
++	); err != nil {
++		t.Fatal(err)
++	}
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 2, 1}, LocationLevel{"warehouse", 3, 3})
++}
++
++func TestReserveSkipsTheLotsThatHaveExpired(t *testing.T) {
++	l := lots(t)
++	// On the last day of March lot A can still be sold; on the first of April it cannot.
++	if err := l.Reserve("TEA", 1, day("2026-03-31").Add(23*time.Hour)); err != nil {
++		t.Fatal(err)
++	}
++	april := day("2026-04-01")
++	if err := l.Reserve("TEA", 2, april); err != nil {
++		t.Fatal(err)
++	}
++	want := []Movement{{Kind: Reserved, Lot: "A", Quantity: 1}, {Kind: Reserved, Lot: "B", Quantity: 2}}
++	if got := lotMoves(l, "TEA", 3); !reflect.DeepEqual(got, want) {
++		t.Errorf("movements = %+v, want %+v", got, want)
++	}
++	// What is left in lot A is 3, but it cannot be promised: only 3 of B and 3 of C can.
++	if got := l.Level("TEA"); got.Available() != 9 || got.Promisable(april) != 6 {
++		t.Errorf("available %d, promisable %d, want 9 and 6", got.Available(), got.Promisable(april))
++	}
++	var shortage *ShortageError
++	if err := l.Reserve("TEA", 7, april); !errors.As(err, &shortage) || shortage.Available != 6 {
++		t.Errorf("error = %v, want a shortage with 6 available", err)
++	}
++	if n := len(l.Movements("TEA")); n != 5 {
++		t.Errorf("%d movements after a refused reservation, want 5", n)
++	}
++	if err := l.Reserve("TEA", 6, april); err != nil {
++		t.Errorf("reserving all that can be promised: %v", err)
++	}
++}
++
++func TestReleaseAndShipGoThroughTheLotsThatExpireFirst(t *testing.T) {
++	l := lots(t)
++	if err := errors.Join(l.Reserve("TEA", 11, noon), l.Release("TEA", 6, noon), l.Ship("TEA", 3, noon)); err != nil {
++		t.Fatal(err)
++	}
++	want := []Movement{
++		{Kind: Reserved, Lot: "A", Quantity: 4}, {Kind: Reserved, Lot: "B", Quantity: 5}, {Kind: Reserved, Lot: "C", Quantity: 2},
++		{Kind: Released, Lot: "A", Quantity: 4}, {Kind: Released, Lot: "B", Quantity: 2},
++		{Kind: Shipped, Lot: "B", Quantity: 3},
++	}
++	if got := lotMoves(l, "TEA", 3); !reflect.DeepEqual(got, want) {
++		t.Errorf("movements = %+v, want %+v", got, want)
++	}
++	wantLots(t, l, "TEA",
++		Lot{Number: "A", Location: "shop", Expires: day("2026-03-31"), OnHand: 4},
++		Lot{Number: "B", Location: "shop", Expires: day("2026-04-30"), OnHand: 2},
++		Lot{Number: "C", Location: "shop", OnHand: 3, Reserved: 2},
++	)
++	if got := l.Level("TEA"); got.OnHand != 9 || got.Reserved != 2 {
++		t.Errorf("level = %+v", got)
++	}
++}
++
++func TestShipCanTakeWhatWasReservedBeforeTheLotExpired(t *testing.T) {
++	l := lots(t)
++	if err := errors.Join(l.Reserve("TEA", 2, noon), l.Ship("TEA", 2, day("2026-06-01"))); err != nil {
++		t.Fatal(err)
++	}
++	if got := l.Level("TEA").Lots[0]; got.Number != "A" || got.OnHand != 2 || got.Reserved != 0 {
++		t.Errorf("lot A = %+v", got)
++	}
++}
++
++func TestWriteOffTakesWhatIsNotReservedOfTheExpiredLots(t *testing.T) {
++	l := lots(t)
++	if err := errors.Join(l.Reserve("TEA", 1, noon), l.Receive("TEA", "warehouse", 2, "A", day("2026-03-31"), noon)); err != nil {
++		t.Fatal(err)
++	}
++	if n := l.WriteOff("TEA", noon); n != 0 {
++		t.Errorf("wrote %d off before anything expired", n)
++	}
++	if n := l.WriteOff("TEA", day("2026-04-01")); n != 5 {
++		t.Errorf("wrote %d off, want 3 in the shop and 2 in the warehouse", n)
++	}
++	wantLots(t, l, "TEA",
++		Lot{Number: "A", Location: "shop", Expires: day("2026-03-31"), OnHand: 1, Reserved: 1},
++		Lot{Number: "B", Location: "shop", Expires: day("2026-04-30"), OnHand: 5},
++		Lot{Number: "C", Location: "shop", OnHand: 3},
++	)
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 9, 1}, LocationLevel{"warehouse", 0, 0})
++	want := []Movement{
++		{At: day("2026-04-01"), Kind: WrittenOff, SKU: "TEA", Location: "shop", Lot: "A", Expires: day("2026-03-31"), Quantity: 3},
++		{At: day("2026-04-01"), Kind: WrittenOff, SKU: "TEA", Location: "warehouse", Lot: "A", Expires: day("2026-03-31"), Quantity: 2},
++	}
++	if got := l.Movements("TEA")[5:]; !reflect.DeepEqual(got, want) {
++		t.Errorf("movements = %+v, want %+v", got, want)
++	}
++	if n := l.WriteOff("TEA", day("2026-04-01")); n != 0 {
++		t.Errorf("wrote %d off twice", n)
++	}
++	// Once lot B has expired too, the reserved one of A stays.
++	if n := l.WriteOff("TEA", day("2026-05-01")); n != 5 {
++		t.Errorf("wrote %d off in May, want lot B's 5", n)
++	}
++	if n := l.WriteOff("RUM", day("2026-05-01")); n != 0 {
++		t.Errorf("wrote %d off of a product that was never received", n)
++	}
++}
++
++func TestTransferMovesTheLotThatExpiresFirst(t *testing.T) {
++	l := lots(t)
++	if err := errors.Join(l.Reserve("TEA", 1, noon), l.Transfer("TEA", "shop", "warehouse", 5, noon)); err != nil {
++		t.Fatal(err)
++	}
++	wantLots(t, l, "TEA",
++		Lot{Number: "A", Location: "shop", Expires: day("2026-03-31"), OnHand: 1, Reserved: 1},
++		Lot{Number: "A", Location: "warehouse", Expires: day("2026-03-31"), OnHand: 3},
++		Lot{Number: "B", Location: "shop", Expires: day("2026-04-30"), OnHand: 3},
++		Lot{Number: "B", Location: "warehouse", Expires: day("2026-04-30"), OnHand: 2},
++		Lot{Number: "C", Location: "shop", OnHand: 3},
++	)
++	wantLocations(t, l, "TEA", LocationLevel{"shop", 7, 1}, LocationLevel{"warehouse", 5, 0})
++	want := []Movement{{Kind: Transferred, Lot: "A", Quantity: 3}, {Kind: Transferred, Lot: "B", Quantity: 2}}
++	if got := lotMoves(l, "TEA", 4); !reflect.DeepEqual(got, want) {
++		t.Errorf("movements = %+v, want %+v", got, want)
++	}
++}
++
++func TestRestoreGivesTheSameLots(t *testing.T) {
++	l := lots(t)
++	if err := errors.Join(l.Reserve("TEA", 5, noon), l.Transfer("TEA", "shop", "warehouse", 2, noon)); err != nil {
++		t.Fatal(err)
++	}
++	l.WriteOff("TEA", day("2026-04-01"))
++	again := Restore(l.Levels(), l.Movements(""))
++	if !reflect.DeepEqual(again, l) {
++		t.Errorf("restored %+v, want %+v", again, l)
++	}
++}
++
++func TestRestorePutsStockWithoutALotInALotThatDoesNotExpire(t *testing.T) {
++	l := Restore([]Level{{SKU: "TEA", OnHand: 10, Reserved: 3, Locations: []LocationLevel{{"shop", 6, 3}, {"warehouse", 4, 0}}}}, nil)
++	wantLots(t, l, "TEA",
++		Lot{Number: FormerLot, Location: "shop", OnHand: 6, Reserved: 3},
++		Lot{Number: FormerLot, Location: "warehouse", OnHand: 4},
++	)
++	if err := errors.Join(l.Ship("TEA", 3, noon), l.Reserve("TEA", 7, noon)); err != nil {
++		t.Errorf("using what was there before there were lots: %v", err)
++	}
++}
+diff --git a/internal/stock/movement.go b/internal/stock/movement.go
+index ad12d65..a888902 100644
+--- a/internal/stock/movement.go
++++ b/internal/stock/movement.go
+@@ -6,16 +6,28 @@ import "time"
+ type Kind string
+ 
+ const (
+-	Received Kind = "received"
+-	Reserved Kind = "reserved"
+-	Released Kind = "released"
+-	Shipped  Kind = "shipped"
++	Received    Kind = "received"
++	Reserved    Kind = "reserved"
++	Released    Kind = "released"
++	Shipped     Kind = "shipped"
++	Transferred Kind = "transferred"
++
++	WrittenOff Kind = "written-off"
+ )
+ 
+-// Movement is one change of a level. The ledger keeps them all, the oldest first.
++// Movement is one change of a level at one location. The ledger keeps them all, the oldest first.
+ type Movement struct {
+ 	At       time.Time `json:"at"`
+ 	Kind     Kind      `json:"kind"`
+ 	SKU      string    `json:"sku"`
+ 	Quantity int       `json:"quantity"`
++	// Location is where it happened; for a transfer, where the stock came from.
++	Location string `json:"location"`
++	// To is where a transfer took the stock, and empty for every other kind.
++	To string `json:"to,omitempty"`
++
++	// Lot is the lot the movement was about. A change of several lots is one movement for each.
++	Lot string `json:"lot"`
++	// Expires is the expiry date of the lot, zero for one that does not expire.
++	Expires time.Time `json:"expires,omitzero"`
+ }

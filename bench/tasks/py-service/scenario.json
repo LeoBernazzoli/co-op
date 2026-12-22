@@ -1,0 +1,9 @@
+{
+  "dir": "apps/py-service",
+  "install": null,
+  "build": "python3 -m compileall -qf .",
+  "test": "python3 -m unittest",
+  "counts": "unittest",
+  "version": "python3 --version",
+  "allowedTools": ["Bash(python3 -m compileall:*)", "Bash(python3 -m unittest)", "Bash(python3 -m unittest:*)"]
+}

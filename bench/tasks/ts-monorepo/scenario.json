@@ -1,0 +1,4 @@
+{
+  "dir": "apps/ts-monorepo",
+  "generate": "tasks/ts-monorepo/generate.mjs"
+}

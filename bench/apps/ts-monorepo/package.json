@@ -1,0 +1,19 @@
+{
+  "name": "atlas",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Atlas: the back office of a wholesale shop, one repository of many packages.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

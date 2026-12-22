@@ -1,0 +1,1406 @@
+diff --git a/packages/api/src/app.test.ts b/packages/api/src/app.test.ts
+index 9266c35..7a8ac6e 100644
+--- a/packages/api/src/app.test.ts
++++ b/packages/api/src/app.test.ts
+@@ -14,6 +14,11 @@ beforeEach(() => {
+     customers: new CustomerDirectory(SAMPLE_CUSTOMERS),
+     today: () => '2026-03-20',
+     sendMail: (mail) => mails.push(mail),
++    coupons: [
++      { code: 'SPRING10', validUntil: '2026-04-30', minimumGoods: 0, benefit: { kind: 'percent', percent: 10 } },
++      { code: 'SHIPFREE', validUntil: '2026-04-30', minimumGoods: 10_000, benefit: { kind: 'freeShipping' } },
++      { code: 'WINTER', validUntil: '2026-02-28', minimumGoods: 0, benefit: { kind: 'amount', amount: 500 } },
++    ],
+   });
+   call = (method, path, body) => app.handle({ method, path, body });
+ });
+@@ -23,7 +28,7 @@ const LAMP = { customerId: 'C-1', items: [{ sku: 'LAMP-1', quantity: 1 }] };
+ it('quotes without placing anything', () => {
+   expect(call('POST', '/quotes', LAMP)).toEqual({
+     status: 200,
+-    body: { lines: [{ sku: 'LAMP-1', name: 'Desk lamp', quantity: 1, unitPrice: 2500, discount: 0, total: 2500 }], subtotal: 2500, discount: 0, shipping: 690, tax: 702, total: 3892 },
++    body: { lines: [{ sku: 'LAMP-1', name: 'Desk lamp', quantity: 1, unitPrice: 2500, discount: 0, total: 2500 }], subtotal: 2500, discount: 0, coupon: null, shipping: 690, tax: 702, taxes: [{ bps: 2200, base: 3190, tax: 702 }], total: 3892 },
+   });
+   expect(call('GET', '/orders/O-1').status).toBe(404);
+   expect(mails).toEqual([]);
+@@ -44,6 +49,44 @@ it('reports on the orders placed', () => {
+   expect(call('GET', '/reports/bestsellers').body).toMatchObject([{ sku: 'LAMP-1', quantity: 1 }]);
+ });
+ 
++it('takes a coupon code on quotes and orders', () => {
++  const spring = { code: 'SPRING10', kind: 'percent', amount: 250, shippingWaived: 0 };
++  expect(call('POST', '/quotes', { ...LAMP, couponCode: 'spring10' })).toMatchObject({ status: 200, body: { coupon: spring, total: 3587} });
++  expect(call('POST', '/orders', { ...LAMP, couponCode: 'SPRING10' })).toMatchObject({ status: 201, body: { id: 'O-1', coupon: spring } });
++  expect(call('GET', '/orders/O-1').body).toMatchObject({ coupon: spring });
++  expect(call('POST', '/orders', LAMP)).toMatchObject({ status: 201, body: { coupon: null } });
++  expect(call('GET', '/orders/O-1/invoice').body).toMatchObject({ text: expect.stringMatching(/^Coupon SPRING10 +-2\.50$/m) });
++  expect(mails[0]?.body).toContain('You saved 2.50.');
++});
++
++it('refuses a coupon code that cannot be used, for a quote as for an order', () => {
++  call('POST', '/orders', { ...LAMP, couponCode: 'SPRING10' });
++  for (const path of ['/quotes', '/orders']) {
++    expect(call('POST', path, { ...LAMP, couponCode: 'NOPE' })).toEqual({ status: 404, body: { error: 'unknown coupon NOPE' } });
++    expect(call('POST', path, { ...LAMP, couponCode: 'winter' })).toEqual({ status: 422, body: { error: 'coupon WINTER expired on 2026-02-28' } });
++    expect(call('POST', path, { ...LAMP, couponCode: 'SHIPFREE' })).toMatchObject({ status: 422, body: { error: expect.stringContaining('at least 100.00') } });
++    expect(call('POST', path, { ...LAMP, couponCode: 'SPRING10' })).toEqual({ status: 422, body: { error: 'coupon SPRING10 has already been used by customer C-1' } });
++  }
++  expect(call('POST', '/quotes', { ...LAMP, couponCode: 10 }).status).toBe(400);
++  expect(call('POST', '/quotes', { ...LAMP, couponCode: null })).toMatchObject({ status: 200, body: { coupon: null } });
++});
++
++it('reports how much every coupon was used, without the cancelled orders', () => {
++  call('POST', '/orders', { ...LAMP, couponCode: 'SPRING10' });
++  call('POST', '/orders', { customerId: 'C-2', items: [{ sku: 'RADIO-1', quantity: 2 }], couponCode: 'SHIPFREE' });
++  call('POST', '/orders', { customerId: 'C-3', items: [{ sku: 'LAMP-1', quantity: 1 }], couponCode: 'SPRING10' });
++  call('POST', '/orders', { customerId: 'C-2', items: [{ sku: 'LAMP-1', quantity: 1 }], couponCode: 'SPRING10' });
++  call('POST', '/orders/O-4/cancel');
++  expect(call('GET', '/reports/coupons')).toEqual({
++    status: 200,
++    body: [
++      { code: 'SPRING10', orders: 2, discount: 250 + 233, shippingWaived: 0 },
++      { code: 'SHIPFREE', orders: 1, discount: 0, shippingWaived: 590 },
++    ],
++  });
++  expect(call('GET', '/reports/sales').body).toMatchObject([{ month: '2026-03', orders: 3, discounts: 360 + 175 + 250 + 233 }]);
++});
++
+ it('tells a malformed request from one that is refused', () => {
+   expect(call('POST', '/orders', { items: [] }).status).toBe(400);
+   expect(call('POST', '/orders', { ...LAMP, items: [{ sku: 'LAMP-1' }] }).status).toBe(400);
+@@ -51,3 +94,41 @@ it('tells a malformed request from one that is refused', () => {
+   expect(call('POST', '/orders', { ...LAMP, customerId: 'C-9' }).status).toBe(404);
+   expect(call('DELETE', '/orders').status).toBe(404);
+ });
++
++it('returns the tax of every rate, for quotes and orders', () => {
++  const atlas = { customerId: 'C-2', items: [{ sku: 'ATLAS-1', quantity: 1 }] };
++  const taxes = [
++    { bps: 1900, base: 590, tax: 112 },
++    { bps: 700, base: 3880, tax: 272 },
++  ];
++  expect(call('POST', '/quotes', atlas)).toMatchObject({ status: 200, body: { tax: 384, taxes } });
++  expect(call('POST', '/orders', atlas)).toMatchObject({ status: 201, body: { tax: 384, taxes } });
++  expect(call('GET', '/orders/O-1').body).toMatchObject({ taxes });
++  expect(call('GET', '/orders/O-1/invoice').body).toMatchObject({ text: expect.stringMatching(/^Tax 7% on 38\.80 +2\.72$/m) });
++  expect(call('POST', '/quotes', { ...atlas, customerId: 'C-3' })).toMatchObject({ body: { tax: 0, taxes: [] } });
++});
++
++it('reports the tax of a month by country and rate, without the cancelled orders', () => {
++  call('POST', '/orders', { customerId: 'C-1', items: [{ sku: 'ATLAS-1', quantity: 1 }, { sku: 'COFFEE-1', quantity: 1 }, { sku: 'LAMP-1', quantity: 1 }] });
++  call('POST', '/orders', { customerId: 'C-2', items: [{ sku: 'ATLAS-1', quantity: 1 }] });
++  call('POST', '/orders', { customerId: 'C-3', items: [{ sku: 'LAMP-1', quantity: 1 }] });
++  call('POST', '/orders', LAMP);
++  call('POST', '/orders/O-4/cancel');
++  expect(call('GET', '/reports/tax/2026-03')).toEqual({
++    status: 200,
++    body: [
++      { country: 'DE', bps: 1900, base: 590, tax: 112 },
++      { country: 'DE', bps: 700, base: 3880, tax: 272 },
++      { country: 'IT', bps: 2200, base: 3430, tax: 755 },
++      { country: 'IT', bps: 1000, base: 1600, tax: 160 },
++      { country: 'IT', bps: 400, base: 4000, tax: 160 },
++    ],
++  });
++  expect(call('GET', '/reports/tax/2026-04')).toEqual({ status: 200, body: [] });
++});
++
++it('refuses a tax report for something that is not a month', () => {
++  for (const month of ['2026-3', '2026-13', '2026-00', '2026-03-20', 'march']) {
++    expect(call('GET', `/reports/tax/${month}`)).toMatchObject({ status: 400, body: { error: expect.stringContaining('2026-03') } });
++  }
++});
+diff --git a/packages/api/src/app.ts b/packages/api/src/app.ts
+index 621ebd5..78df432 100644
+--- a/packages/api/src/app.ts
++++ b/packages/api/src/app.ts
+@@ -3,6 +3,7 @@ import type { CustomerDirectory } from '@atlas/customers';
+ import type { Mail } from '@atlas/documents';
+ import type { Day } from '@atlas/kernel';
+ import { OrderRepository, OrderService } from '@atlas/orders';
++import type { Coupon } from '@atlas/pricing';
+ import { orderHandlers } from './handlers/orders';
+ import { reportHandlers } from './handlers/reports';
+ import { Router } from './router';
+@@ -12,11 +13,13 @@ export interface AppParts {
+   customers: CustomerDirectory;
+   today: () => Day;
+   sendMail: (mail: Mail) => void;
++  /** The coupons customers can use: none when not given. */
++  coupons?: readonly Coupon[];
+ }
+ 
+-export function createApp({ catalog, customers, today, sendMail }: AppParts): Router {
++export function createApp({ catalog, customers, today, sendMail, coupons = [] }: AppParts): Router {
+   const orders = new OrderRepository();
+-  const service = new OrderService({ catalog, customers, orders });
++  const service = new OrderService({ catalog, customers, orders, coupons });
+   const order = orderHandlers({ service, orders, customers, today, sendMail });
+   const report = reportHandlers(orders);
+   return new Router()
+@@ -28,5 +31,7 @@ export function createApp({ catalog, customers, today, sendMail }: AppParts): Ro
+     .add('POST', '/orders/:id/cancel', order.advanceTo('cancelled'))
+     .add('GET', '/orders/:id/invoice', order.invoice)
+     .add('GET', '/reports/sales', report.sales)
+-    .add('GET', '/reports/bestsellers', report.top);
++    .add('GET', '/reports/bestsellers', report.top)
++    .add('GET', '/reports/coupons', report.coupons)
++    .add('GET', '/reports/tax/:month', report.tax);
+ }
+diff --git a/packages/api/src/handlers/orders.ts b/packages/api/src/handlers/orders.ts
+index 7e7afe4..b07a1ff 100644
+--- a/packages/api/src/handlers/orders.ts
++++ b/packages/api/src/handlers/orders.ts
+@@ -17,7 +17,7 @@ export interface OrderHandlerParts {
+ export function orderHandlers({ service, orders, customers, today, sendMail }: OrderHandlerParts) {
+   const quote: Handler = (_params, body) => {
+     const request = parseOrderRequest(body);
+-    return request.ok ? respond(service.quote(request.value), quoteJson) : badRequest(request.error);
++    return request.ok ? respond(service.quote(request.value, today()), quoteJson) : badRequest(request.error);
+   };
+ 
+   const place: Handler = (_params, body) => {
+diff --git a/packages/api/src/handlers/reports.ts b/packages/api/src/handlers/reports.ts
+index 2fc1e7d..7b7de3f 100644
+--- a/packages/api/src/handlers/reports.ts
++++ b/packages/api/src/handlers/reports.ts
+@@ -1,9 +1,15 @@
+ import type { OrderRepository } from '@atlas/orders';
+-import { bestsellers, monthlySales } from '@atlas/reports';
+-import type { Handler } from '../http';
++import { bestsellers, couponUsage, monthlySales, taxReport } from '@atlas/reports';
++import { badRequest, type Handler } from '../http';
++
++/** A month as `2026-03`. */
++const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+ 
+ export function reportHandlers(orders: OrderRepository) {
+   const sales: Handler = () => ({ status: 200, body: monthlySales(orders.list()) });
+   const top: Handler = () => ({ status: 200, body: bestsellers(orders.list()) });
+-  return { sales, top };
++  const coupons: Handler = () => ({ status: 200, body: couponUsage(orders.list()) });
++  const tax: Handler = ({ month = '' }) =>
++    MONTH.test(month) ? { status: 200, body: taxReport(orders.list(), month) } : badRequest(`a month is written like 2026-03, not ${month}`);
++  return { sales, top, coupons, tax };
+ }
+diff --git a/packages/api/src/parse.ts b/packages/api/src/parse.ts
+index 0998bfb..f15d09a 100644
+--- a/packages/api/src/parse.ts
++++ b/packages/api/src/parse.ts
+@@ -5,9 +5,12 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
+ 
+ const isItem = (value: unknown): value is RequestedItem => isRecord(value) && typeof value.sku === 'string' && typeof value.quantity === 'number';
+ 
+-/** Reads `{ customerId, items: [{ sku, quantity }] }`. What the values mean is the order service's business. */
++/** Reads `{ customerId, items: [{ sku, quantity }], couponCode? }`. What the values mean is the order service's business. */
+ export function parseOrderRequest(body: unknown): Result<OrderRequest> {
+   if (!isRecord(body) || typeof body.customerId !== 'string') return err('customerId is missing');
+   if (!Array.isArray(body.items) || !body.items.every(isItem)) return err('items must be a list of { sku, quantity }');
+-  return ok({ customerId: body.customerId, items: body.items.map(({ sku, quantity }) => ({ sku, quantity })) });
++  const { couponCode } = body;
++  if (couponCode !== undefined && couponCode !== null && typeof couponCode !== 'string') return err('couponCode must be a text');
++  const request: OrderRequest = { customerId: body.customerId, items: body.items.map(({ sku, quantity }) => ({ sku, quantity })) };
++  return ok(typeof couponCode === 'string' ? { ...request, couponCode } : request);
+ }
+diff --git a/packages/api/src/serialize.ts b/packages/api/src/serialize.ts
+index 06ad6e1..2e642b3 100644
+--- a/packages/api/src/serialize.ts
++++ b/packages/api/src/serialize.ts
+@@ -7,8 +7,11 @@ export function quoteJson(quote: Quote) {
+     lines: quote.lines.map(({ sku, name, quantity, unitPrice, discount, total }) => ({ sku, name, quantity, unitPrice, discount, total })),
+     subtotal: quote.subtotal,
+     discount: quote.discount,
++    coupon: quote.coupon && { code: quote.coupon.code, kind: quote.coupon.kind, amount: quote.coupon.discount, shippingWaived: quote.coupon.shippingWaived },
+     shipping: quote.shipping,
+     tax: quote.tax,
++    /** One entry per rate, the highest first; the rate in hundredths of a percent. */
++    taxes: quote.taxes.map(({ bps, base, tax }) => ({ bps, base, tax })),
+     total: quote.total,
+   };
+ }
+diff --git a/packages/documents/src/confirmation.ts b/packages/documents/src/confirmation.ts
+index fea9802..d575943 100644
+--- a/packages/documents/src/confirmation.ts
++++ b/packages/documents/src/confirmation.ts
+@@ -10,7 +10,8 @@ export interface Mail {
+ /** The mail a customer gets when an order is placed. */
+ export function confirmationMail(order: Order, customer: Customer): Mail {
+   const { quote } = order;
+-  const saved = quote.discount > 0 ? ` You saved ${formatCents(quote.discount)}.` : '';
++  const savings = quote.discount + (quote.coupon ? quote.coupon.discount + quote.coupon.shippingWaived : 0);
++  const saved = savings > 0 ? ` You saved ${formatCents(savings)}.` : '';
+   return {
+     subject: `Your order ${order.id}`,
+     body: [
+diff --git a/packages/documents/src/documents.test.ts b/packages/documents/src/documents.test.ts
+index b43003b..13c9003 100644
+--- a/packages/documents/src/documents.test.ts
++++ b/packages/documents/src/documents.test.ts
+@@ -1,14 +1,20 @@
+ import { Catalog, SAMPLE_PRODUCTS } from '@atlas/catalog';
+ import { CustomerDirectory, SAMPLE_CUSTOMERS, type Customer } from '@atlas/customers';
+ import { OrderRepository, OrderService, type Order } from '@atlas/orders';
++import type { Coupon } from '@atlas/pricing';
+ import { expect, it } from 'vitest';
+ import { confirmationMail, renderInvoice } from './index';
+ 
+ const [alba, nord] = SAMPLE_CUSTOMERS as [Customer, Customer];
+ 
+-function order(customer: Customer, sku: string, quantity: number): Order {
+-  const service = new OrderService({ catalog: new Catalog(SAMPLE_PRODUCTS), customers: new CustomerDirectory(SAMPLE_CUSTOMERS), orders: new OrderRepository() });
+-  const placed = service.place({ customerId: customer.id, items: [{ sku, quantity }] }, '2026-03-20');
++const COUPONS: Coupon[] = [
++  { code: 'SPRING10', validUntil: '2026-04-30', minimumGoods: 0, benefit: { kind: 'percent', percent: 10 } },
++  { code: 'SHIPFREE', validUntil: '2026-04-30', minimumGoods: 0, benefit: { kind: 'freeShipping' } },
++];
++
++function order(customer: Customer, sku: string, quantity: number, couponCode?: string): Order {
++  const service = new OrderService({ catalog: new Catalog(SAMPLE_PRODUCTS), customers: new CustomerDirectory(SAMPLE_CUSTOMERS), orders: new OrderRepository(), coupons: COUPONS });
++  const placed = service.place({ customerId: customer.id, items: [{ sku, quantity }], ...(couponCode ? { couponCode } : {}) }, '2026-03-20');
+   if (!placed.ok) throw new Error(placed.error);
+   return placed.value;
+ }
+@@ -23,17 +29,64 @@ it('prints an invoice', () => {
+     '',
+     'Subtotal                                   25.00',
+     'Shipping                                    6.90',
+-    'Tax                                         7.02',
++    'Tax 22% on 31.90                            7.02',
+     'Total                                      38.92',
+   ]);
+ });
+ 
++it('prints one tax row per rate, the highest first', () => {
++  expect(renderInvoice(order(nord, 'ATLAS-1', 1), nord).split('\n').slice(-6)).toEqual([
++    'Subtotal                                   40.00',
++    'Discount                                   -1.20',
++    'Shipping                                    5.90',
++    'Tax 19% on 5.90                             1.12',
++    'Tax 7% on 38.80                             2.72',
++    'Total                                      48.54',
++  ]);
++});
++
++it('prints no tax row on an order without tax', () => {
++  const harbor = SAMPLE_CUSTOMERS[2]!;
++  const invoice = renderInvoice(order(harbor, 'LAMP-1', 1), harbor);
++  expect(invoice).not.toMatch(/^Tax/m);
++  expect(invoice).toMatch(/^Total +43\.15$/m);
++});
++
+ it('prints the discount and free shipping when there are any', () => {
+   const invoice = renderInvoice(order(nord, 'RADIO-1', 10), nord);
+   expect(invoice).toMatch(/^Discount +-48\.00$/m);
+   expect(invoice).toMatch(/^Shipping +free$/m);
+ });
+ 
++it('prints the coupon on a row of its own, under the discount', () => {
++  const rows = renderInvoice(order(nord, 'RADIO-1', 10, 'spring10'), nord).split('\n');
++  const discount = rows.findIndex((row) => /^Discount +-48\.00$/.test(row));
++  expect(discount).toBeGreaterThan(0);
++  expect(rows[discount + 1]).toMatch(/^Coupon SPRING10 +-55\.20$/);
++  expect(rows.at(-1)).toMatch(/^Total +591\.19$/);
++
++  const alone = renderInvoice(order(alba, 'LAMP-1', 2, 'SPRING10'), alba).split('\n');
++  expect(alone.slice(-5)).toEqual([
++    'Subtotal                                   50.00',
++    'Coupon SPRING10                            -5.00',
++    'Shipping                                    6.90',
++    'Tax 22% on 51.90                           11.42',
++    'Total                                      63.32',
++  ]);
++});
++
++it('prints a free-shipping coupon as free shipping', () => {
++  const invoice = renderInvoice(order(alba, 'LAMP-1', 1, 'SHIPFREE'), alba);
++  expect(invoice).toMatch(/^Coupon SHIPFREE +free shipping$/m);
++  expect(invoice).toMatch(/^Shipping +free$/m);
++  expect(invoice).not.toMatch(/^Discount/m);
++});
++
++it('counts the coupon in what the customer saved', () => {
++  expect(confirmationMail(order(nord, 'RADIO-1', 10, 'SPRING10'), nord).body).toContain('You saved 103.20.');
++  expect(confirmationMail(order(alba, 'LAMP-1', 1, 'SHIPFREE'), alba).body).toContain('You saved 6.90.');
++});
++
+ it('confirms an order by mail, with what the customer saved', () => {
+   expect(confirmationMail(order(alba, 'LAMP-1', 1), alba)).toEqual({
+     subject: 'Your order O-1',
+diff --git a/packages/documents/src/invoice.ts b/packages/documents/src/invoice.ts
+index fa3e640..8842afe 100644
+--- a/packages/documents/src/invoice.ts
++++ b/packages/documents/src/invoice.ts
+@@ -11,8 +11,9 @@ export function renderInvoice(order: Order, customer: Customer): string {
+   const lines = quote.lines.map((line) => [`${line.quantity} x ${line.name}`, formatCents(line.unitPrice * line.quantity)] as const);
+   const totals: [string, string][] = [['Subtotal', formatCents(quote.subtotal)]];
+   if (quote.discount > 0) totals.push(['Discount', formatCents(-quote.discount)]);
++  if (quote.coupon) totals.push([`Coupon ${quote.coupon.code}`, quote.coupon.kind === 'freeShipping' ? 'free shipping' : formatCents(-quote.coupon.discount)]);
+   totals.push(['Shipping', quote.shipping === 0 ? 'free' : formatCents(quote.shipping)]);
+-  totals.push(['Tax', formatCents(quote.tax)]);
++  for (const { bps, base, tax } of quote.taxes) totals.push([`Tax ${bps / 100}% on ${formatCents(base)}`, formatCents(tax)]);
+   totals.push(['Total', formatCents(quote.total)]);
+   return [
+     `Invoice for order ${order.id}`,
+diff --git a/packages/documents/tsconfig.json b/packages/documents/tsconfig.json
+index b724a7b..98ee7af 100644
+--- a/packages/documents/tsconfig.json
++++ b/packages/documents/tsconfig.json
+@@ -3,6 +3,7 @@
+   "references": [
+     { "path": "../kernel" },
+     { "path": "../customers" },
++    { "path": "../pricing" },
+     { "path": "../orders" }
+   ]
+ }
+diff --git a/packages/orders/src/order.ts b/packages/orders/src/order.ts
+index 98b555e..1e9f069 100644
+--- a/packages/orders/src/order.ts
++++ b/packages/orders/src/order.ts
+@@ -1,3 +1,4 @@
++import type { Country } from '@atlas/customers';
+ import type { Day } from '@atlas/kernel';
+ import type { Quote } from '@atlas/pricing';
+ 
+@@ -6,6 +7,8 @@ export type OrderStatus = 'placed' | 'paid' | 'shipped' | 'cancelled';
+ export interface Order {
+   id: string;
+   customerId: string;
++  /** The country of the customer when the order was placed: the country it was taxed in. */
++  country: Country;
+   placedOn: Day;
+   status: OrderStatus;
+   /** What the order cost on the day it was placed: later price changes do not touch it. */
+diff --git a/packages/orders/src/service.test.ts b/packages/orders/src/service.test.ts
+index 6812c3a..7abf816 100644
+--- a/packages/orders/src/service.test.ts
++++ b/packages/orders/src/service.test.ts
+@@ -1,5 +1,6 @@
+ import { Catalog, SAMPLE_PRODUCTS } from '@atlas/catalog';
+ import { CustomerDirectory, SAMPLE_CUSTOMERS } from '@atlas/customers';
++import type { Coupon } from '@atlas/pricing';
+ import { beforeEach, describe, expect, it } from 'vitest';
+ import { OrderRepository, OrderService } from './index';
+ 
+@@ -8,13 +9,18 @@ let service: OrderService;
+ 
+ beforeEach(() => {
+   orders = new OrderRepository();
+-  service = new OrderService({ catalog: new Catalog(SAMPLE_PRODUCTS), customers: new CustomerDirectory(SAMPLE_CUSTOMERS), orders });
++  service = new OrderService({ catalog: new Catalog(SAMPLE_PRODUCTS), customers: new CustomerDirectory(SAMPLE_CUSTOMERS), orders, coupons: COUPONS });
+ });
+ 
++const COUPONS: Coupon[] = [
++  { code: 'SPRING10', validUntil: '2026-04-30', minimumGoods: 5000, benefit: { kind: 'percent', percent: 10 } },
++  { code: 'SHIPFREE', validUntil: '2026-03-20', minimumGoods: 0, benefit: { kind: 'freeShipping' } },
++];
++
+ describe('placing an order', () => {
+   it('keeps the quote of the day', () => {
+     const request = { customerId: 'C-1', items: [{ sku: 'LAMP-1', quantity: 1 }] };
+-    const quoted = service.quote(request);
++    const quoted = service.quote(request, '2026-03-20');
+     const placed = service.place(request, '2026-03-20');
+     expect(placed).toMatchObject({ ok: true, value: { id: 'O-1', status: 'placed', placedOn: '2026-03-20', quote: { total: 3892 } } });
+     expect(quoted.ok && placed.ok && quoted.value).toEqual(placed.ok && placed.value.quote);
+@@ -22,6 +28,11 @@ describe('placing an order', () => {
+     expect(orders.ofCustomer('C-2')).toHaveLength(0);
+   });
+ 
++  it('keeps the country of the customer, which the order is taxed in', () => {
++    const placed = service.place({ customerId: 'C-2', items: [{ sku: 'ATLAS-1', quantity: 1 }] }, '2026-03-20');
++    expect(placed).toMatchObject({ ok: true, value: { country: 'DE', quote: { taxes: [{ bps: 1900 }, { bps: 700 }] } } });
++  });
++
+   it('says what is wrong with a request, and keeps nothing', () => {
+     const place = (customerId: string, ...items: [string, number][]) => service.place({ customerId, items: items.map(([sku, quantity]) => ({ sku, quantity })) }, '2026-03-20');
+     expect(place('C-9', ['LAMP-1', 1])).toEqual({ ok: false, error: 'unknown customer C-9' });
+@@ -32,6 +43,41 @@ describe('placing an order', () => {
+   });
+ });
+ 
++describe('coupons', () => {
++  const request = (couponCode: string, customerId = 'C-1', quantity = 2) => ({ customerId, items: [{ sku: 'LAMP-1', quantity }], couponCode });
++
++  it('takes a code in any case, and keeps the coupon with the order', () => {
++    expect(service.quote(request('spring10'), '2026-03-20')).toMatchObject({ ok: true, value: { coupon: { code: 'SPRING10', discount: 500 } } });
++    expect(service.place(request('Spring10'), '2026-03-20')).toMatchObject({ ok: true, value: { quote: { coupon: { code: 'SPRING10', discount: 500 } } } });
++    expect(service.place(request('SHIPFREE'), '2026-03-20')).toMatchObject({ ok: true, value: { quote: { shipping: 0, coupon: { kind: 'freeShipping' } } } });
++  });
++
++  it('refuses a code it does not know, or one that has expired', () => {
++    expect(service.place(request('WINTER5'), '2026-03-20')).toEqual({ ok: false, error: 'unknown coupon WINTER5' });
++    expect(service.place(request('shipfree'), '2026-03-21')).toEqual({ ok: false, error: 'coupon SHIPFREE expired on 2026-03-20' });
++    expect(orders.list()).toEqual([]);
++  });
++
++  it('refuses goods below the minimum, counted after the other discounts', () => {
++    expect(service.place(request('SPRING10', 'C-1', 1), '2026-03-20')).toEqual({ ok: false, error: 'coupon SPRING10 needs goods of at least 50.00, this order has 25.00' });
++    expect(service.place(request('SPRING10', 'C-2'), '2026-03-20')).toEqual({ ok: false, error: 'coupon SPRING10 needs goods of at least 50.00, this order has 48.50' });
++  });
++
++  it('takes a code once from each customer, unless that order was cancelled', () => {
++    service.place(request('SPRING10'), '2026-03-20');
++    const again = { ok: false, error: 'coupon SPRING10 has already been used by customer C-1' };
++    expect(service.place(request('spring10'), '2026-03-20')).toEqual(again);
++    expect(service.quote(request('SPRING10'), '2026-03-20')).toEqual(again);
++    expect(service.place(request('SPRING10', 'C-3', 3),'2026-03-20').ok).toBe(true);
++    service.advance('O-1', 'cancelled');
++    expect(service.place(request('SPRING10'), '2026-03-20').ok).toBe(true);
++  });
++
++  it('quotes without a coupon when there is no code', () => {
++    expect(service.quote({ customerId: 'C-1', items: [{ sku: 'LAMP-1', quantity: 1 }] }, '2026-03-20')).toMatchObject({ ok: true, value: { coupon: null } });
++  });
++});
++
+ it('moves an order on only where its status allows', () => {
+   service.place({ customerId: 'C-1', items: [{ sku: 'LAMP-1', quantity: 1 }] }, '2026-03-20');
+   expect(service.advance('O-1', 'shipped')).toEqual({ ok: false, error: 'order O-1 is placed: it cannot become shipped' });
+diff --git a/packages/orders/src/service.ts b/packages/orders/src/service.ts
+index 3efd54e..2d2932f 100644
+--- a/packages/orders/src/service.ts
++++ b/packages/orders/src/service.ts
+@@ -1,7 +1,7 @@
+ import type { Catalog } from '@atlas/catalog';
+ import type { CustomerDirectory } from '@atlas/customers';
+-import { err, idSequence, ok, type Day, type Result } from '@atlas/kernel';
+-import { quote, type Item, type Quote } from '@atlas/pricing';
++import { err, formatCents, idSequence, ok, type Day, type Result } from '@atlas/kernel';
++import { normalizeCouponCode, quote, type Coupon, type Item, type Quote } from '@atlas/pricing';
+ import { NEXT_STATUS, type Order, type OrderStatus } from './order';
+ import type { OrderRepository } from './repository';
+ 
+@@ -14,12 +14,16 @@ export interface RequestedItem {
+ export interface OrderRequest {
+   customerId: string;
+   items: readonly RequestedItem[];
++  /** A coupon code, written in any case. */
++  couponCode?: string;
+ }
+ 
+ export interface OrderServiceParts {
+   catalog: Catalog;
+   customers: CustomerDirectory;
+   orders: OrderRepository;
++  /** The coupons customers can use: none when not given. */
++  coupons?: readonly Coupon[];
+ }
+ 
+ export class OrderService {
+@@ -30,19 +34,26 @@ export class OrderService {
+     this.parts = parts;
+   }
+ 
+-  /** What the order would cost, without placing it. */
+-  quote(request: OrderRequest): Result<Quote> {
++  /** What the order would cost if it were placed today, without placing it: refused for the same reasons as the order. */
++  quote(request: OrderRequest, today: Day): Result<Quote> {
+     const customer = this.parts.customers.find(request.customerId);
+     if (!customer.ok) return customer;
+     const items = this.resolve(request.items);
+     if (!items.ok) return items;
+-    return ok(quote(items.value, customer.value));
++    const plain = quote(items.value, customer.value);
++    if (request.couponCode === undefined) return ok(plain);
++    const coupon = this.usableCoupon(request.couponCode, request.customerId, plain, today);
++    if (!coupon.ok) return coupon;
++    return ok(quote(items.value, customer.value, coupon.value));
+   }
+ 
+   place(request: OrderRequest, today: Day): Result<Order> {
+-    const priced = this.quote(request);
++    const priced = this.quote(request, today);
+     if (!priced.ok) return priced;
+-    const order: Order = { id: this.nextId(), customerId: request.customerId, placedOn: today, status: 'placed', quote: priced.value };
++    const customer = this.parts.customers.find(request.customerId);
++    if (!customer.ok) return customer;
++    const { country } = customer.value;
++    const order: Order = { id: this.nextId(), customerId: request.customerId, country, placedOn: today, status: 'placed', quote: priced.value };
+     this.parts.orders.save(order);
+     return ok(order);
+   }
+@@ -57,6 +68,23 @@ export class OrderService {
+     return ok(order);
+   }
+ 
++  /** The coupon of the code, if the customer may use it today on an order quoted, without a coupon, as `plain`. */
++  private usableCoupon(code: string, customerId: string, plain: Quote, today: Day): Result<Coupon> {
++    const wanted = normalizeCouponCode(code);
++    const coupon = (this.parts.coupons ?? []).find((candidate) => normalizeCouponCode(candidate.code) === wanted);
++    if (!coupon) return err(`unknown coupon ${code}`);
++    if (today > coupon.validUntil) return err(`coupon ${coupon.code} expired on ${coupon.validUntil}`);
++    const goods = plain.subtotal - plain.discount;
++    if (goods < coupon.minimumGoods) {
++      return err(`coupon ${coupon.code} needs goods of at least ${formatCents(coupon.minimumGoods)}, this order has ${formatCents(goods)}`);
++    }
++    const used = this.parts.orders
++      .ofCustomer(customerId)
++      .some((order) => order.status !== 'cancelled' && order.quote.coupon !== null && normalizeCouponCode(order.quote.coupon.code) === wanted);
++    if (used) return err(`coupon ${coupon.code} has already been used by customer ${customerId}`);
++    return ok(coupon);
++  }
++
+   private resolve(requested: readonly RequestedItem[]): Result<Item[]> {
+     if (requested.length === 0) return err('an order needs at least one item');
+     const items: Item[] = [];
+diff --git a/packages/pricing/src/calculate.test.ts b/packages/pricing/src/calculate.test.ts
+new file mode 100644
+index 0000000..fdc7e09
+--- /dev/null
++++ b/packages/pricing/src/calculate.test.ts
+@@ -0,0 +1,96 @@
++import { SAMPLE_PRODUCTS, type Product } from '@atlas/catalog';
++import type { Customer } from '@atlas/customers';
++import { describe, expect, it } from 'vitest';
++import { couponDiscount, normalizeCouponCode, quote, type Coupon, type Item } from './index';
++
++const [atlas, coffee, lamp, radio] = SAMPLE_PRODUCTS as [Product, Product, Product, Product];
++const customer = (over: Partial<Customer> = {}): Customer => ({ id: 'C-1', name: 'Shop', country: 'IT', tier: 'standard', ...over });
++const items = (...list: [Product, number][]): Item[] => list.map(([product, quantity]) => ({ product, quantity }));
++
++it('adds up the lines, their discounts and the shipping', () => {
++  expect(quote(items([lamp, 10], [radio, 9]), customer({ tier: 'silver' }))).toMatchObject({ subtotal: 79_000, discount: 2000 + 1620, shipping: 0 });
++  expect(quote(items([atlas, 2]), customer({ country: 'US' })).shipping).toBe(1990 + 2 * 450);
++});
++
++describe('tax', () => {
++  it('taxes goods and shipping at the standard rate of the country', () => {
++    expect(quote(items([lamp, 1]), customer())).toMatchObject({ shipping: 690, taxes: [{ bps: 2200, base: 3190, tax: 702 }], tax: 702, total: 3892 });
++    expect(quote(items([lamp, 1]), customer({ country: 'US' }))).toMatchObject({ taxes: [], tax: 0, total: 4490 });
++  });
++
++  it('taxes every product at the rate of its category, and shipping at the standard rate', () => {
++    expect(quote(items([atlas, 1], [coffee, 1], [lamp, 1]), customer())).toMatchObject({
++      shipping: 930,
++      taxes: [
++        { bps: 2200, base: 3430, tax: 755 },
++        { bps: 1000, base: 1600, tax: 160 },
++        { bps: 400, base: 4000, tax: 160 },
++      ],
++      tax: 1075,
++      total: 8100 + 930 + 1075,
++    });
++    expect(quote(items([atlas, 1]), customer({ country: 'FR' })).taxes).toEqual([
++      { bps: 2000, base: 790, tax: 158 },
++      { bps: 550, base: 4000, tax: 220 },
++    ]);
++  });
++
++  it('charges on the goods after the discounts', () => {
++    expect(quote(items([coffee, 50]), customer({ country: 'DE', tier: 'silver' }))).toMatchObject({ discount: 10_400, shipping: 0, taxes: [{ bps: 700, base: 69_600, tax: 4872 }] });
++  });
++});
++
++describe('coupons', () => {
++  const coupon = (benefit: Coupon['benefit']): Coupon => ({ code: 'SPRING10', validUntil: '2026-04-30', minimumGoods: 0, benefit });
++  const percent = coupon({ kind: 'percent', percent: 10 });
++
++  it('says there was none', () => {
++    expect(quote(items([lamp, 1]), customer()).coupon).toBeNull();
++  });
++
++  it('takes a percentage off the goods after the other discounts, before tax', () => {
++    expect(quote(items([lamp, 2]), customer(), percent)).toMatchObject({
++      discount: 0,
++      coupon: { code: 'SPRING10', kind: 'percent', discount: 500, shippingWaived: 0 },
++      shipping: 690,
++      tax: 1142,
++      total: 4500 + 690 + 1142,
++    });
++    expect(quote(items([lamp, 10]), customer(), percent)).toMatchObject({ discount: 1250, coupon: { discount: 2375 } });
++  });
++
++  it('takes an amount off, never more than the goods are worth', () => {
++    expect(quote(items([lamp, 2]), customer(), coupon({ kind: 'amount', amount: 1000 }))).toMatchObject({ coupon: { discount: 1000 }, total: 4000 + 690 + 1032 });
++    expect(quote(items([lamp, 2]), customer(), coupon({ kind: 'amount', amount: 6000 }))).toMatchObject({ coupon: { discount: 5000 }, tax: 152, total: 842 });
++  });
++
++  it('comes off every rate in proportion to its goods', () => {
++    expect(quote(items([atlas, 1], [lamp, 1]), customer(), coupon({ kind: 'amount', amount: 1300 }))).toMatchObject({
++      shipping: 810,
++      taxes: [
++        { bps: 2200, base: 2000 + 810, tax: 618 },
++        { bps: 400, base: 3200, tax: 128 },
++      ],
++      total: 5200 + 810 + 746,
++    });
++  });
++
++  it('decides free shipping by value on the goods before the coupon', () => {
++    expect(quote(items([radio, 3]), customer(), coupon({ kind: 'amount', amount: 5000 }))).toMatchObject({ shipping: 0, tax: 2860, total: 15_860 });
++  });
++
++  it('ships for free in every country', () => {
++    const free = coupon({ kind: 'freeShipping' });
++    expect(quote(items([radio, 3]), customer({ country: 'US' }), free)).toMatchObject({
++      coupon: { kind: 'freeShipping', discount: 0, shippingWaived: 1990 },
++      shipping: 0,
++      total: 18_000,
++    });
++    expect(quote(items([lamp, 1]), customer(), free)).toMatchObject({ shipping: 0, tax: 550, total: 3050 });
++  });
++
++  it('compares codes in any case', () => {
++    expect(normalizeCouponCode(' spring10 ')).toBe('SPRING10');
++    expect(couponDiscount(percent, 0)).toBe(0);
++  });
++});
+diff --git a/packages/pricing/src/calculate.ts b/packages/pricing/src/calculate.ts
+new file mode 100644
+index 0000000..311d25a
+--- /dev/null
++++ b/packages/pricing/src/calculate.ts
+@@ -0,0 +1,31 @@
++import type { Customer } from '@atlas/customers';
++import { sum } from '@atlas/kernel';
++import { couponDiscount, type AppliedCoupon, type Coupon } from './coupon';
++import { quoteLine, spread } from './discounts';
++import type { Item, Quote } from './model';
++import { shippingCost } from './shipping';
++import { taxLines, type Taxable } from './tax';
++
++/**
++ * What the items cost this customer today, with the coupon if one is given. The coupon comes off the goods after
++ * the volume and tier discounts and before tax; whether shipping is free by order value goes by the goods before it.
++ * Whether the coupon may be used at all is for the caller to decide.
++ */
++export function quote(items: readonly Item[], customer: Customer, coupon?: Coupon): Quote {
++  const lines = items.map((item) => quoteLine(item, customer.tier));
++  const subtotal = sum(lines.map((line) => line.unitPrice * line.quantity));
++  const discount = sum(lines.map((line) => line.discount));
++  const goods = subtotal - discount;
++  const fullShipping = shippingCost(items, goods, customer.country);
++  const freeShipping = coupon?.benefit.kind === 'freeShipping';
++  const shipping = freeShipping ? 0 : fullShipping;
++  const applied: AppliedCoupon | null = coupon
++    ? { code: coupon.code, kind: coupon.benefit.kind, discount: couponDiscount(coupon, goods), shippingWaived: freeShipping ? fullShipping : 0 }
++    : null;
++  const charged = goods - (applied?.discount ?? 0);
++  const couponShares = spread(applied?.discount ?? 0, lines.map((line) => line.total));
++  const taxable: Taxable[] = items.map((item, i) => ({ category: item.product.category, amount: lines[i]!.total - couponShares[i]! }));
++  const taxes = taxLines([...taxable, { category: 'shipping', amount: shipping }], customer.country);
++  const tax = sum(taxes.map((line) => line.tax));
++  return { lines, subtotal, discount, coupon: applied, shipping, taxes, tax, total: charged + shipping + tax };
++}
+diff --git a/packages/pricing/src/coupon.ts b/packages/pricing/src/coupon.ts
+new file mode 100644
+index 0000000..8d477b8
+--- /dev/null
++++ b/packages/pricing/src/coupon.ts
+@@ -0,0 +1,43 @@
++import { portion, type Cents, type Day } from '@atlas/kernel';
++
++/** What a coupon gives: a percentage off the goods, a fixed amount off the goods, or free shipping. */
++export type CouponBenefit = { kind: 'percent'; percent: number } | { kind: 'amount'; amount: Cents } | { kind: 'freeShipping' };
++
++export type CouponKind = CouponBenefit['kind'];
++
++/** A code marketing hands out, good for a discount on one order of each customer. */
++export interface Coupon {
++  /** As it is printed, `SPRING10`. Customers may write it in any case. */
++  code: string;
++  /** The last day the coupon can be used. */
++  validUntil: Day;
++  /** The goods, after the volume and tier discounts, an order needs for the coupon: zero for no minimum. */
++  minimumGoods: Cents;
++  benefit: CouponBenefit;
++}
++
++/** The coupon a quote used, and what it took off. */
++export interface AppliedCoupon {
++  code: string;
++  kind: CouponKind;
++  /** What the coupon took off the goods: zero for free shipping. */
++  discount: Cents;
++  /** The shipping the coupon waived: zero unless it gives free shipping. */
++  shippingWaived: Cents;
++}
++
++/** The form codes are compared in: `spring10` and `SPRING10` are the same coupon. */
++export const normalizeCouponCode = (code: string): string => code.trim().toUpperCase();
++
++/** What the coupon takes off goods worth `goods`, never more than they are worth. */
++export function couponDiscount(coupon: Coupon, goods: Cents): Cents {
++  const { benefit } = coupon;
++  switch (benefit.kind) {
++    case 'percent':
++      return Math.min(goods, portion(goods, benefit.percent * 100));
++    case 'amount':
++      return Math.min(goods, benefit.amount);
++    case 'freeShipping':
++      return 0;
++  }
++}
+diff --git a/packages/pricing/src/discounts.test.ts b/packages/pricing/src/discounts.test.ts
+new file mode 100644
+index 0000000..1198c05
+--- /dev/null
++++ b/packages/pricing/src/discounts.test.ts
+@@ -0,0 +1,32 @@
++import { SAMPLE_PRODUCTS, type Product } from '@atlas/catalog';
++import { describe, expect, it } from 'vitest';
++import { lineDiscountBps, quoteLine, spread } from './discounts';
++
++const [, coffee, lamp, radio] = SAMPLE_PRODUCTS as [Product, Product, Product, Product];
++
++describe('volume and tier discounts', () => {
++  it('gives none on a small line of a standard customer', () => {
++    expect(quoteLine({ product: lamp, quantity: 2 }, 'standard')).toEqual({ sku: 'LAMP-1', name: 'Desk lamp', quantity: 2, unitPrice: 2500, discount: 0, total: 5000 });
++  });
++
++  it('goes by the quantity of each line', () => {
++    const lines = [quoteLine({ product: lamp, quantity: 10 }, 'standard'), quoteLine({ product: radio, quantity: 9 }, 'standard'), quoteLine({ product: coffee, quantity: 50 }, 'standard')];
++    expect(lines.map((line) => line.discount)).toEqual([1250, 0, 8000]);
++    expect(lines.map((line) => line.total)).toEqual([23_750, 54_000, 72_000]);
++  });
++
++  it('adds the tier, up to the ceiling', () => {
++    expect(quoteLine({ product: radio, quantity: 1 }, 'silver').discount).toBe(180);
++    expect(lineDiscountBps(50, 'gold')).toBe(1500);
++    expect(quoteLine({ product: radio, quantity: 50 }, 'gold').discount).toBe(45_000);
++  });
++});
++
++describe('spreading an amount over the lines', () => {
++  it('shares it in proportion, to the cent', () => {
++    expect(spread(1300, [4000, 2500])).toEqual([800, 500]);
++    expect(spread(100, [1, 1, 1])).toEqual([34, 33, 33]);
++    expect(spread(0, [500, 700])).toEqual([0, 0]);
++    expect(spread(0, [0, 0])).toEqual([0, 0]);
++  });
++});
+diff --git a/packages/pricing/src/discounts.ts b/packages/pricing/src/discounts.ts
+new file mode 100644
+index 0000000..9b1451f
+--- /dev/null
++++ b/packages/pricing/src/discounts.ts
+@@ -0,0 +1,41 @@
++import type { Tier } from '@atlas/customers';
++import { portion, sum, type Cents } from '@atlas/kernel';
++import type { Item, QuoteLine } from './model';
++
++/** From this many pieces of one product, this much off, in hundredths of a percent. The largest first. */
++const VOLUME_DISCOUNTS: readonly { from: number; bps: number }[] = [
++  { from: 50, bps: 1000 },
++  { from: 10, bps: 500 },
++];
++
++const TIER_DISCOUNTS: Record<Tier, number> = { standard: 0, silver: 300, gold: 700 };
++
++/** Volume and tier discounts add up, but never beyond this. */
++const MAX_DISCOUNT_BPS = 1500;
++
++/** The discount of a line, in hundredths of a percent. */
++export function lineDiscountBps(quantity: number, tier: Tier): number {
++  const volume = VOLUME_DISCOUNTS.find((step) => quantity >= step.from)?.bps ?? 0;
++  return Math.min(volume + TIER_DISCOUNTS[tier], MAX_DISCOUNT_BPS);
++}
++
++/**
++ * An amount taken off several amounts at once, such as a coupon off the lines, shared in proportion to them, to the
++ * cent: the shares add up to the amount, and the cents left over go to the largest remainders, the earliest first.
++ */
++export function spread(amount: Cents, over: readonly Cents[]): Cents[] {
++  const whole = sum(over);
++  if (whole === 0) return over.map(() => 0);
++  const exact = over.map((part) => (amount * part) / whole);
++  const shares = exact.map(Math.floor);
++  const byRemainder = exact.map((value, i) => ({ i, rest: value - Math.floor(value) })).sort((a, b) => b.rest - a.rest || a.i - b.i);
++  for (const { i } of byRemainder.slice(0, amount - sum(shares))) shares[i] = (shares[i] ?? 0) + 1;
++  return shares;
++}
++
++/** An item priced for a customer of this tier, with its discount. */
++export function quoteLine({ product, quantity }: Item, tier: Tier): QuoteLine {
++  const full = product.price * quantity;
++  const discount = portion(full, lineDiscountBps(quantity, tier));
++  return { sku: product.sku, name: product.name, quantity, unitPrice: product.price, discount, total: full - discount };
++}
+diff --git a/packages/pricing/src/index.ts b/packages/pricing/src/index.ts
+index ef1d4a9..32a3c64 100644
+--- a/packages/pricing/src/index.ts
++++ b/packages/pricing/src/index.ts
+@@ -1 +1,3 @@
+-export { quote, type Item, type Quote, type QuoteLine } from './quote';
++export { couponDiscount, normalizeCouponCode, type AppliedCoupon, type Coupon, type CouponBenefit, type CouponKind } from './coupon';
++export { quote } from './calculate';
++export type { Item, Quote, QuoteLine, TaxLine } from './model';
+diff --git a/packages/pricing/src/model.ts b/packages/pricing/src/model.ts
+new file mode 100644
+index 0000000..6875fed
+--- /dev/null
++++ b/packages/pricing/src/model.ts
+@@ -0,0 +1,47 @@
++import type { Product } from '@atlas/catalog';
++import type { Cents } from '@atlas/kernel';
++import type { AppliedCoupon } from './coupon';
++
++/** A product and how many of it. */
++export interface Item {
++  product: Product;
++  quantity: number;
++}
++
++export interface QuoteLine {
++  sku: string;
++  name: string;
++  quantity: number;
++  unitPrice: Cents;
++  /** What the volume and tier discounts take off this line. */
++  discount: Cents;
++  /** Quantity times unit price, less the discount. */
++  total: Cents;
++}
++
++/** The tax charged at one rate. */
++export interface TaxLine {
++  /** The rate, in hundredths of a percent: 550 is 5.5%. */
++  bps: number;
++  /** What the rate is charged on: goods after discounts and the coupon, and shipping. */
++  base: Cents;
++  /** The rate applied to the base, rounded once. */
++  tax: Cents;
++}
++
++/** What an order costs, and why. Everything but the tax is before tax. */
++export interface Quote {
++  lines: QuoteLine[];
++  /** The lines at their full price. */
++  subtotal: Cents;
++  /** The discounts of all the lines. */
++  discount: Cents;
++  /** The coupon used and what it took off, or null when there was none. */
++  coupon: AppliedCoupon | null;
++  shipping: Cents;
++  /** One line for every rate that applies, the highest first; empty when nothing is taxed. */
++  taxes: TaxLine[];
++  /** The sum of the taxes. */
++  tax: Cents;
++  total: Cents;
++}
+diff --git a/packages/pricing/src/quote.test.ts b/packages/pricing/src/quote.test.ts
+deleted file mode 100644
+index b7370b8..0000000
+--- a/packages/pricing/src/quote.test.ts
++++ /dev/null
+@@ -1,43 +0,0 @@
+-import { SAMPLE_PRODUCTS, type Product } from '@atlas/catalog';
+-import type { Customer } from '@atlas/customers';
+-import { describe, expect, it } from 'vitest';
+-import { quote, type Item } from './index';
+-
+-const [atlas, coffee, lamp, radio] = SAMPLE_PRODUCTS as [Product, Product, Product, Product];
+-const customer = (over: Partial<Customer> = {}): Customer => ({ id: 'C-1', name: 'Shop', country: 'IT', tier: 'standard', ...over });
+-const items = (...list: [Product, number][]): Item[] => list.map(([product, quantity]) => ({ product, quantity }));
+-
+-describe('discounts', () => {
+-  it('gives none on a small order of a standard customer', () => {
+-    expect(quote(items([lamp, 2]), customer())).toMatchObject({ subtotal: 5000, discount: 0 });
+-  });
+-
+-  it('goes by the quantity of each line', () => {
+-    const { lines } = quote(items([lamp, 10], [radio, 9], [coffee, 50]), customer());
+-    expect(lines.map((line) => line.discount)).toEqual([1250, 0, 8000]);
+-    expect(lines.map((line) => line.total)).toEqual([23_750, 54_000, 72_000]);
+-  });
+-
+-  it('adds the tier, up to the ceiling', () => {
+-    expect(quote(items([radio, 1]), customer({ tier: 'silver' })).discount).toBe(180);
+-    expect(quote(items([radio, 50]), customer({ tier: 'gold' })).discount).toBe(45_000);
+-  });
+-});
+-
+-describe('shipping', () => {
+-  it('goes by weight and country', () => {
+-    expect(quote(items([lamp, 1]), customer()).shipping).toBe(690);
+-    expect(quote(items([atlas, 2]), customer()).shipping).toBe(690 + 2 * 120);
+-    expect(quote(items([atlas, 2]), customer({ country: 'US' })).shipping).toBe(1990 + 2 * 450);
+-  });
+-
+-  it('is free from 150.00 of goods, except overseas', () => {
+-    expect(quote(items([radio, 3]), customer()).shipping).toBe(0);
+-    expect(quote(items([radio, 3]), customer({ country: 'US' })).shipping).toBe(1990);
+-  });
+-});
+-
+-it('taxes goods and shipping at the rate of the country', () => {
+-  expect(quote(items([lamp, 1]), customer())).toMatchObject({ shipping: 690, tax: 702, total: 3892 });
+-  expect(quote(items([lamp, 1]), customer({ country: 'US' }))).toMatchObject({ tax: 0, total: 4490 });
+-});
+diff --git a/packages/pricing/src/quote.ts b/packages/pricing/src/quote.ts
+deleted file mode 100644
+index 76ea20e..0000000
+--- a/packages/pricing/src/quote.ts
++++ /dev/null
+@@ -1,90 +0,0 @@
+-import type { Product } from '@atlas/catalog';
+-import type { Country, Customer, Tier } from '@atlas/customers';
+-import { portion, sum, type Cents } from '@atlas/kernel';
+-
+-/** A product and how many of it. */
+-export interface Item {
+-  product: Product;
+-  quantity: number;
+-}
+-
+-export interface QuoteLine {
+-  sku: string;
+-  name: string;
+-  quantity: number;
+-  unitPrice: Cents;
+-  /** What the volume and tier discounts take off this line. */
+-  discount: Cents;
+-  /** Quantity times unit price, less the discount. */
+-  total: Cents;
+-}
+-
+-/** What an order costs, and why. Everything but the tax is before tax. */
+-export interface Quote {
+-  lines: QuoteLine[];
+-  /** The lines at their full price. */
+-  subtotal: Cents;
+-  /** The discounts of all the lines. */
+-  discount: Cents;
+-  shipping: Cents;
+-  tax: Cents;
+-  total: Cents;
+-}
+-
+-/** From this many pieces of one product, this much off, in hundredths of a percent. The largest first. */
+-const VOLUME_DISCOUNTS: readonly { from: number; bps: number }[] = [
+-  { from: 50, bps: 1000 },
+-  { from: 10, bps: 500 },
+-];
+-
+-const TIER_DISCOUNTS: Record<Tier, number> = { standard: 0, silver: 300, gold: 700 };
+-
+-/** Volume and tier discounts add up, but never beyond this. */
+-const MAX_DISCOUNT_BPS = 1500;
+-
+-function lineDiscountBps(quantity: number, tier: Tier): number {
+-  const volume = VOLUME_DISCOUNTS.find((step) => quantity >= step.from)?.bps ?? 0;
+-  return Math.min(volume + TIER_DISCOUNTS[tier], MAX_DISCOUNT_BPS);
+-}
+-
+-function quoteLine({ product, quantity }: Item, tier: Tier): QuoteLine {
+-  const full = product.price * quantity;
+-  const discount = portion(full, lineDiscountBps(quantity, tier));
+-  return { sku: product.sku, name: product.name, quantity, unitPrice: product.price, discount, total: full - discount };
+-}
+-
+-/** Shipping by weight: a base for the first two kilos, then so much for every kilo that is started. */
+-const SHIPPING: Record<Country, { base: Cents; perKilo: Cents }> = {
+-  DE: { base: 590, perKilo: 100 },
+-  FR: { base: 790, perKilo: 140 },
+-  IT: { base: 690, perKilo: 120 },
+-  US: { base: 1990, perKilo: 450 },
+-};
+-const BASE_GRAMS = 2000;
+-/** Goods worth this much after discounts ship for free, except overseas. */
+-const FREE_SHIPPING_FROM: Cents = 15_000;
+-
+-function shippingCost(items: readonly Item[], goods: Cents, country: Country): Cents {
+-  if (goods >= FREE_SHIPPING_FROM && country !== 'US') return 0;
+-  const grams = items.reduce((total, item) => total + item.product.weightGrams * item.quantity, 0);
+-  const { base, perKilo } = SHIPPING[country];
+-  return base + Math.max(0, Math.ceil((grams - BASE_GRAMS) / 1000)) * perKilo;
+-}
+-
+-/** The tax on goods and shipping, in hundredths of a percent. Sales to the US are not taxed here. */
+-const TAX_BPS: Record<Country, number> = { DE: 1900, FR: 2000, IT: 2200, US: 0 };
+-
+-function taxOn(amount: Cents, country: Country): Cents {
+-  return portion(amount, TAX_BPS[country]);
+-}
+-
+-/** What the items cost this customer today. */
+-export function quote(items: readonly Item[], customer: Customer): Quote {
+-  const lines = items.map((item) => quoteLine(item, customer.tier));
+-  const subtotal = sum(lines.map((line) => line.unitPrice * line.quantity));
+-  const discount = sum(lines.map((line) => line.discount));
+-  const goods = subtotal - discount;
+-  const shipping = shippingCost(items, goods, customer.country);
+-  const tax = taxOn(goods + shipping, customer.country);
+-  return { lines, subtotal, discount, shipping, tax, total: goods + shipping + tax };
+-}
+diff --git a/packages/pricing/src/shipping.test.ts b/packages/pricing/src/shipping.test.ts
+new file mode 100644
+index 0000000..4cdcd72
+--- /dev/null
++++ b/packages/pricing/src/shipping.test.ts
+@@ -0,0 +1,17 @@
++import { SAMPLE_PRODUCTS, type Product } from '@atlas/catalog';
++import { expect, it } from 'vitest';
++import { shippingCost } from './shipping';
++
++const [atlas, , lamp, radio] = SAMPLE_PRODUCTS as [Product, Product, Product, Product];
++
++it('goes by weight and country', () => {
++  expect(shippingCost([{ product: lamp, quantity: 1 }], 2500, 'IT')).toBe(690);
++  expect(shippingCost([{ product: atlas, quantity: 2 }], 8000, 'IT')).toBe(690 + 2 * 120);
++  expect(shippingCost([{ product: atlas, quantity: 2 }], 8000, 'US')).toBe(1990 + 2 * 450);
++});
++
++it('is free from 150.00 of goods, except overseas', () => {
++  expect(shippingCost([{ product: radio, quantity: 3 }], 18_000, 'IT')).toBe(0);
++  expect(shippingCost([{ product: radio, quantity: 3 }], 14_999, 'IT')).toBe(690);
++  expect(shippingCost([{ product: radio, quantity: 3 }], 18_000, 'US')).toBe(1990);
++});
+diff --git a/packages/pricing/src/shipping.ts b/packages/pricing/src/shipping.ts
+new file mode 100644
+index 0000000..f10f381
+--- /dev/null
++++ b/packages/pricing/src/shipping.ts
+@@ -0,0 +1,22 @@
++import type { Country } from '@atlas/customers';
++import type { Cents } from '@atlas/kernel';
++import type { Item } from './model';
++
++/** Shipping by weight: a base for the first two kilos, then so much for every kilo that is started. */
++const SHIPPING: Record<Country, { base: Cents; perKilo: Cents }> = {
++  DE: { base: 590, perKilo: 100 },
++  FR: { base: 790, perKilo: 140 },
++  IT: { base: 690, perKilo: 120 },
++  US: { base: 1990, perKilo: 450 },
++};
++const BASE_GRAMS = 2000;
++/** Goods worth this much after discounts ship for free, except overseas. */
++const FREE_SHIPPING_FROM: Cents = 15_000;
++
++/** What shipping the items to the country costs, given what the goods are worth after discounts. */
++export function shippingCost(items: readonly Item[], goods: Cents, country: Country): Cents {
++  if (goods >= FREE_SHIPPING_FROM && country !== 'US') return 0;
++  const grams = items.reduce((total, item) => total + item.product.weightGrams * item.quantity, 0);
++  const { base, perKilo } = SHIPPING[country];
++  return base + Math.max(0, Math.ceil((grams - BASE_GRAMS) / 1000)) * perKilo;
++}
+diff --git a/packages/pricing/src/tax.test.ts b/packages/pricing/src/tax.test.ts
+new file mode 100644
+index 0000000..2f81118
+--- /dev/null
++++ b/packages/pricing/src/tax.test.ts
+@@ -0,0 +1,50 @@
++import { CATEGORIES } from '@atlas/catalog';
++import { COUNTRIES } from '@atlas/customers';
++import { describe, expect, it } from 'vitest';
++import { taxLines, taxRateBps } from './tax';
++
++describe('rates', () => {
++  it('reduces books and food in Germany, France and Italy, and leaves the rest at the standard rate', () => {
++    const table = Object.fromEntries(COUNTRIES.map((country) => [country, [...CATEGORIES, 'shipping' as const].map((category) => taxRateBps(country, category))]));
++    // books, food, household, electronics, shipping
++    expect(table).toEqual({
++      DE: [700, 700, 1900, 1900, 1900],
++      FR: [550, 550, 2000, 2000, 2000],
++      IT: [400, 1000, 2200, 2200, 2200],
++      US: [0, 0, 0, 0, 0],
++    });
++  });
++});
++
++describe('tax lines', () => {
++  it('has one line per rate, the highest first', () => {
++    expect(
++      taxLines(
++        [
++          { category: 'books', amount: 4000 },
++          { category: 'household', amount: 2500 },
++          { category: 'food', amount: 1600 },
++          { category: 'shipping', amount: 930 },
++        ],
++        'IT',
++      ),
++    ).toEqual([
++      { bps: 2200, base: 3430, tax: 755 },
++      { bps: 1000, base: 1600, tax: 160 },
++      { bps: 400, base: 4000, tax: 160 },
++    ]);
++  });
++
++  it('rounds each rate once, on its own total', () => {
++    // 0.10 at 5.5% is 0.0055 each: rounded line by line it would be 0.02, on the total of 0.20 it is 0.01.
++    expect(taxLines([{ category: 'books', amount: 10 }, { category: 'food', amount: 10 }], 'FR')).toEqual([{ bps: 550, base: 20, tax: 1 }]);
++    // 0.30 at 22% is 0.066: rounded line by line it would be 0.14, on the total of 0.60 it is 0.13.
++    expect(taxLines([{ category: 'household', amount: 30 }, { category: 'electronics', amount: 30 }], 'IT')).toEqual([{ bps: 2200, base: 60, tax: 13 }]);
++  });
++
++  it('leaves out a rate with nothing to charge it on, and the US altogether', () => {
++    expect(taxLines([{ category: 'books', amount: 16_000 }, { category: 'shipping', amount: 0 }], 'DE')).toEqual([{ bps: 700, base: 16_000, tax: 1120 }]);
++    expect(taxLines([{ category: 'books', amount: 4000 }, { category: 'shipping', amount: 1990 }], 'US')).toEqual([]);
++    expect(taxLines([], 'IT')).toEqual([]);
++  });
++});
+diff --git a/packages/pricing/src/tax.ts b/packages/pricing/src/tax.ts
+new file mode 100644
+index 0000000..43f5d35
+--- /dev/null
++++ b/packages/pricing/src/tax.ts
+@@ -0,0 +1,38 @@
++import type { Category } from '@atlas/catalog';
++import type { Country } from '@atlas/customers';
++import { portion, type Cents } from '@atlas/kernel';
++import type { TaxLine } from './model';
++
++/** The standard rate of each country, in hundredths of a percent. Sales to the US are not taxed here. */
++const STANDARD_BPS: Record<Country, number> = { DE: 1900, FR: 2000, IT: 2200, US: 0 };
++
++/** The categories a country taxes at a reduced rate. Everything else, and shipping, is at the standard rate. */
++const REDUCED_BPS: Partial<Record<Country, Partial<Record<Category, number>>>> = {
++  DE: { books: 700, food: 700 },
++  FR: { books: 550, food: 550 },
++  IT: { books: 400, food: 1000 },
++};
++
++/** The rate of goods of a category, or of shipping, in a country. */
++export function taxRateBps(country: Country, category: Category | 'shipping'): number {
++  return (category === 'shipping' ? undefined : REDUCED_BPS[country]?.[category]) ?? STANDARD_BPS[country];
++}
++
++/** An amount to tax, after discounts, and what it is for. */
++export interface Taxable {
++  category: Category | 'shipping';
++  amount: Cents;
++}
++
++/** The tax on the amounts, one line per rate, the highest first. Each rate is rounded once, on its own total. */
++export function taxLines(amounts: readonly Taxable[], country: Country): TaxLine[] {
++  const bases = new Map<number, Cents>();
++  for (const { category, amount } of amounts) {
++    const bps = taxRateBps(country, category);
++    bases.set(bps, (bases.get(bps) ?? 0) + amount);
++  }
++  return [...bases]
++    .filter(([bps, base]) => bps > 0 && base > 0)
++    .sort(([a], [b]) => b - a)
++    .map(([bps, base]) => ({ bps, base, tax: portion(base, bps) }));
++}
+diff --git a/packages/reports/src/coupons.ts b/packages/reports/src/coupons.ts
+new file mode 100644
+index 0000000..f4aa8ea
+--- /dev/null
++++ b/packages/reports/src/coupons.ts
+@@ -0,0 +1,24 @@
++import type { Cents } from '@atlas/kernel';
++import type { Order } from '@atlas/orders';
++
++export interface CouponUsage {
++  code: string;
++  /** The orders that used the coupon. */
++  orders: number;
++  /** What the coupon took off the goods of those orders, in all. */
++  discount: Cents;
++  /** The shipping a free-shipping coupon waived on those orders, in all. */
++  shippingWaived: Cents;
++}
++
++/** How much every coupon was used, the most used first. Cancelled orders do not count. */
++export function couponUsage(orders: readonly Order[]): CouponUsage[] {
++  const byCode = new Map<string, CouponUsage>();
++  for (const { status, quote } of orders) {
++    if (status === 'cancelled' || !quote.coupon) continue;
++    const { code, discount, shippingWaived } = quote.coupon;
++    const usage = byCode.get(code) ?? { code, orders: 0, discount: 0, shippingWaived: 0 };
++    byCode.set(code, { code, orders: usage.orders + 1, discount: usage.discount + discount, shippingWaived: usage.shippingWaived + shippingWaived });
++  }
++  return [...byCode.values()].sort((a, b) => b.orders - a.orders || a.code.localeCompare(b.code));
++}
+diff --git a/packages/reports/src/index.ts b/packages/reports/src/index.ts
+index 97a6679..d727f60 100644
+--- a/packages/reports/src/index.ts
++++ b/packages/reports/src/index.ts
+@@ -1,2 +1,4 @@
+ export { bestsellers, type Bestseller } from './bestsellers';
++export { couponUsage, type CouponUsage } from './coupons';
+ export { monthlySales, type MonthlySales } from './sales';
++export { taxReport, type TaxReportRow } from './tax';
+diff --git a/packages/reports/src/reports.test.ts b/packages/reports/src/reports.test.ts
+index a18d6d7..6fde905 100644
+--- a/packages/reports/src/reports.test.ts
++++ b/packages/reports/src/reports.test.ts
+@@ -1,14 +1,20 @@
+ import type { Order, OrderStatus } from '@atlas/orders';
+ import { expect, it } from 'vitest';
+-import { bestsellers, monthlySales } from './index';
++import type { AppliedCoupon } from '@atlas/pricing';
++import { bestsellers, couponUsage, monthlySales } from './index';
+ 
+ let count = 0;
+-function order(placedOn: string, sku: string, quantity: number, status: OrderStatus = 'paid'): Order {
++function order(placedOn: string, sku: string, quantity: number, status: OrderStatus = 'paid', coupon: AppliedCoupon | null = null): Order {
+   const subtotal = quantity * 1000;
+   const lines = [{ sku, name: `Product ${sku}`, quantity, unitPrice: 1000, discount: 100, total: subtotal - 100 }];
+-  return { id: `O-${++count}`, customerId: 'C-1', placedOn, status, quote: { lines, subtotal, discount: 100, shipping: 500, tax: 200, total: subtotal + 600 } };
++  const off = coupon?.discount ?? 0;
++  const taxes = [{ bps: 2200, base: subtotal + 400 - off, tax: 200 }];
++  return { id: `O-${++count}`, customerId: 'C-1', country: 'IT', placedOn, status, quote: { lines, subtotal, discount: 100, coupon, shipping: 500, taxes, tax: 200, total: subtotal + 600 - off } };
+ }
+ 
++const spring = (discount: number): AppliedCoupon => ({ code: 'SPRING10', kind: 'percent', discount, shippingWaived: 0 });
++const shipFree: AppliedCoupon = { code: 'SHIPFREE', kind: 'freeShipping', discount: 0, shippingWaived: 690 };
++
+ const ORDERS = [order('2026-03-02', 'A', 1), order('2026-02-10', 'B', 5), order('2026-03-31', 'A', 2), order('2026-03-31', 'B', 9, 'cancelled')];
+ 
+ it('adds up the sales of each month without the cancelled orders', () => {
+@@ -18,6 +24,32 @@ it('adds up the sales of each month without the cancelled orders', () => {
+   ]);
+ });
+ 
++const WITH_COUPONS = [
++  order('2026-03-02', 'A', 1, 'paid', shipFree),
++  order('2026-03-05', 'A', 5, 'placed', spring(490)),
++  order('2026-04-01', 'B', 3, 'shipped', spring(290)),
++  order('2026-04-02', 'B', 9, 'cancelled', spring(890)),
++  order('2026-04-03', 'B', 2, 'paid', shipFree),
++  order('2026-04-03', 'A', 4, 'paid', { code: 'TAKE5', kind: 'amount', discount: 500, shippingWaived: 0 }),
++  order('2026-04-04', 'A', 1),
++];
++
++it('counts coupons among the discounts, and goods after them', () => {
++  expect(monthlySales(WITH_COUPONS)).toEqual([
++    { month: '2026-03', orders: 2, goods: 900 + 4900 - 490, discounts: 200 + 490, tax: 400 },
++    { month: '2026-04', orders: 4, goods: 2900 - 290 + 1900 + 3900 - 500 + 900, discounts: 400 + 290 + 500, tax: 800 },
++  ]);
++});
++
++it('lists every coupon by how often it was used, without the cancelled orders', () => {
++  expect(couponUsage(WITH_COUPONS)).toEqual([
++    { code: 'SHIPFREE', orders: 2, discount: 0, shippingWaived: 1380 },
++    { code: 'SPRING10', orders: 2, discount: 780, shippingWaived: 0 },
++    { code: 'TAKE5', orders: 1, discount: 500, shippingWaived: 0 },
++  ]);
++  expect(couponUsage(ORDERS)).toEqual([]);
++});
++
+ it('lists the products that sold most', () => {
+   expect(bestsellers(ORDERS)).toEqual([
+     { sku: 'B', name: 'Product B', quantity: 5, revenue: 4900 },
+diff --git a/packages/reports/src/sales.ts b/packages/reports/src/sales.ts
+index 7283a4d..b106218 100644
+--- a/packages/reports/src/sales.ts
++++ b/packages/reports/src/sales.ts
+@@ -1,15 +1,19 @@
+ import { monthOf, sum, type Cents } from '@atlas/kernel';
+ import type { Order } from '@atlas/orders';
++import type { Quote } from '@atlas/pricing';
+ 
+ export interface MonthlySales {
+   month: string;
+   orders: number;
+-  /** Goods after discounts, without shipping and tax. */
++  /** Goods after discounts and coupons, without shipping and tax. */
+   goods: Cents;
++  /** The volume and tier discounts, and what coupons took off the goods. */
+   discounts: Cents;
+   tax: Cents;
+ }
+ 
++const discountsOf = (quote: Quote): Cents => quote.discount + (quote.coupon?.discount ?? 0);
++
+ /** Sales by month, the earliest first. Cancelled orders do not count. */
+ export function monthlySales(orders: readonly Order[]): MonthlySales[] {
+   const months = new Map<string, Order[]>();
+@@ -23,8 +27,8 @@ export function monthlySales(orders: readonly Order[]): MonthlySales[] {
+     .map(([month, list]) => ({
+       month,
+       orders: list.length,
+-      goods: sum(list.map(({ quote }) => quote.subtotal - quote.discount)),
+-      discounts: sum(list.map(({ quote }) => quote.discount)),
++      goods: sum(list.map(({ quote }) => quote.subtotal - discountsOf(quote))),
++      discounts: sum(list.map(({ quote }) => discountsOf(quote))),
+       tax: sum(list.map(({ quote }) => quote.tax)),
+     }));
+ }
+diff --git a/packages/reports/src/tax.test.ts b/packages/reports/src/tax.test.ts
+new file mode 100644
+index 0000000..55538a4
+--- /dev/null
++++ b/packages/reports/src/tax.test.ts
+@@ -0,0 +1,40 @@
++import { sum } from '@atlas/kernel';
++import type { Order, OrderStatus } from '@atlas/orders';
++import type { TaxLine } from '@atlas/pricing';
++import { expect, it } from 'vitest';
++import { taxReport } from './index';
++
++let count = 0;
++function order(placedOn: string, country: Order['country'], taxes: TaxLine[], status: OrderStatus = 'paid'): Order {
++  const tax = sum(taxes.map((line) => line.tax));
++  const base = sum(taxes.map((line) => line.base));
++  return { id: `O-${++count}`, customerId: 'C-1', country, placedOn, status, quote: { lines: [], subtotal: base, discount: 0, coupon: null, shipping: 0, taxes, tax, total: base + tax } };
++}
++
++const ORDERS = [
++  order('2026-03-02', 'IT', [{ bps: 2200, base: 3190, tax: 702 }, { bps: 400, base: 4000, tax: 160 }]),
++  order('2026-03-05', 'FR', [{ bps: 2000, base: 790, tax: 158 }, { bps: 550, base: 4000, tax: 220 }]),
++  order('2026-03-31', 'IT', [{ bps: 1000, base: 1600, tax: 160 }, { bps: 400, base: 4000, tax: 160 }]),
++  order('2026-03-10', 'DE', [{ bps: 700, base: 16_000, tax: 1120 }]),
++  order('2026-03-12', 'US', []),
++  order('2026-03-20', 'DE', [{ bps: 1900, base: 590, tax: 112 }], 'cancelled'),
++  order('2026-02-28', 'IT', [{ bps: 2200, base: 1000, tax: 220 }]),
++  order('2026-04-01', 'IT', [{ bps: 2200, base: 1000, tax: 220 }]),
++];
++
++it('adds up the tax of a month by country and rate, the countries in order and the highest rate first', () => {
++  expect(taxReport(ORDERS, '2026-03')).toEqual([
++    { country: 'DE', bps: 700, base: 16_000, tax: 1120 },
++    { country: 'FR', bps: 2000, base: 790, tax: 158 },
++    { country: 'FR', bps: 550, base: 4000, tax: 220 },
++    { country: 'IT', bps: 2200, base: 3190, tax: 702 },
++    { country: 'IT', bps: 1000, base: 1600, tax: 160 },
++    { country: 'IT', bps: 400, base: 8000, tax: 320 },
++  ]);
++});
++
++it('leaves out cancelled orders, and is empty for a month without sales', () => {
++  expect(taxReport(ORDERS, '2026-03').some((row) => row.bps === 1900)).toBe(false);
++  expect(taxReport(ORDERS, '2026-02')).toEqual([{ country: 'IT', bps: 2200, base: 1000, tax: 220 }]);
++  expect(taxReport(ORDERS, '2025-03')).toEqual([]);
++});
+diff --git a/packages/reports/src/tax.ts b/packages/reports/src/tax.ts
+new file mode 100644
+index 0000000..1b709ec
+--- /dev/null
++++ b/packages/reports/src/tax.ts
+@@ -0,0 +1,29 @@
++import { monthOf, type Cents } from '@atlas/kernel';
++import type { Order } from '@atlas/orders';
++
++/** The tax charged in a month in one country at one rate. */
++export interface TaxReportRow {
++  country: Order['country'];
++  /** The rate, in hundredths of a percent: 550 is 5.5%. */
++  bps: number;
++  /** What the rate was charged on: goods after discounts, and shipping. */
++  base: Cents;
++  tax: Cents;
++}
++
++/**
++ * The tax charged in a month (`2026-03`), by country and rate, as the tax office wants it: the countries in
++ * alphabetical order, the highest rate first. It adds up the tax of every order as it was charged. Cancelled orders do not count.
++ */
++export function taxReport(orders: readonly Order[], month: string): TaxReportRow[] {
++  const rows = new Map<string, TaxReportRow>();
++  for (const order of orders) {
++    if (order.status === 'cancelled' || monthOf(order.placedOn) !== month) continue;
++    for (const { bps, base, tax } of order.quote.taxes) {
++      const key = `${order.country} ${bps}`;
++      const row = rows.get(key) ?? { country: order.country, bps, base: 0, tax: 0 };
++      rows.set(key, { ...row, base: row.base + base, tax: row.tax + tax });
++    }
++  }
++  return [...rows.values()].sort((a, b) => a.country.localeCompare(b.country) || b.bps - a.bps);
++}
+diff --git a/packages/reports/tsconfig.json b/packages/reports/tsconfig.json
+index 3b349ae..a291e8c 100644
+--- a/packages/reports/tsconfig.json
++++ b/packages/reports/tsconfig.json
+@@ -2,6 +2,7 @@
+   "extends": "../../tsconfig.base.json",
+   "references": [
+     { "path": "../kernel" },
++    { "path": "../pricing" },
+     { "path": "../orders" }
+   ]
+ }

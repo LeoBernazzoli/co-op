@@ -1,0 +1,31 @@
+{
+  "description": "A recorded baseline run of the scenario: one branch moves and deletes the files the other edits, and the merge conflicts.",
+  "patches": "../../results/2026-12-18T11-04-41Z/run-1",
+  "outcome": "textual-conflict",
+  "filesTouchedByBoth": [
+    "src/components/DocumentList.tsx",
+    "src/components/DocumentRow.tsx",
+    "src/lib/documents.test.ts",
+    "src/lib/documents.ts",
+    "src/pages/DocumentsPage.tsx"
+  ],
+  "conflictFiles": [
+    "src/components/DocumentRow.tsx",
+    "src/lib/documents.test.ts",
+    "src/pages/DocumentsPage.tsx"
+  ],
+  "duplicateFiles": [],
+  "duplicateSymbols": [],
+  "duplicateComponents": [],
+  "checks": {
+    "feature-a": {
+      "build": true,
+      "test": true
+    },
+    "feature-b": {
+      "build": true,
+      "test": true
+    },
+    "merged": null
+  }
+}

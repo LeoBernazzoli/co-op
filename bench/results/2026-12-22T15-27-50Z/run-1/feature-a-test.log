@@ -1,0 +1,16 @@
+
+> atlas@0.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 <workspace>/integration
+
+
+ Test Files  55 passed (55)
+      Tests  83 passed (83)
+   Start at  16:34:47
+   Duration  1.09s (transform 84%, import 12%, tests 3%, worker 2%)
+
+    Isolate  55 workers spawned · ~75ms startup each (spawn + environment, per file)
+             at least ~302ms faster with isolate: false — reuses workers across files instead of one per file
+

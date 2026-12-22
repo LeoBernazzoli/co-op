@@ -70,7 +70,7 @@ jobs:
           fi
           # What agents do or are told, the bench itself, and what builds them. Not the READMEs.
           changed=$(git diff --name-only "$BASE...$HEAD" \
-            | grep -E '^(packages/|plugin/|bench/(run|summarize)\.mjs$|bench/app/|bench/tasks/|scripts/build\.mjs$|package(-lock)?\.json$|\.github/workflows/benchmark\.yml$)' \
+            | grep -E '^(packages/|plugin/|bench/(run|summarize)\.mjs$|bench/apps?/|bench/tasks/|scripts/build\.mjs$|package(-lock)?\.json$|\.github/workflows/benchmark\.yml$)' \
             | grep -vE '(^|/)README\.md$' || true)
           if [ -n "$changed" ]; then
             printf 'Benchmarked because of:\n\n```\n%s\n```\n' "$changed" >> "$GITHUB_STEP_SUMMARY"

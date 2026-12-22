@@ -1,0 +1,134 @@
+diff --cc tests/test_cli.py
+index 538db27,3132926..0000000
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@@ -35,7 -35,7 +35,11 @@@ class CliTest(unittest.TestCase)
+      def test_statement(self) -> None:
+          self.assertEqual(
+              self.toolshed("statement", "M0001"),
+++<<<<<<< HEAD
+ +            ["Amara Okafor", "L0001  Cordless drill  taken 2026-02-28, due 2026-03-14, 6 days late, $3.00", "1 open, 1 late, fees $3.00"],
+++=======
++             ["Amara Okafor", "L0001  Cordless drill  taken 2026-02-28, due 2026-03-14, 6 days late, $1.50", "1 open, 1 late, fees $1.50"],
+++>>>>>>> origin/feature-b
+          )
+          self.assertEqual(
+              self.toolshed("statement", "M0002"),
+@@@ -43,7 -43,7 +47,11 @@@
+          )
+          self.assertEqual(
+              self.toolshed("statement", "M0003"),
+++<<<<<<< HEAD
+ +            ["Lucia Ferri", "L0003  Hedge trimmer  taken 2026-02-18, returned 2026-02-27, 2 days late, $0.35", "0 open, 0 late, fees $0.35"],
+++=======
++             ["Lucia Ferri", "L0003  Hedge trimmer  taken 2026-02-18, returned 2026-02-27, 2 days late, $0.50", "0 open, 0 late, fees $0.50"],
+++>>>>>>> origin/feature-b
+          )
+  
+      def test_statement_without_loans_and_of_an_unknown_member(self) -> None:
+diff --cc tests/test_reports.py
+index 394500b,da64e2b..0000000
+--- a/tests/test_reports.py
++++ b/tests/test_reports.py
+@@@ -35,32 -27,31 +35,53 @@@ class ReportsTest(unittest.TestCase)
+          self.assertEqual([(row.item, row.loans, row.days_out) for row in rows], [("Claw hammer", 1, 19), ("Cordless drill", 1, 19), ("Hedge trimmer", 2, 11)])
+  
+      def test_statement_lists_open_loans_due_first_then_returns_latest_first(self) -> None:
+++<<<<<<< HEAD
+ +        self.storage.save_loan(make_loan("L0004", "T0002", "M0001", lent_on=date(2026, 3, 15), due_on=date(2026, 3, 29)))
+ +        self.storage.save_loan(make_loan("L0005", "T0002", "M0001", lent_on=date(2026, 2, 1), due_on=date(2026, 2, 8), returned_on=date(2026, 2, 5)))
+++=======
++         self.storage.save_loan(make_loan("L0004", "T0002", "M0001", taken=date(2026, 3, 15), due=date(2026, 3, 29)))
++         self.storage.save_loan(make_loan("L0005", "T0002", "M0001", taken=date(2026, 2, 1), due=date(2026, 2, 8), returned=date(2026, 2, 5)))
+++>>>>>>> origin/feature-b
+          report = statement(self.storage, "M0001", TODAY)
+          self.assertEqual(report.member.name, "Amara Okafor")
+          self.assertEqual(
+              report.open,
+              [
+++<<<<<<< HEAD
+ +                OpenRow("L0002", "Cordless drill", date(2026, 3, 1), date(2026, 3, 8), -12, 660),
+++=======
++                 OpenRow("L0002", "Cordless drill", date(2026, 3, 1), date(2026, 3, 8), -12, 300),
+++>>>>>>> origin/feature-b
+                  OpenRow("L0004", "Claw hammer", date(2026, 3, 15), date(2026, 3, 29), 9, 0),
+              ],
+          )
+          self.assertEqual(
+              report.returned,
+              [
+++<<<<<<< HEAD
+ +                ReturnedRow("L0003", "Hedge trimmer", date(2026, 3, 1), date(2026, 3, 11), 3, 70),
+ +                ReturnedRow("L0005", "Claw hammer", date(2026, 2, 1), date(2026, 2, 5), 0, 0),
+ +            ],
+ +        )
+ +        self.assertEqual(report.totals, Totals(open=2, late=1, fees=730))
+++=======
++                 ReturnedRow("L0003", "Hedge trimmer", date(2026, 3, 1), date(2026, 3, 11), 3, 75),
++                 ReturnedRow("L0005", "Claw hammer", date(2026, 2, 1), date(2026, 2, 5), 0, 0),
++             ],
++         )
++         self.assertEqual(report.totals, Totals(open=2, late=1, fees=375))
+++>>>>>>> origin/feature-b
+  
+      def test_statement_fees_are_the_rules_fees(self) -> None:
+          report = statement(self.storage, "M0001", TODAY)
+          loans = {loan.id: loan for loan in self.storage.list_loans(member_id="M0001")}
+          for row in [*report.open, *report.returned]:
+++<<<<<<< HEAD
+ +            loan = loans[row.loan_id]
+ +            self.assertEqual(row.fee, late_fee(loan, self.storage.get_item(loan.item_id), TODAY))
+++=======
++             self.assertEqual(row.fee, late_fee(loans[row.loan_id], TODAY))
+++>>>>>>> origin/feature-b
+  
+      def test_statement_of_a_member_without_loans_is_empty(self) -> None:
+          self.storage.save_member(Member("M0003", "Lucia Ferri"))
+diff --cc toolshed/reports/statement.py
+index e6625e2,eac1cb2..0000000
+--- a/toolshed/reports/statement.py
++++ b/toolshed/reports/statement.py
+@@@ -50,30 -50,16 +50,43 @@@ def statement(storage: Storage, member_
+      if member is None:
+          raise NotFound("member", member_id)
+      loans = storage.list_loans(member_id=member_id)
+++<<<<<<< HEAD
+ +    items = {item.id: item for item in storage.list_items()}
+ +    open_rows = [
+ +        OpenRow(
+ +            loan.id,
+ +            items[loan.item_id].name,
+ +            loan.lent_on,
+ +            loan.due_on,
+ +            (loan.due_on - today).days,
+ +            late_fee(loan, items[loan.item_id], today),
+ +        )
+ +        for loan in loans
+ +        if loan.returned_on is None
+ +    ]
+ +    returned_rows = [
+ +        ReturnedRow(
+ +            loan.id,
+ +            items[loan.item_id].name,
+ +            loan.lent_on,
+ +            loan.returned_on,
+ +            days_late(loan, today),
+ +            late_fee(loan, items[loan.item_id], today),
+ +        )
+ +        for loan in loans
+ +        if loan.returned_on is not None
+++=======
++     names = {item.id: item.name for item in storage.list_items()}
++     open_rows = [
++         OpenRow(loan.id, names[loan.item_id], loan.taken, loan.due, (loan.due - today).days, late_fee(loan, today))
++         for loan in loans
++         if loan.returned is None
++     ]
++     returned_rows = [
++         ReturnedRow(loan.id, names[loan.item_id], loan.taken, loan.returned, days_late(loan, today), late_fee(loan, today))
++         for loan in loans
++         if loan.returned is not None
+++>>>>>>> origin/feature-b
+      ]
+      open_rows.sort(key=lambda row: (row.due, row.loan_id))
+      returned_rows.sort(key=lambda row: row.loan_id)
