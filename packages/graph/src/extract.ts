@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Language, Parser, type Node } from 'web-tree-sitter';
-import { declaredFields, importedFields } from './fields.ts';
+import { declaredFields, importedFields, signatures } from './fields.ts';
 import type { FileInfo, SymbolKind } from './model.ts';
 
 type Grammar = 'typescript' | 'tsx' | 'python';
@@ -328,9 +328,13 @@ function extract(root: Node, check?: 'imports' | 'exports'): FileInfo {
   if (check === 'imports') importedFields(root, info.imports);
   if (info.namedExports) {
     const shapes = declaredFields(root);
+    const asked = signatures(root, shapes);
+    info.signatures = new Map();
     for (const name of info.namedExports.keys()) {
       const local = Object.hasOwn(info.exportAliases, name) ? info.exportAliases[name]! : name;
       info.namedExports.set(name, shapes.get(local) ?? null);
+      const signature = asked.get(local);
+      if (signature) info.signatures.set(name, signature);
     }
     for (const item of info.reexports) info.namedExports.set(item.exported, null);
   }

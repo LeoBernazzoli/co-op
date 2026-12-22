@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.0.0+d55d3d874b" : "dev";
+var BUILD = true ? "1.0.0+32a579c86b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -993,6 +993,29 @@ var LocalGraph = class _LocalGraph {
       }
     }
     return [...missing];
+  }
+  /**
+   * What an imported function asks for in `now` and not in `was`, and a use in the importing file does not give:
+   * required props missing from a `<Name />`, required parameters past the arguments of a call that `was` accepted.
+   * By imported name. TypeScript only: elsewhere a missing argument still builds.
+   */
+  gained(path, was, now, imports) {
+    const found = /* @__PURE__ */ new Map();
+    const before = /\.[mc]?tsx?$/.test(path) ? this.inspect(path, was, "exports")?.signatures : void 0;
+    const after = before && this.inspect(path, now, "exports")?.signatures;
+    if (!before || !after) return found;
+    for (const { imported, jsx = [], calls = [] } of imports) {
+      const old = before.get(imported);
+      const next = after.get(imported);
+      if (!old || !next) continue;
+      const parts = /* @__PURE__ */ new Set();
+      if (old.props && next.props) {
+        for (const given of jsx) for (const prop of next.props) if (!old.props.has(prop) && !given.includes(prop)) parts.add(prop);
+      }
+      for (const count2 of calls) if (count2 >= old.params.length) for (const param of next.params.slice(count2)) parts.add(param);
+      if (parts.size) found.set(imported, [...parts]);
+    }
+    return found;
   }
   /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
   async sync() {
@@ -1882,8 +1905,11 @@ function holdAbove(session, hits, unfit = []) {
     if (!entry) groups.set(peer.clientId, entry = { peer, names: [], unfit: [] });
     return entry;
   };
-  for (const { consumer, source, peer, missing } of hits) {
-    if (!session.seen.has(`above-stop|${peer.clientId}`)) group(peer).names.push(`${peer.user}'s unmerged ${consumer} uses ${nameList(missing)}, which your ${source} no longer has.`);
+  for (const { consumer, source, peer, missing, of } of hits) {
+    if (session.seen.has(`above-stop|${peer.clientId}`)) continue;
+    group(peer).names.push(
+      of ? `${peer.user}'s unmerged ${consumer} uses \`${of}\` without ${nameList(missing)}, which your ${source} now requires.` : `${peer.user}'s unmerged ${consumer} uses ${nameList(missing)}, which your ${source} no longer has.`
+    );
   }
   for (const item of unfit) if (!session.seen.has(`above-stop|${item.peer.clientId}`)) group(item.peer).unfit.push(item);
   const lines = [];
@@ -1899,7 +1925,7 @@ function holdAbove(session, hits, unfit = []) {
       ...names
     ].filter(Boolean);
     lines.push(
-      `coop: you are about to finish, and ${reasons.join(" ")} ` + (files.length ? `That is a conflict when your branch is merged, and \`coop restack\` cannot solve it. ` : "") + (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : "") + `Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow yours: only you can still fix this. Do not stop to ask, and do not leave it for after their merge, as a follow-up or to your user: finish your user's task in a way that merges. ` + (files.length ? `Their changes are in the branch that is merged first, so they belong in your version too, also where they change what users see: your user still reviews your change alone with \`coop diff\`. ` : "") + `Run \`coop adopt --all ${from}\`: it puts every file they changed in your working tree and keeps your own changes` + (gone.length ? `; a file you deleted stays deleted, and their version of it becomes what your branch is built on, so that the deletion merges. ` : ". ") + (gone.length ? `Then make what they changed in each file you deleted (coop show <file> ${from} --diff) where that code lives now in your files. ` : "") + `If it says a file of yours does not merge with theirs, make yours fit (coop merge-check <file> shows both sides) and run it again. Then ${names.length ? "change their files to your names, " : ""}build and test. If the build fails inside their files for another reason, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`
+      `coop: you are about to finish, and ${reasons.join(" ")} ` + (files.length ? `That is a conflict when your branch is merged, and \`coop restack\` cannot solve it. ` : "") + (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : "") + `Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow yours: only you can still fix this. Do not stop to ask, and do not leave it for after their merge, as a follow-up or to your user: finish your user's task in a way that merges. ` + (files.length ? `Their changes are in the branch that is merged first, so they belong in your version too, also where they change what users see: your user still reviews your change alone with \`coop diff\`. ` : "") + `Run \`coop adopt --all ${from}\`: it puts every file they changed in your working tree and keeps your own changes` + (gone.length ? `; a file you deleted stays deleted, and their version of it becomes what your branch is built on, so that the deletion merges. ` : ". ") + (gone.length ? `Then make what they changed in each file you deleted (coop show <file> ${from} --diff) where that code lives now in your files. ` : "") + `If it says a file of yours does not merge with theirs, make yours fit (coop merge-check <file> shows both sides) and run it again. Then ${names.length ? `change their files to ${hits.some((hit) => hit.of) ? "fit yours" : "your names"}, ` : ""}build and test. If the build fails inside their files for another reason, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`
     );
   }
   return lines.join("\n") || void 0;
@@ -3424,6 +3450,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
               if (was == null) continue;
               const missing = graph2.removed(source, was, here.text, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               if (missing.length) hits.push({ consumer: light.path, source, peer, missing, adoptable: true });
+              for (const [of, parts] of graph2.gained(source, was, here.text, imports)) {
+                const asked = parts.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+                if (asked.length) hits.push({ consumer: light.path, source, peer, missing: asked, adoptable: true, of });
+              }
             }
           })
         );

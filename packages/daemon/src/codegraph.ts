@@ -222,6 +222,28 @@ export class LocalGraph {
     return [...missing];
   }
 
+  /**
+   * What an imported function asks for in `now` and not in `was`, and a use in the importing file does not give:
+   * required props missing from a `<Name />`, required parameters past the arguments of a call that `was` accepted.
+   * By imported name. TypeScript only: elsewhere a missing argument still builds.
+   */
+  gained(path: string, was: string, now: string, imports: ImportInfo[]): Map<string, string[]> {
+    const found = new Map<string, string[]>();
+    const before = /\.[mc]?tsx?$/.test(path) ? this.inspect(path, was, 'exports')?.signatures : undefined;
+    const after = before && this.inspect(path, now, 'exports')?.signatures;
+    if (!before || !after) return found;
+    for (const { imported, jsx = [], calls = [] } of imports) {
+      const old = before.get(imported);
+      const next = after.get(imported);
+      if (!old || !next) continue;
+      const parts = new Set<string>();
+      if (old.props && next.props) for (const given of jsx) for (const prop of next.props) if (!old.props.has(prop) && !given.includes(prop)) parts.add(prop);
+      for (const count of calls) if (count >= old.params.length) for (const param of next.params.slice(count)) parts.add(param);
+      if (parts.size) found.set(imported, [...parts]);
+    }
+    return found;
+  }
+
   /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
   async sync(): Promise<void> {
     const known = await knownFiles(this.repo.root);

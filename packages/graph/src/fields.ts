@@ -1,6 +1,6 @@
 /** Extra syntax read only for a comparison with a sharing teammate. */
 import type { Node } from 'web-tree-sitter';
-import type { ImportInfo } from './model.ts';
+import type { ImportInfo, Signature } from './model.ts';
 
 /** Only closed, explicit object shapes. Inherited or computed fields may still exist. */
 export function declaredFields(root: Node): Map<string, Set<string> | null> {
@@ -29,6 +29,60 @@ export function declaredFields(root: Node): Map<string, Set<string> | null> {
     }
   }
   return shapes;
+}
+
+/** The fields without `?` of an object type; null when it has anything but plain properties. */
+function requiredFields(body: Node | undefined): Set<string> | null {
+  if (!body) return null;
+  const fields = new Set<string>();
+  for (const member of body.namedChildren) {
+    if (!member || member.type === 'comment') continue;
+    const key = member.childForFieldName('name');
+    if (member.type !== 'property_signature' || key?.type !== 'property_identifier') return null;
+    if (!member.children.some((child) => child?.type === '?')) fields.add(key.text);
+  }
+  return fields;
+}
+
+/**
+ * What each top-level function asks of its callers (#85). `shapes` is `declaredFields(root)`.
+ * shortcut: overloads, `React.FC<Props>`, `memo()` and `forwardRef()` are not read; add them if such a component is missed.
+ */
+export function signatures(root: Node, shapes: Map<string, Set<string> | null>): Map<string, Signature> {
+  const bodies = new Map<string, Node>();
+  const functions: [string, Node][] = [];
+  for (const statement of root.namedChildren) {
+    const node = statement?.type === 'export_statement' ? statement.childForFieldName('declaration') : statement;
+    if (!node) continue;
+    const name = node.childForFieldName('name')?.text;
+    if (node.type === 'interface_declaration' || node.type === 'type_alias_declaration') {
+      const body = node.childForFieldName('body') ?? node.childForFieldName('value');
+      if (name && body && shapes.get(name)) bodies.set(name, body);
+    } else if (node.type === 'function_declaration') {
+      if (name) functions.push([name, node]);
+    } else if (node.type === 'lexical_declaration') {
+      for (const declarator of node.namedChildren) {
+        const id = declarator?.childForFieldName('name');
+        const value = declarator?.childForFieldName('value');
+        if (id?.type === 'identifier' && (value?.type === 'arrow_function' || value?.type === 'function_expression')) functions.push([id.text, value]);
+      }
+    }
+  }
+  const found = new Map<string, Signature>();
+  for (const [name, fn] of functions) {
+    const list = fn.childForFieldName('parameters')?.namedChildren.filter((child): child is Node => child !== null && child.type !== 'comment');
+    if (!list) continue;
+    const params: string[] = [];
+    for (const param of list) {
+      const pattern = param.childForFieldName('pattern');
+      if (param.type !== 'required_parameter' || param.childForFieldName('value') || !pattern || pattern.type === 'rest_pattern') break;
+      params.push(pattern.type === 'identifier' ? pattern.text : `argument ${params.length + 1}`);
+    }
+    const type = params.length ? list[0]?.childForFieldName('type')?.firstNamedChild : null;
+    const props = type?.type === 'object_type' ? requiredFields(type) : type?.type === 'type_identifier' ? requiredFields(bodies.get(type.text)) : null;
+    found.set(name, { params, props });
+  }
+  return found;
 }
 
 /**
@@ -90,6 +144,18 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
       const binding = object?.type === 'identifier' ? bindings.get(object.text) : null;
       const property = node.childForFieldName('property');
       if (binding && !binding.array && property?.type === 'property_identifier') (binding.item.fields ??= []).push(property.text);
+    } else if (kind === 'jsx_self_closing_element' || kind === 'jsx_opening_element' || kind === 'call_expression') {
+      // How an imported function is used: what its signature is checked against (#85).
+      const node = cursor.currentNode;
+      const callee = node.childForFieldName('name') ?? node.childForFieldName('function');
+      const item = callee?.type === 'identifier' ? byName.get(callee.text) : null;
+      const args = node.childForFieldName('arguments');
+      const given = (kind === 'call_expression' ? (args?.type === 'arguments' ? args.namedChildren : null) : node.childrenForFieldName('attribute'))?.filter((child) => child?.type !== 'comment');
+      if (item && given && !given.some((child) => child?.type === 'jsx_expression' || child?.type === 'spread_element')) {
+        if (kind === 'call_expression') (item.calls ??= []).push(given.length);
+        // What stands between the tags is the `children` prop.
+        else (item.jsx ??= []).push([...given.map((child) => child?.firstNamedChild?.text ?? ''), ...((node.parent?.namedChildCount ?? 0) > 2 && kind === 'jsx_opening_element' ? ['children'] : [])]);
+      }
     }
     if (cursor.gotoFirstChild()) {
       depth++;

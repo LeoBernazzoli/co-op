@@ -10,6 +10,7 @@ export {
   type FileInfo,
   type ImportInfo,
   type ReExportInfo,
+  type Signature,
   type SymbolInfo,
   type SymbolKind,
 } from './model.ts';

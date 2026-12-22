@@ -285,6 +285,31 @@ test('import checks tie fields to their typed receiver and keep private analysis
   assert.equal(extract('new.ts', text + 'const x =', 'imports'), null);
 });
 
+test('what a function requires of its callers, and what each use of an import gives (#85)', () => {
+  const api = extract('Toolbar.tsx', `export interface Props { title: string; count?: number; onExport: () => void }
+    export function Toolbar({ title }: Props) { return <b>{title}</b>; }
+    export const Row = ({ title }: { title: string; note?: string }, key: string, more = 1, ...rest: string[]) => title;
+    const hidden = (a: string) => a;
+    export const Loose = (props: Props & { x: number }) => null;
+    export const Wrapped = memo((props: Props) => null);
+  `, 'exports').signatures;
+  assert.deepEqual(api.get('Toolbar'), { params: ['argument 1'], props: new Set(['title', 'onExport']) });
+  assert.deepEqual(api.get('Row'), { params: ['argument 1', 'key'], props: new Set(['title']) });
+  assert.deepEqual(api.get('Loose'), { params: ['props'], props: null });
+  assert(!api.has('hidden') && !api.has('Wrapped') && !api.has('Props'));
+  const uses = extract('use.tsx', `import { Toolbar, format, Other } from './Toolbar';
+    const a = <Toolbar title="a" onExport={go} />;
+    const b = <Toolbar><i /></Toolbar>;
+    const c = <Toolbar {...props} />;
+    const d = <Toolbar title="d">text</Toolbar>;
+    const e = <Toolbar></Toolbar>;
+    format(1, 'x'); format(); format(...args); other.format(1);
+  `, 'imports').imports;
+  assert.deepEqual(uses[0].jsx, [['title', 'onExport'], ['children'], ['title', 'children'], []]);
+  assert.deepEqual(uses[1].calls, [2, 0]);
+  assert.equal(uses[2].jsx, undefined);
+});
+
 test('export checks respect aliases, re-exports, default-only declarations and incomplete types', () => {
   const text = `type Row = { title: string; kind: string };
     export { Row as Item };
