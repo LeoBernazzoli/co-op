@@ -129,6 +129,8 @@ const FOREWARNED_MS = 2 * 60_000;
 /** How long the end of a turn may wait for trial merges against teammates' versions as they are then. */
 const STOP_WAIT_MS = 3_500;
 const MAX_STOP_TRIALS = 12;
+/** How many files of each side `coop restack` reads to see whether the merged result fits together. */
+const MAX_MERGED_READ = 300;
 /** A session is kept from finishing at most this many times: an agent can always end its turn. */
 const MAX_STOP_HOLDS = 3;
 const MAX_TRIAL_PEERS = 3;
@@ -390,6 +392,11 @@ export interface RestackResult {
    */
   carried: string[];
   fork?: string;
+  /**
+   * What git cannot see in the merge it made (#87): a file one side brought uses names the other side's `source`
+   * removed or, with `of`, that function without the props or parameters it now requires. `own`: the file is this branch's.
+   */
+  misfits: { path: string; own: boolean; source: string; missing: string[]; of?: string }[];
 }
 
 interface LocalSession extends SessionState {
@@ -549,6 +556,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** The code graph of this checkout; null until loaded, and for good when it cannot be. */
   let code: LocalGraph | null = null;
   let graphLoading = true;
+  let graphLoad: Promise<void> | null = null;
   let graphHead: string | null = null;
   let graphSyncedAt = 0;
   let planVersion = 0;
@@ -2193,6 +2201,43 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /**
+   * Whether the two sides of a merge just made fit together (#87). The files each side brought are read as merged,
+   * and what they import from a file the other side changed is compared between their own side's version of it and the merged one.
+   */
+  const checkMerged = async (tree: string, head: string, theirs: string): Promise<RestackResult['misfits']> => {
+    const graph = code;
+    const misfits: RestackResult['misfits'] = [];
+    if (!graph) return misfits;
+    const changedFrom = async (side: string): Promise<Set<string>> => {
+      const { stdout } = await gitResult(repo.root, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', side, tree]);
+      return new Set(stdout.split('\0').filter((path) => graph.isSupported(path)));
+    };
+    const brought = await changedFrom(head);
+    const mine = await changedFrom(theirs);
+    for (const own of [false, true]) {
+      const [users, sources, side] = own ? [mine, brought, head] : [brought, mine, theirs];
+      const before = new Map<string, string | null>();
+      // shortcut: only the first MAX_MERGED_READ files of each side are read; raise it if a larger merge is missed.
+      for (const path of [...users].slice(0, MAX_MERGED_READ)) {
+        const file = readOwn(path);
+        if ('error' in file || file.text === null) continue;
+        for (const [source, imports] of graph.imports(path, file.text)) {
+          if (!sources.has(source)) continue;
+          const now = readOwn(source);
+          if ('error' in now || now.text === null) continue;
+          if (!before.has(source)) before.set(source, await fileAt(repo.root, side, source));
+          const was = before.get(source);
+          if (was == null) continue;
+          const missing = graph.removed(source, was, now.text, imports);
+          if (missing.length) misfits.push({ path, own, source, missing });
+          for (const [of, parts] of graph.gained(source, was, now.text, imports)) misfits.push({ path, own, source, missing: parts, of });
+        }
+      }
+    }
+    return misfits;
+  };
+
+  /**
    * Merge main into this branch, taking as the base of each file one branch
    * built on the other the version that was taken, wherever that version is
    * part of main by now. With that base git sees each side's own change and
@@ -2200,7 +2245,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * whole merge is clean.
    */
   const restack = async (onto: string, force: boolean): Promise<RestackResult> => {
-    const blank: RestackResult = { ok: false, status: 'refused', onto, files: [], conflicts: [], carried: [] };
+    const blank: RestackResult = { ok: false, status: 'refused', onto, files: [], conflicts: [], carried: [], misfits: [] };
     const refuse = (error: string, more: Partial<RestackResult> = {}): RestackResult => ({ ...blank, ...more, ok: false, error });
     await rescan();
     const branch = own.branch;
@@ -2281,8 +2326,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     stack.settle(branch, landed);
     log(`stack: ${branch} restacked on ${name} (${commit.stdout.trim().slice(0, 10)}), ${bases.size} shared file(s)`);
     lastPublished = '';
+    // This command often starts the daemon: the graph may still be loading, and the rescan fills it.
+    await graphLoad;
     await rescan();
-    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried, fork });
+    const misfits = await checkMerged(tree, head, theirs).catch((error) => {
+      log(`could not check that the merged files fit together: ${String(error)}`);
+      return [];
+    });
+    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried, fork, misfits });
   };
 
   // ---- loopback API for the hook handlers and the CLI -----------------------------------------
@@ -2565,7 +2616,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   void rescan();
   setInterval(() => void rescan(), RESCAN_MS);
   // The code graph loads after everything else is serving: until then, and if it cannot load, lights are per file.
-  void LocalGraph.load(repo, log).then((loaded) => {
+  graphLoad = LocalGraph.load(repo, log).then((loaded) => {
     code = loaded;
     graphLoading = false;
     if (loaded) void rescan();

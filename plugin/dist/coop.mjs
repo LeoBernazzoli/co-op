@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.0.0+32a579c86b" : "dev";
+var BUILD = true ? "1.0.0+e6afa9bfa1" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2407,6 +2407,7 @@ var TRIAL_DEBOUNCE_MS = 400;
 var FOREWARNED_MS = 2 * 6e4;
 var STOP_WAIT_MS = 3500;
 var MAX_STOP_TRIALS = 12;
+var MAX_MERGED_READ = 300;
 var MAX_STOP_HOLDS = 3;
 var MAX_TRIAL_PEERS = 3;
 var MAX_IMPORT_SOURCES = 3;
@@ -2517,6 +2518,7 @@ async function runDaemon(repo, origin) {
   let ownPlan = null;
   let code = null;
   let graphLoading = true;
+  let graphLoad = null;
   let graphHead = null;
   let graphSyncedAt = 0;
   let planVersion = 0;
@@ -3844,8 +3846,39 @@ If it changes what you are about to hand over, deal with it now or say so in you
       builders: [...builders.values()]
     };
   };
+  const checkMerged = async (tree, head2, theirs) => {
+    const graph2 = code;
+    const misfits = [];
+    if (!graph2) return misfits;
+    const changedFrom = async (side) => {
+      const { stdout } = await gitResult(repo.root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", side, tree]);
+      return new Set(stdout.split("\0").filter((path) => graph2.isSupported(path)));
+    };
+    const brought = await changedFrom(head2);
+    const mine = await changedFrom(theirs);
+    for (const own2 of [false, true]) {
+      const [users, sources, side] = own2 ? [mine, brought, head2] : [brought, mine, theirs];
+      const before = /* @__PURE__ */ new Map();
+      for (const path of [...users].slice(0, MAX_MERGED_READ)) {
+        const file = readOwn(path);
+        if ("error" in file || file.text === null) continue;
+        for (const [source, imports] of graph2.imports(path, file.text)) {
+          if (!sources.has(source)) continue;
+          const now = readOwn(source);
+          if ("error" in now || now.text === null) continue;
+          if (!before.has(source)) before.set(source, await fileAt(repo.root, side, source));
+          const was = before.get(source);
+          if (was == null) continue;
+          const missing = graph2.removed(source, was, now.text, imports);
+          if (missing.length) misfits.push({ path, own: own2, source, missing });
+          for (const [of, parts] of graph2.gained(source, was, now.text, imports)) misfits.push({ path, own: own2, source, missing: parts, of });
+        }
+      }
+    }
+    return misfits;
+  };
   const restack2 = async (onto, force) => {
-    const blank = { ok: false, status: "refused", onto, files: [], conflicts: [], carried: [] };
+    const blank = { ok: false, status: "refused", onto, files: [], conflicts: [], carried: [], misfits: [] };
     const refuse = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     await rescan();
     const branch = own.branch;
@@ -3920,8 +3953,13 @@ coop restack: ${bases.size} file(s) of this branch and of ${users}'s were built 
     stack.settle(branch, landed);
     log(`stack: ${branch} restacked on ${name} (${commit.stdout.trim().slice(0, 10)}), ${bases.size} shared file(s)`);
     lastPublished = "";
+    await graphLoad;
     await rescan();
-    return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried, fork });
+    const misfits = await checkMerged(tree, head2, theirs).catch((error) => {
+      log(`could not check that the merged files fit together: ${String(error)}`);
+      return [];
+    });
+    return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried, fork, misfits });
   };
   const board2 = () => ({
     build: BUILD,
@@ -4167,7 +4205,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${users}'s were built 
   }
   void rescan();
   setInterval(() => void rescan(), RESCAN_MS);
-  void LocalGraph.load(repo, log).then((loaded) => {
+  graphLoad = LocalGraph.load(repo, log).then((loaded) => {
     code = loaded;
     graphLoading = false;
     if (loaded) void rescan();
@@ -4727,6 +4765,14 @@ async function restack(args) {
         `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` + (waiting ? ` ${count(waiting, "file")} still wait${waiting === 1 ? "s" : ""} for the other branch.` : ""),
         ...r.carried.length ? [
           `${r.carried.join(", ")}: changed by ${[...new Set(r.files.filter((file) => r.carried.includes(file.path)).map((file) => file.user))].join(", ")}, deleted or moved on your branch. The merge keeps your deletion, so their changes there are in the result only if they were carried over by hand into your files. What they changed: git diff ${(r.fork ?? "").slice(0, 12)} ${r.onto} -- ${r.carried.map(shellPath).join(" ")}. Check that it is all in your files, and tell your user which files these are and where their changes went.`
+        ] : [],
+        ...r.misfits.length ? [
+          "The merge is made, but these do not fit together in the result, which git cannot see:",
+          ...r.misfits.map(({ path, own, source, missing, of }) => {
+            const [user, provider] = own ? [`your ${path}`, `${source} on ${r.onto}`] : [`${path} from ${r.onto}`, `your ${source}`];
+            return `  ${user} uses ${of ? `\`${of}\` without ${nameList(missing)}, which ${provider} now requires` : `${nameList(missing)}, which ${provider} no longer has`}`;
+          }),
+          "Fix them on this branch, build and test, and commit before you push it."
         ] : []
       ].join("\n")
     );

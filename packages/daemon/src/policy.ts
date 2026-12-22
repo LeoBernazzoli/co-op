@@ -61,7 +61,7 @@ const key = (kind: 'gate' | 'note' | 'read' | 'plan', path: string, hit: Hit) =>
 const MAX_NAMES_SHOWN = 8;
 
 /** Symbol names for an agent to read: as code, a few of them, with the top-level pseudo-name spelled out. */
-function nameList(symbols: string[]): string {
+export function nameList(symbols: string[]): string {
   const shown = symbols.slice(0, MAX_NAMES_SHOWN).map((name) => (name === TOP_LEVEL ? 'imports and top-level code' : `\`${name}\``));
   return shown.join(', ') + (symbols.length > shown.length ? ` and ${symbols.length - shown.length} more` : '');
 }

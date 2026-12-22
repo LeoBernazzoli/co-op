@@ -28,7 +28,7 @@ import {
   type StackReport,
 } from './daemon.ts';
 import { isPlanFile } from './plan.ts';
-import { MERGE_RULE, ago, codeLines, shellName, shellPath } from './policy.ts';
+import { MERGE_RULE, ago, codeLines, nameList, shellName, shellPath } from './policy.ts';
 import { findRepo, logPath, type Repo } from './repo.ts';
 
 const HELP = `coop: a shared board between the coding agents of different developers.
@@ -664,6 +664,16 @@ async function restack(args: string[]): Promise<void> {
               `${r.carried.join(', ')}: changed by ${[...new Set(r.files.filter((file) => r.carried.includes(file.path)).map((file) => file.user))].join(', ')}, deleted or moved on your branch. ` +
                 `The merge keeps your deletion, so their changes there are in the result only if they were carried over by hand into your files. ` +
                 `What they changed: git diff ${(r.fork ?? '').slice(0, 12)} ${r.onto} -- ${r.carried.map(shellPath).join(' ')}. Check that it is all in your files, and tell your user which files these are and where their changes went.`,
+            ]
+          : []),
+        ...(r.misfits.length
+          ? [
+              'The merge is made, but these do not fit together in the result, which git cannot see:',
+              ...r.misfits.map(({ path, own, source, missing, of }) => {
+                const [user, provider] = own ? [`your ${path}`, `${source} on ${r.onto}`] : [`${path} from ${r.onto}`, `your ${source}`];
+                return `  ${user} uses ${of ? `\`${of}\` without ${nameList(missing)}, which ${provider} now requires` : `${nameList(missing)}, which ${provider} no longer has`}`;
+              }),
+              'Fix them on this branch, build and test, and commit before you push it.',
             ]
           : []),
       ].join('\n'),
