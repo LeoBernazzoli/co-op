@@ -4187,14 +4187,42 @@ function stringValue(node) {
   const fragment = named(node).find((child) => child.type === "string_fragment");
   return fragment ? fragment.text : node.text.slice(1, -1);
 }
-function references(node, self) {
+function requested(call) {
+  if (call?.type === "await_expression") call = named(call)[0] ?? null;
+  if (call?.type !== "call_expression") return null;
+  const callee = call.childForFieldName("function");
+  const [argument, more] = named(call.childForFieldName("arguments") ?? call);
+  if (callee?.type !== "import" && callee?.text !== "require" || argument?.type !== "string" || more) return null;
+  return stringValue(argument) || null;
+}
+function requireInto(declarator, info2) {
+  const from = requested(declarator.childForFieldName("value"));
+  const name2 = declarator.childForFieldName("name");
+  if (!from || !name2) return false;
+  if (name2.type === "identifier") info2.imports.push({ local: name2.text, imported: "*", from });
+  else if (name2.type !== "object_pattern") return false;
+  for (const part of named(name2)) {
+    if (part.type === "shorthand_property_identifier_pattern") info2.imports.push({ local: part.text, imported: part.text, from });
+    const [key, value] = [part.childForFieldName("key"), part.childForFieldName("value")];
+    if (part.type === "pair_pattern" && key?.type === "property_identifier" && value?.type === "identifier") info2.imports.push({ local: value.text, imported: key.text, from });
+  }
+  return true;
+}
+function references(node, self, info2) {
   const refs = /* @__PURE__ */ new Set();
   const memberRefs = /* @__PURE__ */ new Set();
   const cursor = node.walk();
   let depth = 0;
   walk: for (; ; ) {
     const type = cursor.nodeType;
-    if (REFERENCE_TYPES.has(type)) {
+    if (type === "import" || type === "identifier" && cursor.nodeText === "require") {
+      const from = requested(cursor.currentNode.parent);
+      const local = `import ${from}`;
+      if (from && refs.size < MAX_REFS) {
+        if (!refs.has(local) && !info2.imports.some((item) => item.local === local)) info2.imports.push({ local, imported: "*", from });
+        refs.add(local);
+      }
+    } else if (REFERENCE_TYPES.has(type)) {
       if (refs.size < MAX_REFS) refs.add(cursor.nodeText);
     } else if (type === "member_expression" || type === "attribute" || type === "nested_type_identifier" || type === "nested_identifier") {
       const current = cursor.currentNode;
@@ -4224,7 +4252,7 @@ function add(info2, name2, kind, range, exported, body2, self = name2) {
     startLine: range.startPosition.row + 1,
     endLine: range.endPosition.row + 1,
     exported,
-    ...references(body2, self)
+    ...references(body2, self, info2)
   });
 }
 function members(owner, body2, info2, exported) {
@@ -4240,6 +4268,7 @@ function declare(node, outer, info2, exported) {
     const declarators = named(node).filter((child) => child.type === "variable_declarator");
     const names = [];
     for (const declarator of declarators) {
+      if (!exported && requireInto(declarator, info2)) continue;
       const name3 = declarator.childForFieldName("name");
       if (name3?.type !== "identifier") continue;
       const value = declarator.childForFieldName("value");
@@ -4329,11 +4358,13 @@ function extract(root, check) {
   const localExports = [];
   for (const statement of named(root)) {
     if (statement.type === "import_statement") importInto(statement, info2);
-    else if (check === "imports") continue;
-    else if (statement.type === "export_statement") exportInto(statement, info2, localExports);
+    else if (check === "imports") {
+      for (const declarator of named(statement)) if (declarator.type === "variable_declarator") requireInto(declarator, info2);
+    } else if (statement.type === "export_statement") exportInto(statement, info2, localExports);
     else if (statement.type === "expression_statement") {
       const inner = named(statement)[0];
       if (inner && (inner.type === "internal_module" || inner.type === "module")) declare(inner, statement, info2, false);
+      else references(statement, "", info2);
     } else declare(statement, statement, info2, false);
   }
   for (const [local, exported] of localExports) {
@@ -4653,13 +4684,14 @@ ${name2}`;
     } else if (python) {
       bases.push(specifier, `src/${specifier}`, posix.join(posix.dirname(from), specifier));
     } else {
-      for (const alias of this.aliases.paths) {
+      const aliases = this.aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? this.aliases;
+      for (const alias of aliases.paths) {
         if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
         if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
         const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
         for (const target of alias.targets) bases.push(posix.normalize(target.replace("*", star)));
       }
-      if (this.aliases.baseUrl !== null) bases.push(posix.join(this.aliases.baseUrl, specifier));
+      if (aliases.baseUrl !== null) bases.push(posix.join(aliases.baseUrl, specifier));
     }
     for (const base of bases) {
       const hit = this.probe(base, python);

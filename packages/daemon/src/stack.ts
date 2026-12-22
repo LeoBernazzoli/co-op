@@ -421,6 +421,7 @@ export function resolveAmong(from: string, specifier: string, candidates: Readon
   if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
     bases.push(posix.join(posix.dirname(from), specifier));
   } else {
+    aliases = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
     for (const alias of aliases.paths) {
       if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
       if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;

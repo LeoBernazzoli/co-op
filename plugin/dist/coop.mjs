@@ -466,7 +466,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.0.0+95f0d3930e" : "dev";
+var BUILD = true ? "1.0.0+d55d3d874b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -862,12 +862,27 @@ function parseLooseJson(text2) {
   }
   return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
 }
-function loadAliases(root) {
+function readOptions(root, file, depth = 0) {
+  const config = parseLooseJson(readFileSync4(join4(root, file), "utf8"));
+  const dir = posix.dirname(file);
+  const merged = {};
+  for (const parent of [config.extends].flat()) {
+    if (typeof parent !== "string" || !/^\.\.?\//.test(parent) || depth >= 8) continue;
+    const path = posix.join(dir, parent.endsWith(".json") ? parent : `${parent}.json`);
+    try {
+      if (!path.startsWith("../")) Object.assign(merged, readOptions(root, path, depth + 1));
+    } catch {
+    }
+  }
+  const options = config.compilerOptions ?? {};
+  if (typeof options.baseUrl === "string") merged.baseUrl = posix.join(dir, options.baseUrl.replace(/\\/g, "/"));
+  if (options.paths && typeof options.paths === "object") Object.assign(merged, { paths: options.paths, pathsDir: dir });
+  return merged;
+}
+function aliasesIn(root, dir) {
   for (const name of ["tsconfig.json", "jsconfig.json"]) {
     try {
-      const config = parseLooseJson(readFileSync4(join4(root, name), "utf8"));
-      const options = config.compilerOptions ?? {};
-      const baseUrl = typeof options.baseUrl === "string" ? posix.normalize(options.baseUrl.replace(/\\/g, "/")) : null;
+      const options = readOptions(root, posix.join(dir, name));
       const paths = [];
       for (const [pattern, targets] of Object.entries(options.paths ?? {})) {
         if (!Array.isArray(targets)) continue;
@@ -876,14 +891,23 @@ function loadAliases(root) {
           prefix: star < 0 ? pattern : pattern.slice(0, star),
           suffix: star < 0 ? "" : pattern.slice(star + 1),
           exact: star < 0,
-          targets: targets.filter((t) => typeof t === "string").map((t) => posix.join(baseUrl ?? ".", t.replace(/\\/g, "/")))
+          targets: targets.filter((t) => typeof t === "string").map((t) => posix.join(options.baseUrl ?? options.pathsDir ?? ".", t.replace(/\\/g, "/")))
         });
       }
-      return { baseUrl, paths };
+      return { baseUrl: options.baseUrl ?? null, paths };
     } catch {
     }
   }
-  return { baseUrl: null, paths: [] };
+  return null;
+}
+function loadAliases(root, files = []) {
+  const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
+  const nested = [];
+  for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
+    const aliases = aliasesIn(root, dir);
+    if (aliases) nested.push([dir, aliases]);
+  }
+  return { ...aliasesIn(root, ".") ?? { baseUrl: null, paths: [] }, nested };
 }
 var LocalGraph = class _LocalGraph {
   stats = /* @__PURE__ */ new Map();
@@ -972,9 +996,10 @@ var LocalGraph = class _LocalGraph {
   }
   /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
   async sync() {
-    const files = (await knownFiles(this.repo.root)).filter(this.supported).slice(0, MAX_FILES);
+    const known = await knownFiles(this.repo.root);
+    const files = known.filter(this.supported).slice(0, MAX_FILES);
     this.graph.setUniverse(files);
-    this.graph.setAliases(loadAliases(this.repo.root));
+    this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
     for (const path of this.stats.keys()) if (!present.has(path)) this.stats.delete(path);
     this.total = files.length;
@@ -1506,6 +1531,7 @@ function resolveAmong(from, specifier, candidates, aliases) {
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
     bases.push(posix2.join(posix2.dirname(from), specifier));
   } else {
+    aliases = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
     for (const alias of aliases.paths) {
       if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
       if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
@@ -3620,7 +3646,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     adopting = peer.clientId;
     try {
       const theirs = new Set(peer.lights.filter((light) => light.kind === "edit").map((light) => light.path));
-      const aliases = loadAliases(repo.root);
+      const aliases = loadAliases(repo.root, await knownFiles(repo.root));
       const got = /* @__PURE__ */ new Map();
       const skipped = [];
       const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: "", named: !all }));

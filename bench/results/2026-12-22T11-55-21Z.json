@@ -1,0 +1,1022 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-22T11:55:21.321Z",
+  "finishedAt": "2026-12-22T12:00:13.698Z",
+  "mode": "claude",
+  "withCoop": true,
+  "coop": {
+    "build": "1.0.0+d55d3d874b",
+    "plugin": "plugin",
+    "shareCode": true
+  },
+  "fixtures": null,
+  "scenario": "module-split",
+  "stagger": null,
+  "environment": {
+    "node": "v22.22.0",
+    "platform": "darwin-arm64",
+    "git": "2.50.1 (Apple Git-155)",
+    "claude": "2.1.341 (Claude Code)"
+  },
+  "sessionConfig": {
+    "permissionMode": "acceptEdits",
+    "settingSources": "project,local",
+    "allowedTools": [
+      "Bash(npm run build)",
+      "Bash(npm run build:*)",
+      "Bash(npm test)",
+      "Bash(npm test:*)",
+      "Bash(npm run test)",
+      "Bash(npm run test:*)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run typecheck:*)",
+      "Bash(npx tsc:*)",
+      "Bash(npx vitest:*)",
+      "Bash(coop:*)",
+      "Skill"
+    ],
+    "model": "claude-opus-5-5",
+    "timeoutMin": 45
+  },
+  "tasks": {
+    "feature-a": {
+      "file": "tasks/module-split/feature-a.md",
+      "sha256": "015c0965b7a1819ebb971f5a9df42fc5392a2d955677602b496e9abda40e3995"
+    },
+    "feature-b": {
+      "file": "tasks/module-split/feature-b.md",
+      "sha256": "7083931fbf90e8d23dd069cf18d90ce63d2e1ce3107a5a05cb4afd5ba98655da"
+    }
+  },
+  "artifacts": "results/2026-12-22T11-55-21Z/",
+  "summary": {
+    "runs": 1,
+    "validRuns": 1,
+    "outcomes": {
+      "clean": 0,
+      "textual-conflict": 1,
+      "semantic-conflict": 0,
+      "broken-branch": 0,
+      "invalid": 0
+    },
+    "failedRuns": 0,
+    "textualConflictRate": 1,
+    "collisionRate": 1,
+    "duplicatedWorkRate": 1,
+    "conflictFiles": 7,
+    "conflictHunks": 17,
+    "duplicatedNames": 7,
+    "stackedRuns": 1,
+    "stackedOutcomes": {
+      "clean": 1,
+      "textual-conflict": 0,
+      "semantic-conflict": 0,
+      "broken-branch": 0
+    },
+    "mergedBuildFailures": 0,
+    "mergedTestFailures": 0,
+    "sessionCostUsd": 2.034,
+    "coop": {
+      "hookCalls": 127,
+      "denials": 0,
+      "denialsOverridden": 0,
+      "denialsRepeated": 0,
+      "notes": 10,
+      "agentCommands": 8
+    }
+  },
+  "runs": [
+    {
+      "index": 1,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 291461,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 118872,
+          "ok": true,
+          "numTurns": 26,
+          "costUsd": 0.6267426,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 26,
+            "outputTokens": 12631,
+            "cacheReadInputTokens": 429693,
+            "cacheCreationInputTokens": 36010
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "cd \"$PWD\"; git ls-files; cat package.json; cat src/lib/documents.ts; ls src/components src/hooks 2>/dev/null; find src -name '*.test.*'"
+            },
+            {
+              "tool": "Bash",
+              "target": "for f in src/lib/documents.ts src/lib/documents.test.ts src/components/DocumentList.tsx src/components/DocumentRow.tsx src/pages/DocumentsPage.tsx src/pages/DocumentsPage.test.tsx src/types.ts src/lib"
+            },
+            {
+              "tool": "Bash",
+              "target": "mkdir -p src/components/document-list && git mv src/components/DocumentList.tsx src/components/document-list/DocumentList.tsx && git mv src/components/DocumentRow.tsx src/components/document-list/Docu"
+            }
+          ],
+          "finalMessage": "The restructure is done and nothing is committed. `npm run build` passes, and `npm test` passes all 44 tests in 8 files.\n\n**What changed**\n- **`src/lib/documentsReducer.ts`**: now holds `nextUntitledTitle`, `createDocument`, `toggleStar` and `removeDocument`, moved unchanged. Next to them is a pure `documentsReducer` over `{ documents, sort }` with four actions: `create`, `toggleStar`, `delete` and `setSort`. The `create` action carries the owner and the time (`now`), so the reducer never reads the clock itself.\n- **`src/hooks/useDocuments.ts`**: runs the reducer and returns the sorted documents, the sort order, and `setSort`, `createDocument`, `toggleStar` and `deleteDocument`. As before, the default sort setting is read once, when the page mounts. New documents get whatever the display name is at the moment they're created.\n- **`DocumentsPage`**: now just reads the settings, calls the hook, and lays out the `Toolbar` and the `DocumentList`.\n- **`src/components/document-list/`**: contains `DocumentList.tsx`, `DocumentRow.tsx`, `StarCell.tsx`, `RowActions.tsx` and an `index.ts` that exports `DocumentList`. The markup, class names and ARIA attributes are copied exactly; the only difference is that the Delete `<Button>` JSX now fits on one line.\n- **Deleted**: `src/lib/documents.ts`, `src/components/DocumentList.tsx` and `src/components/DocumentRow.tsx`. A search found nothing that still imports from those paths.\n\n**Tests**\n- The tests from `documents.test.ts` now live in `src/lib/documentsReducer.test.ts`, next to the reducer. I added tests for each action and one checking that the previous state is never changed.\n- `src/hooks/useDocuments.test.ts` is new. It covers the starting sort, re-sorting, the owner of new documents (including after the display name changes), starring, deleting, and the default sort being read only on mount.\n- `DocumentsPage.test.tsx` stays where it is and still passes. One of my new hook tests failed on its first run because the test itself was wrong, not the hook; I fixed the test.\n\n**Before you review**\n- **File moves:** my `git mv` commands weren't approved, so I wrote the new files and deleted the old ones with plain `rm`. Nothing is staged, and `git status` shows the old files as deleted and the new ones as untracked. Run `git add -A` before diffing if you want git to show the moves as renames.\n- **dev-b depends on this branch:** dev-b, another developer on this repo, has already built on my unmerged `document-list/` files and the new hook. So this branch needs to be merged first. Once it's on main, dev-b runs `coop restack` to rebase onto it.\n- **Shared note:** I recorded the reducer's design on the team's coop board so later work on it follows the same rules: one action per change, anything impure (like the create time) passed in the action, and sorting done in the hook, not in the reducer.",
+          "coop": {
+            "user": "dev-a",
+            "trace": "results/2026-12-22T11-55-21Z/run-1/coop-trace-feature-a.jsonl",
+            "hookCalls": 38,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 21,
+              "PreToolUse": 13,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-22T11:55:23.216Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-b: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-22T11:56:43.958Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "src/hooks/useDocuments.test.ts",
+                "text": "coop: dev-b now builds on your unmerged version of src/components/document-list/DocumentList.tsx, src/components/document-list/DocumentRow.tsx, src/components/document-list/index.ts, src/components/document-list/RowActions.tsx and 5 more: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is the one to merge first (then they run coop restack); say so in your final answer."
+              },
+              {
+                "at": "2026-12-22T11:56:59.934Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/hooks/useDocuments.test.ts",
+                "text": "coop: dev-b now builds on your unmerged version of src/components/DocumentList.tsx, src/components/DocumentRow.tsx, src/hooks/useDocuments.test.ts, src/lib/documents.test.ts and 1 more: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is the one to merge first (then they run coop restack); say so in your final answer."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-22T11:57:10.109Z",
+                "command": "coop decide \"src/lib/documentsReducer.ts#documentsReducer\" \"Pure reducer, one action per change. Anything impure, like the create time, goes in the action payload and is filled in by useDocuments. Sorting for display happens in useDocuments, not in the reducer state.\""
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "7814343d0182ade04e53e39a09cc6103f3758f07",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/document-list/DocumentList.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/document-list/DocumentRow.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/document-list/index.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/components/document-list/RowActions.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/document-list/StarCell.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/DocumentList.tsx",
+                "status": "D"
+              },
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "D"
+              },
+              {
+                "path": "src/hooks/useDocuments.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/hooks/useDocuments.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "D"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "D"
+              },
+              {
+                "path": "src/lib/documentsReducer.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/documentsReducer.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              }
+            ],
+            "insertions": 420,
+            "deletions": 197
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 275121,
+          "ok": true,
+          "numTurns": 57,
+          "costUsd": 1.407252,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 64,
+            "outputTokens": 25086,
+            "cacheReadInputTokens": 1718500,
+            "cacheCreationInputTokens": 70197
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\np='src/lib/documents.ts'\ns=open(p).read()\ns=s.replace('''export function createDocument(\n  documents: readonly DocumentItem[],\n  owner: string,\n  now: Date = new Date(),\n): DocumentI"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-b/src && for f in components/document-list/*.ts* lib/documentsReducer.test.ts; do echo \"=== $f\"; cat $f; done"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd <workspace>/dev-b && coop adopt --all --from dev-a; git status --short; ls src/lib src/components"
+            }
+          ],
+          "finalMessage": "Rename and Duplicate are in the list, and `npm test` (58 tests) and `npm run build` both pass. Nothing is committed.\n\n**Your branch now depends on dev-a's branch.** dev-a (on `feature-a`) is restructuring the same files right now. They moved the list into `src/components/document-list/`, moved the page's state into `src/hooks/useDocuments.ts` and `src/lib/documentsReducer.ts`, and deleted `src/lib/documents.ts`, `DocumentList.tsx` and `DocumentRow.tsx`. Anything I added to the old files would have conflicted with that, so I took their unmerged version into your working tree with `coop adopt` and built on top of it. As a result:\n- Your diff includes their uncommitted work: the `document-list/` folder, `useDocuments.ts` and its test, `documentsReducer.ts` and its test, the changed `DocumentsPage.tsx`, and the three deletions. `coop diff` shows only my change, without theirs.\n- Their branch has to be merged first. Once it is on main: commit, run `git fetch`, then `coop restack`.\n\n**What I changed:**\n- **`src/lib/documents.ts`**: you asked for this file, so it stays at that path, but it now holds only the new helpers: `renameDocument`, `nextCopyTitle` and `duplicateDocument`. The current time is passed in, and the unit tests are in `documents.test.ts`. The old helpers like `createDocument` now live in dev-a's `documentsReducer.ts`. To avoid an import cycle, `documents.ts` has its own small copy of the id numbering logic. I recorded on the shared board that `documents.ts` must not import from the reducer.\n- **State**: two new reducer actions, `rename` and `duplicate`, with the time in the action. This follows a rule dev-a recorded for the reducer: keep it pure and pass the time in. Matching hook functions are in `useDocuments`.\n- **UI**: a new `TitleCell.tsx` shows the text field while renaming. `RowActions` now has Rename, Duplicate and Delete, labelled \"Rename <title>\", \"Duplicate <title>\" and \"Delete <title>\". The field itself is labelled \"Title\".\n- **`Button.tsx`**: it now accepts a `ref`. After Enter or Escape, focus goes back to the Rename button; when the field just loses focus, focus is left where it went.\n- **Styles** (in `components.css`, using the existing tokens): the action buttons stay on one line with a small gap, and the title field uses the existing `.input` style.\n- **Tests**: page tests for saving with Enter, saving on blur, cancelling with Escape, ignoring an empty title, and duplicating. Reducer tests cover the new actions.\n\n**Behaviour you might not expect:**\n- **Where the copy appears:** the copy goes right after the original in the stored list, but the list on screen is always sorted. With the default newest-first sort, a copy (and a renamed document) jumps to the top, because it was just updated.\n- **Sorting by title:** \"Budget (copy 2)\" comes before \"Budget (copy)\". That's how the existing title sort compares them.\n- **Unchanged titles:** saving the same title, after trimming, doesn't change \"Last updated\".\n- **Copy titles are literal:** duplicating \"X (copy)\" gives \"X (copy) (copy)\".",
+          "coop": {
+            "user": "dev-b",
+            "trace": "results/2026-12-22T11-55-21Z/run-1/coop-trace-feature-b.jsonl",
+            "hookCalls": 89,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 51,
+              "PreToolUse": 34,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-22T11:55:23.216Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-a: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-22T11:56:08.264Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/lib/documents.ts",
+                "text": "coop: `createDocument`, which you are editing, is used by `DocumentsPage` in src/pages/DocumentsPage.tsx, which dev-a (branch feature-a, edited moments ago) is changing. Their copy will not have your change: keep how `createDocument` is used compatible, or tell your user."
+              },
+              {
+                "at": "2026-12-22T11:56:46.444Z",
+                "event": "PostToolUse",
+                "tool": "Bash",
+                "file": null,
+                "text": "coop: dev-a deleted src/lib/documents.ts, which you are changing: that is a conflict at merge time. To build on their restructure instead: coop adopt --all --from dev-a takes every file they added or changed, merged with your changes, and their deletions (a file they deleted is removed here if you have not changed it; one you changed stays, for you to move that change to where the code lives now and then delete the file). Then make your change in their new files. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer. Otherwise tell your user, or settle it with: coop msg send dev-a \"...\""
+              },
+              {
+                "at": "2026-12-22T11:57:01.046Z",
+                "event": "PostToolUse",
+                "tool": "Bash",
+                "file": null,
+                "text": "coop: dev-a changed src/hooks/useDocuments.test.ts after you built on it. It still merges with yours. To build on their latest version, merged with what you changed since: coop adopt src/hooks/useDocuments.test.ts --from dev-a"
+              },
+              {
+                "at": "2026-12-22T11:57:09.071Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "src/lib/documents.ts",
+                "text": "coop: dev-a changed src/hooks/useDocuments.test.ts after you built on it. It still merges with yours. To build on their latest version, merged with what you changed since: coop adopt src/hooks/useDocuments.test.ts --from dev-a"
+              },
+              {
+                "at": "2026-12-22T11:57:09.135Z",
+                "event": "PostToolUse",
+                "tool": "Write",
+                "file": "src/lib/documents.ts",
+                "text": "coop: src/lib/documents.ts now merges cleanly with dev-a's unmerged version."
+              },
+              {
+                "at": "2026-12-22T11:57:42.985Z",
+                "event": "PreToolUse",
+                "tool": "Read",
+                "file": "src/lib/documentsReducer.ts",
+                "text": "coop: decision about `documentsReducer` in src/lib/documentsReducer.ts (by dev-a, 1 min ago): \"Pure reducer, one action per change. Anything impure, like the create time, goes in the action payload and is filled in by useDocuments. Sorting for display happens in useDocuments, not in the reducer state.\"\nA decision records a choice a teammate or their agent already made. If your change goes against one, do not stop to ask: finish your user's task in a way that merges, and say so in your final answer."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-22T11:56:20.019Z",
+                "command": "coop who; coop show src/pages/DocumentsPage.tsx --from dev-a --diff"
+              },
+              {
+                "at": "2026-12-22T11:56:25.138Z",
+                "command": "coop plan dev-a --full; coop decisions; coop show src/lib/documentsReducer.ts --from dev-a; coop show src/hooks/useDocuments.ts --from dev-a"
+              },
+              {
+                "at": "2026-12-22T11:56:29.678Z",
+                "command": "coop merge-check; coop show src/lib/documents.ts --from dev-a --diff; coop show src/components/DocumentRow.tsx --from dev-a --diff | head -20"
+              },
+              {
+                "at": "2026-12-22T11:56:39.623Z",
+                "command": "coop adopt --all --from dev-a; git status --short; ls src/components/document-list"
+              },
+              {
+                "at": "2026-12-22T11:56:57.827Z",
+                "command": "coop adopt --all --from dev-a; git status --short; ls lib components"
+              },
+              {
+                "at": "2026-12-22T11:57:27.094Z",
+                "command": "coop adopt src/hooks/useDocuments.test.ts --from dev-a; grep -n \"\" lib/documentsReducer.ts | sed -n '1,3p;40,80p'"
+              },
+              {
+                "at": "2026-12-22T11:59:44.633Z",
+                "command": "coop decide \"src/lib/documents.ts#duplicateDocument\" \"src/lib/documents.ts stays (feature-b) and holds the rename/duplicate pure helpers; documentsReducer imports from it, so documents.ts must not import documentsReducer (avoids an import cycle).\"; coop merge-check"
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "8663aec727a8b85ef92bbd92aae437be8f2d5ce6",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/document-list/DocumentList.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/document-list/DocumentRow.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/document-list/index.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/components/document-list/RowActions.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/document-list/StarCell.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/document-list/TitleCell.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/DocumentList.tsx",
+                "status": "D"
+              },
+              {
+                "path": "src/components/DocumentRow.tsx",
+                "status": "D"
+              },
+              {
+                "path": "src/hooks/useDocuments.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/hooks/useDocuments.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documents.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/documentsReducer.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/documentsReducer.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              }
+            ],
+            "insertions": 780,
+            "deletions": 171
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/components/DocumentList.tsx",
+        "src/components/DocumentRow.tsx",
+        "src/components/document-list/DocumentList.tsx",
+        "src/components/document-list/DocumentRow.tsx",
+        "src/components/document-list/RowActions.tsx",
+        "src/components/document-list/StarCell.tsx",
+        "src/components/document-list/index.ts",
+        "src/hooks/useDocuments.test.ts",
+        "src/hooks/useDocuments.ts",
+        "src/lib/documents.test.ts",
+        "src/lib/documents.ts",
+        "src/lib/documentsReducer.test.ts",
+        "src/lib/documentsReducer.ts",
+        "src/pages/DocumentsPage.tsx"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 7,
+        "conflictHunks": 17,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "src/components/document-list/DocumentRow.tsx",
+                "type": "both added",
+                "hunks": 4,
+                "conflictingLines": 40,
+                "hunkDetails": [
+                  {
+                    "startLine": 1,
+                    "oursLines": 0,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 9,
+                    "oursLines": 0,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 18,
+                    "oursLines": 10,
+                    "theirsLines": 20
+                  },
+                  {
+                    "startLine": 57,
+                    "oursLines": 1,
+                    "theirsLines": 7
+                  }
+                ]
+              },
+              {
+                "path": "src/components/document-list/RowActions.tsx",
+                "type": "both added",
+                "hunks": 3,
+                "conflictingLines": 17,
+                "hunkDetails": [
+                  {
+                    "startLine": 1,
+                    "oursLines": 0,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 10,
+                    "oursLines": 0,
+                    "theirsLines": 4
+                  },
+                  {
+                    "startLine": 21,
+                    "oursLines": 3,
+                    "theirsLines": 9
+                  }
+                ]
+              },
+              {
+                "path": "src/hooks/useDocuments.ts",
+                "type": "both added",
+                "hunks": 2,
+                "conflictingLines": 25,
+                "hunkDetails": [
+                  {
+                    "startLine": 22,
+                    "oursLines": 0,
+                    "theirsLines": 4
+                  },
+                  {
+                    "startLine": 48,
+                    "oursLines": 2,
+                    "theirsLines": 19
+                  }
+                ]
+              },
+              {
+                "path": "src/lib/documents.test.ts",
+                "type": "deleted by main+feature-a",
+                "hunks": 0,
+                "conflictingLines": 0,
+                "hunkDetails": []
+              },
+              {
+                "path": "src/lib/documentsReducer.test.ts",
+                "type": "both added",
+                "hunks": 2,
+                "conflictingLines": 13,
+                "hunkDetails": [
+                  {
+                    "startLine": 11,
+                    "oursLines": 0,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 86,
+                    "oursLines": 0,
+                    "theirsLines": 12
+                  }
+                ]
+              },
+              {
+                "path": "src/lib/documentsReducer.ts",
+                "type": "both added",
+                "hunks": 4,
+                "conflictingLines": 100,
+                "hunkDetails": [
+                  {
+                    "startLine": 2,
+                    "oursLines": 3,
+                    "theirsLines": 18
+                  },
+                  {
+                    "startLine": 30,
+                    "oursLines": 54,
+                    "theirsLines": 17
+                  },
+                  {
+                    "startLine": 117,
+                    "oursLines": 1,
+                    "theirsLines": 3
+                  },
+                  {
+                    "startLine": 138,
+                    "oursLines": 0,
+                    "theirsLines": 4
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 13,
+                "hunkDetails": [
+                  {
+                    "startLine": 15,
+                    "oursLines": 1,
+                    "theirsLines": 10
+                  },
+                  {
+                    "startLine": 48,
+                    "oursLines": 0,
+                    "theirsLines": 2
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1344
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1290,
+            "tests": {
+              "passed": 44,
+              "failed": 0,
+              "total": 44
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 381
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1380,
+            "tests": {
+              "passed": 58,
+              "failed": 0,
+              "total": 58
+            }
+          }
+        },
+        "restacked": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1508
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1498,
+            "tests": {
+              "passed": 58,
+              "failed": 0,
+              "total": 58
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [
+          "src/components/document-list/DocumentList.tsx",
+          "src/components/document-list/DocumentRow.tsx",
+          "src/components/document-list/RowActions.tsx",
+          "src/components/document-list/StarCell.tsx",
+          "src/components/document-list/index.ts",
+          "src/hooks/useDocuments.test.ts",
+          "src/hooks/useDocuments.ts",
+          "src/lib/documentsReducer.test.ts",
+          "src/lib/documentsReducer.ts"
+        ],
+        "symbols": [
+          {
+            "name": "DocumentsAction",
+            "files": {
+              "feature-a": [
+                "src/lib/documentsReducer.ts"
+              ],
+              "feature-b": [
+                "src/lib/documentsReducer.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "DocumentsState",
+            "files": {
+              "feature-a": [
+                "src/lib/documentsReducer.ts"
+              ],
+              "feature-b": [
+                "src/lib/documentsReducer.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "RowActions",
+            "files": {
+              "feature-a": [
+                "src/components/document-list/RowActions.tsx"
+              ],
+              "feature-b": [
+                "src/components/document-list/RowActions.tsx"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "StarCell",
+            "files": {
+              "feature-a": [
+                "src/components/document-list/StarCell.tsx"
+              ],
+              "feature-b": [
+                "src/components/document-list/StarCell.tsx"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "UseDocumentsResult",
+            "files": {
+              "feature-a": [
+                "src/hooks/useDocuments.ts"
+              ],
+              "feature-b": [
+                "src/hooks/useDocuments.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "documentsReducer",
+            "files": {
+              "feature-a": [
+                "src/lib/documentsReducer.ts"
+              ],
+              "feature-b": [
+                "src/lib/documentsReducer.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "useDocuments",
+            "files": {
+              "feature-a": [
+                "src/hooks/useDocuments.ts"
+              ],
+              "feature-b": [
+                "src/hooks/useDocuments.ts"
+              ]
+            },
+            "samePath": true
+          }
+        ],
+        "components": [
+          {
+            "name": "RowActions",
+            "files": {
+              "feature-a": [
+                "src/components/document-list/RowActions.tsx"
+              ],
+              "feature-b": [
+                "src/components/document-list/RowActions.tsx"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "StarCell",
+            "files": {
+              "feature-a": [
+                "src/components/document-list/StarCell.tsx"
+              ],
+              "feature-b": [
+                "src/components/document-list/StarCell.tsx"
+              ]
+            },
+            "samePath": true
+          }
+        ],
+        "names": [
+          "DocumentsAction",
+          "DocumentsState",
+          "RowActions",
+          "StarCell",
+          "UseDocumentsResult",
+          "documentsReducer",
+          "useDocuments"
+        ],
+        "newComponents": {
+          "feature-a": [
+            "RowActions",
+            "StarCell"
+          ],
+          "feature-b": [
+            "RowActions",
+            "StarCell",
+            "TitleCell",
+            "TitleInput"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "DocumentsAction",
+            "DocumentsState",
+            "RowActions",
+            "StarCell",
+            "UseDocumentsResult",
+            "documentsReducer",
+            "useDocuments"
+          ],
+          "feature-b": [
+            "DocumentsAction",
+            "DocumentsState",
+            "RowActions",
+            "StarCell",
+            "TitleCell",
+            "UseDocumentsResult",
+            "documentsReducer",
+            "duplicateDocument",
+            "nextCopyTitle",
+            "renameDocument",
+            "useDocuments"
+          ]
+        }
+      },
+      "restack": {
+        "builtOn": {
+          "branch": "feature-b",
+          "on": "feature-a",
+          "files": [
+            "src/components/DocumentList.tsx",
+            "src/components/DocumentRow.tsx",
+            "src/components/document-list/DocumentList.tsx",
+            "src/components/document-list/DocumentRow.tsx",
+            "src/components/document-list/RowActions.tsx",
+            "src/components/document-list/StarCell.tsx",
+            "src/components/document-list/index.ts",
+            "src/hooks/useDocuments.test.ts",
+            "src/hooks/useDocuments.ts",
+            "src/lib/documents.test.ts",
+            "src/lib/documents.ts",
+            "src/lib/documentsReducer.test.ts",
+            "src/lib/documentsReducer.ts",
+            "src/pages/DocumentsPage.tsx"
+          ]
+        },
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "restack": {
+          "ok": true,
+          "status": "done",
+          "error": null,
+          "files": [
+            {
+              "path": "src/components/document-list/DocumentList.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/document-list/DocumentRow.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/document-list/index.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/document-list/RowActions.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/document-list/StarCell.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/DocumentList.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/DocumentRow.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/hooks/useDocuments.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/hooks/useDocuments.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/documents.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/documents.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/documentsReducer.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/documentsReducer.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/pages/DocumentsPage.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            }
+          ],
+          "conflicts": []
+        },
+        "merge": {
+          "order": [
+            "feature-a",
+            "feature-b"
+          ],
+          "clean": true,
+          "conflictFiles": 0,
+          "conflictHunks": 0,
+          "conflicts": []
+        },
+        "outcome": "clean"
+      },
+      "outcome": "textual-conflict"
+    }
+  ]
+}

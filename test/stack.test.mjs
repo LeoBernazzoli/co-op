@@ -122,6 +122,7 @@ test('an import leads to a file they changed, or to nothing', () => {
   assert.equal(resolveAmong(from, '../hooks', theirs, aliases), 'src/hooks/index.ts');
   assert.equal(resolveAmong(from, './toolbar.css', theirs, aliases), 'src/components/toolbar.css');
   assert.equal(resolveAmong(from, '@/lib/helper', theirs, aliases), 'src/lib/helper.ts');
+  assert.equal(resolveAmong(from, '@/lib/helper', theirs, { ...aliases, nested: [['src/components', { baseUrl: null, paths: [] }]] }), null, 'the nearest tsconfig decides');
   assert.equal(resolveAmong(from, './Button', theirs, aliases), null, 'a file they did not change');
   assert.equal(resolveAmong(from, 'react', theirs, aliases), null, 'a package');
   assert.equal(resolveAmong(from, '../../../outside', theirs, aliases), null, 'never out of the repository');

@@ -1,0 +1,553 @@
+diff --git a/src/components/DocumentRow.tsx b/src/components/DocumentRow.tsx
+deleted file mode 100644
+index 60498c4..0000000
+--- a/src/components/DocumentRow.tsx
++++ /dev/null
+@@ -1,46 +0,0 @@
+-import { formatBytes, formatDate, kindLabel } from '../lib/format';
+-import type { DocumentItem } from '../types';
+-import { Button } from './Button';
+-
+-interface DocumentRowProps {
+-  document: DocumentItem;
+-  showOwner: boolean;
+-  onToggleStar: (id: string) => void;
+-  onDelete: (id: string) => void;
+-}
+-
+-export function DocumentRow({ document, showOwner, onToggleStar, onDelete }: DocumentRowProps) {
+-  return (
+-    <tr className="document-row">
+-      <td className="document-row__star">
+-        <button
+-          type="button"
+-          className="star"
+-          aria-pressed={document.starred}
+-          aria-label={document.starred ? `Unstar ${document.title}` : `Star ${document.title}`}
+-          onClick={() => onToggleStar(document.id)}
+-        >
+-          {document.starred ? '★' : '☆'}
+-        </button>
+-      </td>
+-      <th scope="row" className="document-row__title">
+-        {document.title}
+-      </th>
+-      <td>
+-        <span className={`badge badge--${document.kind}`}>{kindLabel(document.kind)}</span>
+-      </td>
+-      {showOwner ? <td>{document.owner}</td> : null}
+-      <td>{formatDate(document.updatedAt)}</td>
+-      <td className="document-row__size">{formatBytes(document.sizeBytes)}</td>
+-      <td className="document-row__actions">
+-        <Button
+-          variant="ghost"
+-          aria-label={`Delete ${document.title}`}
+-          onClick={() => onDelete(document.id)}
+-        >
+-          Delete
+-        </Button>
+-      </td>
+-    </tr>
+-  );
+-}
+diff --git a/src/components/DocumentList.tsx b/src/components/document-list/DocumentList.tsx
+similarity index 93%
+rename from src/components/DocumentList.tsx
+rename to src/components/document-list/DocumentList.tsx
+index 1d8347c..fa2ddf6 100644
+--- a/src/components/DocumentList.tsx
++++ b/src/components/document-list/DocumentList.tsx
+@@ -1,6 +1,6 @@
+-import type { Density, DocumentItem } from '../types';
++import type { Density, DocumentItem } from '../../types';
++import { EmptyState } from '../EmptyState';
+ import { DocumentRow } from './DocumentRow';
+-import { EmptyState } from './EmptyState';
+ 
+ interface DocumentListProps {
+   documents: readonly DocumentItem[];
+diff --git a/src/components/document-list/DocumentRow.tsx b/src/components/document-list/DocumentRow.tsx
+new file mode 100644
+index 0000000..8a68e47
+--- /dev/null
++++ b/src/components/document-list/DocumentRow.tsx
+@@ -0,0 +1,29 @@
++import { formatBytes, formatDate, kindLabel } from '../../lib/format';
++import type { DocumentItem } from '../../types';
++import { RowActions } from './RowActions';
++import { StarCell } from './StarCell';
++
++interface DocumentRowProps {
++  document: DocumentItem;
++  showOwner: boolean;
++  onToggleStar: (id: string) => void;
++  onDelete: (id: string) => void;
++}
++
++export function DocumentRow({ document, showOwner, onToggleStar, onDelete }: DocumentRowProps) {
++  return (
++    <tr className="document-row">
++      <StarCell document={document} onToggleStar={onToggleStar} />
++      <th scope="row" className="document-row__title">
++        {document.title}
++      </th>
++      <td>
++        <span className={`badge badge--${document.kind}`}>{kindLabel(document.kind)}</span>
++      </td>
++      {showOwner ? <td>{document.owner}</td> : null}
++      <td>{formatDate(document.updatedAt)}</td>
++      <td className="document-row__size">{formatBytes(document.sizeBytes)}</td>
++      <RowActions document={document} onDelete={onDelete} />
++    </tr>
++  );
++}
+diff --git a/src/components/document-list/RowActions.tsx b/src/components/document-list/RowActions.tsx
+new file mode 100644
+index 0000000..7480d45
+--- /dev/null
++++ b/src/components/document-list/RowActions.tsx
+@@ -0,0 +1,18 @@
++import type { DocumentItem } from '../../types';
++import { Button } from '../Button';
++
++interface RowActionsProps {
++  document: DocumentItem;
++  onDelete: (id: string) => void;
++}
++
++/** The row's last cell: the actions that apply to one document. */
++export function RowActions({ document, onDelete }: RowActionsProps) {
++  return (
++    <td className="document-row__actions">
++      <Button variant="ghost" aria-label={`Delete ${document.title}`} onClick={() => onDelete(document.id)}>
++        Delete
++      </Button>
++    </td>
++  );
++}
+diff --git a/src/components/document-list/StarCell.tsx b/src/components/document-list/StarCell.tsx
+new file mode 100644
+index 0000000..5981b01
+--- /dev/null
++++ b/src/components/document-list/StarCell.tsx
+@@ -0,0 +1,23 @@
++import type { DocumentItem } from '../../types';
++
++interface StarCellProps {
++  document: DocumentItem;
++  onToggleStar: (id: string) => void;
++}
++
++/** The row's first cell: a toggle button that stars or unstars the document. */
++export function StarCell({ document, onToggleStar }: StarCellProps) {
++  return (
++    <td className="document-row__star">
++      <button
++        type="button"
++        className="star"
++        aria-pressed={document.starred}
++        aria-label={document.starred ? `Unstar ${document.title}` : `Star ${document.title}`}
++        onClick={() => onToggleStar(document.id)}
++      >
++        {document.starred ? '★' : '☆'}
++      </button>
++    </td>
++  );
++}
+diff --git a/src/components/document-list/index.ts b/src/components/document-list/index.ts
+new file mode 100644
+index 0000000..6c45fa0
+--- /dev/null
++++ b/src/components/document-list/index.ts
+@@ -0,0 +1 @@
++export { DocumentList } from './DocumentList';
+diff --git a/src/hooks/useDocuments.test.ts b/src/hooks/useDocuments.test.ts
+new file mode 100644
+index 0000000..d9c5466
+--- /dev/null
++++ b/src/hooks/useDocuments.test.ts
+@@ -0,0 +1,84 @@
++import { act, renderHook } from '@testing-library/react';
++import { describe, expect, it } from 'vitest';
++import type { DocumentItem, SortKey } from '../types';
++import { useDocuments } from './useDocuments';
++
++const documents: DocumentItem[] = [
++  {
++    id: 'doc-1',
++    title: 'Roadmap',
++    kind: 'presentation',
++    owner: 'Ada',
++    updatedAt: '2026-03-01T00:00:00.000Z',
++    sizeBytes: 2048,
++    starred: false,
++  },
++  {
++    id: 'doc-2',
++    title: 'Budget',
++    kind: 'spreadsheet',
++    owner: 'Grace',
++    updatedAt: '2026-03-05T00:00:00.000Z',
++    sizeBytes: 1024,
++    starred: true,
++  },
++];
++
++const titles = (items: readonly DocumentItem[]) => items.map((doc) => doc.title);
++
++describe('useDocuments', () => {
++  it('starts with the given documents, sorted by the default key in its default direction', () => {
++    const { result } = renderHook(() =>
++      useDocuments({ initialDocuments: documents, defaultSort: 'title', owner: 'Ada' }),
++    );
++    expect(result.current.sort).toEqual({ key: 'title', direction: 'asc' });
++    expect(titles(result.current.documents)).toEqual(['Budget', 'Roadmap']);
++  });
++
++  it('re-sorts when the sort order changes', () => {
++    const { result } = renderHook(() =>
++      useDocuments({ initialDocuments: documents, defaultSort: 'updatedAt', owner: 'Ada' }),
++    );
++    expect(titles(result.current.documents)).toEqual(['Budget', 'Roadmap']);
++
++    act(() => result.current.setSort({ key: 'sizeBytes', direction: 'desc' }));
++    expect(titles(result.current.documents)).toEqual(['Roadmap', 'Budget']);
++  });
++
++  it('creates documents owned by the current owner', () => {
++    const { result, rerender } = renderHook(
++      ({ owner }) => useDocuments({ initialDocuments: documents, defaultSort: 'updatedAt', owner }),
++      { initialProps: { owner: 'Ada' } },
++    );
++
++    act(() => result.current.createDocument());
++    rerender({ owner: 'Linus' });
++    act(() => result.current.createDocument());
++
++    const ownerOf = (title: string) => result.current.documents.find((doc) => doc.title === title)?.owner;
++    expect(result.current.documents).toHaveLength(4);
++    expect(ownerOf('Untitled document')).toBe('Ada');
++    expect(ownerOf('Untitled document 2')).toBe('Linus');
++  });
++
++  it('toggles stars and deletes documents', () => {
++    const { result } = renderHook(() =>
++      useDocuments({ initialDocuments: documents, defaultSort: 'updatedAt', owner: 'Ada' }),
++    );
++
++    act(() => result.current.toggleStar('doc-1'));
++    expect(result.current.documents.find((doc) => doc.id === 'doc-1')?.starred).toBe(true);
++
++    act(() => result.current.deleteDocument('doc-2'));
++    expect(titles(result.current.documents)).toEqual(['Roadmap']);
++  });
++
++  it('reads the default sort only on mount', () => {
++    const { result, rerender } = renderHook(
++      ({ defaultSort }) => useDocuments({ initialDocuments: documents, defaultSort, owner: 'Ada' }),
++      { initialProps: { defaultSort: 'title' as SortKey } },
++    );
++    rerender({ defaultSort: 'sizeBytes' });
++    expect(result.current.sort).toEqual({ key: 'title', direction: 'asc' });
++  });
++});
+diff --git a/src/hooks/useDocuments.ts b/src/hooks/useDocuments.ts
+new file mode 100644
+index 0000000..d17cf94
+--- /dev/null
++++ b/src/hooks/useDocuments.ts
+@@ -0,0 +1,43 @@
++import { useCallback, useMemo, useReducer } from 'react';
++import { documentsReducer, type DocumentsState } from '../lib/documentsReducer';
++import { defaultDirection, sortDocuments } from '../lib/sort';
++import type { DocumentItem, SortKey, SortOrder } from '../types';
++
++interface UseDocumentsOptions {
++  initialDocuments: readonly DocumentItem[];
++  /** Sort key to start with; read once, on mount. */
++  defaultSort: SortKey;
++  /** Owner given to documents created from now on. */
++  owner: string;
++}
++
++export interface UseDocumentsResult {
++  /** The documents, sorted by `sort`. */
++  documents: DocumentItem[];
++  sort: SortOrder;
++  setSort: (sort: SortOrder) => void;
++  createDocument: () => void;
++  toggleStar: (id: string) => void;
++  deleteDocument: (id: string) => void;
++}
++
++function init({ initialDocuments, defaultSort }: UseDocumentsOptions): DocumentsState {
++  return {
++    documents: [...initialDocuments],
++    sort: { key: defaultSort, direction: defaultDirection(defaultSort) },
++  };
++}
++
++export function useDocuments(options: UseDocumentsOptions): UseDocumentsResult {
++  const [state, dispatch] = useReducer(documentsReducer, options, init);
++  const { owner } = options;
++
++  const documents = useMemo(() => sortDocuments(state.documents, state.sort), [state.documents, state.sort]);
++
++  const setSort = useCallback((sort: SortOrder) => dispatch({ type: 'setSort', sort }), []);
++  const createDocument = useCallback(() => dispatch({ type: 'create', owner, now: new Date() }), [owner]);
++  const toggleStar = useCallback((id: string) => dispatch({ type: 'toggleStar', id }), []);
++  const deleteDocument = useCallback((id: string) => dispatch({ type: 'delete', id }), []);
++
++  return { documents, sort: state.sort, setSort, createDocument, toggleStar, deleteDocument };
++}
+diff --git a/src/lib/documents.test.ts b/src/lib/documents.test.ts
+deleted file mode 100644
+index 1a3a84a..0000000
+--- a/src/lib/documents.test.ts
++++ /dev/null
+@@ -1,42 +0,0 @@
+-import { describe, expect, it } from 'vitest';
+-import { SEED_DOCUMENTS } from '../data/documents';
+-import { createDocument, nextUntitledTitle, removeDocument, toggleStar } from './documents';
+-
+-describe('createDocument', () => {
+-  it('creates an empty note owned by the given user with the next free id', () => {
+-    const created = createDocument(SEED_DOCUMENTS, 'Ada', new Date('2026-04-01T00:00:00.000Z'));
+-    expect(created).toEqual({
+-      id: 'doc-11',
+-      title: 'Untitled document',
+-      kind: 'note',
+-      owner: 'Ada',
+-      updatedAt: '2026-04-01T00:00:00.000Z',
+-      sizeBytes: 0,
+-      starred: false,
+-    });
+-  });
+-
+-  it('numbers untitled documents so titles stay unique', () => {
+-    const first = createDocument([], 'Ada');
+-    const second = createDocument([first], 'Ada');
+-    expect(nextUntitledTitle([first, second])).toBe('Untitled document 3');
+-    expect(second.title).toBe('Untitled document 2');
+-    expect(second.id).not.toBe(first.id);
+-  });
+-});
+-
+-describe('toggleStar', () => {
+-  it('flips only the matching document', () => {
+-    const result = toggleStar(SEED_DOCUMENTS, 'doc-2');
+-    expect(result.find((doc) => doc.id === 'doc-2')?.starred).toBe(true);
+-    expect(result.find((doc) => doc.id === 'doc-1')?.starred).toBe(true);
+-  });
+-});
+-
+-describe('removeDocument', () => {
+-  it('removes the matching document and keeps the rest', () => {
+-    const result = removeDocument(SEED_DOCUMENTS, 'doc-3');
+-    expect(result).toHaveLength(SEED_DOCUMENTS.length - 1);
+-    expect(result.some((doc) => doc.id === 'doc-3')).toBe(false);
+-  });
+-});
+diff --git a/src/lib/documentsReducer.test.ts b/src/lib/documentsReducer.test.ts
+new file mode 100644
+index 0000000..dadb3f3
+--- /dev/null
++++ b/src/lib/documentsReducer.test.ts
+@@ -0,0 +1,90 @@
++import { describe, expect, it } from 'vitest';
++import { SEED_DOCUMENTS } from '../data/documents';
++import {
++  createDocument,
++  documentsReducer,
++  nextUntitledTitle,
++  removeDocument,
++  toggleStar,
++  type DocumentsState,
++} from './documentsReducer';
++
++describe('createDocument', () => {
++  it('creates an empty note owned by the given user with the next free id', () => {
++    const created = createDocument(SEED_DOCUMENTS, 'Ada', new Date('2026-04-01T00:00:00.000Z'));
++    expect(created).toEqual({
++      id: 'doc-11',
++      title: 'Untitled document',
++      kind: 'note',
++      owner: 'Ada',
++      updatedAt: '2026-04-01T00:00:00.000Z',
++      sizeBytes: 0,
++      starred: false,
++    });
++  });
++
++  it('numbers untitled documents so titles stay unique', () => {
++    const first = createDocument([], 'Ada');
++    const second = createDocument([first], 'Ada');
++    expect(nextUntitledTitle([first, second])).toBe('Untitled document 3');
++    expect(second.title).toBe('Untitled document 2');
++    expect(second.id).not.toBe(first.id);
++  });
++});
++
++describe('toggleStar', () => {
++  it('flips only the matching document', () => {
++    const result = toggleStar(SEED_DOCUMENTS, 'doc-2');
++    expect(result.find((doc) => doc.id === 'doc-2')?.starred).toBe(true);
++    expect(result.find((doc) => doc.id === 'doc-1')?.starred).toBe(true);
++  });
++});
++
++describe('removeDocument', () => {
++  it('removes the matching document and keeps the rest', () => {
++    const result = removeDocument(SEED_DOCUMENTS, 'doc-3');
++    expect(result).toHaveLength(SEED_DOCUMENTS.length - 1);
++    expect(result.some((doc) => doc.id === 'doc-3')).toBe(false);
++  });
++});
++
++describe('documentsReducer', () => {
++  const initial: DocumentsState = {
++    documents: SEED_DOCUMENTS,
++    sort: { key: 'updatedAt', direction: 'desc' },
++  };
++
++  it('appends a new document on create, using the owner and time from the action', () => {
++    const now = new Date('2026-04-01T00:00:00.000Z');
++    const next = documentsReducer(initial, { type: 'create', owner: 'Linus', now });
++    expect(next.documents).toHaveLength(SEED_DOCUMENTS.length + 1);
++    expect(next.documents.at(-1)).toEqual(createDocument(SEED_DOCUMENTS, 'Linus', now));
++    expect(next.sort).toBe(initial.sort);
++  });
++
++  it('toggles the star of one document', () => {
++    const next = documentsReducer(initial, { type: 'toggleStar', id: 'doc-2' });
++    expect(next.documents).toEqual(toggleStar(SEED_DOCUMENTS, 'doc-2'));
++  });
++
++  it('deletes one document', () => {
++    const next = documentsReducer(initial, { type: 'delete', id: 'doc-3' });
++    expect(next.documents).toEqual(removeDocument(SEED_DOCUMENTS, 'doc-3'));
++  });
++
++  it('changes the sort order without touching the documents', () => {
++    const sort = { key: 'title', direction: 'asc' } as const;
++    const next = documentsReducer(initial, { type: 'setSort', sort });
++    expect(next.sort).toEqual(sort);
++    expect(next.documents).toBe(initial.documents);
++  });
++
++  it('does not mutate the previous state', () => {
++    const snapshot = structuredClone(initial);
++    documentsReducer(initial, { type: 'create', owner: 'Ada', now: new Date() });
++    documentsReducer(initial, { type: 'toggleStar', id: 'doc-1' });
++    documentsReducer(initial, { type: 'delete', id: 'doc-1' });
++    documentsReducer(initial, { type: 'setSort', sort: { key: 'title', direction: 'asc' } });
++    expect(initial).toEqual(snapshot);
++  });
++});
+diff --git a/src/lib/documents.ts b/src/lib/documentsReducer.ts
+similarity index 54%
+rename from src/lib/documents.ts
+rename to src/lib/documentsReducer.ts
+index f92464e..83da0cf 100644
+--- a/src/lib/documents.ts
++++ b/src/lib/documentsReducer.ts
+@@ -1,4 +1,4 @@
+-import type { DocumentItem } from '../types';
++import type { DocumentItem, SortOrder } from '../types';
+ 
+ const UNTITLED = 'Untitled document';
+ 
+@@ -38,3 +38,32 @@ export function toggleStar(documents: readonly DocumentItem[], id: string): Docu
+ export function removeDocument(documents: readonly DocumentItem[], id: string): DocumentItem[] {
+   return documents.filter((doc) => doc.id !== id);
+ }
++
++export interface DocumentsState {
++  /** Documents in insertion order; sorting for display happens outside the reducer. */
++  documents: readonly DocumentItem[];
++  sort: SortOrder;
++}
++
++export type DocumentsAction =
++  /** `now` is part of the action so the reducer stays pure. */
++  | { type: 'create'; owner: string; now: Date }
++  | { type: 'toggleStar'; id: string }
++  | { type: 'delete'; id: string }
++  | { type: 'setSort'; sort: SortOrder };
++
++export function documentsReducer(state: DocumentsState, action: DocumentsAction): DocumentsState {
++  switch (action.type) {
++    case 'create':
++      return {
++        ...state,
++        documents: [...state.documents, createDocument(state.documents, action.owner, action.now)],
++      };
++    case 'toggleStar':
++      return { ...state, documents: toggleStar(state.documents, action.id) };
++    case 'delete':
++      return { ...state, documents: removeDocument(state.documents, action.id) };
++    case 'setSort':
++      return { ...state, sort: action.sort };
++  }
++}
+diff --git a/src/pages/DocumentsPage.tsx b/src/pages/DocumentsPage.tsx
+index 3037671..79ad794 100644
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@ -1,11 +1,9 @@
+-import { useMemo, useState } from 'react';
+-import { DocumentList } from '../components/DocumentList';
++import { DocumentList } from '../components/document-list';
+ import { Toolbar } from '../components/Toolbar';
+ import { SEED_DOCUMENTS } from '../data/documents';
++import { useDocuments } from '../hooks/useDocuments';
+ import { useSettings } from '../hooks/useSettings';
+-import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+-import { defaultDirection, sortDocuments } from '../lib/sort';
+-import type { DocumentItem, SortOrder } from '../types';
++import type { DocumentItem } from '../types';
+ 
+ interface DocumentsPageProps {
+   /** Documents to start with. Defaults to the bundled sample data. */
+@@ -14,31 +12,27 @@ interface DocumentsPageProps {
+ 
+ export function DocumentsPage({ initialDocuments = SEED_DOCUMENTS }: DocumentsPageProps) {
+   const { settings } = useSettings();
+-  const [documents, setDocuments] = useState<DocumentItem[]>(() => [...initialDocuments]);
+-  const [sort, setSort] = useState<SortOrder>(() => ({
+-    key: settings.defaultSort,
+-    direction: defaultDirection(settings.defaultSort),
+-  }));
+-
+-  const visibleDocuments = useMemo(() => sortDocuments(documents, sort), [documents, sort]);
++  const { documents, sort, setSort, createDocument, toggleStar, deleteDocument } = useDocuments({
++    initialDocuments,
++    defaultSort: settings.defaultSort,
++    owner: settings.displayName,
++  });
+ 
+   return (
+     <section className="page">
+       <Toolbar
+         title="Documents"
+-        count={visibleDocuments.length}
++        count={documents.length}
+         sort={sort}
+         onSortChange={setSort}
+-        onNewDocument={() =>
+-          setDocuments((current) => [...current, createDocument(current, settings.displayName)])
+-        }
++        onNewDocument={createDocument}
+       />
+       <DocumentList
+-        documents={visibleDocuments}
++        documents={documents}
+         density={settings.density}
+         showOwner={settings.showOwner}
+-        onToggleStar={(id) => setDocuments((current) => toggleStar(current, id))}
+-        onDelete={(id) => setDocuments((current) => removeDocument(current, id))}
++        onToggleStar={toggleStar}
++        onDelete={deleteDocument}
+       />
+     </section>
+   );

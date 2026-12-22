@@ -1,6 +1,10 @@
 // The code graph, from source: extraction with tree-sitter, edges, and the rules that use symbols.
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { loadAliases } from '../packages/daemon/src/codegraph.ts';
 import { parseHunks } from '../packages/daemon/src/git.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
 import { CodeGraph, TOP_LEVEL, loadExtractor, symbolsAt } from '../packages/graph/src/index.ts';
@@ -349,4 +353,79 @@ test('Python: declarations with their decorators and members, imports within the
   assert(extract('m.py', 'from .a import *\n', 'exports').namedExports.has('*'));
   assert.equal(extract('m.py', 'def g(:\n', 'exports'), null);
   assert.deepEqual(extract('m.py', 'if T:\n    from .a import f as g\ndef h(): pass\n', 'imports'), { symbols: [], imports: [{ local: 'g', imported: 'f', from: './a' }], reexports: [{ exported: 'g', imported: 'f', from: './a' }], defaultExport: null, exportAliases: {} });
+});
+
+test('require() and import() with a literal path are imports; anything else is ignored', () => {
+  const files = {
+    'lib/a.js': 'exports.f = () => 1;\nfunction g() {}\nmodule.exports.g = g;\n',
+    'lib/b.ts': 'export const one = 1;\nexport default function two() {}\n',
+    'main.js': [
+      "const a = require('./lib/a');",
+      "const { g, one: uno } = require('./lib/b'), fs = require('fs');",
+      "require('./lib/setup');",
+      'function direct() {',
+      '  return a.g() + uno;',
+      '}',
+      'async function lazy(name) {',
+      "  const { default: two } = await import('./lib/b');",
+      '  await import(name);',
+      '  return two(require(`./lib/${name}`));',
+      '}',
+      "const late = () => import('./lib/a').then((m) => m.f());",
+      '',
+    ].join('\n'),
+    'lib/setup.js': 'globalThis.ready = true;\n',
+  };
+  const js = new CodeGraph();
+  js.setUniverse(Object.keys(files));
+  for (const [path, source] of Object.entries(files)) js.set(path, extract(path, source));
+  assert.deepEqual(js.file('main.js').symbols.map((s) => s.name), ['direct', 'lazy', 'late']);
+  assert.deepEqual(js.uses('main.js#direct'), ['lib/a.js#g', 'lib/b.ts#one']);
+  assert.deepEqual(js.uses('main.js#lazy'), ['lib/b.ts']);
+  assert.deepEqual(js.uses('main.js#late'), ['lib/a.js']);
+  assert.deepEqual(js.uses('main.js'), ['lib/a.js', 'lib/a.js#g', 'lib/b.ts', 'lib/b.ts#one', 'lib/setup.js']);
+  assert.deepEqual(js.usedBy('lib/b.ts#one'), ['main.js#direct']);
+  assert.deepEqual(
+    extract('main.js', files['main.js'], 'imports').imports.map((i) => `${i.local}=${i.imported}@${i.from}`),
+    ['a=*@./lib/a', 'g=g@./lib/b', 'uno=one@./lib/b', 'fs=*@fs'],
+  );
+  for (const value of ["require('./lib/a')", "import('./lib/a')"]) {
+    const info = extract('m.js', `export const f = ${value};\n`, 'exports');
+    assert.deepEqual(info.symbols.map((s) => `${s.name}:${s.exported}:${s.refs}`), ['f:true:import ./lib/a'], value);
+    assert.deepEqual([...info.namedExports.keys()], ['f'], value);
+  }
+  const destructured = extract('m.js', "export const { f } = require('./lib/a');\n", 'exports');
+  assert.deepEqual([destructured.symbols, [...destructured.namedExports.keys()]], [[], ['*']], 'as before #12');
+});
+
+test('tsconfig: a relative extends is followed, the child wins, and a file takes the nearest config above it', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const configs = {
+    'tsconfig.json': '{ "extends": "./config/base", /* comment */ "compilerOptions": { "paths": { "@/*": ["./src/*"], }, }, }',
+    'config/base.json': '{ "extends": ["../config/base.json", "@tsconfig/node22/tsconfig.json"], "compilerOptions": { "baseUrl": "..", "paths": { "old/*": ["nowhere/*"] } } }',
+    'packages/ui/tsconfig.json': '{ "extends": "../tsconfig.shared.json", "compilerOptions": { "baseUrl": "./src" } }',
+    'packages/tsconfig.shared.json': '{ "compilerOptions": { "paths": { "~/*": ["./*"], "exact": ["./lib/exact.ts"] } } }',
+    'packages/api/jsconfig.json': '{}',
+  };
+  for (const [path, text] of Object.entries(configs)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  const aliases = loadAliases(root, Object.keys(configs));
+  assert.deepEqual({ ...aliases, nested: undefined }, { baseUrl: '.', paths: [{ prefix: '@/', suffix: '', exact: false, targets: ['src/*'] }], nested: undefined });
+  assert.deepEqual(aliases.nested.map(([dir]) => dir), ['packages/api', 'packages/ui']);
+
+  const code = new CodeGraph();
+  code.setUniverse(['src/a.ts', 'packages/ui/src/b.ts', 'packages/ui/src/lib/exact.ts', 'packages/ui/src/Button.tsx', 'packages/api/server.ts']);
+  code.setAliases(aliases);
+  assert.equal(code.resolve('src/index.ts', '@/a'), 'src/a.ts');
+  assert.equal(code.resolve('src/index.ts', 'src/a'), 'src/a.ts', 'baseUrl of the parent, relative to the parent');
+  assert.equal(code.resolve('src/index.ts', 'old/a'), null, 'paths of the child replace the parent\'s');
+  assert.equal(code.resolve('packages/ui/src/Button.tsx', '~/b'), 'packages/ui/src/b.ts', 'paths are relative to the baseUrl in force');
+  assert.equal(code.resolve('packages/ui/src/Button.tsx', 'exact'), 'packages/ui/src/lib/exact.ts');
+  assert.equal(code.resolve('packages/ui/src/Button.tsx', 'b'), 'packages/ui/src/b.ts');
+  assert.equal(code.resolve('packages/ui/src/Button.tsx', '@/a'), null, 'the root config is not this package\'s');
+  assert.equal(code.resolve('packages/api/server.ts', '@/a'), null);
+  assert.deepEqual(loadAliases(root), { ...aliases, nested: [] });
 });

@@ -1990,7 +1990,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     adopting = peer.clientId;
     try {
       const theirs = new Set(peer.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
-      const aliases = loadAliases(repo.root);
+      const aliases = loadAliases(repo.root, await knownFiles(repo.root));
       const got = new Map<string, { reply: CodeReply; because: string }>();
       const skipped: AdoptResult['skipped'] = [];
       // A file that cannot be taken stops the command when it was named, and is left out otherwise.
