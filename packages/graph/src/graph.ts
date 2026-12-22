@@ -244,6 +244,12 @@ export class CodeGraph {
     return resolveAmong(from, specifier, among, this.aliases);
   }
 
+  /** Where `name`, imported from `file`, is declared, by the files of this checkout; an empty symbol when that cannot be told. */
+  origin(file: string, name: string): { path: string; symbol: string } {
+    this.refresh();
+    return splitNodeId(this.canonical(file, name, 0));
+  }
+
   /** The node that `name`, as exported by `file`, really is: follows default exports, aliases and re-exports. */
   private canonical(file: string, name: string, depth: number): string {
     const entry = this.entries.get(file);

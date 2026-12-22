@@ -326,6 +326,113 @@ test('export checks respect aliases, re-exports, default-only declarations and i
   assert.equal(extract('types.ts', 'export interface Item {', 'exports'), null);
 });
 
+test('Python: fields of a class, and what a function requires; silent where the syntax does not tell all (#107)', () => {
+  const api = extract('m.py', `from dataclasses import dataclass, field
+import dataclasses
+
+@dataclass(frozen=True)
+class Loan:
+    """Taken and given back."""
+    id: str
+    taken: date = field(default=None)
+    LIMIT = 3
+
+    @property
+    def is_open(self): return True
+
+    def close(self):
+        self.closed = True
+
+class Plain:
+    x: int
+
+@dataclasses.dataclass
+class Early:
+    x: int
+Early.y = property(lambda self: self.x)
+
+class Child(Loan):
+    x: int
+@frozen
+class Decorated:
+    x: int
+class Dynamic:
+    x: int
+    def __getattr__(self, name): return 1
+class Made:
+    x: int
+    def __init__(self, x): self.x = x
+@dataclass
+class Compat:
+    x: int
+    def __post_init__(self): object.__setattr__(self, 'y', self.x)
+class Bare:
+    x = 1
+class Branch:
+    x: int
+    if WINDOWS:
+        y: int
+
+if FAST:
+    class Either:
+        x: int
+class Twice:
+    x: int
+Twice = wrap(Twice)
+
+def fee(loan: Loan, item, /, today=None, *, note): pass
+async def load(path: str): pass
+def rest(a, *args): pass
+def words(a, **kw: int): pass
+@cached
+def wrapped(a): pass
+def again(a): pass
+def again(a, b): pass
+`, 'exports');
+  const shape = (name) => { const found = api.namedExports.get(name); return found && [...found]; };
+  assert.deepEqual(shape('Loan'), ['id', 'taken', 'LIMIT()', 'is_open()', 'close()', 'closed()']);
+  assert.deepEqual(shape('Plain'), ['x']);
+  for (const name of ['Early', 'Child', 'Decorated', 'Dynamic', 'Made', 'Compat', 'Bare', 'Branch', 'Either', 'Twice']) assert.equal(shape(name), null, name);
+  assert.deepEqual([...api.signatures], [['fee', { params: ['loan', 'item'], props: null }], ['load', { params: ['path'], props: null }]]);
+});
+
+test('Python: fields are tied to values of an imported class, calls to an imported function (#107)', () => {
+  const used = (code, head = 'from .models import Loan as L, fee\nfrom .rules import fees\nimport app.models\nimport app.models as m\n') =>
+    Object.fromEntries(extract('app/use.py', head + code, 'imports').imports.filter((i) => i.fields || i.calls).map((i) => [`${i.from}:${i.imported}`, [i.fields ?? [], i.calls ?? []]]));
+  // What is read.
+  assert.deepEqual(used('def f(a: L, b: "L", c: L | None = None, *, d: Optional[L]): return a.a, b.b, c.c, d.d'), { './models:Loan': [['a', 'b', 'c', 'd'], []] });
+  assert.deepEqual(used('def f():\n    x = L(taken=1, **more)\n    return lambda: x.due'), { './models:Loan': [['taken', 'due'], []] });
+  assert.deepEqual(used('def f(rows: list[L]):\n    for r in rows: r.a\n    return [r.b for r in rows if r.c]'), { './models:Loan': [['a', 'b', 'c'], []] });
+  assert.deepEqual(used('fee(1, 2)\nfees.late(1)\napp.models.fee()\ndef f(x: m.Loan): return x.due, m.fee(1)'), {
+    './models:fee': [[], [2]],
+    './rules/fees:late': [[], [1]],
+    'app/models:fee': [[], [1]],
+    'app/models:Loan': [['due'], []],
+  });
+  // What is not: the value, or the name, may be something else.
+  for (const code of [
+    'def f(a): return a.taken',
+    'def f(a: L):\n    a = other()\n    return a.taken',
+    'def f(a: L):\n    for a in rows: a.taken',
+    'def f(a: L):\n    with g() as a: a.taken',
+    'def f(a: L): return [a.taken for a in rows]',
+    'def f(a: L):\n    if hasattr(a, "taken"): return a.taken',
+    'def f(a: L): return getattr(a, "taken")',
+    'def f(a: L | Old): return a.taken',
+    'def f(a: L):\n    def g():\n        nonlocal a\n        a = 1\n    return a.taken',
+    'def f(a: L):\n    b, a = 1, 2\n    return a.taken',
+    'def f(a: L): return lambda a: a.taken',
+    'def f(a: dict[str, L]): return a.taken',
+    'class A:\n    a: L\n    def f(self): return a.taken',
+    'def f(fee): return fee(1)',
+    'def f():\n    from old import fee\n    fee(1)',
+    'fee(*args)\nfee(1, **kw)\nx.fee(1)',
+    'def fee(a): pass\nfee(1)',
+    'def f(fees): fees.late(1)',
+  ]) assert.deepEqual(used(code), {}, code);
+  assert.deepEqual(used('fee(1)', 'try:\n    from .a import fee\nexcept ImportError:\n    from .b import fee\n'), {}, 'one name from two places');
+});
+
 test('Python: declarations with their decorators and members, imports within the repository, importable names', () => {
   const files = {
     'app/__init__.py': 'from .models import User\n',

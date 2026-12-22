@@ -22,11 +22,13 @@ export interface ImportInfo {
   /** The name it has where it comes from; `default`, or `*` for a namespace import. */
   imported: string;
   from: string;
-  /** Only for an import check. Fields used on values explicitly typed with this import. */
+  /** Only for an import check. Fields used on values explicitly typed with this import; in Python also those given by keyword to `Name(...)`. */
   fields?: string[];
   /** Only for an import check. The attribute names of each `<Name ... />`, with `children` when it has any, and the argument count of each `name(...)`; none for a use with a spread. */
   jsx?: string[][];
   calls?: number[];
+  /** Only its fields and calls are compared: that the name is not there says nothing, it may come from elsewhere. */
+  indirect?: true;
 }
 
 /** What an exported function asks of its callers. */
@@ -55,7 +57,7 @@ export interface FileInfo {
   exportAliases: Record<string, string>;
   /** Only for an import check. Every module named anywhere in the file, also without a binding (`import './a'`, `export * from './a'`). `names`: Python's `from a import b, c`, where each may be a module of its own. */
   modules?: { from: string; names: string[] }[];
-  /** Only for an export check. Null means the name exists but its fields are unknown. */
+  /** Only for an export check. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field. */
   namedExports?: Map<string, Set<string> | null>;
   /** Only for an export check. The exported functions whose signature could be read. */
   signatures?: Map<string, Signature>;

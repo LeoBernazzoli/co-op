@@ -378,7 +378,13 @@ export interface BrokenImport {
   adoptable: boolean;
   /** Set when `missing` is what the source now requires of the users of this function, not names it removed (#85). */
   of?: string;
+  /** Set when their code does not fit this checkout's and neither branch is built on the other. */
+  apart?: true;
 }
+
+/** What `consumer`, on one side, uses of `source`, on the other, that is not there or not as it was. */
+const misfit = ({ consumer, of, source }: BrokenImport, names: string[], user: string): string =>
+  of ? `${consumer} uses \`${of}\` without ${nameList(names)}, which ${user}'s unmerged ${source} now requires.` : `${consumer} uses ${nameList(names)}, which ${user}'s unmerged ${source} no longer has.`;
 
 /**
  * Code here that needs a name a teammate's unmerged version no longer has: git
@@ -388,12 +394,13 @@ export interface BrokenImport {
  */
 export function noteImports(session: SessionState, hits: BrokenImport[]): string | undefined {
   const groups = new Map<string, { peer: Presence; reasons: string[]; source: string; adoptable: boolean }>();
-  for (const { consumer, source, peer, missing, adoptable } of hits) {
+  for (const hit of hits) {
+    const { source, peer, missing, adoptable, of } = hit;
     const fresh = missing.filter((name) => {
-      const key = `import|${peer.clientId}|${source}#${name}`;
+      const key = `import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`;
       if (session.seen.has(key)) return false;
       session.seen.add(key);
-      session.seen.add(`near|${source}#${name.split('.')[0]}|${peer.clientId}`);
+      session.seen.add(`near|${source}#${of ?? name.split('.')[0]}|${peer.clientId}`);
       return true;
     });
     if (!fresh.length) continue;
@@ -402,7 +409,7 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
       group = { peer, reasons: [], source, adoptable };
       groups.set(peer.clientId, group);
     }
-    group.reasons.push(`${consumer} uses ${nameList(fresh)}, which ${peer.user}'s unmerged ${source} no longer has.`);
+    group.reasons.push(misfit(hit, fresh, peer.user));
   }
   const lines: string[] = [];
   for (const { peer, reasons, source, adoptable } of groups.values()) {
@@ -434,12 +441,13 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
  */
 export function holdImports(session: SessionState, hits: BrokenImport[]): string | undefined {
   const groups = new Map<string, { peer: Presence; reasons: string[]; source: string }>();
-  for (const { consumer, source, peer, missing, adoptable } of hits) {
+  for (const hit of hits) {
+    const { source, peer, missing, adoptable, of } = hit;
     if (!adoptable || session.seen.has(`import-stop|${peer.clientId}`)) continue;
-    for (const name of missing) session.seen.add(`import|${peer.clientId}|${source}#${name}`);
+    for (const name of missing) session.seen.add(`import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`);
     let group = groups.get(peer.clientId);
     if (!group) groups.set(peer.clientId, (group = { peer, reasons: [], source }));
-    group.reasons.push(`${consumer} uses ${nameList(missing)}, which ${peer.user}'s unmerged ${source} no longer has.`);
+    group.reasons.push(misfit(hit, missing, peer.user));
   }
   const lines: string[] = [];
   for (const { peer, reasons, source } of groups.values()) {
@@ -464,7 +472,7 @@ export interface Unfit {
 }
 
 /**
- * At the end of a turn of a branch built on a teammate's (#72, #75): their branch merges first and
+ * At the end of a turn of a branch built on a teammate's (#72, #75), or while a teammate seems done (`apart`, #107): their branch merges first and
  * can no longer build on this one, so whatever of their unmerged work does not fit this checkout
  * (`unfit` files, names it removed that their files use, props and parameters it now requires that they do not give) only this agent can still fix: held once per teammate.
  */
@@ -498,7 +506,9 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
       `coop: you are about to finish, and ${reasons.join(' ')} ` +
         (files.length ? `That is a conflict when your branch is merged, and \`coop restack\` cannot solve it. ` : '') +
         (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : '') +
-        `Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow yours: only you can still fix this. ` +
+        (hits.some((hit) => hit.apart && hit.peer.clientId === peer.clientId)
+          ? `${peer.user}'s agent has not changed a file for a while and may be done: only you can still fix this, by building on their version. `
+          : `Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow yours: only you can still fix this. `) +
         `Do not stop to ask, and do not leave it for after their merge, as a follow-up or to your user: finish your user's task in a way that merges. ` +
         (files.length
           ? `Their changes are in the branch that is merged first, so they belong in your version too, also where they change what users see: your user still reviews your change alone with \`coop diff\`. `

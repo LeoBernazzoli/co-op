@@ -35,7 +35,7 @@ import {
 } from '@coop/protocol';
 import { ping, readState, type Origin } from './client.ts';
 import { BUILD, resolveConfig, settingsDigest, type Config } from './config.ts';
-import { TOP_LEVEL, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap } from '@coop/graph/model';
+import { TOP_LEVEL, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap, type ImportInfo } from '@coop/graph/model';
 import { resolveAmong } from '@coop/graph/resolve';
 import { LocalGraph, loadAliases } from './codegraph.ts';
 import {
@@ -132,12 +132,14 @@ const FOREWARNED_MS = 2 * 60_000;
 /** How long the end of a turn may wait for trial merges against teammates' versions as they are then. */
 const STOP_WAIT_MS = 3_500;
 const MAX_STOP_TRIALS = 12;
+/** A teammate who changed no file for this long is taken to be done: until then, their own end of turn is where what does not fit is told. */
+const DONE_AFTER_MS = 60_000;
 /** How many files of each side `coop restack` reads to see whether the merged result fits together. */
 const MAX_MERGED_READ = 300;
 /** A session is kept from finishing at most this many times: an agent can always end its turn. */
 const MAX_STOP_HOLDS = 3;
 const MAX_TRIAL_PEERS = 3;
-/** Bound the extra work per hook, even for an edit that imports hundreds of files. */
+/** Bound the extra work per edit, even for one that imports hundreds of files. The end of a turn has time for MAX_STOP_TRIALS. */
 const MAX_IMPORT_SOURCES = 3;
 /** After a teammate took a file of this checkout to build on, this checkout does not build on theirs for this long, whatever their board says yet. */
 const GAVE_RECENTLY_MS = 60_000;
@@ -1765,11 +1767,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const recent = own.lights.filter((l) => l.kind === 'edit' && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
     const consumers = recent.slice(0, MAX_STOP_TRIALS).map((l) => l.path);
     if (edit) consumers.unshift(edit.path);
-    const checks: Promise<BrokenImport | null>[] = [];
+    const checks: Promise<BrokenImport[]>[] = [];
     const pending = new Map<string, Promise<string | null>>();
     for (const consumer of consumers) {
       if (!graph.isSupported(consumer) || unsafeToWrite(consumer)) continue;
-      if (consumer !== edit?.path && !graph.code.file(consumer)?.imports.some((i) => sources.has(graph.code.resolve(consumer, i.from) ?? ''))) continue;
+      const near = () => graph.code.file(consumer)?.imports.some((i) => sources.has(graph.code.resolve(consumer, i.from) ?? '')) || graph.code.uses(consumer).some((id) => sources.has(splitNodeId(id).path));
+      if (consumer !== edit?.path && !near()) continue;
       const disk = readOwn(consumer);
       if ('error' in disk) continue;
       const text = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
@@ -1784,7 +1787,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const key = `${peer.clientId}|${source}`;
           let version = pending.get(key);
           if (!version) {
-            if (pending.size >= MAX_IMPORT_SOURCES) continue;
+            if (pending.size >= (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
             version = theirVersion(peer, light).then(async (reply) => {
               if (!reply.ok || reply.truncated || reply.status !== 'modified' || reply.path !== source) return null;
               // An older branch may simply never have had a name introduced on main.
@@ -1794,16 +1797,29 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             pending.set(key, version);
           }
           checks.push(
-            Promise.race([version, deadline]).then((there) => {
-              if (there == null) return null;
-              const missing = graph.removed(source, local, there, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-              return missing.length ? { consumer, source, peer, missing, adoptable: canAdoptFrom(peer, source) } : null;
+            Promise.race([version, deadline]).then(async (there) => {
+              if (there == null) return [];
+              const told = (names: string[]) => names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source) };
+              const against = (uses: ImportInfo[]): BrokenImport[] =>
+                [
+                  { ...how, missing: told(graph.removed(source, local, there, uses)) },
+                  ...[...graph.gained(source, local, there, uses)].map(([of, parts]) => ({ ...how, missing: told(parts), of })),
+                ].filter((hit) => hit.missing.length);
+              const hits = against(imports);
+              const both = hits.length ? peer.lights.find((l) => l.kind === 'edit' && l.path === consumer) : undefined;
+              if (!both) return hits;
+              // They changed the consumer too, and may have brought these very lines up to date: what counts is what the merge makes of it.
+              const theirs = await Promise.race([theirVersion(peer, both), deadline]);
+              if (!theirs?.ok || theirs.truncated) return [];
+              const { merged } = await tryMerge(consumer, text, theirs, peer);
+              return merged === undefined ? hits : against(graph.imports(consumer, merged).get(source) ?? []);
             }),
           );
         }
       }
     }
-    return (await Promise.all(checks)).filter((item) => item !== null);
+    return (await Promise.all(checks)).flat();
   };
 
   /** An extra look that must never cost the agent its tool call: any failure is "nothing to say". */
@@ -1819,6 +1835,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * version here was not taken from theirs as it is now and does not merge with it (`unfit`), and
    * files of theirs not in this tree that use names this checkout's version removed, or functions
    * of which it now requires a prop or a parameter they do not give (#85) (`hits`).
+   * On a branch that is not built on theirs, only the hits, and only of a teammate who seems done (#107).
    * Fails open, like checkImports.
    */
   const checkAbove = async (deadline: Promise<void>): Promise<{ hits: BrokenImport[]; unfit: Unfit[] }> => {
@@ -1826,14 +1843,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const base = ownBase;
     const taken = stack.adopted(own.branch);
     const found = { hits: [] as BrokenImport[], unfit: [] as Unfit[] };
-    if (!base || !taken.length || config?.adopt !== true) return found;
+    if (!base || config?.adopt !== true) return found;
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
     const before = new Map<string, Promise<string | null>>();
     const checks: Promise<void>[] = [];
-    for (const peer of peers.values()) {
-      if (!peer.online || !peer.code || !taken.some((item) => item.from === peer.clientId)) continue;
+    const isApart = (peer: Presence) => !taken.some((item) => item.from === peer.clientId);
+    // Those this branch is built on first: only so many files are read.
+    for (const peer of [...peers.values()].sort((a, b) => Number(isApart(a)) - Number(isApart(b)))) {
+      if (!peer.online || !peer.code) continue;
+      const apart = isApart(peer);
+      if (apart && (!mine.size || peer.lights.some((light) => light.kind === 'edit' && light.touchedAt > serverNow() - DONE_AFTER_MS))) continue;
       for (const light of peer.lights) {
         if (light.kind !== 'edit' || unsafeToWrite(light.path)) continue;
+        if (apart && !(graph?.isSupported(light.path) && canAdoptFrom(peer, light.path))) continue;
         // shortcut: only their first MAX_STOP_TRIALS files are read; raise it if a larger change is missed.
         if (checks.length >= MAX_STOP_TRIALS) break;
         checks.push(
@@ -1843,16 +1865,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             const item = taken.find((entry) => entry.path === light.path);
             // A file that is here from another teammate: whether the two fit is between those branches.
             if (item && item.from !== peer.clientId) return;
+            let text = reply.text;
             if (item?.hash !== (reply.status === 'deleted' ? GONE_HASH : snapshotHash(reply.text))) {
               const here = readOwn(light.path);
               const shared = await sharedBase(light.path, reply, peer);
               // On the main this branch is on: nothing of it is unmerged, and its callers here are main's.
               if (!item && sameText(shared, reply)) return;
               const trial = 'error' in here ? null : await trialMerge(here.text, shared, reply.status === 'deleted' ? null : reply.text);
+              // Changed on both sides: what counts is what the merge makes of it.
+              text = trial?.merged ?? text;
+              if (trial && conflictCount(trial) > 0 && apart) return;
               if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...(trial.whole ? { whole: trial.whole } : {}) });
             }
             if (item || !graph?.isSupported(light.path) || reply.status === 'deleted') return;
-            for (const [source, imports] of graph.imports(light.path, reply.text)) {
+            for (const [source, imports] of graph.imports(light.path, text)) {
               if (!mine.has(source)) continue;
               const here = readOwn(source);
               if ('error' in here || here.text === null) continue;
@@ -1860,10 +1886,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               const was = await before.get(source);
               if (was == null) continue;
               const missing = graph.removed(source, was, here.text, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-              if (missing.length) hits.push({ consumer: light.path, source, peer, missing, adoptable: true });
+              const how = { adoptable: true, ...(apart ? { apart } : {}) };
+              if (missing.length) hits.push({ consumer: light.path, source, peer, missing, ...how });
               for (const [of, parts] of graph.gained(source, was, here.text, imports)) {
                 const asked = parts.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-                if (asked.length) hits.push({ consumer: light.path, source, peer, missing: asked, adoptable: true, of });
+                if (asked.length) hits.push({ consumer: light.path, source, peer, missing: asked, ...how, of });
               }
             }
           }),

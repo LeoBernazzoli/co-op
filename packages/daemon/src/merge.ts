@@ -19,6 +19,8 @@ export interface Trial {
   conflicts: TrialConflict[];
   /** A conflict that is not about lines: one side deleted the file the other changed. */
   whole?: 'deleted-here' | 'deleted-there';
+  /** The result, when both sides changed the file and it merges. */
+  merged?: string;
 }
 
 /** Longer than any marker a source file is likely to contain on its own. */
@@ -137,7 +139,7 @@ export async function trialMerge(mine: string | null, base: string | null, their
   if (mine === null) return { conflicts: [], whole: 'deleted-here' };
   if (theirs === null) return { conflicts: [], whole: 'deleted-there' };
   const { conflicts, merged } = await mergeTexts(mine, base ?? '', theirs);
-  return { conflicts: conflicts === 0 ? [] : parseMerged(merged, mine) };
+  return conflicts === 0 ? { conflicts: [], merged } : { conflicts: parseMerged(merged, mine) };
 }
 
 /**
