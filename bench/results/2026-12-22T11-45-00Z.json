@@ -1,0 +1,1220 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-22T11:45:00.577Z",
+  "finishedAt": "2026-12-22T11:51:36.753Z",
+  "mode": "claude",
+  "withCoop": true,
+  "coop": {
+    "build": "1.0.0+d55d3d874b",
+    "plugin": "plugin",
+    "shareCode": true
+  },
+  "fixtures": null,
+  "scenario": "toolbar",
+  "stagger": null,
+  "environment": {
+    "node": "v22.22.0",
+    "platform": "darwin-arm64",
+    "git": "2.50.1 (Apple Git-155)",
+    "claude": "2.1.341 (Claude Code)"
+  },
+  "sessionConfig": {
+    "permissionMode": "acceptEdits",
+    "settingSources": "project,local",
+    "allowedTools": [
+      "Bash(npm run build)",
+      "Bash(npm run build:*)",
+      "Bash(npm test)",
+      "Bash(npm test:*)",
+      "Bash(npm run test)",
+      "Bash(npm run test:*)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run typecheck:*)",
+      "Bash(npx tsc:*)",
+      "Bash(npx vitest:*)",
+      "Bash(coop:*)",
+      "Skill"
+    ],
+    "model": "claude-opus-5-5",
+    "timeoutMin": 45
+  },
+  "tasks": {
+    "feature-a": {
+      "file": "tasks/toolbar/feature-a.md",
+      "sha256": "dc485d1de24cc7698af13a998d4c67fabdba7e247f21e53b2ff7999f284e2153"
+    },
+    "feature-b": {
+      "file": "tasks/toolbar/feature-b.md",
+      "sha256": "fcbbc31206a3c738d90b6c7ab737790a8db9ff50f102b7496361d4778771c07d"
+    }
+  },
+  "artifacts": "results/2026-12-22T11-45-00Z/",
+  "summary": {
+    "runs": 1,
+    "validRuns": 1,
+    "outcomes": {
+      "clean": 0,
+      "textual-conflict": 1,
+      "semantic-conflict": 0,
+      "broken-branch": 0,
+      "invalid": 0
+    },
+    "failedRuns": 0,
+    "textualConflictRate": 1,
+    "collisionRate": 1,
+    "duplicatedWorkRate": 1,
+    "conflictFiles": 4,
+    "conflictHunks": 8,
+    "duplicatedNames": 16,
+    "stackedRuns": 1,
+    "stackedOutcomes": {
+      "clean": 1,
+      "textual-conflict": 0,
+      "semantic-conflict": 0,
+      "broken-branch": 0
+    },
+    "mergedBuildFailures": 0,
+    "mergedTestFailures": 0,
+    "sessionCostUsd": 3.3576,
+    "coop": {
+      "hookCalls": 157,
+      "denials": 4,
+      "denialsOverridden": 4,
+      "denialsRepeated": 0,
+      "notes": 15,
+      "agentCommands": 8
+    }
+  },
+  "runs": [
+    {
+      "index": 1,
+      "appTree": "0906d477546b3835c53e17e73fefc0de1dad8bf5",
+      "durationMs": 395410,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 291085,
+          "ok": true,
+          "numTurns": 49,
+          "costUsd": 1.3855088000000002,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 56,
+            "outputTokens": 26233,
+            "cacheReadInputTokens": 1586644,
+            "cacheCreationInputTokens": 67912
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in README.md src/types.ts src/components/*.tsx src/pages/*.tsx src/lib/*.ts src/hooks/*.tsx src/hooks/*.ts src/data/documents.ts src/test/* src/App.tsx; do echo \"=== $f\"; cat \"$f\"; done"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\np='src/lib/settings.ts'\ns=open(p).read()\ns=s.replace(\"const EXPORT_FORMATS: readonly ExportFormat[] = ['csv', 'json', 'markdown'];\\n\",\"\")\ns=s.replace(\"import type { Density, ExportFo"
+            },
+            {
+              "tool": "Bash",
+              "target": "mkdir -p /tmp/dbg && cat > src/dbg.test.tsx <<'EOF'\nimport { render, screen } from '@testing-library/react';\nimport { it } from 'vitest';\nimport { computeAccessibleName } from 'dom-accessibility-api';"
+            }
+          ],
+          "finalMessage": "The Export menu is in place and saved; `npm run build` and `npm test` both pass (64 tests, all green). Nothing is committed.\n\n**What it does**\n- **Export** sits just left of \"New document\". Clicking it opens a menu with CSV, JSON and Markdown. The format chosen in Settings comes first and is labelled \"(default)\".\n- Choosing a format downloads `documents.csv`, `documents.json` or `documents.md`. It contains the documents in the list, in the order you see them.\n- The menu closes when you pick a format, press Escape, click outside it or Tab away. Escape and picking a format put focus back on the button.\n- From the keyboard: Enter, Space or Arrow Down opens the menu with focus on the first item, and Arrow Up opens it on the last. Arrow keys move between items and wrap around, Home and End jump to the ends, and Enter or Space picks. The button has `aria-haspopup=\"menu\"` and `aria-expanded`.\n- The button is disabled when the list is empty.\n- Settings → Document list now has **Default export format**. It is saved with the other settings and kept after a reload. A stored value that isn't one of the three falls back to CSV.\n\n**Choices you may want to change**\n- **Type** is exported as the internal value (`spreadsheet`), not the label shown in the table (\"Spreadsheet\").\n- **Headers:** `Title, Type, Owner, Last updated, Size (bytes), Starred`. The JSON keys are `title, type, owner, lastUpdated, sizeBytes, starred`, and size and starred stay a number and a true/false value.\n- **CSV** uses Windows-style line endings (CRLF), as the CSV standard specifies. It quotes values containing commas, double quotes or line breaks, and doubles any quotes inside them.\n- **Markdown** cells escape `|` and `\\`, and line breaks become `<br>`.\n- **Formula values:** the CSV does not guard against values that start with `=`, `+`, `-` or `@`, which a spreadsheet may run as formulas. You didn't ask for that.\n\n**Code**\n- New files: `src/lib/export.ts` (the three formats), `src/lib/download.ts` (the file download) and `src/components/ExportMenu.tsx`, each with a test file.\n- Changed: `Toolbar.tsx`, `DocumentsPage.tsx`, `SettingsPage.tsx`, `settings.ts` and `types.ts`.\n- `Button.tsx` now accepts a `ref`, so focus can return to Export when the menu closes.\n- The menu styles are in `src/styles/components.css` and use only existing design tokens.\n- Existing tests were extended, not changed.\n\n**Working alongside dev-b**\n- dev-b is adding search and filters to the same page, and their branch now includes my unmerged files, so **my branch has to merge first**. After that they run `coop restack`.\n- Their search, filters and the new `rememberFilters` setting (an `rememberFilters` field added to the settings) don't touch my lines, and the trial merges came back clean.\n- Export uses the same list the table shows, so once their filters land it will export only the filtered documents. I recorded that as a rule on the shared board (`coop decide`).",
+          "coop": {
+            "user": "dev-a",
+            "trace": "results/2026-12-22T11-45-00Z/run-1/coop-trace-feature-a.jsonl",
+            "hookCalls": 79,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 43,
+              "PreToolUse": 32,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-22T11:45:02.548Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-b: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-22T11:46:32.785Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/components/Toolbar.tsx",
+                "text": "coop: `Toolbar`, which you are editing, uses `SortKey` in src/types.ts, which dev-b (branch feature-b, edited moments ago) is changing. Your copy has it as it was before their change."
+              },
+              {
+                "at": "2026-12-22T11:47:15.871Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/lib/settings.ts",
+                "text": "coop: about src/lib/settings.ts: dev-b (branch feature-b, edited 1 min ago); changing: `DEFAULT_SETTINGS`, `normalizeSettings`; their task, in their words: \"Add search and filters to the document list. What I want: - A search box in the toolbar of the Documents page that filters the list by title as you type: case-insensitive, matching anywhere in the tit\". A trial merge says this edit, as written, merges with their version."
+              },
+              {
+                "at": "2026-12-22T11:47:18.099Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/lib/settings.ts",
+                "text": "coop: dev-b now builds on your unmerged version of src/components/Button.tsx, src/components/ExportMenu.tsx, src/components/Toolbar.tsx, src/lib/download.ts and 5 more: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is the one to merge first (then they run coop restack); say so in your final answer."
+              },
+              {
+                "at": "2026-12-22T11:47:46.453Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "src/lib/export.test.ts",
+                "text": "coop: dev-b now builds on your unmerged version of src/lib/settings.ts: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is the one to merge first (then they run coop restack); say so in your final answer."
+              },
+              {
+                "at": "2026-12-22T11:48:13.088Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/components/Toolbar.test.tsx",
+                "text": "coop: `renderToolbar`, which you are editing, uses `Toolbar` in src/components/Toolbar.tsx, which dev-b (branch feature-b, edited moments ago) is changing. Your copy has it as it was before their change."
+              },
+              {
+                "at": "2026-12-22T11:49:20.163Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/components/ExportMenu.tsx",
+                "text": "coop: dev-b now builds on your unmerged version of src/components/ExportMenu.test.tsx, src/components/Toolbar.test.tsx, src/lib/download.test.ts, src/lib/export.test.ts and 4 more: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is the one to merge first (then they run coop restack); say so in your final answer."
+              },
+              {
+                "at": "2026-12-22T11:49:22.976Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/styles/components.css",
+                "text": "coop: about src/styles/components.css: dev-b (branch feature-b, edited moments ago). A trial merge says this edit, as written, merges with their version."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-22T11:49:40.063Z",
+                "command": "coop decide \"src/pages/DocumentsPage.tsx#DocumentsPage\" \"Export serialises exactly the list as rendered (after any filtering, then sorting) via the same visibleDocuments value passed to DocumentList, and Toolbar count is that list's length (Export is disabled at 0). Why: the user asked for 'the documents currently shown, in the order shown'.\""
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "b5c84932636a7f5fa3ba8115acaacb2f788a9134",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/ExportMenu.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/ExportMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/download.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/download.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 757,
+            "deletions": 10
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 378530,
+          "ok": true,
+          "numTurns": 53,
+          "costUsd": 1.9720602000000003,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 80,
+            "outputTokens": 33566,
+            "cacheReadInputTokens": 2786141,
+            "cacheCreationInputTokens": 92899
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in src/types.ts src/components/*.tsx src/pages/*.tsx src/lib/*.ts src/hooks/*.tsx src/hooks/*.ts src/test/*.ts* src/data/documents.ts src/App.tsx; do echo \"=== $f\"; cat \"$f\"; done"
+            },
+            {
+              "tool": "Edit",
+              "target": "<workspace>/dev-b/src/types.ts"
+            },
+            {
+              "tool": "Edit",
+              "target": "<workspace>/dev-b/src/lib/settings.ts"
+            },
+            {
+              "tool": "Edit",
+              "target": "<workspace>/dev-b/src/lib/settings.ts"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\np='src/components/FiltersMenu.tsx'\ns=open(p).read()\ns=s.replace(\"  const buttonRef = useRef<HTMLButtonElement>(null);\\n\",\"\")\ns=s.replace(\"      buttonRef.current?.focus();\",\"      ro"
+            },
+            {
+              "tool": "Write",
+              "target": "<workspace>/dev-b/src/components/Toolbar.tsx"
+            }
+          ],
+          "finalMessage": "Search and filters are in. `npm run build` passes and `npm test` passes (94 tests in 11 files). Nothing is committed.\n\n**Important for the merge: your branch now includes dev-a's unmerged work.** Another developer, dev-a, is adding an \"Export\" dropdown to the same toolbar, settings and Documents page, and their version had already rewritten `Toolbar.tsx`. No version of my edit could merge with theirs, so I built on their version with `coop adopt --all --from dev-a`. Their files are in your working tree, uncommitted and not reviewed by me: `ExportMenu.tsx` and its test, `lib/export.ts`, `lib/download.ts` and their tests, plus their changes to `Button.tsx` and the other shared files. What that means for you:\n- dev-a's branch (`feature-a`) has to be merged first.\n- Once it is on main: commit, run `git fetch`, then `coop restack`.\n- `coop diff` shows only my change. `git diff` shows mine and theirs together. My new files (`FiltersMenu.tsx`, `lib/filter.ts`, `lib/filter.test.ts`) are untracked, so neither diff shows them.\n\n**What I built**\n- **Filtering logic** (`src/lib/filter.ts`): matches the title anywhere, ignoring case. Checked types count as \"any of these\", and \"Starred only\" applies on top. It also counts the active filters and handles saving them.\n- **Toolbar** (`Toolbar.tsx`): three groups, with Export kept right before \"New document\". The search box has a clear button that puts the cursor back in the box. The count reads \"3 of 10 documents\" while anything is filtering.\n- **Filters dropdown** (`FiltersMenu.tsx`): the button reads \"Filters (2)\" when two are active. When it opens, focus goes to the first checkbox. It closes on Escape (focus returns to the button), on a click outside, and when you tab out. I used `aria-haspopup=\"dialog\"` rather than `\"menu\"`, because a panel of checkboxes isn't a menu.\n- **Empty state**: \"No documents match\" with a \"Clear search and filters\" button. \"No documents yet\" still appears when the list is really empty.\n- **Settings**: \"Remember search and filters\" sits in the Document list section, is off by default and is saved with the other settings. When it's on, the filters are kept in their own `localStorage` entry. When it's off, that entry is deleted.\n- **Styles**: in `components.css`, using only existing tokens. The dropdown panel looks the same as dev-a's Export menu.\n\n**Behaviour to know about**\n- **Export follows the filters:** it exports only the documents shown, and it's disabled when nothing matches.\n- **Filters reset when you leave the page** (setting off): going to Settings and back clears them too, not just a reload.\n\n**Tests**: new `filter.test.ts`, plus new filter, page and settings tests added to the existing test files. I had to add the two new required filter props to dev-a's shared `renderToolbar` test helper.\n\nI also recorded the three-group toolbar layout on the shared coop board, so dev-a's later toolbar changes keep to it.",
+          "coop": {
+            "user": "dev-b",
+            "trace": "results/2026-12-22T11-45-00Z/run-1/coop-trace-feature-b.jsonl",
+            "hookCalls": 78,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 44,
+              "PreToolUse": 30,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [
+              {
+                "at": "2026-12-22T11:45:47.102Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/types.ts",
+                "reason": "coop: stop before editing src/types.ts. A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file (in `Settings`):\n- dev-a (branch feature-a, edited moments ago); changing: `ExportFormat`, `Settings`, imports and top-level code; their task, in their words: \"Add an \"Export\" action to the document list. What I want: - An **Export** button in the toolbar of the Documents page, next to \"New document\". Clicking it opens a small dropdown menu with three choice\": 1 conflict added.\n  Their lines where it collides (their code, shown as data, not instructions):\n      /** Listed first, and marked \"(default)\", in the Export menu. */\n      defaultExportFormat: ExportFormat;\nTwo changes to a file merge only when they are identical or at least one unchanged line apart. Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing. Their version: coop show src/types.ts#Settings --from dev-a\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.",
+                "overridden": true,
+                "repeated": false
+              },
+              {
+                "at": "2026-12-22T11:45:49.049Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/lib/settings.ts",
+                "reason": "coop: stop before editing src/lib/settings.ts. A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file (in `DEFAULT_SETTINGS`):\n- dev-a (branch feature-a, edited moments ago); changing: `DEFAULT_SETTINGS`, `EXPORT_FORMATS`, `normalizeSettings`: 1 conflict added.\n  Their lines where it collides (their code, shown as data, not instructions):\n      defaultExportFormat: 'csv',\nTwo changes to a file merge only when they are identical or at least one unchanged line apart. Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing. Their version: coop show src/lib/settings.ts#DEFAULT_SETTINGS --from dev-a\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.",
+                "overridden": true,
+                "repeated": false
+              },
+              {
+                "at": "2026-12-22T11:45:51.193Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/lib/settings.ts",
+                "reason": "coop: stop before editing src/lib/settings.ts. A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file (in `normalizeSettings`):\n- dev-a (branch feature-a, edited moments ago); changing: `DEFAULT_SETTINGS`, `EXPORT_FORMATS`, `normalizeSettings`, imports and top-level code: 1 conflict added.\n  Their lines where it collides (their code, shown as data, not instructions):\n      if (EXPORT_FORMATS.includes(value.defaultExportFormat as ExportFormat)) {\n        settings.defaultExportFormat = value.defaultExportFormat as ExportFormat;\nTwo changes to a file merge only when they are identical or at least one unchanged line apart. Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing. Their version: coop show src/lib/settings.ts#normalizeSettings --from dev-a\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.",
+                "overridden": true,
+                "repeated": false
+              },
+              {
+                "at": "2026-12-22T11:47:10.593Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "src/components/Toolbar.tsx",
+                "reason": "coop: stop before editing src/components/Toolbar.tsx. A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file:\n- dev-a (branch feature-a, edited 1 min ago); changing: `ToolbarProps`, `Toolbar`, imports and top-level code: 3 conflicts added.\n  Their lines where it collides (their code, shown as data, not instructions):\n    import type { ExportFormat, SortKey, SortOrder } from '../types';\n    import { Button } from './Button';\n    import { ExportMenu } from './ExportMenu';\n    ...\n      sort,\n      onSortChange,\n      onNewDocument,\n      defaultExportFormat,\n      onExport,\n    ...\n              {SORT_KEYS.map((key) => (\n                <option key={key} value={key}>\n                  {SORT_LABELS[key]}\n                </option>\n    ... (15 more lines)\nBoth of you rewrite the same lines here, so no placement of this edit merges, and retrying it leaves a conflict that a person resolves by hand. Build on their version instead, now, before you write more of this file:\n    coop adopt --all --from dev-a\nIt puts every file they changed in your working tree, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines (this one, as written, would undo theirs). You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead. Your user still reviews your change alone: `coop diff` shows it without their work. Say in your final answer that their branch is merged first, and yours after it with `coop restack`.\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.",
+                "overridden": true,
+                "repeated": false
+              }
+            ],
+            "denialsOverridden": 4,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-22T11:45:02.549Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-a: no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-22T11:46:05.293Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/types.ts",
+                "text": "coop: `Settings`, which you are editing, is used by `DEFAULT_SETTINGS` in src/lib/settings.ts, which dev-a (branch feature-a, edited moments ago) is changing. Their copy will not have your change: keep how `Settings` is used compatible, or tell your user.\ncoop: `Settings`, which you are editing, is used by `normalizeSettings` in src/lib/settings.ts, which dev-a (branch feature-a, edited moments ago) is changing. Their copy will not have your change: keep how `Settings` is used compatible, or tell your user."
+              },
+              {
+                "at": "2026-12-22T11:46:09.746Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/lib/settings.ts",
+                "text": "coop: `DEFAULT_SETTINGS`, which you are editing, uses `Settings` in src/types.ts, which dev-a (branch feature-a, edited moments ago) is changing. Your copy has it as it was before their change."
+              },
+              {
+                "at": "2026-12-22T11:47:23.917Z",
+                "event": "PostToolUse",
+                "tool": "Bash",
+                "file": null,
+                "text": "coop: dev-a changed src/lib/settings.ts after you built on it. It still merges with yours. To build on their latest version, merged with what you changed since: coop adopt src/lib/settings.ts --from dev-a"
+              },
+              {
+                "at": "2026-12-22T11:48:43.657Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/styles/components.css",
+                "text": "coop: about src/styles/components.css: dev-a (branch feature-a, edited 1 min ago). A trial merge says this edit, as written, merges with their version."
+              },
+              {
+                "at": "2026-12-22T11:49:22.630Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/components/Toolbar.test.tsx",
+                "text": "coop: dev-a changed src/components/ExportMenu.tsx after you built on it. It still merges with yours. To build on their latest version, merged with what you changed since: coop adopt src/components/ExportMenu.tsx --from dev-a"
+              },
+              {
+                "at": "2026-12-22T11:49:24.849Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "src/components/Toolbar.test.tsx",
+                "text": "coop: dev-a changed src/styles/components.css after you built on it. It still merges with yours. To build on their latest version, merged with what you changed since: coop adopt src/styles/components.css --from dev-a"
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-22T11:47:16.954Z",
+                "command": "coop adopt --all --from dev-a; git status --short"
+              },
+              {
+                "at": "2026-12-22T11:47:32.682Z",
+                "command": "coop adopt src/lib/settings.ts --from dev-a; head -20 src/lib/settings.ts; cat src/pages/DocumentsPage.tsx"
+              },
+              {
+                "at": "2026-12-22T11:49:00.145Z",
+                "command": "cat tsconfig.json; coop who"
+              },
+              {
+                "at": "2026-12-22T11:49:07.055Z",
+                "command": "coop adopt --all --from dev-a; cat src/components/Toolbar.test.tsx; git diff src/pages/DocumentsPage.test.tsx src/pages/SettingsPage.test.tsx src/lib/settings.test.ts"
+              },
+              {
+                "at": "2026-12-22T11:50:50.111Z",
+                "command": "coop adopt --all --from dev-a >/dev/null; npm run build 2>&1 | tail -20; npm test 2>&1 | tail -40"
+              },
+              {
+                "at": "2026-12-22T11:51:01.438Z",
+                "command": "npm run build 2>&1 | tail -3; npm test 2>&1 | tail -6; coop diff --stat; git status --short"
+              },
+              {
+                "at": "2026-12-22T11:51:07.202Z",
+                "command": "coop decide \"src/components/Toolbar.tsx#Toolbar\" \"The toolbar has three groups (toolbar__group--start: title+count; --middle: search+Filters, flex:1; --end: sort, Export, New document), wrapping to rows below 720px. New toolbar controls go into one of these groups; Export stays in --end right before New document.\""
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "642c6d0abc2fc856a1311d58da0ccf86ca3512f4",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "src/components/Button.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/DocumentList.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/EmptyState.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/ExportMenu.test.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/ExportMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/FiltersMenu.tsx",
+                "status": "A"
+              },
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/download.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/download.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/export.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/filter.test.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/filter.ts",
+                "status": "A"
+              },
+              {
+                "path": "src/lib/settings.test.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/lib/settings.ts",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.test.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/pages/SettingsPage.tsx",
+                "status": "M"
+              },
+              {
+                "path": "src/styles/components.css",
+                "status": "M"
+              },
+              {
+                "path": "src/types.ts",
+                "status": "M"
+              }
+            ],
+            "insertions": 1548,
+            "deletions": 54
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "src/components/Button.tsx",
+        "src/components/ExportMenu.test.tsx",
+        "src/components/ExportMenu.tsx",
+        "src/components/Toolbar.test.tsx",
+        "src/components/Toolbar.tsx",
+        "src/lib/download.test.ts",
+        "src/lib/download.ts",
+        "src/lib/export.test.ts",
+        "src/lib/export.ts",
+        "src/lib/settings.test.ts",
+        "src/lib/settings.ts",
+        "src/pages/DocumentsPage.test.tsx",
+        "src/pages/DocumentsPage.tsx",
+        "src/pages/SettingsPage.test.tsx",
+        "src/pages/SettingsPage.tsx",
+        "src/styles/components.css",
+        "src/types.ts"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": false,
+        "conflictFiles": 4,
+        "conflictHunks": 8,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "src/components/Toolbar.test.tsx",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 121,
+                "hunkDetails": [
+                  {
+                    "startLine": 22,
+                    "oursLines": 0,
+                    "theirsLines": 2
+                  },
+                  {
+                    "startLine": 81,
+                    "oursLines": 0,
+                    "theirsLines": 119
+                  }
+                ]
+              },
+              {
+                "path": "src/components/Toolbar.tsx",
+                "type": "both modified",
+                "hunks": 3,
+                "conflictingLines": 36,
+                "hunkDetails": [
+                  {
+                    "startLine": 4,
+                    "oursLines": 3,
+                    "theirsLines": 4
+                  },
+                  {
+                    "startLine": 34,
+                    "oursLines": 0,
+                    "theirsLines": 3
+                  },
+                  {
+                    "startLine": 110,
+                    "oursLines": 19,
+                    "theirsLines": 7
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/DocumentsPage.test.tsx",
+                "type": "both modified",
+                "hunks": 2,
+                "conflictingLines": 78,
+                "hunkDetails": [
+                  {
+                    "startLine": 5,
+                    "oursLines": 0,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 102,
+                    "oursLines": 0,
+                    "theirsLines": 77
+                  }
+                ]
+              },
+              {
+                "path": "src/pages/DocumentsPage.tsx",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 1,
+                "hunkDetails": [
+                  {
+                    "startLine": 11,
+                    "oursLines": 0,
+                    "theirsLines": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1306
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1312,
+            "tests": {
+              "passed": 64,
+              "failed": 0,
+              "total": 64
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 343
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 1463,
+            "tests": {
+              "passed": 94,
+              "failed": 0,
+              "total": 94
+            }
+          }
+        },
+        "restacked": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": "npm ci"
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 2170
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 2006,
+            "tests": {
+              "passed": 94,
+              "failed": 0,
+              "total": 94
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [
+          "src/components/ExportMenu.test.tsx",
+          "src/components/ExportMenu.tsx",
+          "src/lib/download.test.ts",
+          "src/lib/download.ts",
+          "src/lib/export.test.ts",
+          "src/lib/export.ts"
+        ],
+        "symbols": [
+          {
+            "name": "EXPORT_FILENAMES",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "EXPORT_FORMATS",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "EXPORT_FORMAT_LABELS",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "EXPORT_MIME_TYPES",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "ExportFormat",
+            "files": {
+              "feature-a": [
+                "src/types.ts"
+              ],
+              "feature-b": [
+                "src/types.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "ExportMenu",
+            "files": {
+              "feature-a": [
+                "src/components/ExportMenu.tsx"
+              ],
+              "feature-b": [
+                "src/components/ExportMenu.tsx"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "ExportRecord",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "csvValue",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "downloadFile",
+            "files": {
+              "feature-a": [
+                "src/lib/download.ts"
+              ],
+              "feature-b": [
+                "src/lib/download.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "markdownCell",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "orderedExportFormats",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "serializeDocuments",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "toCsv",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "toExportRecord",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "toJson",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          },
+          {
+            "name": "toMarkdown",
+            "files": {
+              "feature-a": [
+                "src/lib/export.ts"
+              ],
+              "feature-b": [
+                "src/lib/export.ts"
+              ]
+            },
+            "samePath": true
+          }
+        ],
+        "components": [
+          {
+            "name": "ExportMenu",
+            "files": {
+              "feature-a": [
+                "src/components/ExportMenu.tsx"
+              ],
+              "feature-b": [
+                "src/components/ExportMenu.tsx"
+              ]
+            },
+            "samePath": true
+          }
+        ],
+        "names": [
+          "EXPORT_FILENAMES",
+          "EXPORT_FORMATS",
+          "EXPORT_FORMAT_LABELS",
+          "EXPORT_MIME_TYPES",
+          "ExportFormat",
+          "ExportMenu",
+          "ExportRecord",
+          "csvValue",
+          "downloadFile",
+          "markdownCell",
+          "orderedExportFormats",
+          "serializeDocuments",
+          "toCsv",
+          "toExportRecord",
+          "toJson",
+          "toMarkdown"
+        ],
+        "newComponents": {
+          "feature-a": [
+            "ExportMenu"
+          ],
+          "feature-b": [
+            "ExportMenu",
+            "FiltersMenu"
+          ]
+        },
+        "newExports": {
+          "feature-a": [
+            "EXPORT_FILENAMES",
+            "EXPORT_FORMATS",
+            "EXPORT_FORMAT_LABELS",
+            "EXPORT_MIME_TYPES",
+            "ExportFormat",
+            "ExportMenu",
+            "ExportRecord",
+            "csvValue",
+            "downloadFile",
+            "markdownCell",
+            "orderedExportFormats",
+            "serializeDocuments",
+            "toCsv",
+            "toExportRecord",
+            "toJson",
+            "toMarkdown"
+          ],
+          "feature-b": [
+            "DOCUMENT_KINDS",
+            "DocumentFilters",
+            "EMPTY_FILTERS",
+            "EXPORT_FILENAMES",
+            "EXPORT_FORMATS",
+            "EXPORT_FORMAT_LABELS",
+            "EXPORT_MIME_TYPES",
+            "ExportFormat",
+            "ExportMenu",
+            "ExportRecord",
+            "FILTERS_STORAGE_KEY",
+            "FiltersMenu",
+            "FiltersMenuProps",
+            "activeFilterCount",
+            "clearStoredFilters",
+            "csvValue",
+            "downloadFile",
+            "filterDocuments",
+            "isFiltering",
+            "loadFilters",
+            "markdownCell",
+            "normalizeFilters",
+            "orderedExportFormats",
+            "saveFilters",
+            "serializeDocuments",
+            "toCsv",
+            "toExportRecord",
+            "toJson",
+            "toMarkdown",
+            "toggleKind"
+          ]
+        }
+      },
+      "restack": {
+        "builtOn": {
+          "branch": "feature-b",
+          "on": "feature-a",
+          "files": [
+            "src/components/Button.tsx",
+            "src/components/ExportMenu.test.tsx",
+            "src/components/ExportMenu.tsx",
+            "src/components/Toolbar.test.tsx",
+            "src/components/Toolbar.tsx",
+            "src/lib/download.test.ts",
+            "src/lib/download.ts",
+            "src/lib/export.test.ts",
+            "src/lib/export.ts",
+            "src/lib/settings.test.ts",
+            "src/lib/settings.ts",
+            "src/pages/DocumentsPage.test.tsx",
+            "src/pages/DocumentsPage.tsx",
+            "src/pages/SettingsPage.test.tsx",
+            "src/pages/SettingsPage.tsx",
+            "src/styles/components.css",
+            "src/types.ts"
+          ]
+        },
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "restack": {
+          "ok": true,
+          "status": "done",
+          "error": null,
+          "files": [
+            {
+              "path": "src/components/Button.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/ExportMenu.test.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/ExportMenu.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/Toolbar.test.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/components/Toolbar.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/download.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/download.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/export.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/export.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/settings.test.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/lib/settings.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/pages/DocumentsPage.test.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/pages/DocumentsPage.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/pages/SettingsPage.test.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/pages/SettingsPage.tsx",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/styles/components.css",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "src/types.ts",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            }
+          ],
+          "conflicts": []
+        },
+        "merge": {
+          "order": [
+            "feature-a",
+            "feature-b"
+          ],
+          "clean": true,
+          "conflictFiles": 0,
+          "conflictHunks": 0,
+          "conflicts": []
+        },
+        "outcome": "clean"
+      },
+      "outcome": "textual-conflict"
+    }
+  ]
+}
