@@ -26,11 +26,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
         node: [22, 24]
-        # GitHub cancels a job that finds no macOS runner in 15 minutes: one of them, not two.
+        # GitHub cancels a job that finds no macOS runner in 15 minutes: one of them, not two, and Intel, because the arm64 ones run out.
         exclude:
-          - os: macos-latest
+          - os: macos-15-intel
             node: 22
     steps:
       - uses: actions/checkout@v7
