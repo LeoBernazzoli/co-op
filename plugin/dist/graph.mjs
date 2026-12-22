@@ -4127,7 +4127,8 @@ var GRAMMARS = {
   ".jsx": "tsx",
   ".js": "tsx",
   ".mjs": "tsx",
-  ".cjs": "tsx"
+  ".cjs": "tsx",
+  ".py": "python"
 };
 var isSupported = (path) => extname(path).toLowerCase() in GRAMMARS;
 function wasm(file, pkg) {
@@ -4139,9 +4140,9 @@ function loadExtractor() {
   loading ??= (async () => {
     await Parser.init({ locateFile: () => wasm("web-tree-sitter.wasm", "web-tree-sitter") });
     const parsers = /* @__PURE__ */ new Map();
-    for (const grammar of ["typescript", "tsx"]) {
+    for (const grammar of ["typescript", "tsx", "python"]) {
       const parser = new Parser();
-      parser.setLanguage(await Language.load(wasm(`tree-sitter-${grammar}.wasm`, "tree-sitter-typescript")));
+      parser.setLanguage(await Language.load(wasm(`tree-sitter-${grammar}.wasm`, grammar === "python" ? "tree-sitter-python" : "tree-sitter-typescript")));
       parsers.set(grammar, parser);
     }
     return (path, source, check) => {
@@ -4150,7 +4151,7 @@ function loadExtractor() {
       if (!tree) return null;
       try {
         if (check && tree.rootNode.hasError) return null;
-        return extract(tree.rootNode, check);
+        return grammar === "python" ? extractPython(tree.rootNode, check) : extract(tree.rootNode, check);
       } finally {
         tree.delete();
       }
@@ -4195,10 +4196,10 @@ function references(node, self) {
     const type = cursor.nodeType;
     if (REFERENCE_TYPES.has(type)) {
       if (refs.size < MAX_REFS) refs.add(cursor.nodeText);
-    } else if (type === "member_expression" || type === "nested_type_identifier" || type === "nested_identifier") {
+    } else if (type === "member_expression" || type === "attribute" || type === "nested_type_identifier" || type === "nested_identifier") {
       const current = cursor.currentNode;
       const object = current.childForFieldName("object") ?? current.childForFieldName("module");
-      const property = current.childForFieldName("property") ?? current.childForFieldName("name");
+      const property = current.childForFieldName("property") ?? current.childForFieldName("name") ?? current.childForFieldName("attribute");
       if (object?.type === "identifier" && property && memberRefs.size < MAX_REFS) memberRefs.add(`${object.text}.${property.text}`);
     }
     if (cursor.gotoFirstChild()) {
@@ -4356,6 +4357,70 @@ function extract(root, check) {
     }
     for (const item of info2.reexports) info2.namedExports.set(item.exported, null);
   }
+  return info2;
+}
+var PYTHON_BLOCKS = /* @__PURE__ */ new Set(["if_statement", "elif_clause", "else_clause", "try_statement", "except_clause", "finally_clause", "with_statement", "for_statement", "while_statement", "block"]);
+function pythonModule(node) {
+  if (node.type !== "relative_import") return node.text.replaceAll(".", "/");
+  const [prefix, rest] = named(node);
+  const dots = prefix?.text.length ?? 1;
+  return (dots === 1 ? "./" : "../".repeat(dots - 1)) + (rest?.text.replaceAll(".", "/") ?? "");
+}
+function pythonTargets(assignment) {
+  const names = [];
+  for (let node = assignment; node?.type === "assignment"; node = node.childForFieldName("right")) {
+    const left = node.childForFieldName("left");
+    for (const target of left?.type === "identifier" ? [left] : left ? named(left) : []) if (target.type === "identifier") names.push(target.text);
+  }
+  return names;
+}
+function extractPython(root, check) {
+  const info2 = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
+  if (check === "exports") info2.namedExports = /* @__PURE__ */ new Map();
+  const visit = (block, owner, top) => {
+    for (const statement of named(block)) {
+      const node = statement.type === "decorated_definition" ? statement.childForFieldName("definition") : statement;
+      if (!node) continue;
+      if (node.type === "import_statement" || node.type === "import_from_statement") {
+        if (owner) continue;
+        const module2 = node.childForFieldName("module_name");
+        if (!module2 && node.type === "import_from_statement") continue;
+        const from = module2 ? pythonModule(module2) : "";
+        for (const item of node.childrenForFieldName("name")) {
+          if (!item) continue;
+          const name2 = item.childForFieldName("name")?.text ?? item.text;
+          const alias = item.childForFieldName("alias")?.text;
+          if (module2) info2.imports.push({ local: alias ?? name2, imported: name2, from }), info2.reexports.push({ exported: alias ?? name2, imported: name2, from });
+          else info2.imports.push({ local: alias ?? name2.split(".", 1)[0], imported: "*", from: name2.replaceAll(".", "/") });
+          info2.namedExports?.set(info2.imports.at(-1).local, null);
+        }
+        if (named(node).some((child) => child.type === "wildcard_import")) {
+          info2.imports.push({ local: "*", imported: "*", from });
+          info2.reexports.push({ exported: "*", imported: "*", from });
+          info2.namedExports?.set("*", null);
+        }
+      } else if (check === "imports") {
+        if (!owner && PYTHON_BLOCKS.has(node.type)) visit(node, null, false);
+      } else if (node.type === "function_definition" || node.type === "class_definition") {
+        const name2 = node.childForFieldName("name")?.text;
+        if (!name2) continue;
+        const kind = node.type === "class_definition" ? "class" : owner ? "method" : "function";
+        if (top) add(info2, owner ? `${owner}.${name2}` : name2, kind, statement, true, statement, name2);
+        if (owner) continue;
+        info2.namedExports?.set(name2 === "__getattr__" ? "*" : name2, null);
+        const body2 = node.childForFieldName("body");
+        if (top && kind === "class" && body2) visit(body2, name2, true);
+      } else if (node.type === "expression_statement") {
+        for (const assignment of named(node)) {
+          for (const name2 of pythonTargets(assignment)) {
+            if (top) add(info2, owner ? `${owner}.${name2}` : name2, owner ? "field" : "variable", statement, true, assignment, name2);
+            if (!owner) info2.namedExports?.set(name2, null);
+          }
+        }
+      } else if (!owner && PYTHON_BLOCKS.has(node.type)) visit(node, null, false);
+    }
+  };
+  visit(root, null, true);
   return info2;
 }
 
@@ -4524,9 +4589,10 @@ var CodeGraph = class {
     const imports = /* @__PURE__ */ new Map();
     entry.fileOut = [];
     for (const item of info2.imports) {
-      const file = this.resolve(path, item.from);
+      const module2 = path.endsWith(".py") && item.imported !== "*" ? this.resolve(path, `${item.from}/${item.imported}`) : null;
+      const file = module2 ?? this.resolve(path, item.from);
       if (!file || file === path) continue;
-      const target = { file, name: item.imported === "*" ? "" : item.imported };
+      const target = { file, name: module2 || item.imported === "*" ? "" : item.imported };
       imports.set(item.local, target);
       entry.fileOut.push(target);
     }
@@ -4581,8 +4647,11 @@ ${name2}`;
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from, specifier) {
     const bases = [];
+    const python = from.endsWith(".py");
     if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
       bases.push(posix.join(posix.dirname(from), specifier));
+    } else if (python) {
+      bases.push(specifier, `src/${specifier}`, posix.join(posix.dirname(from), specifier));
     } else {
       for (const alias of this.aliases.paths) {
         if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
@@ -4593,14 +4662,15 @@ ${name2}`;
       if (this.aliases.baseUrl !== null) bases.push(posix.join(this.aliases.baseUrl, specifier));
     }
     for (const base of bases) {
-      const hit = this.probe(base);
+      const hit = this.probe(base, python);
       if (hit) return hit;
     }
     return null;
   }
-  probe(base) {
+  probe(base, python) {
     const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
     if (!clean || clean === "." || clean.startsWith("../")) return null;
+    if (python) return [`${clean}.py`, `${clean}/__init__.py`].find((path) => this.universe.has(path)) ?? null;
     if (this.universe.has(clean)) return clean;
     for (const extension2 of EXTENSIONS) if (this.universe.has(clean + extension2)) return clean + extension2;
     const extension = posix.extname(clean);
