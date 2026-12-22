@@ -641,17 +641,23 @@ const MAX_TEAM_FILES = 4;
  * Who else is working on the repository, for the start of a session: teammates online
  * or with unmerged work. Undefined when there is nobody. A task named here is not
  * repeated by the later heads-ups; the files are, since those carry what to do there.
+ * `mine`: the files this branch changed. Where a teammate changed one too and no trial merge can
+ * be made with them now, nothing else would tell this session that the two may conflict (#6).
  */
-export function noteTeam(session: SessionState, peers: Iterable<Presence>): string | undefined {
+export function noteTeam(session: SessionState, peers: Iterable<Presence>, mine: ReadonlySet<string> = new Set()): string | undefined {
   const there = [...peers].filter((peer) => peer.online || peer.lights.some((light) => light.kind === 'edit')).sort((a, b) => Number(b.online) - Number(a.online));
   if (there.length === 0) return undefined;
   const lines = there.slice(0, MAX_TEAM_SHOWN).map((peer) => {
     const files = [...new Set(peer.lights.filter((light) => light.kind === 'edit').map((light) => light.path))];
     const shown = files.slice(0, MAX_TEAM_FILES).join(', ') + (files.length > MAX_TEAM_FILES ? ` and ${files.length - MAX_TEAM_FILES} more` : '');
+    const both = peer.online && peer.code ? [] : files.filter((path) => mine.has(path));
+    const untried = both.length
+      ? `; your branch changes ${both.slice(0, MAX_TEAM_FILES).join(', ')}${both.length > MAX_TEAM_FILES ? ` and ${both.length - MAX_TEAM_FILES} more` : ''} too, and coop cannot try now whether the two merge: say so in your final answer`
+      : '';
     const told = `task|${peer.clientId}|${peer.what}`;
     const task = peer.what && !session.seen.has(told) ? `; their task, in their words: "${peer.what}"` : '';
     if (task) session.seen.add(told);
-    return `- ${peer.user}${peer.branch ? ` (branch ${peer.branch})` : ''}${peer.online ? '' : ', offline now'}: ${files.length ? `unmerged changes in ${shown}` : 'no unmerged changes yet'}${task}`;
+    return `- ${peer.user}${peer.branch ? ` (branch ${peer.branch})` : ''}${peer.online ? '' : ', offline now'}: ${files.length ? `unmerged changes in ${shown}` : 'no unmerged changes yet'}${untried}${task}`;
   });
   if (there.length > MAX_TEAM_SHOWN) lines.push(`- and ${there.length - MAX_TEAM_SHOWN} more: coop who`);
   return (

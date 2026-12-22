@@ -1,0 +1,122 @@
+// A teammate's change that conflicts with the work of a session that has already ended (#6):
+// what the side still working is told, and what the next session of the other side hears.
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, test } from 'node:test';
+import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
+
+const TOKEN = 'test-token';
+const TOOLBAR = 'src/Toolbar.tsx';
+const line = (label) => `      <Button label="${label}" onClick={onNew} />\n`;
+const FILES = {
+  'README.md': '# Notes app\n',
+  [TOOLBAR]: `export function Toolbar({ onNew }: { onNew: () => void }) {\n  return (\n    <div>\n${line('New')}${line('Open')}${line('Save')}    </div>\n  );\n}\n`,
+};
+const ALICES = line('Save').replace('"Save"', '"Save all"');
+const BOBS = line('Save').replace('"Save"', '"Save now"');
+
+let world;
+let relay;
+let alice;
+let bob;
+
+const context = (result) => result.json?.hookSpecificOutput?.additionalContext ?? '';
+const denied = (result) => result.json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+const stop = (dev, session) => dev.hook('Stop', { session, extra: { stop_hook_active: false } });
+const peer = async (dev, name) => (await dev.who()).peers.find((p) => p.user === name);
+const lit = async (dev, name) => (await peer(dev, name))?.lights.some((l) => l.path === TOOLBAR);
+
+/** Bob rewrites alice's line, as an agent would: stopped or not, he goes ahead. Returns what the first try was told. */
+async function bobEdits() {
+  const toolInput = { old_string: line('Save'), new_string: BOBS };
+  const first = await bob.hook('PreToolUse', { session: 'bob-1', tool: 'Edit', file: TOOLBAR, toolInput });
+  if (denied(first)) await bob.hook('PreToolUse', { session: 'bob-1', tool: 'Edit', file: TOOLBAR, toolInput });
+  const path = join(bob.clone, TOOLBAR);
+  writeFileSync(path, readFileSync(path, 'utf8').replace(line('Save'), BOBS));
+  await bob.hook('PostToolUse', { session: 'bob-1', tool: 'Edit', file: TOOLBAR });
+  return first;
+}
+
+beforeEach(async () => {
+  world = await makeWorld(FILES, ['alice', 'bob']);
+  relay = await startRelay(world.dir, TOKEN);
+  const clock = join(world.dir, 'clock');
+  writeFileSync(clock, '0');
+  const skew = join(world.dir, 'skew.mjs');
+  // Alice's clock, moved forward by what the file says: an hour cannot be waited for.
+  writeFileSync(skew, `import { readFileSync } from 'node:fs';\nconst now = Date.now;\nDate.now = () => now() + Number(readFileSync(${JSON.stringify(clock)}, 'utf8'));\n`);
+  const env = { COOP_SHARE_CODE: 'true', COOP_ADOPT: 'true' };
+  alice = developer('alice', world.clones.alice, relay, TOKEN, { ...env, NODE_OPTIONS: `--import=${pathToFileURL(skew)}` });
+  alice.later = (ms) => writeFileSync(clock, String(ms));
+  bob = developer('bob', world.clones.bob, relay, TOKEN, env);
+  for (const dev of [alice, bob]) await dev.hook('SessionStart', { session: `${dev.name}-1` });
+  // Alice's session does its work and ends.
+  await alice.hook('UserPromptSubmit', { session: 'alice-1', prompt: 'Rename the save button' });
+  const path = join(alice.clone, TOOLBAR);
+  writeFileSync(path, readFileSync(path, 'utf8').replace(line('Save'), ALICES));
+  await alice.hook('PostToolUse', { session: 'alice-1', tool: 'Edit', file: TOOLBAR });
+  await stop(alice, 'alice-1');
+  await alice.hook('SessionEnd', { session: 'alice-1' });
+  await waitFor(() => lit(bob, 'alice'), { what: "alice's change to reach bob" });
+});
+
+afterEach(async () => {
+  for (const dev of [alice, bob]) await dev?.stop();
+  await relay?.stop();
+  world?.cleanup();
+});
+
+const CONFLICT = /src\/Toolbar\.tsx as you have it now would not merge with bob's unmerged version: 1 conflict/;
+/** Alice's developer comes back: a new session, once its daemon has the board. Returns what its first prompt is told. */
+async function aliceReturns(session) {
+  await alice.hook('SessionStart', { session });
+  await waitFor(() => lit(alice, 'bob'), { what: "bob's change to reach alice" });
+  return context(await alice.hook('UserPromptSubmit', { session, prompt: 'Commit this' }));
+}
+async function aliceDaemonStops() {
+  await alice.stop();
+  await waitFor(async () => !(await peer(bob, 'alice')).online, { what: 'alice to go offline' });
+}
+
+test('the session is over, its daemon is not: the other side is told to adapt, and the next session hears of the conflict', async () => {
+  const told = denied(await bobEdits());
+  assert.match(told, /- alice \(branch feat\/alice, .*1 conflict added/);
+  assert.match(told, /You are the one to do it: .* do not ask them to take yours instead/);
+
+  await waitFor(() => lit(alice, 'bob'), { what: "bob's change to reach alice" });
+  await alice.hook('SessionStart', { session: 'alice-2' });
+  const heard = await waitFor(async () => CONFLICT.exec(context(await alice.hook('UserPromptSubmit', { session: 'alice-2', prompt: 'Commit this' }))), { what: 'the conflict at a prompt' });
+  assert.ok(heard);
+  assert.equal((await stop(alice, 'alice-2')).stdout, '', 'said once');
+  await alice.hook('SessionEnd', { session: 'alice-2' });
+
+  // The daemon outlives sessions while anything uses it (the web page, another session).
+  alice.later(61 * 60_000);
+  assert.match(await aliceReturns('alice-3'), CONFLICT, 'a conflict that still stands does not age out');
+  alice.later(122 * 60_000);
+  await alice.hook('PostToolUse', { session: 'alice-3', tool: 'Bash' });
+  assert.equal((await stop(alice, 'alice-3')).stdout, '', 'and is still said once per session');
+});
+
+test('the daemon has stopped too: bob is told she is offline, and the next session is held at the end of its turn', async () => {
+  await aliceDaemonStops();
+  const first = await bobEdits();
+  assert.equal(denied(first), '', 'nothing to try the edit against');
+  assert.match(context(first), /alice \(branch feat\/alice, .*offline now\); changing: `Toolbar`\. Your copy does not include their work; keep this edit narrow/);
+
+  assert.doesNotMatch(await aliceReturns('alice-2'), /your branch changes/, 'bob is there: the trial merge will tell');
+  assert.match((await stop(alice, 'alice-2')).json.reason, CONFLICT);
+});
+
+test('both have gone by the time the next session starts: it is told which file both branches change', async () => {
+  await bobEdits();
+  await waitFor(() => lit(alice, 'bob'), { what: "bob's change to reach alice" });
+  await aliceDaemonStops();
+  await bob.stop();
+  assert.match(
+    await aliceReturns('alice-2'),
+    /- bob \(branch feat\/bob\), offline now: unmerged changes in src\/Toolbar\.tsx; your branch changes src\/Toolbar\.tsx too, and coop cannot try now whether the two merge: say so in your final answer\n/,
+  );
+});

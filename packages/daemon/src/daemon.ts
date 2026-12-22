@@ -1114,14 +1114,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- hooks ---------------------------------------------------------------------------------
 
+  /** A notice ages out, except that a file does not merge: that is news to a later session for as long as it holds (#6). */
+  const isCurrent = (n: Notice): boolean =>
+    n.at >= Date.now() - NOTICE_TTL_MS ||
+    (n.hold && [...toldTrial.keys()].some((key) => n.id.startsWith(`trial|${key}|`) && own.lights.some((l) => l.kind === 'edit' && key.endsWith(`|${l.path}`))));
+
   /**
    * Everything waiting for an agent in this checkout: notices from other
    * checkouts (once per session) and teammates' notes (once, then acknowledged
    * so the relay stops redelivering them).
    */
   const takeMail = (s: LocalSession): string[] => {
-    const cutoff = Date.now() - NOTICE_TTL_MS;
-    notices = notices.filter((n) => n.at >= cutoff);
+    notices = notices.filter(isCurrent);
     const fresh = notices.filter((n) => !s.seen.has(`notice|${n.id}`));
     for (const n of fresh) s.seen.add(`notice|${n.id}`);
     const lines = fresh.map((n) => n.text);
@@ -1144,8 +1148,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * first tool call (`last`), where a session that started with its daemon has the board.
    */
   const takeTeam = (s: LocalSession, last = false): string | undefined => {
-    if (s.seen.has('team')) return undefined;
-    const note = noteTeam(s, peers.values());
+    // Before the first scan, what this branch changed is not known yet.
+    if (s.seen.has('team') || (!last && !own.branch)) return undefined;
+    const note = noteTeam(s, peers.values(), new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path)));
     if (note || last) s.seen.add('team');
     return note;
   };
@@ -1239,8 +1244,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Names a teammate removed and this checkout can build on: held for, new or not (#69). The rest: only when new.
         const stale = [holdImports(s, broken), onTop].filter(Boolean).join('\n');
         const warning = noteImports(s, broken.filter((hit) => !hit.adoptable));
-        const cutoff = Date.now() - NOTICE_TTL_MS;
-        const news = inbox.length > 0 || notices.some((n) => n.hold && n.at >= cutoff && !s.seen.has(`notice|${n.id}`));
+        const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && !s.seen.has(`notice|${n.id}`));
         // Anything lesser waits for the next tool call or the next prompt, as it always did.
         if (!news && !warning && !stale) return null;
         s.holds += 1;
