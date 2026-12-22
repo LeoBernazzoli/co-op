@@ -496,7 +496,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.1.0+040477a79d" : "dev";
+var BUILD = true ? "1.2.0+040477a79d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
