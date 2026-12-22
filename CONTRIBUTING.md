@@ -1,0 +1,24 @@
+# Contributing to co-op
+
+Problems, questions and ideas are welcome as [issues](https://github.com/LeoBernazzoli/co-op/issues/new/choose). If co-op got in your way, say so: that is the most useful thing you can send.
+
+## Sending a change
+
+1. Start from an issue: open one, or comment on one you would like to take, such as a [good first issue](https://github.com/LeoBernazzoli/co-op/labels/good%20first%20issue). For a typo, skip this.
+2. You need Node.js 22.13 or newer and git 2.40 or newer. In your fork:
+
+   ```bash
+   npm ci --ignore-scripts
+   npm run typecheck
+   npm test
+   ```
+
+   `npm test` builds everything first and takes a minute or two. [The guide](docs/guide.md#layout) says what is where.
+3. **Commit `plugin/dist/` too.** Claude Code installs the plugin by copying that folder, so it must match the sources, and a check fails when it does not. `npm test` has rebuilt it for you. If it conflicts with main, do not merge it by hand: take main's, then run `npm run build` again.
+4. Open one pull request per issue. A bug fix comes with a test that fails without it.
+
+## What to know before changing the code
+
+- Hooks run at every tool call: they must stay fast, and when the relay or the daemon is down the call goes through as if co-op were not installed.
+- The [security model](docs/guide.md#security-model) is a promise to users. A change to what leaves the machine, or to what reaches an agent, updates that section and comes with a test.
+- A change to what agents are told is measured with the [benchmark](bench/README.md) before it is merged. It costs money to run: the maintainer runs it, you do not have to.
