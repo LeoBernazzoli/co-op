@@ -254,6 +254,16 @@ function signatureName(path: string, text: string): string | null {
   return words.length > 0 && BRACE_BELOW_FILE.test(path) && SIGNATURE_END.test(rest) ? name : null;
 }
 
+/** Files that hold secrets by name alone, source code included. */
+const SECRET_NAME =
+  /(^|\/)(\.env[^/]*|\.npmrc|\.yarnrc\.yml|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.docker(cfg|configjson)|\.(docker|kube|aws)\/config(\.json)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(env|pem|key|p12|p8|ppk|pfx|jks|keystore)|[^/]*\.tf(vars|state)[^/]*|[^/]*(service[-_]?account|firebase-adminsdk)[^/]*\.json|[^/]*(secret|credential)[^/]*)$/i;
+/** Names that say so of anything but source code: `prod.env.local`, `kubeconfig.yaml`, `passwords.txt`, all below `secrets/` or `credentials/`. */
+const SECRET_DATA = /(^|\/)([^/]*\.env\.[^/]+|[^/]*kubeconfig[^/]*|(password|([^/]*[-_.])?passwords)(\.[^/.]+)?|[^/]*(secret|credential)[^/]*\/.+)$/i;
+const SOURCE_FILE = /\.([cm]?[jt]sx?|vue|svelte|astro|html|css|s[ac]ss|less|pyi?|rb|go|rs|java|kts?|scala|swift|dart|c|cc|cpp|h|hpp|mm?|cs|fs|php|exs?|erl|clj|lua|graphql|gql|proto|tf)$/i;
+
+/** Whether a file's path (from the repository's root, with `/`) says it holds secrets: such a file is never sent, whatever the settings. */
+export const secretFile = (path: string): boolean => SECRET_NAME.test(path) || (SECRET_DATA.test(path) && !SOURCE_FILE.test(path));
+
 /**
  * What may be said about where in a file a change is: only the name of the
  * declaration git shows above it (`function alpha`, `def handle`, `handle()`),
@@ -366,6 +376,7 @@ export async function fileHunks(root: string, base: string, files: string[]): Pr
     '-U0',
     '--no-color',
     '--no-ext-diff',
+    '--no-textconv',
     '--no-renames',
     '--src-prefix=a/',
     '--dst-prefix=b/',
@@ -382,8 +393,8 @@ export async function commitsSince(root: string, commit: string, path: string): 
   return count && /^\d+$/.test(count) ? Number(count) : null;
 }
 
-/** One file's diff against a commit; null when git cannot tell. */
-export const fileDiff = (root: string, commit: string, path: string): Promise<string | null> => tryGit(root, ['diff', commit, '--', path]);
+/** One file's diff against a commit, whatever this developer's git settings; null when git cannot tell. */
+export const fileDiff = (root: string, commit: string, path: string): Promise<string | null> => tryGit(root, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', commit, '--', path]);
 
 /** The newest commit both `a` and `b` descend from, when both are known here. */
 export async function commonBase(root: string, a: string, b: string): Promise<string | null> {
@@ -461,7 +472,7 @@ export async function setRef(root: string, ref: string, commit: string | null): 
 /** Where two files differ, for a file git does not track: `before` and `after` are paths on disk. */
 export async function hunksBetween(root: string, before: string, after: string): Promise<FileHunks | undefined> {
   // --no-index exits 1 when the files differ: that is the answer, not a failure.
-  const diff = await gitResult(root, ['diff', '--no-index', '-U0', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--', before, after]);
+  const diff = await gitResult(root, ['diff', '--no-index', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', '--', before, after]);
   if (diff.code !== 0 && diff.code !== 1) return undefined;
   return [...parseHunks(diff.stdout, LIMITS.maxAreas, LIMITS.maxAreaLength).values()][0] ?? { areas: [], oldRanges: [], newRanges: [] };
 }
@@ -477,7 +488,7 @@ export async function treeDiff(root: string, commit: string, without: string[], 
 
 /** The difference between two files on disk, printed as a change to `path`; empty when they are alike. */
 export async function diffBetween(root: string, before: string, after: string, path: string): Promise<string> {
-  const diff = await gitResult(root, ['diff', '--no-index', '--no-color', '--no-ext-diff', '--', before, after]);
+  const diff = await gitResult(root, ['diff', '--no-index', '--no-color', '--no-ext-diff', '--no-textconv', '--', before, after]);
   if (diff.code !== 1) return '';
   const at = diff.stdout.indexOf('\n@@');
   return at < 0 ? '' : `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}${diff.stdout.slice(at)}`;

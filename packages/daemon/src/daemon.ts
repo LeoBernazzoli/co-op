@@ -61,6 +61,7 @@ import {
   repoKey,
   resolveCommit,
   roomFor,
+  secretFile,
   treeDiff,
   untrackedFiles,
   type FileHunks,
@@ -147,8 +148,6 @@ const ADOPTED_CHECK_DEBOUNCE_MS = 600;
 /** Never written into a working tree from another machine: hidden files and directories, and files an agent reads as instructions. */
 const NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md)(\/|$)/i;
 const MAX_THEIR_VERSIONS = 40;
-/** Files whose names say they hold secrets are never sent, whatever the settings. */
-const SECRET_FILE = /(^|\/)(\.env[^/]*|\.npmrc|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential)[^/]*)$/i;
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
@@ -761,7 +760,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // own hint above each change is never sent: it is the nearest line that starts with a letter,
         // which can be a sentence in a comment or a string, and no filter on it is airtight. Of a file
         // whose name says it holds secrets, only the path is told (the whole file is then assumed).
-        const secret = SECRET_FILE.test(path);
+        const secret = secretFile(path);
         const named = secret ? undefined : symbols.get(path)?.filter((name) => !credentialShaped(name));
         const names = named?.length ? named : undefined;
         const areas: string[] = [];
@@ -1442,7 +1441,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const me = config?.user ?? 'that developer';
     if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
     if (!own.lights.some((light) => light.kind === 'edit' && light.path === request.path)) return send({ error: `${me} has no unmerged change to ${request.path}` });
-    if (SECRET_FILE.test(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
+    if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
     const disk = readOwn(request.path);
     if ('error' in disk) return send({ error: `${me}'s ${request.path} is ${disk.error}` });
     const base = (await baseCommit(repo.root)) ?? '';
@@ -2020,7 +2019,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const unsafeToWrite = (path: string): string | null => {
     if (!path || path.startsWith('/') || path.includes('\\') || path.split('/').some((part) => part === '' || part === '.' || part === '..')) return 'is not a path inside this repository';
     if (NEVER_ADOPTED.test(path)) return 'is a hidden file or one an agent reads as instructions: coop never writes those from another machine';
-    if (SECRET_FILE.test(path)) return 'looks like it holds secrets: coop never writes it';
+    if (secretFile(path)) return 'looks like it holds secrets: coop never writes it';
     // Through a linked directory the file would land somewhere else.
     if (repoRelative(repo, join(repo.root, path)) !== path) return 'leads out of this repository through a link';
     try {
