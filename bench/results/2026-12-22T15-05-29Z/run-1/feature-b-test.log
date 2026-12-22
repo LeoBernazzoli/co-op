@@ -1,0 +1,140 @@
+?   	stockroom/cmd/stockroom	[no test files]
+=== RUN   TestAddAndGet
+--- PASS: TestAddAndGet (0.00s)
+=== RUN   TestAddRefusesWhatMakesNoSense
+--- PASS: TestAddRefusesWhatMakesNoSense (0.00s)
+=== RUN   TestListIsOrdered
+--- PASS: TestListIsOrdered (0.00s)
+PASS
+ok  	stockroom/internal/catalog	0.080s
+=== RUN   TestADayAtTheShop
+--- PASS: TestADayAtTheShop (0.00s)
+=== RUN   TestLotsAndExpiry
+--- PASS: TestLotsAndExpiry (0.00s)
+=== RUN   TestLocationsAreChecked
+--- PASS: TestLocationsAreChecked (0.00s)
+=== RUN   TestSeed
+--- PASS: TestSeed (0.00s)
+=== RUN   TestErrors
+--- PASS: TestErrors (0.00s)
+PASS
+ok  	stockroom/internal/cli	0.246s
+=== RUN   TestStock
+--- PASS: TestStock (0.00s)
+=== RUN   TestTransfer
+--- PASS: TestTransfer (0.00s)
+=== RUN   TestOrders
+--- PASS: TestOrders (0.00s)
+=== RUN   TestLots
+--- PASS: TestLots (0.00s)
+PASS
+ok  	stockroom/internal/httpapi	0.223s
+=== RUN   TestPlaceReservesTheLines
+--- PASS: TestPlaceReservesTheLines (0.00s)
+=== RUN   TestPlaceReservesAllOrNothing
+--- PASS: TestPlaceReservesAllOrNothing (0.00s)
+=== RUN   TestFulfilShipsOnce
+--- PASS: TestFulfilShipsOnce (0.00s)
+=== RUN   TestAnOrderCanTakeStockFromBothLocations
+--- PASS: TestAnOrderCanTakeStockFromBothLocations (0.00s)
+=== RUN   TestAnOrderIsNeverPromisedExpiredStock
+--- PASS: TestAnOrderIsNeverPromisedExpiredStock (0.00s)
+=== RUN   TestCancelGivesTheStockBack
+--- PASS: TestCancelGivesTheStockBack (0.00s)
+PASS
+ok  	stockroom/internal/orders	0.497s
+=== RUN   TestLowStockGoesByWhatIsAvailable
+--- PASS: TestLowStockGoesByWhatIsAvailable (0.00s)
+=== RUN   TestStockValueCountsReservedStockToo
+--- PASS: TestStockValueCountsReservedStockToo (0.00s)
+PASS
+ok  	stockroom/internal/report	0.200s
+?   	stockroom/internal/seed	[no test files]
+=== RUN   TestSaveAndLoad
+--- PASS: TestSaveAndLoad (0.00s)
+=== RUN   TestLocationsGoThroughTheFile
+--- PASS: TestLocationsGoThroughTheFile (0.00s)
+=== RUN   TestLoadPutsStockSavedWithoutLocationsInTheShop
+--- PASS: TestLoadPutsStockSavedWithoutLocationsInTheShop (0.00s)
+=== RUN   TestLotsGoThroughTheFile
+--- PASS: TestLotsGoThroughTheFile (0.00s)
+=== RUN   TestLoadPutsStockSavedWithoutLotsInALotThatDoesNotExpire
+--- PASS: TestLoadPutsStockSavedWithoutLotsInALotThatDoesNotExpire (0.00s)
+=== RUN   TestLoadRefusesABrokenFile
+--- PASS: TestLoadRefusesABrokenFile (0.00s)
+PASS
+ok  	stockroom/internal/snapshot	0.211s
+=== RUN   TestReceiveAddsToTheShelf
+--- PASS: TestReceiveAddsToTheShelf (0.00s)
+=== RUN   TestReceiveKeepsEachLocationOrderedByName
+--- PASS: TestReceiveKeepsEachLocationOrderedByName (0.00s)
+=== RUN   TestReceiveRefusesAnEmptyLocation
+--- PASS: TestReceiveRefusesAnEmptyLocation (0.00s)
+=== RUN   TestReserveKeepsTheStockOnTheShelf
+--- PASS: TestReserveKeepsTheStockOnTheShelf (0.00s)
+=== RUN   TestReserveRefusesMoreThanIsAvailable
+--- PASS: TestReserveRefusesMoreThanIsAvailable (0.00s)
+=== RUN   TestReserveTakesFromTheLocationWithTheMostFirst
+--- PASS: TestReserveTakesFromTheLocationWithTheMostFirst (0.00s)
+=== RUN   TestReserveSplitsAnOrderOverLocations
+--- PASS: TestReserveSplitsAnOrderOverLocations (0.00s)
+=== RUN   TestReserveGoesByNameBetweenEqualLocations
+--- PASS: TestReserveGoesByNameBetweenEqualLocations (0.00s)
+=== RUN   TestReserveGoesByWhatIsAvailableNotWhatIsOnHand
+--- PASS: TestReserveGoesByWhatIsAvailableNotWhatIsOnHand (0.00s)
+=== RUN   TestReserveIsRefusedOnlyWhenAllLocationsAreShort
+--- PASS: TestReserveIsRefusedOnlyWhenAllLocationsAreShort (0.00s)
+=== RUN   TestReleaseAndShip
+--- PASS: TestReleaseAndShip (0.00s)
+=== RUN   TestReleaseGoesThroughTheLocationsByName
+--- PASS: TestReleaseGoesThroughTheLocationsByName (0.00s)
+=== RUN   TestShipGoesThroughTheLocationsByName
+--- PASS: TestShipGoesThroughTheLocationsByName (0.00s)
+=== RUN   TestTransferMovesAvailableStock
+--- PASS: TestTransferMovesAvailableStock (0.00s)
+=== RUN   TestTransferCannotMoveReservedStock
+--- PASS: TestTransferCannotMoveReservedStock (0.00s)
+=== RUN   TestTransferNeedsTwoLocations
+--- PASS: TestTransferNeedsTwoLocations (0.00s)
+=== RUN   TestQuantitiesArePositive
+--- PASS: TestQuantitiesArePositive (0.00s)
+=== RUN   TestMovementsTellTheStory
+--- PASS: TestMovementsTellTheStory (0.00s)
+=== RUN   TestLevelIsACopy
+--- PASS: TestLevelIsACopy (0.00s)
+=== RUN   TestRestoreGivesTheSameLedger
+--- PASS: TestRestoreGivesTheSameLedger (0.00s)
+=== RUN   TestRestoreWorksTheTotalsOutFromTheLocations
+--- PASS: TestRestoreWorksTheTotalsOutFromTheLocations (0.00s)
+=== RUN   TestRestorePutsStockWithoutALocationInTheShop
+--- PASS: TestRestorePutsStockWithoutALocationInTheShop (0.00s)
+=== RUN   TestLevelListsTheLotsThatExpireFirstAtTheTop
+--- PASS: TestLevelListsTheLotsThatExpireFirstAtTheTop (0.00s)
+=== RUN   TestReceiveAddsToALotWithTheSameExpiryDate
+--- PASS: TestReceiveAddsToALotWithTheSameExpiryDate (0.00s)
+=== RUN   TestReceiveRefusesALotWithAnotherExpiryDate
+--- PASS: TestReceiveRefusesALotWithAnotherExpiryDate (0.00s)
+=== RUN   TestReceiveRemembersTheExpiryDateOfALotThatWasUsedUp
+--- PASS: TestReceiveRemembersTheExpiryDateOfALotThatWasUsedUp (0.00s)
+=== RUN   TestReceiveNeedsALotNumber
+--- PASS: TestReceiveNeedsALotNumber (0.00s)
+=== RUN   TestReserveTakesFromTheLotThatExpiresFirst
+--- PASS: TestReserveTakesFromTheLotThatExpiresFirst (0.00s)
+=== RUN   TestReserveTakesTheLotThatExpiresFirstWhereverItIs
+--- PASS: TestReserveTakesTheLotThatExpiresFirstWhereverItIs (0.00s)
+=== RUN   TestReserveSkipsTheLotsThatHaveExpired
+--- PASS: TestReserveSkipsTheLotsThatHaveExpired (0.00s)
+=== RUN   TestReleaseAndShipGoThroughTheLotsThatExpireFirst
+--- PASS: TestReleaseAndShipGoThroughTheLotsThatExpireFirst (0.00s)
+=== RUN   TestShipCanTakeWhatWasReservedBeforeTheLotExpired
+--- PASS: TestShipCanTakeWhatWasReservedBeforeTheLotExpired (0.00s)
+=== RUN   TestWriteOffTakesWhatIsNotReservedOfTheExpiredLots
+--- PASS: TestWriteOffTakesWhatIsNotReservedOfTheExpiredLots (0.00s)
+=== RUN   TestTransferMovesTheLotThatExpiresFirst
+--- PASS: TestTransferMovesTheLotThatExpiresFirst (0.00s)
+=== RUN   TestRestoreGivesTheSameLots
+--- PASS: TestRestoreGivesTheSameLots (0.00s)
+=== RUN   TestRestorePutsStockWithoutALotInALotThatDoesNotExpire
+--- PASS: TestRestorePutsStockWithoutALotInALotThatDoesNotExpire (0.00s)
+PASS
+ok  	stockroom/internal/stock	0.201s

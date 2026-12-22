@@ -1,0 +1,1239 @@
+diff --git a/README.md b/README.md
+index 39e7922..cf07b58 100644
+--- a/README.md
++++ b/README.md
+@@ -17,7 +17,7 @@ go run ./cmd/stockroom -file shop.json serve -addr 127.0.0.1:8080
+ ```
+ cmd/stockroom/       main: flags and exit code
+ internal/catalog/    products
+-internal/stock/      the ledger: levels per product, and the movements that made them
++internal/stock/      the ledger: levels per product and location, and the movements that made them
+ internal/orders/     orders, which reserve stock when placed and ship it when fulfilled
+ internal/report/     low stock, stock value
+ internal/snapshot/   the whole state to and from a JSON file
+diff --git a/internal/cli/cli.go b/internal/cli/cli.go
+index 0ad4692..dbba5ac 100644
+--- a/internal/cli/cli.go
++++ b/internal/cli/cli.go
+@@ -20,8 +20,9 @@ const usage = `usage: stockroom [-file shop.json] <command>
+ 
+   seed                                     add sample data
+   add <sku> <name> <cents> <reorder at>    add a product
+-  receive <sku> <quantity>                 put a delivery on the shelf
+-  levels                                   what there is of each product
++  receive <sku> <location> <quantity>      put a delivery at a location
++  transfer <sku> <from> <to> <quantity>    move available stock to another location
++  levels                                   what there is of each product, and where
+   order <customer> <sku>=<quantity>...     place an order
+   fulfil <order>                           ship an order
+   cancel <order>                           cancel an order
+@@ -51,6 +52,8 @@ func Run(args []string, out io.Writer, now func() time.Time) error {
+ 		err = add(state, rest)
+ 	case "receive":
+ 		err = receive(state, rest, out, now())
++	case "transfer":
++		err = transfer(state, rest, out, now())
+ 	case "levels":
+ 		return levels(state, out)
+ 	case "order":
+diff --git a/internal/cli/cli_test.go b/internal/cli/cli_test.go
+index 1313199..9d6ec26 100644
+--- a/internal/cli/cli_test.go
++++ b/internal/cli/cli_test.go
+@@ -29,23 +29,61 @@ func (s shop) want(output string, args ...string) {
+ func TestADayAtTheShop(t *testing.T) {
+ 	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
+ 	s.want("", "add", "TEA", "Green tea", "450", "5")
+-	s.want("TEA: 8 on hand\n", "receive", "TEA", "8")
++	s.want("TEA: 8 on hand at shop, 8 in all\n", "receive", "TEA", "shop", "8")
+ 	s.want("O0001: 13.50\n", "order", "Ada", "TEA=3")
+-	s.want("TEA             8 on hand    3 reserved    5 available\n", "levels")
++	s.want("TEA             8 on hand    3 reserved    5 available\n"+
++		"  shop          8 on hand    3 reserved    5 available\n", "levels")
+ 	s.want("TEA          Green tea: 5 available, reorder at 5\n", "low")
+ 	s.want("O0001: fulfilled\n", "fulfil", "O0001")
+-	s.want("TEA             5 on hand    0 reserved    5 available\n", "levels")
++	s.want("TEA             5 on hand    0 reserved    5 available\n"+
++		"  shop          5 on hand    0 reserved    5 available\n", "levels")
++}
++
++func TestTwoLocations(t *testing.T) {
++	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
++	s.want("", "add", "TEA", "Green tea", "450", "5")
++	s.want("", "add", "CUP", "Cup", "900", "1")
++	s.want("TEA: 10 on hand at warehouse, 10 in all\n", "receive", "TEA", "warehouse", "10")
++	s.want("TEA: 2 on hand at shop, 12 in all\n", "receive", "TEA", "shop", "2")
++	s.want("CUP: 3 on hand at shop, 3 in all\n", "receive", "CUP", "shop", "3")
++	s.want("TEA: 6 on hand at warehouse, 6 at shop\n", "transfer", "TEA", "warehouse", "shop", "4")
++	s.want("O0001: 49.50\n", "order", "Ada", "TEA=11")
++	s.want("CUP             3 on hand    0 reserved    3 available\n"+
++		"  shop          3 on hand    0 reserved    3 available\n"+
++		"TEA            12 on hand   11 reserved    1 available\n"+
++		"  shop          6 on hand    6 reserved    0 available\n"+
++		"  warehouse     6 on hand    5 reserved    1 available\n", "levels")
++	if _, err := s.run("transfer", "TEA", "warehouse", "shop", "2"); err == nil || !strings.Contains(err.Error(), "not enough TEA at warehouse") {
++		t.Errorf("transfer of reserved stock: %v", err)
++	}
+ }
+ 
+ func TestSeed(t *testing.T) {
+ 	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
+ 	s.want("", "seed")
+ 	s.want("POT-IRON     Iron teapot: 2 available, reorder at 2\nTEA-BLACK    Black tea 100 g: 9 available, reorder at 10\n", "low")
++	s.want("CUP-BLUE       16 on hand    0 reserved   16 available\n"+
++		"  shop          6 on hand    0 reserved    6 available\n"+
++		"  warehouse    10 on hand    0 reserved   10 available\n"+
++		"POT-IRON        2 on hand    0 reserved    2 available\n"+
++		"  warehouse     2 on hand    0 reserved    2 available\n"+
++		"TEA-BLACK      12 on hand    3 reserved    9 available\n"+
++		"  shop         12 on hand    3 reserved    9 available\n"+
++		"TEA-GREEN      36 on hand    0 reserved   36 available\n"+
++		"  shop         15 on hand    0 reserved   15 available\n"+
++		"  warehouse    21 on hand    0 reserved   21 available\n", "levels")
+ }
+ 
+ func TestErrors(t *testing.T) {
+ 	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
+-	for _, args := range [][]string{{}, {"dance"}, {"receive", "TEA"}, {"receive", "TEA", "1"}, {"order", "Ada", "TEA"}, {"add", "TEA", "Tea", "x", "1"}} {
++	s.want("", "add", "TEA", "Green tea", "450", "5")
++	s.want("TEA: 1 on hand at shop, 1 in all\n", "receive", "TEA", "shop", "1")
++	for _, args := range [][]string{
++		{}, {"dance"}, {"receive", "TEA"}, {"receive", "TEA", "1"}, {"receive", "TEA", "", "1"}, {"receive", "RUM", "shop", "1"},
++		{"transfer", "TEA", "shop", "1"}, {"transfer", "TEA", "shop", "shop", "1"}, {"transfer", "TEA", "shop", "", "1"},
++		{"transfer", "TEA", "shop", "warehouse", "2"}, {"transfer", "TEA", "shop", "warehouse", "x"},
++		{"order", "Ada", "TEA"}, {"add", "TEA", "Tea", "x", "1"},
++	} {
+ 		if _, err := s.run(args...); err == nil {
+ 			t.Errorf("%v: no error", args)
+ 		}
+diff --git a/internal/cli/stock.go b/internal/cli/stock.go
+index 091ac3c..8c29824 100644
+--- a/internal/cli/stock.go
++++ b/internal/cli/stock.go
+@@ -7,30 +7,66 @@ import (
+ 
+ 	"stockroom/internal/report"
+ 	"stockroom/internal/snapshot"
++	"stockroom/internal/stock"
+ )
+ 
+ func receive(state *snapshot.State, args []string, out io.Writer, now time.Time) error {
+-	if len(args) != 2 {
++	if len(args) != 3 {
+ 		return errUsage
+ 	}
+ 	product, err := state.Catalog.Get(args[0])
+ 	if err != nil {
+ 		return err
+ 	}
+-	quantity, err := number(args[1])
++	location := args[1]
++	quantity, err := number(args[2])
+ 	if err != nil {
+ 		return err
+ 	}
+-	if err := state.Ledger.Receive(product.SKU, quantity, now); err != nil {
++	if err := state.Ledger.Receive(product.SKU, location, quantity, now); err != nil {
+ 		return err
+ 	}
+-	fmt.Fprintf(out, "%s: %d on hand\n", product.SKU, state.Ledger.Level(product.SKU).OnHand)
++	level := state.Ledger.Level(product.SKU)
++	fmt.Fprintf(out, "%s: %d on hand at %s, %d in all\n", product.SKU, onHandAt(level, location), location, level.OnHand)
+ 	return nil
+ }
+ 
++func transfer(state *snapshot.State, args []string, out io.Writer, now time.Time) error {
++	if len(args) != 4 {
++		return errUsage
++	}
++	product, err := state.Catalog.Get(args[0])
++	if err != nil {
++		return err
++	}
++	from, to := args[1], args[2]
++	quantity, err := number(args[3])
++	if err != nil {
++		return err
++	}
++	if err := state.Ledger.Transfer(product.SKU, from, to, quantity, now); err != nil {
++		return err
++	}
++	level := state.Ledger.Level(product.SKU)
++	fmt.Fprintf(out, "%s: %d on hand at %s, %d at %s\n", product.SKU, onHandAt(level, from), from, onHandAt(level, to), to)
++	return nil
++}
++
++func onHandAt(level stock.Level, location string) int {
++	for _, here := range level.Locations {
++		if here.Location == location {
++			return here.OnHand
++		}
++	}
++	return 0
++}
++
+ func levels(state *snapshot.State, out io.Writer) error {
+ 	for _, level := range state.Ledger.Levels() {
+ 		fmt.Fprintf(out, "%-12s %4d on hand %4d reserved %4d available\n", level.SKU, level.OnHand, level.Reserved, level.Available())
++		for _, here := range level.Locations {
++			fmt.Fprintf(out, "  %-10s %4d on hand %4d reserved %4d available\n", here.Location, here.OnHand, here.Reserved, here.Available())
++		}
+ 	}
+ 	return nil
+ }
+diff --git a/internal/httpapi/json.go b/internal/httpapi/json.go
+index cd3bc27..b7b1b89 100644
+--- a/internal/httpapi/json.go
++++ b/internal/httpapi/json.go
+@@ -42,7 +42,8 @@ func statusOf(err error) int {
+ 		return http.StatusNotFound
+ 	case errors.As(err, &shortage), errors.Is(err, orders.ErrNotOpen):
+ 		return http.StatusConflict
+-	case errors.Is(err, errBadRequest), errors.Is(err, stock.ErrQuantity), errors.Is(err, orders.ErrEmpty):
++	case errors.Is(err, errBadRequest), errors.Is(err, stock.ErrQuantity), errors.Is(err, stock.ErrLocation),
++		errors.Is(err, stock.ErrSameLocation), errors.Is(err, orders.ErrEmpty):
+ 		return http.StatusBadRequest
+ 	}
+ 	return http.StatusInternalServerError
+diff --git a/internal/httpapi/server.go b/internal/httpapi/server.go
+index 2fe4998..ecbcb33 100644
+--- a/internal/httpapi/server.go
++++ b/internal/httpapi/server.go
+@@ -26,6 +26,7 @@ func New(state *snapshot.State, now func() time.Time, save func() error) http.Ha
+ 	mux.HandleFunc("GET /levels/{sku}", s.read(s.getLevel))
+ 	mux.HandleFunc("GET /levels/{sku}/movements", s.read(s.listMovements))
+ 	mux.HandleFunc("POST /levels/{sku}/receive", s.write(s.receive))
++	mux.HandleFunc("POST /levels/{sku}/transfer", s.write(s.transfer))
+ 	mux.HandleFunc("GET /orders", s.read(s.listOrders))
+ 	mux.HandleFunc("POST /orders", s.write(s.placeOrder))
+ 	mux.HandleFunc("POST /orders/{id}/fulfil", s.write(s.fulfilOrder))
+diff --git a/internal/httpapi/server_test.go b/internal/httpapi/server_test.go
+index bc1ea1b..7d40c21 100644
+--- a/internal/httpapi/server_test.go
++++ b/internal/httpapi/server_test.go
+@@ -38,21 +38,46 @@ func expect(t *testing.T, h http.Handler, method, path, body string, status int,
+ 
+ func TestStock(t *testing.T) {
+ 	h, saves := shop(t)
+-	expect(t, h, "GET", "/levels/TEA", "", 200, `{"sku":"TEA","onHand":0,"reserved":0,"available":0}`)
+-	expect(t, h, "POST", "/levels/TEA/receive", `{"quantity":8}`, 201, `"onHand":8`)
++	expect(t, h, "GET", "/levels/TEA", "", 200, `{"sku":"TEA","onHand":0,"reserved":0,"available":0,"locations":[]}`)
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","quantity":8}`, 201, `"onHand":8`)
+ 	expect(t, h, "GET", "/levels", "", 200, `[{"sku":"TEA","onHand":8`)
+-	expect(t, h, "GET", "/levels/TEA/movements", "", 200, `"kind":"received"`)
+-	expect(t, h, "POST", "/levels/TEA/receive", `{"quantity":0}`, 400, "must be positive")
+-	expect(t, h, "POST", "/levels/TEA/receive", `{"qty":1}`, 400, "unknown field")
+-	expect(t, h, "POST", "/levels/RUM/receive", `{"quantity":1}`, 404, "unknown product")
++	expect(t, h, "GET", "/levels/TEA/movements", "", 200, `"kind":"received","sku":"TEA","location":"shop","quantity":8`)
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","quantity":0}`, 400, "must be positive")
++	expect(t, h, "POST", "/levels/TEA/receive", `{"quantity":1}`, 400, "location needs a name")
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","qty":1}`, 400, "unknown field")
++	expect(t, h, "POST", "/levels/RUM/receive", `{"location":"shop","quantity":1}`, 404, "unknown product")
+ 	if *saves != 1 {
+ 		t.Errorf("saved %d times, want once", *saves)
+ 	}
+ }
+ 
++func TestLocations(t *testing.T) {
++	h, saves := shop(t)
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"warehouse","quantity":8}`, 201, "")
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","quantity":2}`, 201,
++		`{"sku":"TEA","onHand":10,"reserved":0,"available":10,"locations":[`+
++			`{"location":"shop","onHand":2,"reserved":0,"available":2},`+
++			`{"location":"warehouse","onHand":8,"reserved":0,"available":8}]}`)
++	expect(t, h, "POST", "/levels/TEA/transfer", `{"from":"warehouse","to":"shop","quantity":3}`, 201,
++		`"locations":[{"location":"shop","onHand":5,"reserved":0,"available":5},{"location":"warehouse","onHand":5,"reserved":0,"available":5}]`)
++	expect(t, h, "GET", "/levels/TEA/movements", "", 200, `"kind":"transferred","sku":"TEA","location":"warehouse","to":"shop","quantity":3`)
++	expect(t, h, "POST", "/orders", `{"customer":"Ada","lines":[{"sku":"TEA","quantity":7}]}`, 201, "")
++	expect(t, h, "GET", "/levels/TEA", "", 200,
++		`"locations":[{"location":"shop","onHand":5,"reserved":5,"available":0},{"location":"warehouse","onHand":5,"reserved":2,"available":3}]`)
++	expect(t, h, "POST", "/levels/TEA/transfer", `{"from":"warehouse","to":"shop","quantity":4}`, 409, "not enough TEA at warehouse")
++	expect(t, h, "POST", "/levels/TEA/transfer", `{"from":"shop","to":"shop","quantity":1}`, 400, "two different locations")
++	expect(t, h, "POST", "/levels/TEA/transfer", `{"from":"shop","quantity":1}`, 400, "location needs a name")
++	expect(t, h, "POST", "/levels/TEA/transfer", `{"from":"warehouse","to":"shop","quantity":0}`, 400, "must be positive")
++	expect(t, h, "POST", "/levels/TEA/transfer", `{"from":"warehouse","to":"shop","qty":1}`, 400, "unknown field")
++	expect(t, h, "POST", "/levels/RUM/transfer", `{"from":"warehouse","to":"shop","quantity":1}`, 404, "unknown product")
++	if *saves != 4 {
++		t.Errorf("saved %d times, want 4", *saves)
++	}
++}
++
+ func TestOrders(t *testing.T) {
+ 	h, _ := shop(t)
+-	expect(t, h, "POST", "/levels/TEA/receive", `{"quantity":8}`, 201, "")
++	expect(t, h, "POST", "/levels/TEA/receive", `{"location":"shop","quantity":8}`, 201, "")
+ 	expect(t, h, "POST", "/orders", `{"customer":"Ada","lines":[{"sku":"TEA","quantity":3}]}`, 201, `"id":"O0001"`)
+ 	expect(t, h, "GET", "/levels/TEA", "", 200, `"available":5`)
+ 	expect(t, h, "GET", "/reports/low-stock", "", 200, `"sku":"TEA"`)
+diff --git a/internal/httpapi/stock.go b/internal/httpapi/stock.go
+index c6cc142..cf4a004 100644
+--- a/internal/httpapi/stock.go
++++ b/internal/httpapi/stock.go
+@@ -8,14 +8,26 @@ import (
+ )
+ 
+ type levelJSON struct {
+-	SKU       string `json:"sku"`
++	SKU       string         `json:"sku"`
++	OnHand    int            `json:"onHand"`
++	Reserved  int            `json:"reserved"`
++	Available int            `json:"available"`
++	Locations []locationJSON `json:"locations"`
++}
++
++type locationJSON struct {
++	Location  string `json:"location"`
+ 	OnHand    int    `json:"onHand"`
+ 	Reserved  int    `json:"reserved"`
+ 	Available int    `json:"available"`
+ }
+ 
+ func toLevelJSON(l stock.Level) levelJSON {
+-	return levelJSON{SKU: l.SKU, OnHand: l.OnHand, Reserved: l.Reserved, Available: l.Available()}
++	locations := []locationJSON{}
++	for _, here := range l.Locations {
++		locations = append(locations, locationJSON{Location: here.Location, OnHand: here.OnHand, Reserved: here.Reserved, Available: here.Available()})
++	}
++	return levelJSON{SKU: l.SKU, OnHand: l.OnHand, Reserved: l.Reserved, Available: l.Available(), Locations: locations}
+ }
+ 
+ func (s *Server) listLevels(*http.Request) (any, error) {
+@@ -48,12 +60,32 @@ func (s *Server) receive(r *http.Request) (any, error) {
+ 		return nil, err
+ 	}
+ 	var body struct {
+-		Quantity int `json:"quantity"`
++		Location string `json:"location"`
++		Quantity int    `json:"quantity"`
++	}
++	if err := decode(r, &body); err != nil {
++		return nil, err
++	}
++	if err := s.state.Ledger.Receive(product.SKU, body.Location, body.Quantity, s.now()); err != nil {
++		return nil, err
++	}
++	return toLevelJSON(s.state.Ledger.Level(product.SKU)), nil
++}
++
++func (s *Server) transfer(r *http.Request) (any, error) {
++	product, err := s.state.Catalog.Get(r.PathValue("sku"))
++	if err != nil {
++		return nil, err
++	}
++	var body struct {
++		From     string `json:"from"`
++		To       string `json:"to"`
++		Quantity int    `json:"quantity"`
+ 	}
+ 	if err := decode(r, &body); err != nil {
+ 		return nil, err
+ 	}
+-	if err := s.state.Ledger.Receive(product.SKU, body.Quantity, s.now()); err != nil {
++	if err := s.state.Ledger.Transfer(product.SKU, body.From, body.To, body.Quantity, s.now()); err != nil {
+ 		return nil, err
+ 	}
+ 	return toLevelJSON(s.state.Ledger.Level(product.SKU)), nil
+diff --git a/internal/orders/service_test.go b/internal/orders/service_test.go
+index fdb4560..4b24281 100644
+--- a/internal/orders/service_test.go
++++ b/internal/orders/service_test.go
+@@ -18,12 +18,36 @@ func shop(t *testing.T) (*Service, *stock.Ledger) {
+ 		t.Fatal(err)
+ 	}
+ 	l := stock.NewLedger()
+-	if err := errors.Join(l.Receive("TEA", 10, noon), l.Receive("CUP", 2, noon)); err != nil {
++	if err := errors.Join(l.Receive("TEA", "shop", 10, noon), l.Receive("CUP", "shop", 2, noon)); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	return NewService(c, l), l
+ }
+ 
++func TestAnOrderCanTakeFromBothLocations(t *testing.T) {
++	s, l := shop(t)
++	if err := l.Receive("TEA", "warehouse", 5, noon); err != nil {
++		t.Fatal(err)
++	}
++	order, err := s.Place("Ada", []Request{{"TEA", 13}}, noon)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got := l.Level("TEA"); got.Reserved != 13 || got.Locations[0].Reserved != 10 || got.Locations[1].Reserved != 3 {
++		t.Errorf("tea = %+v", got)
++	}
++	if _, err := s.Fulfil(order.ID, noon); err != nil {
++		t.Fatal(err)
++	}
++	if got := l.Level("TEA"); got.OnHand != 2 || got.Reserved != 0 || got.Locations[1].OnHand != 2 {
++		t.Errorf("tea = %+v", got)
++	}
++	var shortage *stock.ShortageError
++	if _, err := s.Place("Ada", []Request{{"TEA", 3}}, noon); !errors.As(err, &shortage) || shortage.Available != 2 {
++		t.Errorf("error = %v, want a shortage with 2 available", err)
++	}
++}
++
+ func TestPlaceReservesTheLines(t *testing.T) {
+ 	s, l := shop(t)
+ 	order, err := s.Place("Ada", []Request{{"TEA", 3}, {"CUP", 1}}, noon)
+diff --git a/internal/report/report_test.go b/internal/report/report_test.go
+index ee56174..9b8fdc7 100644
+--- a/internal/report/report_test.go
++++ b/internal/report/report_test.go
+@@ -23,7 +23,7 @@ func shop(t *testing.T) (*catalog.Catalog, *stock.Ledger) {
+ 		t.Fatal(err)
+ 	}
+ 	l := stock.NewLedger()
+-	if err := errors.Join(l.Receive("TEA", 10, noon), l.Receive("CUP", 2, noon), l.Reserve("TEA", 5, noon)); err != nil {
++	if err := errors.Join(l.Receive("TEA", "shop", 4, noon), l.Receive("TEA", "warehouse", 6, noon), l.Receive("CUP", "warehouse", 2, noon), l.Reserve("TEA", 5, noon)); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	return c, l
+diff --git a/internal/seed/seed.go b/internal/seed/seed.go
+index ee10b5d..6c320cb 100644
+--- a/internal/seed/seed.go
++++ b/internal/seed/seed.go
+@@ -9,26 +9,37 @@ import (
+ 	"stockroom/internal/stock"
+ )
+ 
++type delivery struct {
++	location string
++	quantity int
++}
++
+ var products = []struct {
+ 	catalog.Product
+-	quantity int
++	deliveries []delivery
+ }{
+-	{catalog.Product{SKU: "TEA-GREEN", Name: "Green tea 100 g", PriceCents: 450, ReorderAt: 10}, 40},
+-	{catalog.Product{SKU: "TEA-BLACK", Name: "Black tea 100 g", PriceCents: 420, ReorderAt: 10}, 12},
+-	{catalog.Product{SKU: "CUP-BLUE", Name: "Blue cup", PriceCents: 900, ReorderAt: 6}, 18},
+-	{catalog.Product{SKU: "POT-IRON", Name: "Iron teapot", PriceCents: 5400, ReorderAt: 2}, 2},
++	{catalog.Product{SKU: "TEA-GREEN", Name: "Green tea 100 g", PriceCents: 450, ReorderAt: 10}, []delivery{{"shop", 10}, {"warehouse", 30}}},
++	{catalog.Product{SKU: "TEA-BLACK", Name: "Black tea 100 g", PriceCents: 420, ReorderAt: 10}, []delivery{{"shop", 12}}},
++	{catalog.Product{SKU: "CUP-BLUE", Name: "Blue cup", PriceCents: 900, ReorderAt: 6}, []delivery{{"shop", 6}, {"warehouse", 12}}},
++	{catalog.Product{SKU: "POT-IRON", Name: "Iron teapot", PriceCents: 5400, ReorderAt: 2}, []delivery{{"warehouse", 2}}},
+ }
+ 
+-// Fill adds the sample products, a delivery of each a week ago, and two orders.
++// Fill adds the sample products, deliveries of each to the shop or the warehouse a week ago,
++// a transfer from the warehouse to the shop, and two orders.
+ func Fill(c *catalog.Catalog, l *stock.Ledger, o *orders.Service, now time.Time) error {
+ 	for _, p := range products {
+ 		if err := c.Add(p.Product); err != nil {
+ 			return err
+ 		}
+-		if err := l.Receive(p.SKU, p.quantity, now.AddDate(0, 0, -7)); err != nil {
+-			return err
++		for _, d := range p.deliveries {
++			if err := l.Receive(p.SKU, d.location, d.quantity, now.AddDate(0, 0, -7)); err != nil {
++				return err
++			}
+ 		}
+ 	}
++	if err := l.Transfer("TEA-GREEN", "warehouse", "shop", 5, now.AddDate(0, 0, -3)); err != nil {
++		return err
++	}
+ 	first, err := o.Place("Ada Moreau", []orders.Request{{SKU: "TEA-GREEN", Quantity: 4}, {SKU: "CUP-BLUE", Quantity: 2}}, now.AddDate(0, 0, -2))
+ 	if err != nil {
+ 		return err
+diff --git a/internal/snapshot/snapshot.go b/internal/snapshot/snapshot.go
+index b0956a9..609e063 100644
+--- a/internal/snapshot/snapshot.go
++++ b/internal/snapshot/snapshot.go
+@@ -40,6 +40,7 @@ func Load(path string) (*State, error) {
+ 			return nil, fmt.Errorf("%s: %w", path, err)
+ 		}
+ 	}
++	upgrade(&saved)
+ 	products, err := catalog.New(saved.Products...)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("%s: %w", path, err)
+@@ -48,6 +49,23 @@ func Load(path string) (*State, error) {
+ 	return &State{Catalog: products, Ledger: ledger, Orders: orders.NewService(products, ledger, saved.Orders...)}, nil
+ }
+ 
++// firstLocation is where all the stock was before there were locations.
++const firstLocation = "shop"
++
++// upgrade puts the levels and movements of a file written before there were locations at the first location.
++func upgrade(saved *file) {
++	for i, level := range saved.Levels {
++		if len(level.Locations) == 0 && (level.OnHand != 0 || level.Reserved != 0) {
++			saved.Levels[i].Locations = []stock.LocationLevel{{Location: firstLocation, OnHand: level.OnHand, Reserved: level.Reserved}}
++		}
++	}
++	for i := range saved.Movements {
++		if saved.Movements[i].Location == "" {
++			saved.Movements[i].Location = firstLocation
++		}
++	}
++}
++
+ // Save writes the state next to the file and then moves it over it, so that a crash leaves the old one whole.
+ func Save(path string, s *State) error {
+ 	content, err := json.MarshalIndent(file{
+diff --git a/internal/snapshot/snapshot_test.go b/internal/snapshot/snapshot_test.go
+index b218af4..abde04f 100644
+--- a/internal/snapshot/snapshot_test.go
++++ b/internal/snapshot/snapshot_test.go
+@@ -8,6 +8,7 @@ import (
+ 	"time"
+ 
+ 	"stockroom/internal/seed"
++	"stockroom/internal/stock"
+ )
+ 
+ func TestSaveAndLoad(t *testing.T) {
+@@ -31,6 +32,64 @@ func TestSaveAndLoad(t *testing.T) {
+ 	}
+ }
+ 
++func TestSaveAndLoadKeepTheLocations(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "shop.json")
++	state, err := Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := seed.Fill(state.Catalog, state.Ledger, state.Orders, time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)); err != nil {
++		t.Fatal(err)
++	}
++	if err := Save(path, state); err != nil {
++		t.Fatal(err)
++	}
++	again, err := Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := []stock.LocationLevel{{Location: "shop", OnHand: 15}, {Location: "warehouse", OnHand: 21}}
++	if got := again.Ledger.Level("TEA-GREEN").Locations; !reflect.DeepEqual(got, want) {
++		t.Errorf("TEA-GREEN locations = %+v, want %+v", got, want)
++	}
++	var transfers []stock.Movement
++	for _, m := range again.Ledger.Movements("TEA-GREEN") {
++		if m.Kind == stock.Transferred {
++			transfers = append(transfers, m)
++		}
++	}
++	if len(transfers) != 1 || transfers[0].Location != "warehouse" || transfers[0].To != "shop" {
++		t.Errorf("transfers = %+v", transfers)
++	}
++}
++
++func TestLoadPutsAnOldFileAtTheShop(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "shop.json")
++	old := `{
++  "products": [{"sku": "TEA", "name": "Green tea", "priceCents": 450, "reorderAt": 5}],
++  "levels": [{"sku": "TEA", "onHand": 8, "reserved": 3}],
++  "movements": [{"at": "2026-03-20T12:00:00Z", "kind": "received", "sku": "TEA", "quantity": 8},
++                {"at": "2026-03-20T12:00:00Z", "kind": "reserved", "sku": "TEA", "quantity": 3}],
++  "orders": []
++}`
++	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	state, err := Load(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := stock.Level{SKU: "TEA", OnHand: 8, Reserved: 3, Locations: []stock.LocationLevel{{Location: "shop", OnHand: 8, Reserved: 3}}}
++	if got := state.Ledger.Level("TEA"); !reflect.DeepEqual(got, want) {
++		t.Errorf("level = %+v, want %+v", got, want)
++	}
++	for _, m := range state.Ledger.Movements("") {
++		if m.Location != "shop" {
++			t.Errorf("movement %+v is not at the shop", m)
++		}
++	}
++}
++
+ func TestLoadRefusesABrokenFile(t *testing.T) {
+ 	path := filepath.Join(t.TempDir(), "shop.json")
+ 	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+diff --git a/internal/stock/errors.go b/internal/stock/errors.go
+index 765353e..d36a766 100644
+--- a/internal/stock/errors.go
++++ b/internal/stock/errors.go
+@@ -5,16 +5,28 @@ import (
+ 	"fmt"
+ )
+ 
+-// ErrQuantity is returned for a quantity that is not positive.
+-var ErrQuantity = errors.New("the quantity must be positive")
++var (
++	// ErrQuantity is returned for a quantity that is not positive.
++	ErrQuantity = errors.New("the quantity must be positive")
++	// ErrLocation is returned for a location without a name.
++	ErrLocation = errors.New("a location needs a name")
++	// ErrSameLocation is returned for a transfer from a location to itself.
++	ErrSameLocation = errors.New("a transfer needs two different locations")
++)
+ 
+ // ShortageError says that there is less of a product than was asked for.
+ type ShortageError struct {
+-	SKU       string
++	SKU string
++	// Location is where the stock was short; it is empty when all the locations together are.
++	Location  string
+ 	Asked     int
+ 	Available int
+ }
+ 
+ func (e *ShortageError) Error() string {
+-	return fmt.Sprintf("not enough %s: asked for %d, %d available", e.SKU, e.Asked, e.Available)
++	where := ""
++	if e.Location != "" {
++		where = " at " + e.Location
++	}
++	return fmt.Sprintf("not enough %s%s: asked for %d, %d available", e.SKU, where, e.Asked, e.Available)
+ }
+diff --git a/internal/stock/ledger.go b/internal/stock/ledger.go
+index 0a20384..4dc2edf 100644
+--- a/internal/stock/ledger.go
++++ b/internal/stock/ledger.go
+@@ -1,105 +1,159 @@
+ package stock
+ 
+ import (
++	"cmp"
+ 	"maps"
+ 	"slices"
+ 	"strings"
+ 	"time"
+ )
+ 
+-// Ledger keeps the level of every product and the movements that led to it.
++// Ledger keeps the level of every product at every location, and the movements that led to it.
+ // It is not safe for concurrent use.
+ type Ledger struct {
+-	levels    map[string]*Level
++	// stock is by SKU, then by location.
++	stock     map[string]map[string]*LocationLevel
+ 	movements []Movement
+ }
+ 
+ // NewLedger returns an empty ledger.
+ func NewLedger() *Ledger {
+-	return &Ledger{levels: map[string]*Level{}}
++	return &Ledger{stock: map[string]map[string]*LocationLevel{}}
+ }
+ 
+ // Restore returns a ledger with the levels and movements of an earlier one.
++// The totals of a level are worked out again from its locations.
+ func Restore(levels []Level, movements []Movement) *Ledger {
+ 	l := NewLedger()
+ 	for _, level := range levels {
+-		l.levels[level.SKU] = &level
++		product := l.product(level.SKU)
++		for _, here := range level.Locations {
++			product[here.Location] = &LocationLevel{Location: here.Location, OnHand: here.OnHand, Reserved: here.Reserved}
++		}
+ 	}
+ 	l.movements = slices.Clone(movements)
+ 	return l
+ }
+ 
+-// Receive puts a delivery on the shelf.
+-func (l *Ledger) Receive(sku string, quantity int, at time.Time) error {
++// Receive puts a delivery at a location.
++func (l *Ledger) Receive(sku, location string, quantity int, at time.Time) error {
+ 	if quantity <= 0 {
+ 		return ErrQuantity
+ 	}
+-	level, ok := l.levels[sku]
+-	if !ok {
+-		level = &Level{SKU: sku}
+-		l.levels[sku] = level
++	if err := checkLocation(location); err != nil {
++		return err
+ 	}
+-	level.OnHand += quantity
+-	l.record(Received, sku, quantity, at)
++	l.at(sku, location).OnHand += quantity
++	l.record(Movement{At: at, Kind: Received, SKU: sku, Location: location, Quantity: quantity})
+ 	return nil
+ }
+ 
+-// Reserve promises stock to an order. It stays on the shelf until it is shipped.
++// Reserve promises stock to an order. It stays where it is until it is shipped.
++// It takes from the location with the most available first, the first by name of those with as much,
++// and goes on to the next when that is not enough: one movement per location it took from.
+ func (l *Ledger) Reserve(sku string, quantity int, at time.Time) error {
+ 	if quantity <= 0 {
+ 		return ErrQuantity
+ 	}
+-	level := l.levels[sku]
+-	if level == nil || level.Available() < quantity {
+-		return &ShortageError{SKU: sku, Asked: quantity, Available: l.Level(sku).Available()}
++	if available := l.Level(sku).Available(); available < quantity {
++		return &ShortageError{SKU: sku, Asked: quantity, Available: available}
++	}
++	places := l.byName(sku)
++	// The sort is stable: locations with as much available stay in the order of their names.
++	slices.SortStableFunc(places, func(a, b *LocationLevel) int { return cmp.Compare(b.Available(), a.Available()) })
++	left := quantity
++	for _, here := range places {
++		take := min(left, here.Available())
++		if take <= 0 {
++			continue
++		}
++		here.Reserved += take
++		l.record(Movement{At: at, Kind: Reserved, SKU: sku, Location: here.Location, Quantity: take})
++		if left -= take; left == 0 {
++			break
++		}
+ 	}
+-	level.Reserved += quantity
+-	l.record(Reserved, sku, quantity, at)
+ 	return nil
+ }
+ 
+ // Release takes back a promise: the order was cancelled.
++// It gives back what was reserved at each location, in the order of their names, until the quantity is reached.
+ func (l *Ledger) Release(sku string, quantity int, at time.Time) error {
++	return l.unreserve(Released, sku, quantity, at)
++}
++
++// Ship takes reserved stock away.
++// It takes what was reserved at each location, in the order of their names, until the quantity is reached.
++func (l *Ledger) Ship(sku string, quantity int, at time.Time) error {
++	return l.unreserve(Shipped, sku, quantity, at)
++}
++
++func (l *Ledger) unreserve(kind Kind, sku string, quantity int, at time.Time) error {
+ 	if quantity <= 0 {
+ 		return ErrQuantity
+ 	}
+-	level := l.levels[sku]
+-	if level == nil || level.Reserved < quantity {
+-		return &ShortageError{SKU: sku, Asked: quantity, Available: l.Level(sku).Reserved}
++	if reserved := l.Level(sku).Reserved; reserved < quantity {
++		return &ShortageError{SKU: sku, Asked: quantity, Available: reserved}
++	}
++	left := quantity
++	for _, here := range l.byName(sku) {
++		take := min(left, here.Reserved)
++		if take <= 0 {
++			continue
++		}
++		here.Reserved -= take
++		if kind == Shipped {
++			here.OnHand -= take
++		}
++		l.record(Movement{At: at, Kind: kind, SKU: sku, Location: here.Location, Quantity: take})
++		if left -= take; left == 0 {
++			break
++		}
+ 	}
+-	level.Reserved -= quantity
+-	l.record(Released, sku, quantity, at)
+ 	return nil
+ }
+ 
+-// Ship takes reserved stock off the shelf.
+-func (l *Ledger) Ship(sku string, quantity int, at time.Time) error {
++// Transfer moves available stock from one location to another. Reserved stock stays where it is.
++func (l *Ledger) Transfer(sku, from, to string, quantity int, at time.Time) error {
+ 	if quantity <= 0 {
+ 		return ErrQuantity
+ 	}
+-	level := l.levels[sku]
+-	if level == nil || level.Reserved < quantity {
+-		return &ShortageError{SKU: sku, Asked: quantity, Available: l.Level(sku).Reserved}
++	if err := cmp.Or(checkLocation(from), checkLocation(to)); err != nil {
++		return err
++	}
++	if from == to {
++		return ErrSameLocation
+ 	}
+-	level.OnHand -= quantity
+-	level.Reserved -= quantity
+-	l.record(Shipped, sku, quantity, at)
++	source := l.stock[sku][from]
++	if source == nil || source.Available() < quantity {
++		available := 0
++		if source != nil {
++			available = source.Available()
++		}
++		return &ShortageError{SKU: sku, Location: from, Asked: quantity, Available: available}
++	}
++	source.OnHand -= quantity
++	l.at(sku, to).OnHand += quantity
++	l.record(Movement{At: at, Kind: Transferred, SKU: sku, Location: from, To: to, Quantity: quantity})
+ 	return nil
+ }
+ 
+-// Level returns how much of a product there is: nothing, for one that was never received.
++// Level returns how much of a product there is, in all and at each location: nothing, for one that was never received.
+ func (l *Ledger) Level(sku string) Level {
+-	if level := l.levels[sku]; level != nil {
+-		return *level
++	level := Level{SKU: sku, Locations: []LocationLevel{}}
++	for _, here := range l.byName(sku) {
++		level.OnHand += here.OnHand
++		level.Reserved += here.Reserved
++		level.Locations = append(level.Locations, *here)
+ 	}
+-	return Level{SKU: sku}
++	return level
+ }
+ 
+ // Levels returns every level, ordered by SKU.
+ func (l *Ledger) Levels() []Level {
+ 	levels := []Level{}
+-	for _, sku := range slices.SortedFunc(maps.Keys(l.levels), strings.Compare) {
+-		levels = append(levels, *l.levels[sku])
++	for _, sku := range slices.SortedFunc(maps.Keys(l.stock), strings.Compare) {
++		levels = append(levels, l.Level(sku))
+ 	}
+ 	return levels
+ }
+@@ -115,6 +169,44 @@ func (l *Ledger) Movements(sku string) []Movement {
+ 	return found
+ }
+ 
+-func (l *Ledger) record(kind Kind, sku string, quantity int, at time.Time) {
+-	l.movements = append(l.movements, Movement{At: at, Kind: kind, SKU: sku, Quantity: quantity})
++func (l *Ledger) record(m Movement) {
++	l.movements = append(l.movements, m)
++}
++
++// product returns the locations of a product, which it adds when it is new.
++func (l *Ledger) product(sku string) map[string]*LocationLevel {
++	product := l.stock[sku]
++	if product == nil {
++		product = map[string]*LocationLevel{}
++		l.stock[sku] = product
++	}
++	return product
++}
++
++// at returns the level of a product at a location, which it adds when it is new.
++func (l *Ledger) at(sku, location string) *LocationLevel {
++	product := l.product(sku)
++	here := product[location]
++	if here == nil {
++		here = &LocationLevel{Location: location}
++		product[location] = here
++	}
++	return here
++}
++
++// byName returns the levels of a product at its locations, ordered by name. They are the ledger's own.
++func (l *Ledger) byName(sku string) []*LocationLevel {
++	product := l.stock[sku]
++	places := make([]*LocationLevel, 0, len(product))
++	for _, name := range slices.Sorted(maps.Keys(product)) {
++		places = append(places, product[name])
++	}
++	return places
++}
++
++func checkLocation(location string) error {
++	if strings.TrimSpace(location) == "" {
++		return ErrLocation
++	}
++	return nil
+ }
+diff --git a/internal/stock/ledger_test.go b/internal/stock/ledger_test.go
+index ee72448..c7718f7 100644
+--- a/internal/stock/ledger_test.go
++++ b/internal/stock/ledger_test.go
+@@ -12,15 +12,50 @@ var noon = time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+ func filled(t *testing.T) *Ledger {
+ 	t.Helper()
+ 	l := NewLedger()
+-	if err := l.Receive("TEA", 10, noon); err != nil {
++	if err := l.Receive("TEA", "shop", 10, noon); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	return l
+ }
+ 
++// split has 4 TEA in the shop and 6 in the warehouse.
++func split(t *testing.T) *Ledger {
++	t.Helper()
++	l := NewLedger()
++	if err := errors.Join(l.Receive("TEA", "warehouse", 6, noon), l.Receive("TEA", "shop", 4, noon)); err != nil {
++		t.Fatal(err)
++	}
++	return l
++}
++
++func at(level Level) map[string][2]int {
++	found := map[string][2]int{}
++	for _, here := range level.Locations {
++		found[here.Location] = [2]int{here.OnHand, here.Reserved}
++	}
++	return found
++}
++
++func want(t *testing.T, l *Ledger, locations map[string][2]int) {
++	t.Helper()
++	if got := at(l.Level("TEA")); !reflect.DeepEqual(got, locations) {
++		t.Errorf("TEA [on hand, reserved] by location = %v, want %v", got, locations)
++	}
++}
++
++func lastMovements(l *Ledger, n int) []Movement {
++	all := l.Movements("")
++	var found []Movement
++	for _, m := range all[len(all)-n:] {
++		m.At = time.Time{}
++		found = append(found, m)
++	}
++	return found
++}
++
+ func TestReceiveAddsToTheShelf(t *testing.T) {
+ 	l := filled(t)
+-	if err := l.Receive("TEA", 5, noon); err != nil {
++	if err := l.Receive("TEA", "shop", 5, noon); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	if got := l.Level("TEA"); got.OnHand != 15 || got.Available() != 15 {
+@@ -28,6 +63,43 @@ func TestReceiveAddsToTheShelf(t *testing.T) {
+ 	}
+ }
+ 
++func TestReceiveRefusesAnEmptyLocation(t *testing.T) {
++	l := filled(t)
++	for _, location := range []string{"", "  "} {
++		if err := l.Receive("TEA", location, 5, noon); !errors.Is(err, ErrLocation) {
++			t.Errorf("error = %v, want ErrLocation", err)
++		}
++	}
++	if n := len(l.Movements("")); n != 1 {
++		t.Errorf("%d movements, want 1", n)
++	}
++}
++
++func TestLevelIsByLocationAndInAll(t *testing.T) {
++	l := split(t)
++	if err := l.Receive("TEA", "attic", 1, noon); err != nil {
++		t.Fatal(err)
++	}
++	got := l.Level("TEA")
++	wanted := Level{SKU: "TEA", OnHand: 11, Locations: []LocationLevel{
++		{Location: "attic", OnHand: 1}, {Location: "shop", OnHand: 4}, {Location: "warehouse", OnHand: 6},
++	}}
++	if !reflect.DeepEqual(got, wanted) {
++		t.Errorf("level = %+v, want %+v", got, wanted)
++	}
++	if got := l.Level("RUM"); got.OnHand != 0 || got.Locations == nil || len(got.Locations) != 0 {
++		t.Errorf("unknown level = %+v", got)
++	}
++}
++
++func TestLevelIsACopy(t *testing.T) {
++	l := split(t)
++	l.Level("TEA").Locations[0].OnHand = 100
++	if got := l.Level("TEA").OnHand; got != 10 {
++		t.Errorf("on hand = %d after changing a copy", got)
++	}
++}
++
+ func TestReserveKeepsTheStockOnTheShelf(t *testing.T) {
+ 	l := filled(t)
+ 	if err := l.Reserve("TEA", 4, noon); err != nil {
+@@ -38,6 +110,45 @@ func TestReserveKeepsTheStockOnTheShelf(t *testing.T) {
+ 	}
+ }
+ 
++func TestReserveTakesFromTheLocationWithTheMostFirst(t *testing.T) {
++	l := split(t)
++	if err := l.Reserve("TEA", 3, noon); err != nil {
++		t.Fatal(err)
++	}
++	want(t, l, map[string][2]int{"shop": {4, 0}, "warehouse": {6, 3}})
++	// Now both have 3 available: the shop goes first by name.
++	if err := l.Reserve("TEA", 2, noon); err != nil {
++		t.Fatal(err)
++	}
++	want(t, l, map[string][2]int{"shop": {4, 2}, "warehouse": {6, 3}})
++}
++
++func TestReserveSplitsOverLocations(t *testing.T) {
++	l := split(t)
++	if err := l.Reserve("TEA", 8, noon); err != nil {
++		t.Fatal(err)
++	}
++	want(t, l, map[string][2]int{"shop": {4, 2}, "warehouse": {6, 6}})
++	wanted := []Movement{
++		{Kind: Reserved, SKU: "TEA", Location: "warehouse", Quantity: 6},
++		{Kind: Reserved, SKU: "TEA", Location: "shop", Quantity: 2},
++	}
++	if got := lastMovements(l, 2); !reflect.DeepEqual(got, wanted) {
++		t.Errorf("movements = %+v, want %+v", got, wanted)
++	}
++}
++
++func TestReserveSkipsLocationsWithNothingAvailable(t *testing.T) {
++	l := split(t)
++	if err := errors.Join(l.Reserve("TEA", 6, noon), l.Reserve("TEA", 4, noon)); err != nil {
++		t.Fatal(err)
++	}
++	want(t, l, map[string][2]int{"shop": {4, 4}, "warehouse": {6, 6}})
++	if n := len(l.Movements("")); n != 4 {
++		t.Errorf("%d movements, want 4", n)
++	}
++}
++
+ func TestReserveRefusesMoreThanIsAvailable(t *testing.T) {
+ 	l := filled(t)
+ 	if err := l.Reserve("TEA", 7, noon); err != nil {
+@@ -52,6 +163,18 @@ func TestReserveRefusesMoreThanIsAvailable(t *testing.T) {
+ 	}
+ }
+ 
++func TestReserveRefusesOnlyWhenAllLocationsAreShort(t *testing.T) {
++	l := split(t)
++	var shortage *ShortageError
++	if err := l.Reserve("TEA", 11, noon); !errors.As(err, &shortage) || shortage.Available != 10 || shortage.Location != "" {
++		t.Errorf("error = %v, want a shortage with 10 available in all", err)
++	}
++	want(t, l, map[string][2]int{"shop": {4, 0}, "warehouse": {6, 0}})
++	if n := len(l.Movements("")); n != 2 {
++		t.Errorf("%d movements, want 2: a refused reservation moves nothing", n)
++	}
++}
++
+ func TestReleaseAndShip(t *testing.T) {
+ 	l := filled(t)
+ 	if err := errors.Join(l.Reserve("TEA", 6, noon), l.Release("TEA", 2, noon), l.Ship("TEA", 4, noon)); err != nil {
+@@ -65,6 +188,115 @@ func TestReleaseAndShip(t *testing.T) {
+ 	}
+ }
+ 
++func TestReleaseGoesByLocationName(t *testing.T) {
++	l := split(t)
++	if err := l.Reserve("TEA", 9, noon); err != nil { // warehouse 6, shop 3
++		t.Fatal(err)
++	}
++	if err := l.Release("TEA", 5, noon); err != nil {
++		t.Fatal(err)
++	}
++	want(t, l, map[string][2]int{"shop": {4, 0}, "warehouse": {6, 4}})
++	wanted := []Movement{
++		{Kind: Released, SKU: "TEA", Location: "shop", Quantity: 3},
++		{Kind: Released, SKU: "TEA", Location: "warehouse", Quantity: 2},
++	}
++	if got := lastMovements(l, 2); !reflect.DeepEqual(got, wanted) {
++		t.Errorf("movements = %+v, want %+v", got, wanted)
++	}
++}
++
++func TestShipGoesByLocationName(t *testing.T) {
++	l := split(t)
++	if err := l.Reserve("TEA", 7, noon); err != nil { // warehouse 6, shop 1
++		t.Fatal(err)
++	}
++	if err := l.Ship("TEA", 4, noon); err != nil {
++		t.Fatal(err)
++	}
++	want(t, l, map[string][2]int{"shop": {3, 0}, "warehouse": {3, 3}})
++	wanted := []Movement{
++		{Kind: Shipped, SKU: "TEA", Location: "shop", Quantity: 1},
++		{Kind: Shipped, SKU: "TEA", Location: "warehouse", Quantity: 3},
++	}
++	if got := lastMovements(l, 2); !reflect.DeepEqual(got, wanted) {
++		t.Errorf("movements = %+v, want %+v", got, wanted)
++	}
++	var shortage *ShortageError
++	if err := l.Ship("TEA", 4, noon); !errors.As(err, &shortage) || shortage.Available != 3 {
++		t.Errorf("error = %v, want a shortage with 3 reserved", err)
++	}
++}
++
++func TestTransferMovesAvailableStock(t *testing.T) {
++	l := split(t)
++	if err := l.Transfer("TEA", "warehouse", "shop", 5, noon); err != nil {
++		t.Fatal(err)
++	}
++	want(t, l, map[string][2]int{"shop": {9, 0}, "warehouse": {1, 0}})
++	if got := l.Level("TEA"); got.OnHand != 10 {
++		t.Errorf("on hand in all = %d, want 10", got.OnHand)
++	}
++	wanted := []Movement{{Kind: Transferred, SKU: "TEA", Location: "warehouse", To: "shop", Quantity: 5}}
++	if got := lastMovements(l, 1); !reflect.DeepEqual(got, wanted) {
++		t.Errorf("movements = %+v, want %+v", got, wanted)
++	}
++}
++
++func TestTransferToANewLocation(t *testing.T) {
++	l := filled(t)
++	if err := l.Transfer("TEA", "shop", "warehouse", 10, noon); err != nil {
++		t.Fatal(err)
++	}
++	want(t, l, map[string][2]int{"shop": {0, 0}, "warehouse": {10, 0}})
++}
++
++func TestTransferLeavesReservedStock(t *testing.T) {
++	l := filled(t)
++	if err := l.Reserve("TEA", 4, noon); err != nil {
++		t.Fatal(err)
++	}
++	var shortage *ShortageError
++	if err := l.Transfer("TEA", "shop", "warehouse", 7, noon); !errors.As(err, &shortage) || shortage.Available != 6 || shortage.Location != "shop" {
++		t.Errorf("error = %v, want a shortage at the shop with 6 available", err)
++	}
++	if err := l.Transfer("TEA", "shop", "warehouse", 6, noon); err != nil {
++		t.Fatal(err)
++	}
++	want(t, l, map[string][2]int{"shop": {4, 4}, "warehouse": {6, 0}})
++}
++
++func TestTransferRefusals(t *testing.T) {
++	l := filled(t)
++	var shortage *ShortageError
++	for _, c := range []struct {
++		sku, from, to string
++		quantity      int
++		is            error
++	}{
++		{"TEA", "shop", "warehouse", 0, ErrQuantity},
++		{"TEA", "", "warehouse", 1, ErrLocation},
++		{"TEA", "shop", "", 1, ErrLocation},
++		{"TEA", "shop", "shop", 1, ErrSameLocation},
++	} {
++		if err := l.Transfer(c.sku, c.from, c.to, c.quantity, noon); !errors.Is(err, c.is) {
++			t.Errorf("Transfer(%q, %q, %q, %d) = %v, want %v", c.sku, c.from, c.to, c.quantity, err, c.is)
++		}
++	}
++	if err := l.Transfer("TEA", "attic", "shop", 1, noon); !errors.As(err, &shortage) || shortage.Available != 0 {
++		t.Errorf("error = %v, want a shortage", err)
++	}
++	if err := l.Transfer("RUM", "shop", "attic", 1, noon); !errors.As(err, &shortage) {
++		t.Errorf("error = %v, want a shortage", err)
++	}
++	if n := len(l.Movements("")); n != 1 {
++		t.Errorf("%d movements, want 1", n)
++	}
++	if levels := l.Levels(); len(levels) != 1 || len(levels[0].Locations) != 1 {
++		t.Errorf("a refused transfer added a level: %+v", levels)
++	}
++}
++
+ func TestQuantitiesArePositive(t *testing.T) {
+ 	l := filled(t)
+ 	for _, move := range []func(string, int, time.Time) error{l.Reserve, l.Release, l.Ship} {
+@@ -72,19 +304,22 @@ func TestQuantitiesArePositive(t *testing.T) {
+ 			t.Errorf("error = %v, want ErrQuantity", err)
+ 		}
+ 	}
+-	if err := l.Receive("TEA", -1, noon); !errors.Is(err, ErrQuantity) {
++	if err := l.Receive("TEA", "shop", -1, noon); !errors.Is(err, ErrQuantity) {
+ 		t.Errorf("error = %v, want ErrQuantity", err)
+ 	}
+ }
+ 
+ func TestMovementsTellTheStory(t *testing.T) {
+ 	l := filled(t)
+-	if err := errors.Join(l.Receive("CUP", 3, noon), l.Reserve("TEA", 2, noon), l.Ship("TEA", 2, noon)); err != nil {
++	if err := errors.Join(l.Receive("CUP", "shop", 3, noon), l.Reserve("TEA", 2, noon), l.Ship("TEA", 2, noon)); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	var kinds []Kind
+ 	for _, m := range l.Movements("TEA") {
+ 		kinds = append(kinds, m.Kind)
++		if m.Location != "shop" {
++			t.Errorf("movement %+v is not at the shop", m)
++		}
+ 	}
+ 	if want := []Kind{Received, Reserved, Shipped}; !reflect.DeepEqual(kinds, want) {
+ 		t.Errorf("kinds = %v, want %v", kinds, want)
+@@ -95,12 +330,22 @@ func TestMovementsTellTheStory(t *testing.T) {
+ }
+ 
+ func TestRestoreGivesTheSameLedger(t *testing.T) {
+-	l := filled(t)
+-	if err := l.Reserve("TEA", 2, noon); err != nil {
++	l := split(t)
++	if err := errors.Join(l.Reserve("TEA", 7, noon), l.Transfer("TEA", "shop", "attic", 3, noon), l.Receive("CUP", "shop", 2, noon)); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	again := Restore(l.Levels(), l.Movements(""))
+ 	if !reflect.DeepEqual(again, l) {
+ 		t.Errorf("restored %+v, want %+v", again, l)
+ 	}
++	if !reflect.DeepEqual(again.Levels(), l.Levels()) {
++		t.Errorf("restored levels %+v, want %+v", again.Levels(), l.Levels())
++	}
++}
++
++func TestRestoreWorksOutTheTotals(t *testing.T) {
++	l := Restore([]Level{{SKU: "TEA", OnHand: 99, Locations: []LocationLevel{{Location: "shop", OnHand: 3, Reserved: 1}, {Location: "warehouse", OnHand: 2}}}}, nil)
++	if got := l.Level("TEA"); got.OnHand != 5 || got.Reserved != 1 {
++		t.Errorf("level = %+v", got)
++	}
+ }
+diff --git a/internal/stock/level.go b/internal/stock/level.go
+index fd83c55..c211738 100644
+--- a/internal/stock/level.go
++++ b/internal/stock/level.go
+@@ -1,16 +1,30 @@
+-// Package stock knows how much of each product there is, and why.
++// Package stock knows how much of each product there is, where, and why.
+ package stock
+ 
+-// Level is how much of a product there is.
++// Level is how much of a product there is: in all, and at each location.
+ type Level struct {
+ 	SKU string `json:"sku"`
+-	// OnHand is what is on the shelf, reserved or not.
++	// OnHand is what is at all the locations together, reserved or not.
+ 	OnHand int `json:"onHand"`
+ 	// Reserved is the part of OnHand that is promised to orders.
+ 	Reserved int `json:"reserved"`
++	// Locations is what there is at each location, ordered by name.
++	Locations []LocationLevel `json:"locations"`
+ }
+ 
+ // Available is what can still be promised.
+ func (l Level) Available() int {
+ 	return l.OnHand - l.Reserved
+ }
++
++// LocationLevel is how much of a product there is at one location.
++type LocationLevel struct {
++	Location string `json:"location"`
++	OnHand   int    `json:"onHand"`
++	Reserved int    `json:"reserved"`
++}
++
++// Available is what can still be promised or moved from this location.
++func (l LocationLevel) Available() int {
++	return l.OnHand - l.Reserved
++}
+diff --git a/internal/stock/movement.go b/internal/stock/movement.go
+index ad12d65..94ec9e1 100644
+--- a/internal/stock/movement.go
++++ b/internal/stock/movement.go
+@@ -6,16 +6,20 @@ import "time"
+ type Kind string
+ 
+ const (
+-	Received Kind = "received"
+-	Reserved Kind = "reserved"
+-	Released Kind = "released"
+-	Shipped  Kind = "shipped"
++	Received    Kind = "received"
++	Reserved    Kind = "reserved"
++	Released    Kind = "released"
++	Shipped     Kind = "shipped"
++	Transferred Kind = "transferred"
+ )
+ 
+-// Movement is one change of a level. The ledger keeps them all, the oldest first.
++// Movement is one change of a level at one location. The ledger keeps them all, the oldest first.
+ type Movement struct {
+ 	At       time.Time `json:"at"`
+ 	Kind     Kind      `json:"kind"`
+ 	SKU      string    `json:"sku"`
+-	Quantity int       `json:"quantity"`
++	Location string    `json:"location"`
++	// To is where a transfer went; Location is where it came from. It is empty for the other kinds.
++	To       string `json:"to,omitempty"`
++	Quantity int    `json:"quantity"`
+ }

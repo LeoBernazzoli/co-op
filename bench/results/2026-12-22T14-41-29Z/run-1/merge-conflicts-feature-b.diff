@@ -1,0 +1,28 @@
+diff --cc toolshed/http/serialize.py
+index 3e59d03,a814a14..0000000
+--- a/toolshed/http/serialize.py
++++ b/toolshed/http/serialize.py
+@@@ -27,4 -28,19 +28,23 @@@ def loan_json(loan: Loan) -> dict[str, 
+  
+  
+  def overdue_json(row: OverdueRow) -> dict[str, Any]:
+++<<<<<<< HEAD
+ +    return {"loan": row.loan_id, "member": row.member, "item": row.item, "due": row.due_on.isoformat(), "days": row.days, "fee": row.fee}
+++=======
++     return {"loan": row.loan_id, "member": row.member, "item": row.item, "due": row.due.isoformat(), "days": row.days, "fee": row.fee}
++ 
++ 
++ def statement_json(report: Statement) -> dict[str, Any]:
++     return {
++         "member": member_json(report.member),
++         "open": [
++             {"loan": row.loan_id, "item": row.item, "taken": row.taken.isoformat(), "due": row.due.isoformat(), "days_left": row.days_left, "fee": row.fee}
++             for row in report.open
++         ],
++         "returned": [
++             {"loan": row.loan_id, "item": row.item, "taken": row.taken.isoformat(), "returned": row.returned.isoformat(), "days_late": row.days_late, "fee": row.fee}
++             for row in report.returned
++         ],
++         "totals": {"open": report.totals.open, "late": report.totals.late, "fees": report.totals.fees},
++     }
+++>>>>>>> origin/feature-b
