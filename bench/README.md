@@ -6,7 +6,7 @@ This directory measures that. Run without co-op it gives the **baseline**; run w
 
 ## What a run does
 
-1. Copies `app/` (a small React + TypeScript app) to a temporary directory and turns it into a git repository with a bare `origin` and two clones, `dev-a` and `dev-b`, each on its own branch.
+1. Copies the scenario's app (`app/`, a small React + TypeScript app, unless the scenario [brings its own](#a-scenario-with-its-own-app)) to a temporary directory and turns it into a git repository with a bare `origin` and two clones, `dev-a` and `dev-b`, each on its own branch.
 2. Starts two headless Claude Code sessions **in parallel**, one per clone, at the same moment unless `--stagger` delays the second. One gets `tasks/<scenario>/feature-a.md`, the other `tasks/<scenario>/feature-b.md`. The two prompts ask for different features that overlap, each scenario in its own way (see [Scenarios](#scenarios)), and neither mentions the other.
 3. Commits what each session left in its clone and pushes the branch.
 4. In a third clone, merges `feature-a` and then `feature-b` into `main`, resolving nothing, and measures the result.
@@ -18,9 +18,9 @@ This directory measures that. Run without co-op it gives the **baseline**; run w
 | Measurement | How |
 | --- | --- |
 | **Textual conflicts** | The files git could not merge and the number of conflict hunks (`<<<<<<<` blocks) in each. A conflicting merge is recorded and aborted. |
-| **Build and tests after the merge** | `npm run build` (type-check plus bundle) and `npm test` on the merged `main`. Only possible when the merge is clean. |
+| **Build and tests after the merge** | The app's build (`npm run build` in `app/`: type-check plus bundle) and its tests (`npm test`) on the merged `main`. Only possible when the merge is clean. |
 | **Build and tests of each branch alone** | The same two commands on each branch by itself, so a failure after the merge can be told apart from a branch that was already broken. |
-| **Duplicated work** | Exported names and React components that did not exist on `main` and that **both** branches created, plus files both branches added at the same path. |
+| **Duplicated work** | Exported names and React components that did not exist on `main` and that **both** branches created, plus files both branches added at the same path. In Python a name counts when it is at the top level of a module and does not start with `_`, in Go when it starts with a capital, a method with its type (`Ledger.Receive`). Outside JavaScript and TypeScript there are no components. |
 | **Files touched by both** | Paths changed on both branches, whether or not they conflicted. |
 | **Cost and time to a merged result** | The cost of the two sessions plus the integrator's, and the slowest session plus the integrator's time. A clean merge adds nothing. A run with a conflict and no integrator, such as every baseline from before #59, has none: the summary shows `–` rather than count the merge as free. The integrator's own build and tests are recorded as `resolution.check`. |
 
@@ -38,24 +38,60 @@ The summary reports the **textual conflict rate**, the **collision rate** (`text
 
 ## Scenarios
 
-A scenario is a pair of tasks on the app, `tasks/<name>/feature-a.md` and `feature-b.md`, written so that the two features overlap in one particular way. Each run uses one scenario (`--scenario`, default `toolbar`), and its report records which (`scenario`; reports without the field ran `toolbar`). There are three, so that co-op is not tuned to a single case, and the 1.0 targets hold for each of them.
+A scenario is a pair of tasks on one app, `tasks/<name>/feature-a.md` and `feature-b.md`, written so that the two features overlap in one particular way. Each run uses one scenario (`--scenario`, default `toolbar`), and its report records which (`scenario`; reports without the field ran `toolbar`).
+
+The first three share the small app in `app/`. There are three, so that co-op is not tuned to a single case, and the 1.0 targets hold for each of them. The other three ask how co-op does with another language, a larger repository and harder tasks (#99); they have no results yet.
+
+| Scenario | Language | Size of the app | Difficulty |
+| --- | --- | --- | --- |
+| `toolbar`, `field-rename`, `module-split` | TypeScript, React | about 40 files | medium |
+| `py-service` | Python 3.12, standard library | 44 modules, 1,200 lines | medium |
+| `go-inventory` | Go 1.24, standard library | 27 files, 1,400 lines | medium |
+| `ts-monorepo` | TypeScript, 52 packages | 1,230 source files, 21,000 lines, 8 packages of them hand-written | hard: each feature crosses four packages or more |
 
 | Scenario | feature-a | feature-b | How they overlap | What a plain merge is expected to give |
 | --- | --- | --- | --- | --- |
 | `toolbar` | Export menu | Search and filters | Both rework the same component, its tests, the `Settings` type and the settings page. | A textual conflict in several files. |
 | `field-rename` | Renames the fields of `DocumentItem` (`kind`, `updatedAt`, `sizeBytes`), the sort keys and `kindLabel`, everywhere | A new Insights page whose new code reads those fields | Hardly a line in common: one changes an API, the other is new code that calls it. | A clean merge that does not build: a semantic conflict. |
 | `module-split` | Moves the list's state into a hook and reducer, the list into `components/document-list/`, and deletes `lib/documents.ts` | Rename and Duplicate actions, written into the row, the list, the page and `lib/documents.ts` | One moves and deletes the files the other edits. | Conflicts where a file was deleted or moved on one side and edited on the other. |
+| `py-service` | Renames the dates of `Loan` everywhere, and gives `late_fee` another parameter | A member statement: a new report, command and endpoint that read those dates and call `late_fee` | As `field-rename`, in a language where nothing checks names before the code runs. | A clean merge that compiles and fails its tests: a semantic conflict. |
+| `go-inventory` | Stock per location | Stock per lot, with expiry dates | Both rework the same struct and the same four functions of the ledger, and all their callers. co-op's code graph does not read Go: what is left is the work at file level and the trial merges. | A textual conflict in nearly every file. |
+| `ts-monorepo` | Tax by product category; splits `pricing/src/quote.ts` into five modules and deletes it | Coupon codes, written into `quote.ts` | One moves the module the other edits, and both follow a new field of the quote through `orders`, `documents`, `reports` and `api`. | Conflicts in several packages, one of them a file deleted on one side and edited on the other. |
 
-All three use the same app, so a run of one costs about what a run of another does; the expected outcomes are what the tasks are written to produce, and the baseline of each scenario says what they do. The summary (`bench/summarize.mjs`) never averages two scenarios together: each gets its own table, compared with main's numbers and with the baseline of the same scenario and model.
+The first three use the same app, so a run of one costs about what a run of another does; the others need not. The expected outcomes are what the tasks are written to produce, and the baseline of each scenario says what they do. The summary (`bench/summarize.mjs`) never averages two scenarios together: each gets its own table, compared with main's numbers and with the baseline of the same scenario and model.
+
+### A scenario with its own app
+
+A scenario that does not run on `app/` says what differs in `tasks/<name>/scenario.json`. What it leaves out is as for `app/`:
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `dir` | The folder under `bench/` that is copied into the repository | `app` |
+| `generate` | A script under `bench/` that adds files to the copy, called with its path. It must write the same bytes at every call: `appTree` in the report tells whether two runs had the same repository. | none |
+| `install` | Run in each clone before the sessions start, and before each check. `npm ci` falls back on `npm install` and is skipped while the lockfile is the same; `null` when there is nothing to install. | `npm ci` |
+| `build`, `test` | The commands the harness checks each branch and the merge with. The integrator's prompt names them, and so must the two tasks. | `npm run build`, `npm test` |
+| `countedTest` | What the harness runs in place of `test`, when `test` does not say how many tests passed | none |
+| `counts` | Who printed the test output: `vitest`, `unittest` or `go` | `vitest` |
+| `version` | Prints the version of the toolchain. It runs before anything is spent, so that a missing one stops the run, and the report keeps it as `environment.toolchain`. | none |
+| `allowedTools` | The Bash commands the sessions may run: the app's build and tests, and nothing more | the npm ones |
+
+A command is split at its spaces and runs without a shell. The apps are in `apps/<name>/`. `ts-monorepo` is there with its eight hand-written packages only; `tasks/ts-monorepo/generate.mjs` adds the other 44. To look at the whole of it:
+
+```bash
+cp -R bench/apps/ts-monorepo "$TMPDIR/atlas" && node bench/tasks/ts-monorepo/generate.mjs "$TMPDIR/atlas"
+```
+
+`go-inventory` installs with `go build std`: it fills Go's build cache, so that the first session does not pay for compiling the standard library.
 
 ## Running it
 
-Requires Node.js 22.13 or newer, git and, for real runs, the `claude` CLI on `PATH` and signed in.
+Requires Node.js 22.13 or newer, git, `python3` (3.12) for `py-service`, `go` (1.24) for `go-inventory` and, for real runs, the `claude` CLI on `PATH` and signed in.
 
 Test the pipeline for free, with canned patches instead of Claude sessions:
 
 ```bash
 node bench/run.mjs --dry-run
+node bench/run.mjs --dry-run --scenario py-service
 ```
 
 Measure the baseline. **Each run starts two Claude Code sessions and spends Claude usage**; the first one took about four minutes and Claude Code reported $2.58 for the two sessions:
@@ -81,9 +117,9 @@ One run is one sample of a noisy process. Use `--runs N` for a rate you can quot
 | Option | |
 | --- | --- |
 | `--runs <n>` | Repeat the whole experiment `n` times, one after the other. Default 1. |
-| `--scenario <name>` | The pair of tasks: `toolbar` (default), `field-rename` or `module-split`. See [Scenarios](#scenarios). Not with `--dry-run`, which applies fixtures instead of tasks. |
+| `--scenario <name>` | The pair of tasks: `toolbar` (default), `field-rename`, `module-split`, `py-service`, `go-inventory` or `ts-monorepo`. See [Scenarios](#scenarios). With `--dry-run` it picks the app, and the fixture set of the same name. |
 | `--dry-run` | Use the patches in `fixtures/` in place of the two sessions. |
-| `--fixtures <name>` | Fixture set for `--dry-run`: `textual-conflict` (default) or `semantic-conflict`. |
+| `--fixtures <name>` | Fixture set for `--dry-run`. Default: the scenario's own, or `textual-conflict` without `--scenario`. See [Fixtures](#fixtures). |
 | `--model <name>` | Model for the sessions. Default: your Claude Code default. |
 | `--timeout-min <n>` | Give up on a session after `n` minutes. Default 45. |
 | `--stagger <s>` | Start `feature-b`'s session `s` whole seconds after `feature-a`'s, as when one developer starts while the other is already at work: the second agent's first prompt then meets unmerged work on the other side. Default 0, both at once. Recorded as `stagger`. A run is compared only with baselines and with main's numbers whose second session started as late: the summary gives it a table of its own (`field-rename, second session 60 s later`, written as `field-rename@60s` in a summary's JSON). |
@@ -198,7 +234,7 @@ with the prompt on standard input and the clone as working directory.
 
 - **Never `--bare`.** It skips hooks, and hooks are how co-op takes part in a session.
 - **`acceptEdits`** lets a session create and edit files inside its own clone. Writing anywhere else needs a permission prompt, and with nobody to answer in `-p` mode a prompt is a denial.
-- **The allowed Bash commands** are the project's own: `npm run build`, `npm test`, `npm run typecheck`, `npx tsc` and `npx vitest`. No installs and no git writes; the harness makes the commits.
+- **The allowed Bash commands** are the project's own: `npm run build`, `npm test`, `npm run typecheck`, `npx tsc` and `npx vitest`, or those of the scenario's `allowedTools`. No installs and no git writes; the harness makes the commits.
 - **`--setting-sources project,local`**: your own Claude Code settings (`~/.claude/settings.json`) do not apply, and neither do the plugins and skills they enable. An effort level, a plugin or a permission there changes what a session costs and does, so results from two machines, or from one machine before and after a change of settings, would not compare. Reports from before this rule (December 14, 2026) ran with the settings of the machine that made them.
 - When the benchmark is itself started from inside a Claude Code session, that session's environment variables are removed for the sessions under test.
 
@@ -239,6 +275,7 @@ Each invocation writes `results/<timestamp>.json` and a directory `results/<time
 
 ```
 scenario                    the pair of tasks (absent: toolbar); null in a dry run
+                            without --scenario
 stagger                     { feature, seconds }: how much later that session started;
                             null when both started together (absent: together)
 summary                     rates and totals over all runs
@@ -274,25 +311,30 @@ summary.stackedRuns         runs in which one branch was built on the other
 summary.stackedOutcomes     how the second merge came out in those
 tasks                       each prompt's file and sha256, to tell prompt versions apart;
                             null in a dry run
-sessionConfig, environment  permission mode, allowed tools, tool versions
+sessionConfig, environment  permission mode, allowed tools, tool versions (toolchain:
+                            the scenario's own, such as Python's)
 ```
 
 In a conflict, "ours" is `main` with `feature-a` already merged and "theirs" is `feature-b`.
 
 ## Fixtures
 
-`--dry-run` replaces step 2 with `git apply` of two patches and leaves everything else as it is, so the clone, merge and measure pipeline can be tested deterministically. It is also how a run is recovered when the sessions finished and the measuring did not: the runner keeps the workspace and says where; put each clone's work as `feature-a.patch` and `feature-b.patch` in a directory under `fixtures/`, and run `--dry-run --fixtures <that name>`. Each set has an `expected.json`; the dry run fails if what it measured differs.
+`--dry-run` replaces step 2 with `git apply` of two patches and leaves everything else as it is, so the clone, merge and measure pipeline can be tested deterministically. It is also how a run is recovered when the sessions finished and the measuring did not: the runner keeps the workspace and says where; put each clone's work as `feature-a.patch` and `feature-b.patch` in a directory under `fixtures/`, and run `--dry-run --scenario <its scenario> --fixtures <that name>`. Each set has an `expected.json`; the dry run fails if what it measured differs.
 
 | Set | What it exercises |
 | --- | --- |
 | `textual-conflict` | Both branches rework the toolbar and each adds its own `Dropdown` component and click-outside hook. The merge conflicts in 5 files and the duplicates are detected. |
 | `semantic-conflict` | One branch renames a `Toolbar` prop, the other adds a page that uses the old name. No file is touched by both, the merge is clean, and the merged code neither builds nor passes its tests. |
+| `toolbar`, `field-rename`, `module-split` | The patches of a recorded baseline run of each scenario, read from `results/` (`patches` in `expected.json`). The dry run must measure what the report of that run says, so it also shows that a change to the runner left the old numbers comparable. |
+| `py-service` | Hand-written. Four files are touched by both and git merges them all; each branch is green, the merge compiles and three of its tests fail. |
+| `go-inventory` | Hand-written. The same 15 files on both sides, all in conflict; each branch is green. |
+| `ts-monorepo` | Hand-written. 13 files on both sides and conflicts in 8, in four packages, the deleted module among them; each branch is green. |
 
-The patches apply to `app/` as it is in this repository. After changing the app, regenerate them: apply each patch to a copy of the old app, port it to the new one, check that it builds and passes its tests alone, and save `git diff --cached --binary` over it.
+The patches apply to the scenario's app as it is in this repository. After changing the app, regenerate them: apply each patch to a copy of the old app, port it to the new one, check that it builds and passes its tests alone, and save `git diff --cached --binary` over it.
 
 ## Limits
 
-- **One app, three pairs of tasks.** The tasks are written to overlap, as two people working on the same screen would. The rates say how agents behave on overlapping work, not how often real work overlaps. The three scenarios share one small app, its conventions and its tests.
+- **Few apps, few pairs of tasks.** The tasks are written to overlap, as two people working on the same screen would. The rates say how agents behave on overlapping work, not how often real work overlaps. Three of the six scenarios share one small app, its conventions and its tests. In `ts-monorepo` 44 of the 52 packages come from one template: they make the repository large, not varied.
 - **Duplicate detection goes by name.** A `Dropdown` on one side and a `Menu` on the other that do the same job are not counted; `duplicates.newComponents` and `newExports` list what each side added so a person can check. The extraction is a text heuristic over top-level declarations, not a parser.
 - **Merge order is fixed**: `feature-a`, then `feature-b`. The second merge of a run where one branch was built on the other takes the order that dependency gives.
 - **The second merge is made by the runner, not by an agent.** It runs `coop restack` with nobody deciding anything. If the restack reports conflicts, a person or an agent would go on from there; the runner records them and stops.
@@ -304,8 +346,9 @@ The patches apply to `app/` as it is in this repository. After changing the app,
 ```
 bench/
   run.mjs        the experiment
-  app/           the app the features are built on; a standalone npm package
-  tasks/         the scenarios: two feature prompts in a folder each
+  app/           the app of the first three scenarios; a standalone npm package
+  apps/          the apps of the scenarios that bring their own
+  tasks/         the scenarios: two feature prompts in a folder each, and what their app needs
   fixtures/      canned patches for --dry-run
   results/       reports
 ```

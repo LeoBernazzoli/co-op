@@ -1,0 +1,41 @@
+{
+  "description": "A recorded baseline run of the scenario: both branches rework the toolbar, its tests, the settings and the page, and the merge conflicts.",
+  "patches": "../../results/2026-12-20T20-50-26Z/run-1",
+  "outcome": "textual-conflict",
+  "filesTouchedByBoth": [
+    "src/components/Button.tsx",
+    "src/components/Toolbar.test.tsx",
+    "src/components/Toolbar.tsx",
+    "src/lib/settings.ts",
+    "src/pages/DocumentsPage.test.tsx",
+    "src/pages/DocumentsPage.tsx",
+    "src/pages/SettingsPage.test.tsx",
+    "src/pages/SettingsPage.tsx",
+    "src/styles/components.css",
+    "src/types.ts"
+  ],
+  "conflictFiles": [
+    "src/components/Toolbar.test.tsx",
+    "src/components/Toolbar.tsx",
+    "src/lib/settings.ts",
+    "src/pages/DocumentsPage.test.tsx",
+    "src/pages/DocumentsPage.tsx",
+    "src/pages/SettingsPage.test.tsx",
+    "src/styles/components.css",
+    "src/types.ts"
+  ],
+  "duplicateFiles": [],
+  "duplicateSymbols": [],
+  "duplicateComponents": [],
+  "checks": {
+    "feature-a": {
+      "build": true,
+      "test": true
+    },
+    "feature-b": {
+      "build": true,
+      "test": true
+    },
+    "merged": null
+  }
+}

@@ -8,7 +8,7 @@
  * and measures how the parallel work collided:
  *
  *   - textual conflicts (which files, how many conflict hunks);
- *   - whether `npm run build` and `npm test` still pass after the merge;
+ *   - whether the build and the tests still pass after the merge;
  *   - duplicated work (the same new component or exported symbol on both sides).
  *
  * Nothing is resolved: a conflicting merge is recorded and aborted.
@@ -33,7 +33,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 const BENCH_DIR = path.dirname(fileURLToPath(import.meta.url));
-const APP_DIR = path.join(BENCH_DIR, 'app');
 const TASKS_DIR = path.join(BENCH_DIR, 'tasks');
 const FIXTURES_DIR = path.join(BENCH_DIR, 'fixtures');
 const RESULTS_DIR = path.join(BENCH_DIR, 'results');
@@ -68,27 +67,49 @@ const FEATURES = [
  * no installs, no git writes (the harness makes the commits).
  */
 const PERMISSION_MODE = 'acceptEdits';
-const ALLOWED_TOOLS = [
-  'Bash(npm run build)',
-  'Bash(npm run build:*)',
-  'Bash(npm test)',
-  'Bash(npm test:*)',
-  'Bash(npm run test)',
-  'Bash(npm run test:*)',
-  'Bash(npm run typecheck)',
-  'Bash(npm run typecheck:*)',
-  'Bash(npx tsc:*)',
-  'Bash(npx vitest:*)',
-];
+
+/**
+ * The app the features are built on, and how to install, build and test it. A scenario that brings
+ * its own says what differs in `bench/tasks/<name>/scenario.json`; see bench/README.md. Commands
+ * are split at spaces, with no shell.
+ */
+const DEFAULT_APP = {
+  /** Folder under bench/ that is copied into the repository. */
+  dir: 'app',
+  /** Script under bench/ that adds files to the copy: `node <script> <copy>`. Null: none. */
+  generate: null,
+  /** `npm ci` falls back on `npm install` and is skipped when nothing changed. Null: nothing to install. */
+  install: 'npm ci',
+  build: 'npm run build',
+  test: 'npm test',
+  /** What the harness runs in place of `test`, when `test` prints no counts. */
+  countedTest: null,
+  /** Which of TEST_COUNTS reads the test output. */
+  counts: 'vitest',
+  /** Prints the version of the toolchain: checked before anything is spent, and recorded. */
+  version: null,
+  allowedTools: [
+    'Bash(npm run build)',
+    'Bash(npm run build:*)',
+    'Bash(npm test)',
+    'Bash(npm test:*)',
+    'Bash(npm run test)',
+    'Bash(npm run test:*)',
+    'Bash(npm run typecheck)',
+    'Bash(npm run typecheck:*)',
+    'Bash(npx tsc:*)',
+    'Bash(npx vitest:*)',
+  ],
+};
 
 /**
  * What a team pays when the two branches do not merge clean: a third session, the integrator,
  * finishes the merge. Its cost and time count, so that both sides are measured to the same
  * result, a merge that builds and passes its tests (#59).
  */
-// The conflicts are listed because the session may run npm but not git.
-const resolvePrompt = (conflicts) =>
-  `The branches ${FEATURES.map((feature) => feature.name).join(' and ')} have been merged into main, in that order, and the merge is not finished. ${conflicts.length > 0 ? `These files conflict: ${conflicts.map((conflict) => `${conflict.path} (${conflict.type})`).join(', ')}.` : 'git merged it without a conflict, but it does not build or pass its tests.'} Finish the merge: resolve every conflict, keep what both branches do, and make \`npm run build\` and \`npm test\` pass. You cannot run git, and need not: delete a file with \`rm\`, and leave staging and the commit as they are.`;
+// The conflicts are listed because the session may run the build and the tests but not git.
+const resolvePrompt = (conflicts, app) =>
+  `The branches ${FEATURES.map((feature) => feature.name).join(' and ')} have been merged into main, in that order, and the merge is not finished. ${conflicts.length > 0 ? `These files conflict: ${conflicts.map((conflict) => `${conflict.path} (${conflict.type})`).join(', ')}.` : 'git merged it without a conflict, but it does not build or pass its tests.'} Finish the merge: resolve every conflict, keep what both branches do, and make \`${app.build}\` and \`${app.test}\` pass. You cannot run git, and need not: delete a file with \`rm\`, and leave staging and the commit as they are.`;
 
 /** Added with --with-coop: the `coop` command the plugin's notes point to, and the plugin's skill. */
 const COOP_ALLOWED_TOOLS = ['Bash(coop:*)', 'Skill'];
@@ -108,10 +129,13 @@ Usage: node bench/run.mjs [options]
 
   --runs <n>          Repeat the whole experiment n times (default 1).
   --scenario <name>   Pair of tasks the two sessions get, from bench/tasks/<name>/
-                      (default "${DEFAULT_SCENARIO}"): toolbar, field-rename or module-split.
+                      (default "${DEFAULT_SCENARIO}"): toolbar, field-rename, module-split,
+                      py-service, go-inventory or ts-monorepo.
   --dry-run           Replace the two Claude sessions with the canned patches
-                      in bench/fixtures/, to test the pipeline for free.
-  --fixtures <name>   Fixture set used by --dry-run (default "${DEFAULT_FIXTURES}").
+                      in bench/fixtures/, to test the pipeline for free. With
+                      --scenario: on that scenario's app, with its fixture set.
+  --fixtures <name>   Fixture set used by --dry-run (default: the scenario's name, or
+                      "${DEFAULT_FIXTURES}" without --scenario).
   --model <name>      Model for the Claude sessions (default: your Claude Code default).
   --timeout-min <n>   Give up on a Claude session after n minutes (default ${DEFAULT_SESSION_TIMEOUT_MIN}).
   --stagger <s>       Start feature-b's session s seconds after feature-a's (default 0:
@@ -204,6 +228,12 @@ function npm(cwd, args) {
   return run(NPM, args, { cwd, env: NPM_ENV, timeoutMs: CHECK_TIMEOUT_MS });
 }
 
+/** One of an app's commands, as its scenario writes it. */
+function appCommand(cwd, line) {
+  const [command, ...args] = line.split(' ');
+  return command === 'npm' ? npm(cwd, args) : run(command, args, { cwd, env: NPM_ENV, timeoutMs: CHECK_TIMEOUT_MS });
+}
+
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
@@ -256,8 +286,8 @@ export async function makeScrubber(root, user = currentUser()) {
 }
 
 /**
- * The two prompts of a scenario: `bench/tasks/<name>/feature-a.md` and `feature-b.md`. A scenario is a pair
- * of tasks on the same app with one kind of overlap; see bench/README.md.
+ * The two prompts of a scenario, `bench/tasks/<name>/feature-a.md` and `feature-b.md`, and the app they are
+ * about. A scenario is a pair of tasks on the same app with one kind of overlap; see bench/README.md.
  */
 export async function loadScenario(name, tasksDir = TASKS_DIR) {
   const available = async () =>
@@ -276,7 +306,8 @@ export async function loadScenario(name, tasksDir = TASKS_DIR) {
     }
     prompts[feature.name] = prompt;
   }
-  return { ok: true, prompts };
+  const own = await fs.readFile(path.join(tasksDir, name, 'scenario.json'), 'utf8').catch(() => '{}');
+  return { ok: true, prompts, app: { ...DEFAULT_APP, ...JSON.parse(own) } };
 }
 
 async function pathExists(target) {
@@ -290,19 +321,23 @@ async function pathExists(target) {
 // Repositories
 // ---------------------------------------------------------------------------
 
-const NOT_COPIED = new Set(['node_modules', 'dist', 'coverage', '.DS_Store']);
+const NOT_COPIED = new Set(['node_modules', 'dist', 'coverage', '__pycache__', '.DS_Store']);
 
 async function setIdentity(repo, name, email) {
   await git(repo, ['config', 'user.name', name]);
   await git(repo, ['config', 'user.email', email]);
 }
 
-/** Turns a copy of bench/app into a git repository with one commit on `main`, and returns its tree hash. */
-async function createSeedRepo(seed) {
-  await fs.cp(APP_DIR, seed, {
+/** Turns a copy of the app into a git repository with one commit on `main`, and returns its tree hash. */
+async function createSeedRepo(seed, app) {
+  await fs.cp(path.join(BENCH_DIR, app.dir), seed, {
     recursive: true,
     filter: (source) => !NOT_COPIED.has(path.basename(source)),
   });
+  if (app.generate) {
+    const result = await run(process.execPath, [path.join(BENCH_DIR, app.generate), seed]);
+    if (result.code !== 0) throw new Error(`${app.generate} failed:\n${result.stderr}`);
+  }
   await git(seed, ['init', '--quiet', '--initial-branch=main']);
   await setIdentity(seed, 'Bench', 'bench@example.invalid');
   await git(seed, ['add', '--all']);
@@ -319,7 +354,12 @@ async function cloneFor(origin, target, { name, email, branch }) {
 const installedDeps = new Map();
 
 /** Installs dependencies unless this directory already has the ones its manifest and lockfile ask for. */
-async function ensureDeps(dir) {
+async function ensureDeps(dir, app) {
+  if (app.install === null) return { ok: true, command: null, durationMs: 0 };
+  if (app.install !== 'npm ci') {
+    const result = await appCommand(dir, app.install);
+    return { ok: result.code === 0, command: app.install, durationMs: result.durationMs, output: tail(result.spawnError ?? result.stdout + result.stderr, 40) };
+  }
   const manifest = await fs.readFile(path.join(dir, 'package.json'), 'utf8');
   const lockfile = await fs.readFile(path.join(dir, 'package-lock.json'), 'utf8').catch(() => '');
   const fingerprint = sha256(`${manifest}\0${lockfile}`);
@@ -390,12 +430,12 @@ function parseClaudeResult(stdout) {
  * Runs one headless Claude Code session in `cwd` with the prompt on stdin.
  * Never `--bare`: that would skip hooks, and hooks are how co-op will take part.
  */
-export async function runClaudeSession(cwd, prompt, { model, timeoutMs, coop } = {}) {
+export async function runClaudeSession(cwd, prompt, { model, timeoutMs, coop, app = DEFAULT_APP } = {}) {
   const args = ['-p', '--output-format', 'json', '--permission-mode', PERMISSION_MODE, '--setting-sources', SETTING_SOURCES];
   if (model) args.push('--model', model);
   if (coop) args.push('--plugin-dir', COOP_PLUGIN_DIR);
   // Last, because the option takes a list and would swallow anything after it.
-  args.push('--allowedTools', ...ALLOWED_TOOLS, ...(coop ? COOP_ALLOWED_TOOLS : []));
+  args.push('--allowedTools', ...app.allowedTools, ...(coop ? COOP_ALLOWED_TOOLS : []));
 
   const env = { ...sessionEnv(), ...(coop?.env ?? {}) };
   const result = await run('claude', args, { cwd, env, input: prompt, timeoutMs });
@@ -437,7 +477,7 @@ async function applyFixture(cwd, patchFile) {
   const session = { mode: 'fixture', exitCode: result.code, timedOut: false, durationMs: Date.now() - startedAt, ok: result.code === 0 };
   if (!session.ok) {
     session.error =
-      `${path.relative(BENCH_DIR, patchFile)} does not apply to bench/app. ` +
+      `${path.relative(BENCH_DIR, patchFile)} does not apply to the app. ` +
       `Regenerate the fixtures (see bench/README.md).\n${result.stderr.trim()}`;
   }
   return session;
@@ -839,10 +879,10 @@ async function resolveMerge(repo, merge, options, artifactsDir, scrub) {
   for (const feature of FEATURES.filter((feature) => !merged.has(feature.name))) {
     if ((await git(repo, ['merge', '--no-ff', '--no-edit', `origin/${feature.name}`], { allowFailure: true })).code !== 0) break;
   }
-  const session = await runClaudeSession(repo, resolvePrompt(merge.steps.flatMap((step) => step.conflicts)), { ...options, coop: null });
+  const session = await runClaudeSession(repo, resolvePrompt(merge.steps.flatMap((step) => step.conflicts), options.app), { ...options, coop: null });
   for (const key of ['finalMessage', 'error']) if (typeof session[key] === 'string') session[key] = scrub(session[key]);
   for (const denial of session.permissionDenials) if (denial.target) denial.target = scrub(denial.target);
-  return { ...session, check: await checkTree(repo, 'resolved', { artifactsDir, scrub }) };
+  return { ...session, check: await checkTree(repo, 'resolved', { app: options.app, artifactsDir, scrub }) };
 }
 
 export function parseVitestSummary(output) {
@@ -854,25 +894,45 @@ export function parseVitestSummary(output) {
   return { passed: count('passed'), failed: count('failed'), total: Number(line.match(/\((\d+)\)/)?.[1] ?? 0) };
 }
 
+/** `python3 -m unittest`. A module that does not import counts as one failed test. */
+export function parseUnittestSummary(output) {
+  const total = output.match(/^Ran (\d+) tests? in /m)?.[1];
+  if (total === undefined) return null;
+  const verdict = output.match(/^(?:OK|FAILED)(?: \(.*\))?$/m)?.[0] ?? '';
+  const count = (label) => Number(verdict.match(new RegExp(`[(,] ?${label}=(\\d+)`))?.[1] ?? 0);
+  const failed = count('failures') + count('errors') + count('unexpected successes');
+  return { passed: Number(total) - failed - count('skipped'), failed, total: Number(total) };
+}
+
+/** `go test -v`: top-level tests only. A package that does not compile runs none, so it adds nothing here. */
+export function parseGoSummary(output) {
+  const count = (verdict) => output.match(new RegExp(`^--- ${verdict}: `, 'gm'))?.length ?? 0;
+  const [passed, failed, skipped] = ['PASS', 'FAIL', 'SKIP'].map(count);
+  const total = passed + failed + skipped;
+  return total === 0 ? null : { passed, failed, total };
+}
+
+const TEST_COUNTS = { vitest: parseVitestSummary, unittest: parseUnittestSummary, go: parseGoSummary };
+
 /** Installs, builds and tests whatever is checked out in `dir`. */
-async function checkTree(dir, label, { artifactsDir, scrub }) {
-  const install = await ensureDeps(dir);
+async function checkTree(dir, label, { app, artifactsDir, scrub }) {
+  const install = await ensureDeps(dir, app);
   if (!install.ok) return { ok: false, install, build: null, test: null };
 
   const steps = {};
-  for (const [name, args] of [['build', ['run', 'build']], ['test', ['test']]]) {
-    const result = await npm(dir, args);
+  for (const [name, command] of [['build', app.build], ['test', app.countedTest ?? app.test]]) {
+    const result = await appCommand(dir, command);
     const output = scrub(stripAnsi(result.stdout + result.stderr));
     await fs.writeFile(path.join(artifactsDir, `${label}-${name}.log`), output);
     steps[name] = { ok: result.code === 0, exitCode: result.code, timedOut: result.timedOut, durationMs: result.durationMs };
-    if (name === 'test') steps[name].tests = parseVitestSummary(output);
+    if (name === 'test') steps[name].tests = TEST_COUNTS[app.counts](output);
     if (result.code !== 0) steps[name].output = tail(output, 40);
   }
   return { ok: steps.build.ok && steps.test.ok, install: { ok: true, command: install.command }, ...steps };
 }
 
-const CODE_FILE = /\.[cm]?[jt]sx?$/;
-const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)__tests__\//;
+const CODE_FILE = /\.(?:[cm]?[jt]sx?|py|go)$/;
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)__tests__\/|_test\.go$|(?:^|\/)(?:tests\/.*|test_[^/]*)\.py$/;
 const JSX_FILE = /\.[jt]sx$/;
 
 const EXPORT_DECLARATION =
@@ -881,14 +941,27 @@ const EXPORT_LIST = /^export\s+(?:type\s+)?\{([^}]*)\}/gm;
 const COMPONENT_FUNCTION = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Z][\w$]*)/gm;
 const COMPONENT_CONST =
   /^(?:export\s+)?const\s+([A-Z][\w$]*)\s*(?::[^=\n]+)?=\s*(?:\(|async\b|function\b|(?:React\.)?(?:memo|forwardRef|lazy)\b)/gm;
+// Python: what is at the top level of a module and is not `_private`.
+const PYTHON_DECLARATION = /^(?:async\s+)?(def|class)\s+([A-Za-z]\w*)/gm;
+// Go: exported names, with the receiver's type in front of a method.
+const GO_DECLARATION = /^(func|type|var|const)\s+(?:\(\s*(?:\w+\s+)?\*?(\w+)[^)]*\)\s*)?([A-Z]\w*)/gm;
 const CONSTANT_CASE = /^[A-Z][A-Z0-9_]*$/;
 
 /**
  * Names a source file exports, and the React components it declares at top level.
+ * Python and Go have no components.
  * A text heuristic, not a parser: good enough to compare two branches.
  */
 export function extractSymbols(source, file) {
   const exported = new Map();
+  if (file.endsWith('.py')) {
+    for (const [, kind, name] of source.matchAll(PYTHON_DECLARATION)) exported.set(name, kind);
+    return { exported, components: new Set() };
+  }
+  if (file.endsWith('.go')) {
+    for (const [, kind, receiver, name] of source.matchAll(GO_DECLARATION)) exported.set(receiver ? `${receiver}.${name}` : name, kind);
+    return { exported, components: new Set() };
+  }
   for (const match of source.matchAll(EXPORT_DECLARATION)) {
     exported.set(match[2], match[1].replace('*', ''));
   }
@@ -909,19 +982,25 @@ export function extractSymbols(source, file) {
   return { exported, components };
 }
 
-/** Every exported name and component in the non-test source files of a commit, with the files that declare it. */
-async function listSymbols(repo, ref) {
-  const tree = await git(repo, ['ls-tree', '-r', '--name-only', '-z', ref]);
+/**
+ * Every exported name and component in the non-test source files of a commit, with the files that declare it.
+ * `seen` keeps what each file version declares: a branch shares nearly all of them with the base.
+ */
+async function listSymbols(repo, ref, seen) {
+  const tree = await git(repo, ['ls-tree', '-r', '-z', ref]);
   const files = tree.stdout
     .split('\0')
-    .filter((file) => CODE_FILE.test(file) && !TEST_FILE.test(file) && !file.endsWith('.d.ts'));
+    .filter(Boolean)
+    .map((entry) => ({ blob: entry.split(/\s/, 3)[2], file: entry.slice(entry.indexOf('\t') + 1) }))
+    .filter(({ file }) => CODE_FILE.test(file) && !TEST_FILE.test(file) && !file.endsWith('.d.ts'));
 
   const exported = new Map();
   const components = new Map();
   const add = (map, name, file) => map.set(name, [...(map.get(name) ?? []), file]);
-  for (const file of files) {
-    const source = (await git(repo, ['show', `${ref}:${file}`])).stdout;
-    const symbols = extractSymbols(source, file);
+  for (const { blob, file } of files) {
+    const key = `${blob} ${file}`;
+    if (!seen.has(key)) seen.set(key, extractSymbols((await git(repo, ['cat-file', 'blob', blob])).stdout, file));
+    const symbols = seen.get(key);
     for (const name of symbols.exported.keys()) add(exported, name, file);
     for (const name of symbols.components) add(components, name, file);
   }
@@ -933,10 +1012,11 @@ async function listSymbols(repo, ref) {
  * created under the same name, whether or not they landed in the same file.
  */
 async function findDuplicates(repo, base, changes) {
-  const baseSymbols = await listSymbols(repo, base);
+  const seen = new Map();
+  const baseSymbols = await listSymbols(repo, base, seen);
   const sides = [];
   for (const feature of FEATURES) {
-    const symbols = await listSymbols(repo, `origin/${feature.name}`);
+    const symbols = await listSymbols(repo, `origin/${feature.name}`, seen);
     const fresh = (kind) => new Map([...symbols[kind]].filter(([name]) => !baseSymbols[kind].has(name)));
     sides.push({ exported: fresh('exported'), components: fresh('components') });
   }
@@ -994,7 +1074,7 @@ async function runOnce(index, options, artifactsDir) {
     const scrub = await makeScrubber(root);
     const seed = path.join(root, 'seed');
     const origin = path.join(root, 'origin.git');
-    const appTree = await createSeedRepo(seed);
+    const appTree = await createSeedRepo(seed, options.app);
     await git(root, ['clone', '--quiet', '--bare', seed, origin]);
     // A push can start git's background maintenance in the repository it lands in. That packs the loose
     // objects and deletes them while the next step may be copying them, and the clone dies halfway.
@@ -1006,7 +1086,7 @@ async function runOnce(index, options, artifactsDir) {
     }
 
     say('installing dependencies in both clones');
-    const installs = await Promise.all(clones.map((clone) => ensureDeps(clone)));
+    const installs = await Promise.all(clones.map((clone) => ensureDeps(clone, options.app)));
     const failedInstall = installs.find((install) => !install.ok);
     if (failedInstall) throw new Error(`could not install dependencies:\n${failedInstall.output}`);
 
@@ -1027,7 +1107,7 @@ async function runOnce(index, options, artifactsDir) {
           await new Promise((resolve) => setTimeout(resolve, options.stagger * 1000));
         }
         const session = options.dryRun
-          ? await applyFixture(clones[i], path.join(FIXTURES_DIR, options.fixtures, `${feature.name}.patch`))
+          ? await applyFixture(clones[i], path.join(options.patchesDir, `${feature.name}.patch`))
           : await runClaudeSession(clones[i], options.prompts[feature.name], {
               ...options,
               coop: options.withCoop ? { env: coopEnvs[i] } : null,
@@ -1092,12 +1172,12 @@ async function runOnce(index, options, artifactsDir) {
     for (const feature of FEATURES) {
       say(`building and testing ${feature.name} alone`);
       await git(integration, ['checkout', '--quiet', '--detach', `origin/${feature.name}`]);
-      checks[feature.name] = await checkTree(integration, feature.name, { artifactsDir, scrub });
+      checks[feature.name] = await checkTree(integration, feature.name, { app: options.app, artifactsDir, scrub });
     }
     if (merge.clean) {
       say('building and testing the merge');
       await git(integration, ['checkout', '--quiet', 'main']);
-      checks.merged = await checkTree(integration, 'merged', { artifactsDir, scrub });
+      checks.merged = await checkTree(integration, 'merged', { app: options.app, artifactsDir, scrub });
     }
 
     const duplicates = await findDuplicates(integration, base, changes);
@@ -1117,7 +1197,7 @@ async function runOnce(index, options, artifactsDir) {
         delete restack.integration;
         if (restack.merge.clean) {
           say('building and testing the merge made with coop restack');
-          checks.restacked = await checkTree(stackedTree, 'restacked', { artifactsDir, scrub });
+          checks.restacked = await checkTree(stackedTree, 'restacked', { app: options.app, artifactsDir, scrub });
         }
         for (const side of [restack.restack, restack.merge]) {
           for (const conflict of side.conflicts ?? []) if (typeof conflict.path === 'string') conflict.path = scrub(conflict.path);
@@ -1224,7 +1304,7 @@ function summarize(runs, withCoop) {
 
 function describeCheck(check) {
   if (!check) return 'not run';
-  if (!check.install.ok) return 'npm install FAILED';
+  if (!check.install.ok) return `${check.install.command} FAILED`;
   const tests = check.test.tests ? ` (${check.test.tests.passed}/${check.test.tests.total} passed)` : '';
   return `build ${check.build.ok ? 'ok' : 'FAILED'}, tests ${check.test.ok ? 'ok' : 'FAILED'}${tests}`;
 }
@@ -1337,7 +1417,7 @@ function parseOptions(argv) {
         runs: { type: 'string', default: '1' },
         scenario: { type: 'string' },
         'dry-run': { type: 'boolean', default: false },
-        fixtures: { type: 'string', default: DEFAULT_FIXTURES },
+        fixtures: { type: 'string' },
         model: { type: 'string' },
         'timeout-min': { type: 'string', default: String(DEFAULT_SESSION_TIMEOUT_MIN) },
         stagger: { type: 'string', default: '0' },
@@ -1359,12 +1439,11 @@ function parseOptions(argv) {
   // Whole seconds: runs are compared only with runs started the same way, so the value is a key.
   if (!/^\d+$/.test(values.stagger) || stagger > 3600) usageError('--stagger takes a whole number of seconds, from 0 to 3600');
   if (values['share-code'] && !values['with-coop']) usageError('--share-code needs --with-coop');
-  if (values.scenario !== undefined && values['dry-run']) usageError('--scenario picks the tasks of the two sessions, and a dry run has none: it applies --fixtures');
   return {
     runs,
-    scenario: values['dry-run'] ? null : (values.scenario ?? DEFAULT_SCENARIO),
+    scenario: values.scenario ?? (values['dry-run'] ? null : DEFAULT_SCENARIO),
     dryRun: values['dry-run'],
-    fixtures: values.fixtures,
+    fixtures: values.fixtures ?? values.scenario ?? DEFAULT_FIXTURES,
     model: values.model,
     timeoutMs: timeoutMin * 60_000,
     stagger,
@@ -1401,10 +1480,23 @@ async function main() {
   if (Number(process.versions.node.split('.')[0]) < 22) usageError(`Node.js 22 or newer is required (this is ${process.version}).`);
 
   options.prompts = null;
+  options.app = DEFAULT_APP;
   if (options.scenario) {
     const scenario = await loadScenario(options.scenario);
     if (!scenario.ok) usageError(scenario.reason);
-    options.prompts = scenario.prompts;
+    if (!options.dryRun) options.prompts = scenario.prompts;
+    options.app = scenario.app;
+  }
+
+  let toolchain = null;
+  if (options.app.version) {
+    const version = await appCommand(BENCH_DIR, options.app.version);
+    if (version.code !== 0) {
+      log(`The scenario "${options.scenario}" needs \`${options.app.version}\` to work: ${version.spawnError ?? version.stderr.trim()}`);
+      process.exitCode = 2;
+      return;
+    }
+    toolchain = version.stdout.trim();
   }
 
   options.coopBuild = null;
@@ -1427,6 +1519,8 @@ async function main() {
       usageError(`Unknown fixture set "${options.fixtures}". Available: ${available.join(', ')}`);
     }
     expected = JSON.parse(await fs.readFile(path.join(fixtureDir, 'expected.json'), 'utf8').catch(() => 'null'));
+    // A set may point at the patches of a recorded run instead of holding a copy of them.
+    options.patchesDir = path.join(fixtureDir, expected?.patches ?? '.');
   } else {
     const preflight = await preflightClaude();
     if (!preflight.ok) {
@@ -1471,13 +1565,14 @@ async function main() {
       platform: `${process.platform}-${process.arch}`,
       git: (await git(BENCH_DIR, ['--version'])).stdout.trim().replace(/^git version /, ''),
       claude: claudeVersion,
+      ...(toolchain ? { toolchain } : {}),
     },
     sessionConfig: options.dryRun
       ? null
       : {
           permissionMode: PERMISSION_MODE,
           settingSources: SETTING_SOURCES,
-          allowedTools: [...ALLOWED_TOOLS, ...(options.withCoop ? COOP_ALLOWED_TOOLS : [])],
+          allowedTools: [...options.app.allowedTools, ...(options.withCoop ? COOP_ALLOWED_TOOLS : [])],
           model: options.model ?? 'default',
           timeoutMin: options.timeoutMs / 60_000,
         },

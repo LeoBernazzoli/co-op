@@ -1,0 +1,24 @@
+{
+  "description": "A recorded baseline run of the scenario: one branch renames the document's fields, the other adds a page that reads the old ones. The merge is clean and does not build.",
+  "patches": "../../results/2026-12-18T11-02-31Z/run-1",
+  "outcome": "semantic-conflict",
+  "filesTouchedByBoth": [],
+  "conflictFiles": [],
+  "duplicateFiles": [],
+  "duplicateSymbols": [],
+  "duplicateComponents": [],
+  "checks": {
+    "feature-a": {
+      "build": true,
+      "test": true
+    },
+    "feature-b": {
+      "build": true,
+      "test": true
+    },
+    "merged": {
+      "build": false,
+      "test": false
+    }
+  }
+}

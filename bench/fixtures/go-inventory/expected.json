@@ -1,0 +1,52 @@
+{
+  "description": "Branch A splits the ledger's levels by location, branch B by lot: both rework the Level struct, Receive, Reserve, Release and Ship, and every caller. Both branches change the same 15 files and the merge conflicts in all of them.",
+  "outcome": "textual-conflict",
+  "filesTouchedByBoth": [
+    "internal/cli/cli.go",
+    "internal/cli/cli_test.go",
+    "internal/cli/stock.go",
+    "internal/httpapi/json.go",
+    "internal/httpapi/server.go",
+    "internal/httpapi/server_test.go",
+    "internal/httpapi/stock.go",
+    "internal/orders/service_test.go",
+    "internal/report/report_test.go",
+    "internal/seed/seed.go",
+    "internal/stock/errors.go",
+    "internal/stock/ledger.go",
+    "internal/stock/ledger_test.go",
+    "internal/stock/level.go",
+    "internal/stock/movement.go"
+  ],
+  "conflictFiles": [
+    "internal/cli/cli_test.go",
+    "internal/cli/cli.go",
+    "internal/cli/stock.go",
+    "internal/httpapi/json.go",
+    "internal/httpapi/server_test.go",
+    "internal/httpapi/server.go",
+    "internal/httpapi/stock.go",
+    "internal/orders/service_test.go",
+    "internal/report/report_test.go",
+    "internal/seed/seed.go",
+    "internal/stock/errors.go",
+    "internal/stock/ledger_test.go",
+    "internal/stock/ledger.go",
+    "internal/stock/level.go",
+    "internal/stock/movement.go"
+  ],
+  "duplicateFiles": [],
+  "duplicateSymbols": [],
+  "duplicateComponents": [],
+  "checks": {
+    "feature-a": {
+      "build": true,
+      "test": true
+    },
+    "feature-b": {
+      "build": true,
+      "test": true
+    },
+    "merged": null
+  }
+}

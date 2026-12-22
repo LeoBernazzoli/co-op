@@ -13,3 +13,6 @@ results/*.dry-run/
 
 app/node_modules/
 app/dist/
+apps/*/node_modules/
+apps/*/dist/
+__pycache__/
