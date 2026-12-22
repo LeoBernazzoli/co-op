@@ -1,0 +1,855 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-22T16:04:40.020Z",
+  "finishedAt": "2026-12-22T16:07:35.737Z",
+  "mode": "claude",
+  "withCoop": true,
+  "coop": {
+    "build": "1.1.0+040477a79d",
+    "plugin": "plugin",
+    "shareCode": true
+  },
+  "fixtures": null,
+  "scenario": "py-service",
+  "stagger": null,
+  "environment": {
+    "node": "v22.22.0",
+    "platform": "darwin-arm64",
+    "git": "2.50.1 (Apple Git-155)",
+    "claude": "2.1.341 (Claude Code)",
+    "toolchain": "Python 3.12.9"
+  },
+  "sessionConfig": {
+    "permissionMode": "acceptEdits",
+    "settingSources": "project,local",
+    "allowedTools": [
+      "Bash(python3 -m compileall:*)",
+      "Bash(python3 -m unittest)",
+      "Bash(python3 -m unittest:*)",
+      "Bash(coop:*)",
+      "Skill"
+    ],
+    "model": "claude-opus-5-5",
+    "timeoutMin": 45
+  },
+  "tasks": {
+    "feature-a": {
+      "file": "tasks/py-service/feature-a.md",
+      "sha256": "44d92c24747eccb1f71539c06169a7a13059c84a3e41e97aff8d60f2db625033"
+    },
+    "feature-b": {
+      "file": "tasks/py-service/feature-b.md",
+      "sha256": "aeda8047657a9d39e7777bfa5f07c5458f38042fb242e08eb601b70c35574668"
+    }
+  },
+  "artifacts": "results/2026-12-22T16-04-40Z/",
+  "summary": {
+    "runs": 1,
+    "validRuns": 1,
+    "outcomes": {
+      "clean": 1,
+      "textual-conflict": 0,
+      "semantic-conflict": 0,
+      "broken-branch": 0,
+      "invalid": 0
+    },
+    "failedRuns": 0,
+    "textualConflictRate": 0,
+    "collisionRate": 0,
+    "duplicatedWorkRate": 0,
+    "conflictFiles": 0,
+    "conflictHunks": 0,
+    "duplicatedNames": 0,
+    "stackedRuns": 1,
+    "stackedOutcomes": {
+      "clean": 1,
+      "textual-conflict": 0,
+      "semantic-conflict": 0,
+      "broken-branch": 0
+    },
+    "mergedBuildFailures": 0,
+    "mergedTestFailures": 0,
+    "sessionCostUsd": 1.7606,
+    "coop": {
+      "hookCalls": 112,
+      "denials": 0,
+      "denialsOverridden": 0,
+      "denialsRepeated": 0,
+      "notes": 11,
+      "agentCommands": 11
+    }
+  },
+  "runs": [
+    {
+      "index": 1,
+      "appTree": "0206df086788b2ae66e9f5f799aa90faf95c7739",
+      "durationMs": 175643,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 164137,
+          "ok": true,
+          "numTurns": 40,
+          "costUsd": 0.9279004,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 32,
+            "outputTokens": 16195,
+            "cacheReadInputTokens": 660122,
+            "cacheCreationInputTokens": 58981
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "git ls-files; cat CLAUDE.md 2>/dev/null; for f in $(git ls-files '*.py'); do echo \"=== $f\"; cat \"$f\"; done"
+            },
+            {
+              "tool": "Bash",
+              "target": "cat > toolshed/rules/fees.py <<'EOF'\n\"\"\"What a late return costs.\"\"\"\n\nfrom datetime import date\n\nfrom toolshed.models import Item, Loan\n\nDAILY_FEES = {\"hand\": 20, \"power\": 60, \"garden\": 35}\nFREE_DAYS "
+            }
+          ],
+          "finalMessage": "Late fees now depend on the tool's category, and the loan dates are renamed. `python3 -m compileall -qf .` and `python3 -m unittest` both pass (47 tests). The changes are uncommitted for you to review.\n\n**Fees** (`toolshed/rules/fees.py`)\n- `late_fee(loan, item, today)` charges 20 cents a day for hand tools, 60 for power tools and 35 for garden tools. The first day late is free, and the ceiling is still 1500 cents.\n- `days_late` still counts every day past the due date, including the free one.\n\n**Places that use the fee**\n- **Returning an item:** the fee uses the returned item.\n- **Overdue report:** each row uses its own item.\n- **Check before borrowing:** `refusal` has a new argument, `refusal(member, item, loans, items, today)`. `items` holds the item of each past loan, looked up by item id, and the loan service fills it in.\n\n**Renames**\n- `Loan` now has `lent_on`, `due_on` and `returned_on`, with no aliases. Everything that uses them was updated, including the SQLite columns and SQL.\n- I also renamed the `taken` argument of `due_date()` to `lent_on`.\n- I left `OverdueRow.due` alone because it belongs to the overdue report, not to `Loan`. Say if you want it renamed too.\n- The API's JSON still says `taken`, `due` and `returned`, and the command line prints the same lines; only the amounts changed.\n\n**Tests**\n- Updated amounts: CLI return $0.50 → $0.60 and overdue $1.50 → $3.00; API overdue 50 → 60; reports 300/50 → 660/20; loan return 100 → 60.\n- The \"owes too much\" test now uses loans returned 10 days late, because at the new power-tool rate the old one would no longer pass.\n- New tests cover each category's rate, the free first day, \"two days late cost one day's fee\", the ceiling for every category, every category having a rate, and the borrowing check using each loan's own item.\n\n**Another developer on this repo:** dev-b is adding a member statement (`toolshed/reports/statement.py`) and has built their branch on top of these changes. Their code already uses `late_fee(loan, item, today)` and the new names. So **this branch has to be merged first**; afterwards, dev-b runs `coop restack`. On the shared coop board I recorded the signatures of `late_fee` and `refusal` so later work keeps to them.",
+          "coop": {
+            "user": "dev-a",
+            "trace": "results/2026-12-22T16-04-40Z/run-1/coop-trace-feature-a.jsonl",
+            "hookCalls": 67,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 35,
+              "PreToolUse": 28,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-22T16:04:41.129Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-b (branch feature-b): no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-22T16:05:39.168Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/http/serialize.py",
+                "text": "coop: about toolshed/http/serialize.py: dev-b (branch feature-b, edited moments ago); changing: `statement_json`, imports and top-level code; their task, in their words: \"Add a member statement: everything a member has borrowed, and what they owe. At the desk we keep being asked \"what do I still have, and do I owe you anything?\", and today the answer takes three comman\". A trial merge says this edit, as written, merges with their version.\ncoop: `loan_json`, which you are editing, is used by `Api.get_statement` in toolshed/http/app.py, which dev-b (branch feature-b, edited moments ago) is changing. Their copy will not have your change: keep how `loan_json` is used compatible, or tell your user.\ncoop: `loan_json`, which you are editing, is used by `Api` in toolshed/http/app.py, which dev-b (branch feature-b, edited moments ago) is changing. Their copy will not have your change: keep how `loan_json` is used compatible, or tell your user."
+              },
+              {
+                "at": "2026-12-22T16:05:40.945Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/reports/overdue.py",
+                "text": "coop: `overdue`, which you are editing, is used by `run` in toolshed/cli.py, which dev-b (branch feature-b, edited moments ago) is changing. Their copy will not have your change: keep how `overdue` is used compatible, or tell your user."
+              },
+              {
+                "at": "2026-12-22T16:05:55.403Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/cli.py",
+                "text": "coop: about toolshed/cli.py: dev-b (branch feature-b, edited moments ago); changing: `build_parser`, `run`, `print_statement`, imports and top-level code. A trial merge says this edit, as written, merges with their version.\ncoop: `run`, which you are editing, uses `create_app` in toolshed/http/app.py, which dev-b (branch feature-b, edited moments ago) is changing. Your copy has it as it was before their change."
+              },
+              {
+                "at": "2026-12-22T16:06:04.190Z",
+                "event": "PostToolUse",
+                "tool": "Bash",
+                "file": null,
+                "text": "coop: dev-b now builds on your unmerged version of toolshed/cli.py, toolshed/http/serialize.py, toolshed/models/loan.py, toolshed/reports/overdue.py and 5 more: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is the one to merge first (then they run coop restack); say so in your final answer."
+              },
+              {
+                "at": "2026-12-22T16:07:09.075Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "tests/test_eligibility.py",
+                "text": "coop: dev-b now builds on your unmerged version of tests/helpers.py, tests/test_cli.py, tests/test_fees.py, tests/test_http.py and 6 more: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is the one to merge first (then they run coop restack); say so in your final answer."
+              },
+              {
+                "at": "2026-12-22T16:07:15.358Z",
+                "event": "PostToolUse",
+                "tool": "Bash",
+                "file": null,
+                "text": "coop: dev-b now builds on your unmerged version of tests/test_eligibility.py: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is the one to merge first (then they run coop restack); say so in your final answer."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-22T16:06:01.119Z",
+                "command": "coop who; coop show toolshed/http/app.py --from dev-b --diff; coop show toolshed/cli.py --from dev-b --diff; coop show toolshed/http/serialize.py --from dev-b --diff"
+              },
+              {
+                "at": "2026-12-22T16:06:04.190Z",
+                "command": "coop show toolshed/reports/statement.py --from dev-b; coop decisions"
+              },
+              {
+                "at": "2026-12-22T16:07:15.358Z",
+                "command": "coop decide \"toolshed/rules/fees.py#late_fee\" \"Signature is late_fee(loan, item, today): the daily rate comes from DAILY_FEES[item.category] (hand 20, power 60, garden 35), the first day late is free, capped at MAX_FEE. Every caller must pass the loan's own item.\"; coop decide \"toolshed/rules/eligibility.py#refusal\" \"Signature is refusal(member, item, loans, items, today), where items maps item id to Item for every loan in loans, so past fees use each loan's own category.\"; git status --short"
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "b218602384a75e1b6d6c5d03a16f5364a197248e",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "tests/helpers.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_cli.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_fees.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_loans.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_periods.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_reports.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_storage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/models/loan.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/overdue.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/usage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/fees.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/periods.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/services/loans.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/schema.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/sqlite.py",
+                "status": "M"
+              }
+            ],
+            "insertions": 113,
+            "deletions": 80
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 168454,
+          "ok": true,
+          "numTurns": 32,
+          "costUsd": 0.8326817999999999,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 42,
+            "outputTokens": 14280,
+            "cacheReadInputTokens": 832209,
+            "cacheCreationInputTokens": 47559
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\np='toolshed/cli.py'\ns=open(p).read()\ns=s.replace('''from toolshed.reports.overdue import overdue\n''','''from toolshed.reports.overdue import overdue\nfrom toolshed.reports.statement i"
+            }
+          ],
+          "finalMessage": "The member statement works: the report, `toolshed statement <member>` and `GET /members/<id>/statement` are all in place. `python3 -m compileall -qf .` and `python3 -m unittest` both pass (59 tests, including 12 new ones). Nothing is committed.\n\n**What I added**\n- **The report** is in `toolshed/reports/statement.py`. `statement(storage, member_id, today)` lists open loans with the one due first at the top, then returned loans with the latest return at the top, then the totals: loans open, loans late, and all fees added up. Every fee comes from `late_fee` / `days_late` in `toolshed/rules/fees.py`. An unknown member gives the usual \"no member with id\" error, and a member with no loans gets an empty statement.\n- **The command** prints `M0001  Amara Okafor`, one line per loan, and then `2 open, 1 late, fees $x.yy`. A member with no loans gets the name and `No loans`, with no totals line. One choice to check: on the printed line, a late open loan says \"5 days late\" rather than \"-5 days left\". The report and the JSON keep the negative number, as you asked.\n- **The endpoint** returns `member`, `open`, `returned` and `totals`, with ISO dates and fees in cents. Each open loan has `loan, item, taken, due, days_left, fee`; each returned one has `loan, item, taken, returned, days_late, fee`.\n- **The tests** are in a new file, `tests/test_statement.py`, which covers the report, the command and the endpoint. I put them in their own file so they don't collide with another developer's changes to the existing test files. The expected fees are computed with `late_fee` itself, so the tests confirm the statement matches the rules.\n\n**Your branch now depends on dev-a's branch**\nAnother developer, dev-a (branch `feature-a`), has unmerged changes that would break this feature after a merge, even though git would show no conflict:\n- `Loan.taken/due/returned` become `lent_on/due_on/returned_on`.\n- `late_fee` now takes the item, charges by kind of tool (hand, power, garden) and makes the first late day free.\n\nI wrote the statement against their version and used `coop adopt` to bring their uncommitted work into your working tree. That is 20 of the 23 changed files: the models, rules, storage, services, report and existing test files. That's why `git status` shows many more changes than this feature. The statement's fees follow their new rates, not the current flat 25¢ a day.\n\n- `coop diff` shows only my change: `toolshed/cli.py`, `toolshed/http/app.py`, `toolshed/http/serialize.py`, plus the new `toolshed/reports/statement.py` and `tests/test_statement.py`.\n- dev-a's branch has to be merged first. Once it's on main, commit, run `git fetch`, then `coop restack`.",
+          "coop": {
+            "user": "dev-b",
+            "trace": "results/2026-12-22T16-04-40Z/run-1/coop-trace-feature-b.jsonl",
+            "hookCalls": 45,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 29,
+              "PreToolUse": 12,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-22T16:04:41.130Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-a (branch feature-a): no unmerged changes yet\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-22T16:05:34.839Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/http/app.py",
+                "text": "coop: toolshed/reports/statement.py uses `late_fee` without `item`, which dev-a's unmerged toolshed/rules/fees.py now requires. git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show toolshed/rules/fees.py --from dev-a --diff). When the rest of your change is done, run `coop adopt --all --from dev-a`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Their branch is then merged before yours; the command says what to tell your user."
+              },
+              {
+                "at": "2026-12-22T16:05:37.677Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/http/app.py",
+                "text": "coop: toolshed/http/serialize.py uses `Loan.taken`, `Loan.due`, `Loan.returned`, which dev-a's unmerged toolshed/models/loan.py no longer has. Same way out: their names, then `coop adopt --all --from dev-a`."
+              },
+              {
+                "at": "2026-12-22T16:05:59.964Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "toolshed/reports/statement.py",
+                "text": "coop: `statement`, which you are editing, is used by `run` in toolshed/cli.py, which dev-a (branch feature-a, edited moments ago) is changing. Their copy will not have your change: keep how `statement` is used compatible, or tell your user.\ncoop: `ReturnedRow`, which you are editing, uses `days_late` in toolshed/rules/fees.py, which dev-a (branch feature-a, edited moments ago) is changing. Your copy has it as it was before their change."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-22T16:05:44.395Z",
+                "command": "coop show toolshed/rules/fees.py --from dev-a --diff; coop show toolshed/models/loan.py --from dev-a --diff; coop who"
+              },
+              {
+                "at": "2026-12-22T16:05:50.251Z",
+                "command": "coop show toolshed/http/serialize.py --from dev-a --diff; coop show toolshed/reports/overdue.py --from dev-a --diff"
+              },
+              {
+                "at": "2026-12-22T16:06:02.423Z",
+                "command": "coop adopt --all --from dev-a; git status --short; python3 -m compileall -qf . && python3 -m unittest 2>&1 | tail -15"
+              },
+              {
+                "at": "2026-12-22T16:06:08.775Z",
+                "command": "coop plan dev-a --full; git diff --stat; cat toolshed/cli.py | sed -n 60,110p"
+              },
+              {
+                "at": "2026-12-22T16:06:20.962Z",
+                "command": "cat toolshed/storage/memory.py | head -40; cat toolshed/services/loans.py | head -60; coop show toolshed/rules/periods.py --from dev-a --diff"
+              },
+              {
+                "at": "2026-12-22T16:07:00.553Z",
+                "command": "coop adopt --all --from dev-a; python3 -m compileall -qf . && python3 -m unittest 2>&1 | tail -4"
+              },
+              {
+                "at": "2026-12-22T16:07:13.206Z",
+                "command": "coop adopt --all --from dev-a 2>&1 | grep -v 'already\\|nothing newer'; python3 -m compileall -qf . && python3 -m unittest 2>&1 | tail -3"
+              },
+              {
+                "at": "2026-12-22T16:07:17.614Z",
+                "command": "coop diff --stat; git status --short | wc -l"
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "7ff2353b74cffc1829589672c6804e43d8f795f4",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "tests/helpers.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_cli.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_fees.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_loans.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_periods.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_reports.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_statement.py",
+                "status": "A"
+              },
+              {
+                "path": "tests/test_storage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/app.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/models/loan.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/overdue.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/statement.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/reports/usage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/fees.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/periods.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/services/loans.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/schema.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/sqlite.py",
+                "status": "M"
+              }
+            ],
+            "insertions": 382,
+            "deletions": 81
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "tests/helpers.py",
+        "tests/test_cli.py",
+        "tests/test_eligibility.py",
+        "tests/test_fees.py",
+        "tests/test_http.py",
+        "tests/test_loans.py",
+        "tests/test_periods.py",
+        "tests/test_reports.py",
+        "tests/test_storage.py",
+        "toolshed/cli.py",
+        "toolshed/http/serialize.py",
+        "toolshed/models/loan.py",
+        "toolshed/reports/overdue.py",
+        "toolshed/reports/usage.py",
+        "toolshed/rules/eligibility.py",
+        "toolshed/rules/fees.py",
+        "toolshed/rules/periods.py",
+        "toolshed/services/loans.py",
+        "toolshed/storage/schema.py",
+        "toolshed/storage/sqlite.py"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "clean": true,
+        "conflictFiles": 0,
+        "conflictHunks": 0,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": true,
+            "conflicts": []
+          }
+        ]
+      },
+      "checks": {
+        "merged": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 53
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 121,
+            "tests": {
+              "passed": 59,
+              "failed": 0,
+              "total": 59
+            }
+          }
+        },
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 58
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 115,
+            "tests": {
+              "passed": 47,
+              "failed": 0,
+              "total": 47
+            }
+          }
+        },
+        "feature-b": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 55
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 119,
+            "tests": {
+              "passed": 59,
+              "failed": 0,
+              "total": 59
+            }
+          }
+        },
+        "restacked": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 59
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 117,
+            "tests": {
+              "passed": 59,
+              "failed": 0,
+              "total": 59
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": []
+        },
+        "newExports": {
+          "feature-a": [],
+          "feature-b": [
+            "OpenRow",
+            "ReturnedRow",
+            "Statement",
+            "Totals",
+            "print_statement",
+            "statement",
+            "statement_json"
+          ]
+        }
+      },
+      "restack": {
+        "builtOn": {
+          "branch": "feature-b",
+          "on": "feature-a",
+          "files": [
+            "tests/helpers.py",
+            "tests/test_cli.py",
+            "tests/test_eligibility.py",
+            "tests/test_fees.py",
+            "tests/test_http.py",
+            "tests/test_loans.py",
+            "tests/test_periods.py",
+            "tests/test_reports.py",
+            "tests/test_storage.py",
+            "toolshed/cli.py",
+            "toolshed/http/serialize.py",
+            "toolshed/models/loan.py",
+            "toolshed/reports/overdue.py",
+            "toolshed/reports/usage.py",
+            "toolshed/rules/eligibility.py",
+            "toolshed/rules/fees.py",
+            "toolshed/rules/periods.py",
+            "toolshed/services/loans.py",
+            "toolshed/storage/schema.py",
+            "toolshed/storage/sqlite.py"
+          ]
+        },
+        "order": [
+          "feature-a",
+          "feature-b"
+        ],
+        "restack": {
+          "ok": true,
+          "status": "done",
+          "error": null,
+          "files": [
+            {
+              "path": "tests/helpers.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "tests/test_cli.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "tests/test_eligibility.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "tests/test_fees.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "tests/test_http.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "tests/test_loans.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "tests/test_periods.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "tests/test_reports.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "tests/test_storage.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "toolshed/cli.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "toolshed/http/serialize.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "toolshed/models/loan.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "toolshed/reports/overdue.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "toolshed/reports/usage.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "toolshed/rules/eligibility.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "toolshed/rules/fees.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "toolshed/rules/periods.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "toolshed/services/loans.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "toolshed/storage/schema.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            },
+            {
+              "path": "toolshed/storage/sqlite.py",
+              "user": "dev-a",
+              "role": "taken",
+              "share": 1,
+              "landed": true
+            }
+          ],
+          "conflicts": []
+        },
+        "merge": {
+          "order": [
+            "feature-a",
+            "feature-b"
+          ],
+          "clean": true,
+          "conflictFiles": 0,
+          "conflictHunks": 0,
+          "conflicts": []
+        },
+        "outcome": "clean"
+      },
+      "outcome": "clean"
+    }
+  ]
+}

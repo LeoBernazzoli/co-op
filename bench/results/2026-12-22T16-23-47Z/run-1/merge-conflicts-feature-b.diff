@@ -1,0 +1,107 @@
+diff --cc packages/api/src/app.test.ts
+index 7a8ac6e,7183fdb..0000000
+--- a/packages/api/src/app.test.ts
++++ b/packages/api/src/app.test.ts
+@@@ -28,7 -28,7 +28,11 @@@ const LAMP = { customerId: 'C-1', items
+  it('quotes without placing anything', () => {
+    expect(call('POST', '/quotes', LAMP)).toEqual({
+      status: 200,
+++<<<<<<< HEAD
+ +    body: { lines: [{ sku: 'LAMP-1', name: 'Desk lamp', quantity: 1, unitPrice: 2500, discount: 0, total: 2500 }], subtotal: 2500, discount: 0, coupon: null, shipping: 690, tax: 702, taxes: [{ bps: 2200, base: 3190, tax: 702 }], total: 3892 },
+++=======
++     body: { lines: [{ sku: 'LAMP-1', name: 'Desk lamp', quantity: 1, unitPrice: 2500, discount: 0, total: 2500 }], subtotal: 2500, discount: 0, coupon: null, shipping: 690, tax: 702, total: 3892 },
+++>>>>>>> origin/feature-b
+    });
+    expect(call('GET', '/orders/O-1').status).toBe(404);
+    expect(mails).toEqual([]);
+diff --cc packages/api/src/app.ts
+index 78df432,dfc4953..0000000
+--- a/packages/api/src/app.ts
++++ b/packages/api/src/app.ts
+@@@ -32,6 -32,5 +32,10 @@@ export function createApp({ catalog, cu
+      .add('GET', '/orders/:id/invoice', order.invoice)
+      .add('GET', '/reports/sales', report.sales)
+      .add('GET', '/reports/bestsellers', report.top)
+++<<<<<<< HEAD
+ +    .add('GET', '/reports/coupons', report.coupons)
+ +    .add('GET', '/reports/tax/:month', report.tax);
+++=======
++     .add('GET', '/reports/coupons', report.coupons);
+++>>>>>>> origin/feature-b
+  }
+diff --cc packages/api/src/handlers/reports.ts
+index 7b7de3f,7659e55..0000000
+--- a/packages/api/src/handlers/reports.ts
++++ b/packages/api/src/handlers/reports.ts
+@@@ -1,15 -1,10 +1,24 @@@
+  import type { OrderRepository } from '@atlas/orders';
+++<<<<<<< HEAD
+ +import { bestsellers, couponUsage, monthlySales, taxReport } from '@atlas/reports';
+ +import { badRequest, type Handler } from '../http';
+ +
+ +/** A month as `2026-03`. */
+ +const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+++=======
++ import { bestsellers, couponUsage, monthlySales } from '@atlas/reports';
++ import type { Handler } from '../http';
+++>>>>>>> origin/feature-b
+  
+  export function reportHandlers(orders: OrderRepository) {
+    const sales: Handler = () => ({ status: 200, body: monthlySales(orders.list()) });
+    const top: Handler = () => ({ status: 200, body: bestsellers(orders.list()) });
+    const coupons: Handler = () => ({ status: 200, body: couponUsage(orders.list()) });
+++<<<<<<< HEAD
+ +  const tax: Handler = ({ month = '' }) =>
+ +    MONTH.test(month) ? { status: 200, body: taxReport(orders.list(), month) } : badRequest(`a month is written like 2026-03, not ${month}`);
+ +  return { sales, top, coupons, tax };
+++=======
++   return { sales, top, coupons };
+++>>>>>>> origin/feature-b
+  }
+diff --cc packages/documents/src/documents.test.ts
+index 13c9003,c7f802e..0000000
+--- a/packages/documents/src/documents.test.ts
++++ b/packages/documents/src/documents.test.ts
+@@@ -70,7 -52,7 +70,11 @@@ it('prints the coupon on a row of its o
+      'Subtotal                                   50.00',
+      'Coupon SPRING10                            -5.00',
+      'Shipping                                    6.90',
+++<<<<<<< HEAD
+ +    'Tax 22% on 51.90                           11.42',
+++=======
++     'Tax                                        11.42',
+++>>>>>>> origin/feature-b
+      'Total                                      63.32',
+    ]);
+  });
+diff --cc packages/pricing/src/index.ts
+index 32a3c64,6dd42dd..0000000
+--- a/packages/pricing/src/index.ts
++++ b/packages/pricing/src/index.ts
+@@@ -1,3 -1,2 +1,7 @@@
+  export { couponDiscount, normalizeCouponCode, type AppliedCoupon, type Coupon, type CouponBenefit, type CouponKind } from './coupon';
+++<<<<<<< HEAD
+ +export { quote } from './calculate';
+ +export type { Item, Quote, QuoteLine, TaxLine } from './model';
+++=======
++ export { quote, type Item, type Quote, type QuoteLine } from './quote';
+++>>>>>>> origin/feature-b
+diff --cc packages/reports/src/reports.test.ts
+index 6fde905,96d544b..0000000
+--- a/packages/reports/src/reports.test.ts
++++ b/packages/reports/src/reports.test.ts
+@@@ -8,8 -8,7 +8,12 @@@ function order(placedOn: string, sku: s
+    const subtotal = quantity * 1000;
+    const lines = [{ sku, name: `Product ${sku}`, quantity, unitPrice: 1000, discount: 100, total: subtotal - 100 }];
+    const off = coupon?.discount ?? 0;
+++<<<<<<< HEAD
+ +  const taxes = [{ bps: 2200, base: subtotal + 400 - off, tax: 200 }];
+ +  return { id: `O-${++count}`, customerId: 'C-1', country: 'IT', placedOn, status, quote: { lines, subtotal, discount: 100, coupon, shipping: 500, taxes, tax: 200, total: subtotal + 600 - off } };
+++=======
++   return { id: `O-${++count}`, customerId: 'C-1', placedOn, status, quote: { lines, subtotal, discount: 100, coupon, shipping: 500, tax: 200, total: subtotal + 600 - off } };
+++>>>>>>> origin/feature-b
+  }
+  
+  const spring = (discount: number): AppliedCoupon => ({ code: 'SPRING10', kind: 'percent', discount, shippingWaived: 0 });
+* Unmerged path packages/pricing/src/quote.test.ts
+* Unmerged path packages/pricing/src/quote.ts
