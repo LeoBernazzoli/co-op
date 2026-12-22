@@ -4050,6 +4050,53 @@ function declaredFields(root) {
   }
   return shapes;
 }
+function requiredFields(body2) {
+  if (!body2) return null;
+  const fields = /* @__PURE__ */ new Set();
+  for (const member of body2.namedChildren) {
+    if (!member || member.type === "comment") continue;
+    const key = member.childForFieldName("name");
+    if (member.type !== "property_signature" || key?.type !== "property_identifier") return null;
+    if (!member.children.some((child) => child?.type === "?")) fields.add(key.text);
+  }
+  return fields;
+}
+function signatures(root, shapes) {
+  const bodies = /* @__PURE__ */ new Map();
+  const functions = [];
+  for (const statement of root.namedChildren) {
+    const node = statement?.type === "export_statement" ? statement.childForFieldName("declaration") : statement;
+    if (!node) continue;
+    const name2 = node.childForFieldName("name")?.text;
+    if (node.type === "interface_declaration" || node.type === "type_alias_declaration") {
+      const body2 = node.childForFieldName("body") ?? node.childForFieldName("value");
+      if (name2 && body2 && shapes.get(name2)) bodies.set(name2, body2);
+    } else if (node.type === "function_declaration") {
+      if (name2) functions.push([name2, node]);
+    } else if (node.type === "lexical_declaration") {
+      for (const declarator of node.namedChildren) {
+        const id = declarator?.childForFieldName("name");
+        const value = declarator?.childForFieldName("value");
+        if (id?.type === "identifier" && (value?.type === "arrow_function" || value?.type === "function_expression")) functions.push([id.text, value]);
+      }
+    }
+  }
+  const found = /* @__PURE__ */ new Map();
+  for (const [name2, fn] of functions) {
+    const list = fn.childForFieldName("parameters")?.namedChildren.filter((child) => child !== null && child.type !== "comment");
+    if (!list) continue;
+    const params = [];
+    for (const param of list) {
+      const pattern = param.childForFieldName("pattern");
+      if (param.type !== "required_parameter" || param.childForFieldName("value") || !pattern || pattern.type === "rest_pattern") break;
+      params.push(pattern.type === "identifier" ? pattern.text : `argument ${params.length + 1}`);
+    }
+    const type = params.length ? list[0]?.childForFieldName("type")?.firstNamedChild : null;
+    const props = type?.type === "object_type" ? requiredFields(type) : type?.type === "type_identifier" ? requiredFields(bodies.get(type.text)) : null;
+    found.set(name2, { params, props });
+  }
+  return found;
+}
 function importedFields(root, imports) {
   if (imports.length === 0) return;
   const byName = new Map(imports.map((item) => [item.local, item]));
@@ -4102,6 +4149,16 @@ function importedFields(root, imports) {
       const binding = object?.type === "identifier" ? bindings.get(object.text) : null;
       const property = node.childForFieldName("property");
       if (binding && !binding.array && property?.type === "property_identifier") (binding.item.fields ??= []).push(property.text);
+    } else if (kind === "jsx_self_closing_element" || kind === "jsx_opening_element" || kind === "call_expression") {
+      const node = cursor.currentNode;
+      const callee = node.childForFieldName("name") ?? node.childForFieldName("function");
+      const item = callee?.type === "identifier" ? byName.get(callee.text) : null;
+      const args2 = node.childForFieldName("arguments");
+      const given = (kind === "call_expression" ? args2?.type === "arguments" ? args2.namedChildren : null : node.childrenForFieldName("attribute"))?.filter((child) => child?.type !== "comment");
+      if (item && given && !given.some((child) => child?.type === "jsx_expression" || child?.type === "spread_element")) {
+        if (kind === "call_expression") (item.calls ??= []).push(given.length);
+        else (item.jsx ??= []).push([...given.map((child) => child?.firstNamedChild?.text ?? ""), ...(node.parent?.namedChildCount ?? 0) > 2 && kind === "jsx_opening_element" ? ["children"] : []]);
+      }
     }
     if (cursor.gotoFirstChild()) {
       depth++;
@@ -4382,9 +4439,13 @@ function extract(root, check) {
   if (check === "imports") importedFields(root, info2.imports);
   if (info2.namedExports) {
     const shapes = declaredFields(root);
+    const asked = signatures(root, shapes);
+    info2.signatures = /* @__PURE__ */ new Map();
     for (const name2 of info2.namedExports.keys()) {
       const local = Object.hasOwn(info2.exportAliases, name2) ? info2.exportAliases[name2] : name2;
       info2.namedExports.set(name2, shapes.get(local) ?? null);
+      const signature = asked.get(local);
+      if (signature) info2.signatures.set(name2, signature);
     }
     for (const item of info2.reexports) info2.namedExports.set(item.exported, null);
   }

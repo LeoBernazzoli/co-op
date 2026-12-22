@@ -24,6 +24,17 @@ export interface ImportInfo {
   from: string;
   /** Only for an import check. Fields used on values explicitly typed with this import. */
   fields?: string[];
+  /** Only for an import check. The attribute names of each `<Name ... />`, with `children` when it has any, and the argument count of each `name(...)`; none for a use with a spread. */
+  jsx?: string[][];
+  calls?: number[];
+}
+
+/** What an exported function asks of its callers. */
+export interface Signature {
+  /** Its leading required parameters, by name. */
+  params: string[];
+  /** The required fields of its first parameter (a component's props), when that is a closed object shape of the same file. */
+  props: Set<string> | null;
 }
 
 export interface ReExportInfo {
@@ -44,6 +55,8 @@ export interface FileInfo {
   exportAliases: Record<string, string>;
   /** Only for an export check. Null means the name exists but its fields are unknown. */
   namedExports?: Map<string, Set<string> | null>;
+  /** Only for an export check. The exported functions whose signature could be read. */
+  signatures?: Map<string, Signature>;
 }
 
 /** Where a change falls when it is outside every declaration: imports, top-level statements. */

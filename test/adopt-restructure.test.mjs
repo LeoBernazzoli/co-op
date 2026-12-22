@@ -249,6 +249,57 @@ test('built on part of a teammate\'s branch, she deleted files he changed: held 
   assert.match(theirs, /\+export const copy/);
 });
 
+test('built on a teammate\'s branch, she makes a prop required that his new file does not give: held, and following the text restacks cleanly (#85)', async (t) => {
+  const { alice, bob, sees, adopt, land } = await setup(t);
+  const his = row.replace('<td>{title}</td>', '<td className="title">{title}</td>');
+  put(bob.clone, 'src/components/Row.tsx', his);
+  await bob.hook('PostToolUse', { tool: 'Edit', file: 'src/components/Row.tsx' });
+  // A file he created, which she takes too: what she changes in it is measured from his version.
+  const card = "export const Card = ({ title }: { title: string }) => <b>{title}</b>;\n";
+  put(bob.clone, 'src/components/Card.tsx', card);
+  await bob.hook('PostToolUse', { tool: 'Write', file: 'src/components/Card.tsx' });
+  await sees(alice, bob, ['src/components/Row.tsx', 'src/components/Card.tsx']);
+  assert.equal((await adopt(alice, '--all', '--from', 'bob')).code, 0);
+  // On his version, a prop that is optional: his new file, written for his Row, still builds.
+  const optional = his.replace('{ title }: { title: string }', '{ title, onDelete }: { title: string; onDelete?: () => void }').replace('<button>', '<button onClick={onDelete}>');
+  put(alice.clone, 'src/components/Row.tsx', optional);
+  await alice.hook('PostToolUse', { tool: 'Edit', file: 'src/components/Row.tsx' });
+  const use = "import { Card } from './Card';\nimport { Row } from './Row';\nexport const sample = <Row title=\"a\" />;\nexport const card = <Card title=\"a\">text</Card>;\n";
+  put(bob.clone, 'src/components/Row.sample.tsx', use);
+  put(bob.clone, 'src/lib/more.ts', "import { create } from './documents';\nexport const more = create('b');\n");
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, ['src/components/Row.sample.tsx', 'src/lib/more.ts']);
+  assert.equal((await alice.hook('Stop')).json, null, 'an optional prop, and a file of his that uses nothing she changed: no hold');
+
+  // Required: git merges his new file as it is, and the merge does not build.
+  put(alice.clone, 'src/components/Row.tsx', optional.replace('onDelete?:', 'onDelete:'));
+  put(alice.clone, 'src/components/List.tsx', list.replace('<Row title={title} />', '<Row title={title} onDelete={() => {}} />'));
+  put(alice.clone, 'src/components/Card.tsx', card.replace('{ title }: { title: string }', '{ title, tone, children }: { title: string; tone: string; children: string }'));
+  // The same for a parameter of a function his other new file calls.
+  put(alice.clone, 'src/lib/documents.ts', helpers.replace('(title: string) => ({ title })', '(title: string, owner: string) => ({ title, owner })'));
+  put(alice.clone, 'src/Page.tsx', page.replace("create('a')", "create('a', 'me')"));
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  const held = (await alice.hook('Stop')).json;
+  assert.equal(held?.decision, 'block');
+  assert.match(held.reason, /bob's unmerged src\/components\/Row\.sample\.tsx uses `Row` without `onDelete`, which your src\/components\/Row\.tsx now requires\./);
+  assert.match(held.reason, /Row\.sample\.tsx uses `Card` without `tone`, which your src\/components\/Card\.tsx now requires\./, 'not `children`, which stands between the tags');
+  assert.match(held.reason, /bob's unmerged src\/lib\/more\.ts uses `create` without `owner`, which your src\/lib\/documents\.ts now requires\./);
+  assert.match(held.reason, /the result will not build.*only you can still fix this.*`coop adopt --all --from bob`.*change their files to fit yours, build and test/s);
+  assert.doesNotMatch(held.reason, /no longer has|That is a conflict/);
+  assert.equal((await alice.hook('Stop')).json, null, 'held once');
+
+  // She follows the text: his files in her tree, his use given what her Row requires.
+  assert.equal((await adopt(alice, '--all', '--from', 'bob')).code, 0);
+  assert.equal(readFileSync(join(alice.clone, 'src/components/Row.sample.tsx'), 'utf8'), use);
+  put(alice.clone, 'src/components/Row.sample.tsx', use.replace('/>', 'onDelete={() => {}} />').replace('<Card', '<Card tone="calm"'));
+  put(alice.clone, 'src/lib/more.ts', readFileSync(join(alice.clone, 'src/lib/more.ts'), 'utf8').replace("create('b')", "create('b', 'me')"));
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  assert.equal((await alice.hook('Stop', { session: 'alice-later' })).json, null, 'it fits now');
+  await land();
+  assert.match(readFileSync(join(alice.clone, 'src/components/Row.sample.tsx'), 'utf8'), /onDelete/);
+  assert.match(readFileSync(join(alice.clone, 'src/components/Row.tsx'), 'utf8'), /onDelete: \(\) => void.*className="title"/s);
+});
+
 test('what is said about a deleted file, with and without a way to build on it', () => {
   const report = { path: 'src/Row.tsx', user: 'bob', conflicts: [], whole: 'deleted-there' };
   assert.match(noteTrial(report, undefined), /bob deleted src\/Row\.tsx, which you are changing: that is a conflict at merge time\. Tell your user/);

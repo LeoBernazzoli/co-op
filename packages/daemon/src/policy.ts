@@ -376,6 +376,8 @@ export interface BrokenImport {
   peer: Presence;
   missing: string[];
   adoptable: boolean;
+  /** Set when `missing` is what the source now requires of the users of this function, not names it removed (#85). */
+  of?: string;
 }
 
 /**
@@ -464,7 +466,7 @@ export interface Unfit {
 /**
  * At the end of a turn of a branch built on a teammate's (#72, #75): their branch merges first and
  * can no longer build on this one, so whatever of their unmerged work does not fit this checkout
- * (`unfit` files, names it removed that their files use) only this agent can still fix: held once per teammate.
+ * (`unfit` files, names it removed that their files use, props and parameters it now requires that they do not give) only this agent can still fix: held once per teammate.
  */
 export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Unfit[] = []): string | undefined {
   const groups = new Map<string, { peer: Presence; names: string[]; unfit: Unfit[] }>();
@@ -473,8 +475,11 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
     if (!entry) groups.set(peer.clientId, (entry = { peer, names: [], unfit: [] }));
     return entry;
   };
-  for (const { consumer, source, peer, missing } of hits) {
-    if (!session.seen.has(`above-stop|${peer.clientId}`)) group(peer).names.push(`${peer.user}'s unmerged ${consumer} uses ${nameList(missing)}, which your ${source} no longer has.`);
+  for (const { consumer, source, peer, missing, of } of hits) {
+    if (session.seen.has(`above-stop|${peer.clientId}`)) continue;
+    group(peer).names.push(
+      of ? `${peer.user}'s unmerged ${consumer} uses \`${of}\` without ${nameList(missing)}, which your ${source} now requires.` : `${peer.user}'s unmerged ${consumer} uses ${nameList(missing)}, which your ${source} no longer has.`,
+    );
   }
   for (const item of unfit) if (!session.seen.has(`above-stop|${item.peer.clientId}`)) group(item.peer).unfit.push(item);
   const lines: string[] = [];
@@ -502,7 +507,7 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
         (gone.length ? `; a file you deleted stays deleted, and their version of it becomes what your branch is built on, so that the deletion merges. ` : '. ') +
         (gone.length ? `Then make what they changed in each file you deleted (coop show <file> ${from} --diff) where that code lives now in your files. ` : '') +
         `If it says a file of yours does not merge with theirs, make yours fit (coop merge-check <file> shows both sides) and run it again. ` +
-        `Then ${names.length ? 'change their files to your names, ' : ''}build and test. ` +
+        `Then ${names.length ? `change their files to ${hits.some((hit) => hit.of) ? 'fit yours' : 'your names'}, ` : ''}build and test. ` +
         `If the build fails inside their files for another reason, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`,
     );
   }

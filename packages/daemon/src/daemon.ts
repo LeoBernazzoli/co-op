@@ -1670,7 +1670,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * The other direction (#72, #75): this branch is built on a teammate's, so it merges second and
    * theirs cannot follow it. What of their unmerged work does not fit this checkout: files whose
    * version here was not taken from theirs as it is now and does not merge with it (`unfit`), and
-   * files of theirs not in this tree that use names this checkout's version removed (`hits`).
+   * files of theirs not in this tree that use names this checkout's version removed, or functions
+   * of which it now requires a prop or a parameter they do not give (#85) (`hits`).
    * Fails open, like checkImports.
    */
   const checkAbove = async (deadline: Promise<void>): Promise<{ hits: BrokenImport[]; unfit: Unfit[] }> => {
@@ -1708,6 +1709,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               if (was == null) continue;
               const missing = graph.removed(source, was, here.text, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               if (missing.length) hits.push({ consumer: light.path, source, peer, missing, adoptable: true });
+              for (const [of, parts] of graph.gained(source, was, here.text, imports)) {
+                const asked = parts.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+                if (asked.length) hits.push({ consumer: light.path, source, peer, missing: asked, adoptable: true, of });
+              }
             }
           }),
         );
