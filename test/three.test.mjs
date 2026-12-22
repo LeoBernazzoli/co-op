@@ -426,6 +426,11 @@ test('a version that landed is not tried again after a restack, though its owner
   assert.equal((await w.restack(alice)).status, 'done');
   assert.equal(w.read(alice), TOP + ALICE);
 
+  // Bob's checkout has not looked at itself since he committed: his commit counts all the same.
+  await waitFor(async () => (await bob.coop('show', FLOW, '--from', 'alice')).stdout.includes(TOP), { what: "bob to see alice's restacked version" });
+  const told = await bob.hook('PostToolUse', { tool: 'Write', file: FLOW, toolInput: { content: BOB } });
+  assert.doesNotMatch(told.stdout, /not merge/);
+
   await assertQuiet(alice, 'bob');
   const read = await alice.hook('PreToolUse', { session: 'later', tool: 'Read', file: FLOW });
   assert.doesNotMatch(read.stdout, /does not include/);

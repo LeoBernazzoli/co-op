@@ -1596,7 +1596,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // One side is on a newer main, which may have the other side's work in it (#105): theirs, on the main
     // this branch is on, or this branch's own commits, on the main they are on. Both sides then have that
     // work, and what they come from is the old main with it. Read from content: a squash has no history.
-    const to = from === ours ? (head ?? ours) : ours;
+    // HEAD is asked for: a commit since the last scan is one they may have on main already.
+    const to = from === ours ? ((await headCommit(repo.root)) ?? ours) : ours;
     const range = `${from}..${to}|${path}`;
     let steps = fileStepsOf.get(range);
     if (!steps) {

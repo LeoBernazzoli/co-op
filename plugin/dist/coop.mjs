@@ -496,7 +496,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.1.0+9aaba578c5" : "dev";
+var BUILD = true ? "1.1.0+ad0ee34f61" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3452,7 +3452,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!theirs.base || ours === theirs.base) return fileAt(repo.root, ours, path);
     const from = await commonBase(repo.root, ours, theirs.base) ?? ours;
     const start = await fileAt(repo.root, from, path);
-    const to = from === ours ? head ?? ours : ours;
+    const to = from === ours ? await headCommit(repo.root) ?? ours : ours;
     const range = `${from}..${to}|${path}`;
     let steps = fileStepsOf.get(range);
     if (!steps) {
