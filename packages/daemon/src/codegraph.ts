@@ -191,14 +191,20 @@ export class LocalGraph {
   /** Resolve named imports in a proposed file without putting it in the checkout's graph. */
   imports(path: string, text: string): Map<string, ImportInfo[]> {
     const result = new Map<string, ImportInfo[]>();
+    const add = (source: string, item: ImportInfo) => {
+      if (!result.has(source)) result.set(source, []);
+      result.get(source)!.push(item);
+    };
     for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
       if (item.imported === 'default' || item.imported === '*') continue;
       // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
       if (path.endsWith('.py') && this.graph.resolve(path, `${item.from}/${item.imported}`)) continue;
       const source = this.graph.resolve(path, item.from);
       if (!source || source === path) continue;
-      if (!result.has(source)) result.set(source, []);
-      result.get(source)!.push(item);
+      add(source, item);
+      // `from models import Loan`, where models/__init__.py has it from models/loan.py: its fields are declared there.
+      const origin = this.graph.origin(source, item.imported);
+      if (origin.symbol && origin.path !== source && origin.path !== path) add(origin.path, { ...item, imported: origin.symbol, indirect: true });
     }
     return result;
   }
@@ -236,14 +242,15 @@ export class LocalGraph {
     const after = this.inspect(path, there, 'exports')?.namedExports;
     if (!before || !after || after.has('*')) return [];
     const missing = new Set<string>();
-    for (const { imported, fields } of imports) {
+    for (const { imported, fields, indirect } of imports) {
       if (!before.has(imported)) continue;
-      if (!after.has(imported)) missing.add(imported);
-      else {
+      if (!after.has(imported)) {
+        if (!indirect) missing.add(imported);
+      } else {
         const oldFields = before.get(imported);
         const newFields = after.get(imported);
         if (!oldFields || !newFields) continue;
-        for (const key of fields ?? []) if (oldFields.has(key) && !newFields.has(key)) missing.add(`${imported}.${key}`);
+        for (const key of fields ?? []) if (oldFields.has(key) && !newFields.has(key) && !newFields.has(`${key}()`)) missing.add(`${imported}.${key}`);
       }
     }
     return [...missing];
@@ -252,11 +259,11 @@ export class LocalGraph {
   /**
    * What an imported function asks for in `now` and not in `was`, and a use in the importing file does not give:
    * required props missing from a `<Name />`, required parameters past the arguments of a call that `was` accepted.
-   * By imported name. TypeScript only: elsewhere a missing argument still builds.
+   * By imported name. Not for JavaScript, where a missing argument still runs.
    */
   gained(path: string, was: string, now: string, imports: ImportInfo[]): Map<string, string[]> {
     const found = new Map<string, string[]>();
-    const before = /\.[mc]?tsx?$/.test(path) ? this.inspect(path, was, 'exports')?.signatures : undefined;
+    const before = /\.([mc]?tsx?|py)$/.test(path) ? this.inspect(path, was, 'exports')?.signatures : undefined;
     const after = before && this.inspect(path, now, 'exports')?.signatures;
     if (!before || !after) return found;
     for (const { imported, jsx = [], calls = [] } of imports) {
@@ -265,7 +272,13 @@ export class LocalGraph {
       if (!old || !next) continue;
       const parts = new Set<string>();
       if (old.props && next.props) for (const given of jsx) for (const prop of next.props) if (!old.props.has(prop) && !given.includes(prop)) parts.add(prop);
-      for (const count of calls) if (count >= old.params.length) for (const param of next.params.slice(count)) parts.add(param);
+      // A parameter put in the middle: the new ones by name, not the last ones.
+      const added = next.params.filter((param) => !old.params.includes(param));
+      for (const count of calls) {
+        if (count < old.params.length) continue;
+        const short = next.params.slice(count);
+        for (const param of short.length === added.length ? added : short) parts.add(param);
+      }
       if (parts.size) found.set(imported, [...parts]);
     }
     return found;

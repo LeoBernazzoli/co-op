@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
@@ -191,4 +191,76 @@ test('adopting one Python file brings the files of theirs it imports, new ones i
     assert.equal(readFileSync(join(alice.clone, 'pkg/labels.py'), 'utf8'), theirs['pkg/labels.py']);
     assert.equal(existsSync(join(alice.clone, 'pkg/unrelated.py')), false);
   }
+});
+
+test('Python: whoever finishes last is held while a renamed field or a new parameter does not fit the other side (#107)', async (t) => {
+  const loan = 'from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass Loan:\n    id: str\n    taken: int\n    due: int\n\n    @property\n    def late(self):\n        return self.due < 0\n';
+  const fees = 'from shed.models import Loan\n\n\ndef late_fee(loan: Loan, today: int) -> int:\n    return today - loan.due\n';
+  const json = 'from shed.models import Loan\n\n\ndef loan_json(loan: Loan):\n    return [loan.taken]\n\n\n# one\n# two\n# three\n';
+  const world = await makeWorld({ 'shed/__init__.py': '', 'shed/models/__init__.py': 'from shed.models.loan import Loan\n', 'shed/models/loan.py': loan, 'shed/fees.py': fees, 'shed/json.py': json }, ['alice', 'bob']);
+  const relay = await startRelay(world.dir, 'python');
+  const [alice, bob] = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'python', { COOP_SHARE_CODE: 'true' }));
+  t.after(async () => {
+    await Promise.allSettled([alice.stop(), bob.stop()]);
+    await relay.stop();
+    world.cleanup();
+  });
+  await Promise.all([alice.hook('SessionStart'), bob.hook('SessionStart')]);
+  const put = async (dev, files, ago = 0) => {
+    for (const [file, text] of Object.entries(files)) {
+      writeFileSync(join(dev.clone, file), text);
+      utimesSync(join(dev.clone, file), Date.now() / 1000 - ago, Date.now() / 1000 - ago);
+    }
+    await dev.hook('PostToolUse', { tool: 'Bash' });
+  };
+  const sees = (dev, files, ago = 0) =>
+    waitFor(async () => {
+      const board = await dev.who();
+      return board.graph.indexed > 0 && Object.keys(files).every((file) => board.peers.some((p) => p.lights.some((l) => l.path === file && l.touchedAt <= Date.now() - ago * 1000)));
+    });
+
+  // bob's new code, on the old names. His json.py changes elsewhere: the merge gives its old lines alice's names.
+  const statement = 'from shed.fees import late_fee\nfrom shed.models import Loan\n\n\ndef statement(loan: Loan, today: int):\n    return loan.taken, loan.late, late_fee(loan, today)\n';
+  const his = {
+    'shed/statement.py': statement,
+    'shed/test_statement.py': 'from shed.models import Loan\nfrom shed import statement\n\nassert statement.statement(Loan(id="a", taken=1, due=2), 3)\n',
+    'shed/json.py': json + 'EXTRA = 1\n',
+  };
+  const hers = {
+    'shed/models/loan.py': loan.replace('taken:', 'lent_on:').replace('due:', 'due_on:').replace('self.due', 'self.due_on'),
+    'shed/fees.py': fees.replace('today: int', 'item: str, today: int').replace('loan.due', 'loan.due_on'),
+    'shed/json.py': json.replace('loan.taken', 'loan.lent_on'),
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.equal((await bob.hook('Stop')).json, null, 'nothing has changed under him yet');
+  await put(alice, hers);
+  assert.equal((await alice.hook('Stop')).json, null, 'he may still be at work: his own end of turn tells him');
+  await put(bob, his, 90);
+  await sees(alice, his, 80);
+  const held = (await alice.hook('Stop')).json;
+  assert.equal(held?.decision, 'block');
+  assert.match(held.reason, /bob's unmerged shed\/statement\.py uses `Loan\.taken`, which your shed\/models\/loan\.py no longer has\./);
+  assert.match(held.reason, /shed\/statement\.py uses `late_fee` without `item`, which your shed\/fees\.py now requires\./);
+  assert.match(held.reason, /shed\/test_statement\.py uses `Loan\.taken`, `Loan\.due`, which your/);
+  assert.match(held.reason, /bob's agent has not changed a file for a while.*`coop adopt --all --from bob`.*change their files to fit yours/s);
+  assert.doesNotMatch(held.reason, /json\.py|Loan\.late|Your branch is built/);
+  assert.equal((await alice.hook('Stop')).json, null, 'held once');
+
+  // The other direction: bob goes on, and is the last to finish.
+  await sees(bob, hers);
+  const stopped = (await bob.hook('Stop', { session: 'bob-later' })).json;
+  assert.equal(stopped?.decision, 'block');
+  assert.match(stopped.reason, /shed\/statement\.py uses `Loan\.taken`, which alice's unmerged shed\/models\/loan\.py no longer has\./);
+  assert.match(stopped.reason, /shed\/statement\.py uses `late_fee` without `item`, which alice's unmerged shed\/fees\.py now requires\./);
+  assert.doesNotMatch(stopped.reason, /json\.py/, 'she brought his copy of those lines up to date');
+
+  // Alice follows the text: his files in her tree, on her names.
+  const adopted = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(adopted.code, 0, adopted.stderr);
+  await put(alice, {
+    'shed/statement.py': statement.replace('loan.taken', 'loan.lent_on').replace('(loan, today)', '(loan, "x", today)'),
+    'shed/test_statement.py': his['shed/test_statement.py'].replace('taken=', 'lent_on=').replace('due=', 'due_on='),
+  });
+  assert.equal((await alice.hook('Stop', { session: 'alice-later' })).json, null, 'the two sides fit');
 });

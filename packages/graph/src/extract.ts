@@ -12,8 +12,8 @@ import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Language, Parser, type Node } from 'web-tree-sitter';
-import { declaredFields, importedFields, signatures } from './fields.ts';
-import type { FileInfo, SymbolKind } from './model.ts';
+import { declaredFields, importedFields, importedPythonFields, pythonFields, pythonSignature, signatures } from './fields.ts';
+import type { FileInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
 
 type Grammar = 'typescript' | 'tsx' | 'python';
@@ -370,7 +370,17 @@ function pythonTargets(assignment: Node): string[] {
  */
 function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
   const info: FileInfo = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
-  if (check === 'exports') info.namedExports = new Map();
+  if (check === 'exports') {
+    info.namedExports = new Map();
+    info.signatures = new Map();
+  }
+  // A name bound twice is one or the other: what is known of it no longer holds.
+  const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null): void => {
+    const again = info.namedExports?.has(name);
+    info.namedExports?.set(name, again ? null : fields);
+    info.signatures?.delete(name);
+    if (signature && !again) info.signatures?.set(name, signature);
+  };
   const visit = (block: Node, owner: string | null, top: boolean): void => {
     for (const statement of named(block)) {
       const node = statement.type === 'decorated_definition' ? statement.childForFieldName('definition') : statement;
@@ -388,7 +398,7 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
           // A name imported at module level can be imported from here in turn.
           if (module) info.imports.push({ local: alias ?? name, imported: name, from }), info.reexports.push({ exported: alias ?? name, imported: name, from });
           else info.imports.push({ local: alias ?? (name.split('.', 1)[0] as string), imported: '*', from: pythonModule(name) });
-          info.namedExports?.set(info.imports.at(-1)!.local, null);
+          bind(info.imports.at(-1)!.local);
         }
         if (named(node).some((child) => child.type === 'wildcard_import')) {
           info.imports.push({ local: '*', imported: '*', from });
@@ -404,15 +414,23 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
         if (top) add(info, owner ? `${owner}.${name}` : name, kind, statement, true, statement, name);
         if (owner) continue;
         // A module with `__getattr__` can supply any name.
-        info.namedExports?.set(name === '__getattr__' ? '*' : name, null);
+        const decorators = named(statement).filter((child) => child.type === 'decorator');
+        if (name === '__getattr__') bind('*');
+        else if (!top || !check) bind(name);
+        else if (kind === 'class') bind(name, pythonFields(node, decorators));
+        else bind(name, null, decorators.length ? null : pythonSignature(node));
         const body = node.childForFieldName('body');
         if (top && kind === 'class' && body) visit(body, name, true);
       } else if (node.type === 'expression_statement') {
         for (const assignment of named(node)) {
           for (const name of pythonTargets(assignment)) {
             if (top) add(info, owner ? `${owner}.${name}` : name, owner ? 'field' : 'variable', statement, true, assignment, name);
-            if (!owner) info.namedExports?.set(name, null);
+            if (!owner) bind(name);
           }
+          // `Loan.taken = property(...)`: the class has more than its body says.
+          const target = assignment.childForFieldName('left');
+          const object = target?.type === 'attribute' ? target.childForFieldName('object')?.text : undefined;
+          if (object && info.namedExports?.has(object)) bind(object);
         }
       } else if (!owner && PYTHON_BLOCKS.has(node.type)) visit(node, null, false);
     }
@@ -426,6 +444,7 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
       if (module) info.modules.push({ from: pythonModule(module.text), names });
       else for (const name of names) info.modules.push({ from: pythonModule(name), names: [] });
     }
+    importedPythonFields(root, info.imports);
   }
   return info;
 }

@@ -4174,6 +4174,175 @@ function importedFields(root, imports) {
   }
   cursor.delete();
 }
+var children = (node) => (node?.namedChildren ?? []).filter((child) => child !== null && child.type !== "comment");
+function pythonFields(definition, decorators) {
+  const body2 = definition.childForFieldName("body");
+  if (!body2 || children(definition.childForFieldName("superclasses")).length) return null;
+  if (!decorators.every((item) => /^@\s*(dataclasses\.)?dataclass\s*(\(|$)/.test(item.text))) return null;
+  if (/__(init|new|getattr|getattribute|setattr|dict)__|\bsetattr\(/.test(body2.text)) return null;
+  const fields = /* @__PURE__ */ new Set();
+  let annotated = false;
+  for (const statement of children(body2)) {
+    const node = statement.type === "decorated_definition" ? statement.childForFieldName("definition") : statement;
+    const inner = node?.type === "expression_statement" ? children(node)[0] : node;
+    if (inner?.type === "assignment") {
+      const left = inner.childForFieldName("left");
+      if (left?.type !== "identifier" || inner.childForFieldName("right")?.type === "assignment") return null;
+      const field = inner.childForFieldName("type") !== null;
+      annotated ||= field;
+      fields.add(field ? left.text : `${left.text}()`);
+    } else if (inner?.type === "function_definition" || inner?.type === "class_definition") {
+      fields.add(`${inner.childForFieldName("name")?.text}()`);
+      for (const item of inner.descendantsOfType("assignment")) {
+        const set = /^self\.(\w+)$/.exec(item?.childForFieldName("left")?.text ?? "");
+        if (set) fields.add(`${set[1]}()`);
+      }
+    } else if (inner?.type !== "string" && inner?.type !== "pass_statement") return null;
+  }
+  return annotated ? fields : null;
+}
+function pythonSignature(definition) {
+  const params = [];
+  let open = true;
+  for (const param of children(definition.childForFieldName("parameters"))) {
+    const name2 = param.type === "typed_parameter" ? param.firstNamedChild : param;
+    if (name2?.type === "list_splat_pattern" || name2?.type === "dictionary_splat_pattern") return null;
+    if (param.type === "positional_separator") continue;
+    if (name2?.type !== "identifier") open = false;
+    else if (open) params.push(name2.text);
+  }
+  return { params, props: null };
+}
+var PYTHON_SCOPES = /* @__PURE__ */ new Set(["function_definition", "class_definition", "lambda", "list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"]);
+var PYTHON_COLLECTIONS = /^(typing\.)?(list|set|frozenset|List|Set|FrozenSet|Sequence|Iterable|Iterator|Collection)$/;
+function importedPythonFields(root, imports) {
+  if (imports.length === 0) return;
+  const top = { names: /* @__PURE__ */ new Map(), parent: null, isClass: false };
+  let scope = top;
+  const bind = (name2, value = null, where = scope) => {
+    if (name2) where.names.set(name2, where.names.has(name2) ? null : value);
+  };
+  const byName = /* @__PURE__ */ new Map();
+  for (const item of imports) {
+    const dotted = item.imported === "*" && item.from.startsWith(`${item.local}/`);
+    const name2 = dotted ? item.from.replaceAll("/", ".") : item.local;
+    if (!dotted || !top.names.has(item.local) || byName.has(name2)) bind(item.local, () => ({ item, is: "name" }));
+    byName.set(name2, item);
+  }
+  const lookup = (name2, from) => {
+    for (let at = from; at; at = at.parent) {
+      if (at.isClass && at !== from) continue;
+      const value = at.names.get(name2);
+      if (value === void 0) continue;
+      at.names.set(name2, null);
+      const found = value?.() ?? null;
+      at.names.set(name2, value);
+      return found;
+    }
+    return null;
+  };
+  const imported = (text, from) => {
+    if (!/^[\w.]+$/.test(text) || lookup(text.split(".", 1)[0], from)?.is !== "name") return null;
+    const known = byName.get(text);
+    if (known) return known;
+    const dot = text.lastIndexOf(".");
+    const module2 = byName.get(text.slice(0, dot));
+    if (dot < 0 || !module2 || module2.indirect) return null;
+    const name2 = text.slice(dot + 1);
+    const item = { local: text, imported: name2, from: module2.imported === "*" ? module2.from : `${module2.from}/${module2.imported}`, indirect: true };
+    imports.push(item);
+    byName.set(text, item);
+    return item;
+  };
+  const annotated = (node, from) => {
+    const text = node?.text.replace(/^(["'])(.*)\1$/, "$2").replace(/\s*\|\s*None$|^None\s*\|\s*/, "").replace(/^(?:typing\.)?Optional\[(.*)\]$/, "$1") ?? "";
+    const [, collection = "", of = ""] = /^([\w.]+)\[(.*)\]$/.exec(text) ?? [];
+    const many = PYTHON_COLLECTIONS.test(collection);
+    const item = imported(many ? of : text, from);
+    return item && { item, is: many ? "many" : "one" };
+  };
+  const later = [];
+  const cursor = root.walk();
+  let depth = 0;
+  walk: for (; ; ) {
+    const kind = cursor.nodeType;
+    if (kind === "function_definition" || kind === "class_definition") bind(cursor.currentNode.childForFieldName("name")?.text);
+    if (PYTHON_SCOPES.has(kind)) scope = { names: /* @__PURE__ */ new Map(), parent: scope, isClass: kind === "class_definition" };
+    const here = scope;
+    if (kind === "parameters" || kind === "lambda_parameters") {
+      for (const param of children(cursor.currentNode)) {
+        const name2 = param.childForFieldName("name") ?? (param.type === "identifier" ? param : param.firstNamedChild);
+        const type = param.childForFieldName("type");
+        if (name2?.type === "identifier") bind(name2.text, type && (() => annotated(type, here)));
+        else bind(name2?.firstNamedChild?.text);
+      }
+    } else if (kind === "assignment" || kind === "augmented_assignment" || kind === "for_statement" || kind === "for_in_clause") {
+      const node = cursor.currentNode;
+      const left = node.childForFieldName("left");
+      const right = node.childForFieldName("right");
+      if (left?.type !== "identifier") {
+        if (left && left.type !== "attribute") for (const id of left.descendantsOfType("identifier")) bind(id?.text);
+      } else if (kind === "assignment") {
+        const type = node.childForFieldName("type");
+        if (type) bind(left.text, () => annotated(type, here));
+        else if (right?.type === "call") {
+          bind(left.text, () => {
+            const item = imported(right.childForFieldName("function")?.text ?? "", here);
+            return item && { item, is: "one" };
+          });
+        } else bind(left.text);
+      } else if (kind !== "augmented_assignment" && right?.type === "identifier") {
+        bind(left.text, () => {
+          const list = lookup(right.text, here);
+          return list?.is === "many" ? { item: list.item, is: "one" } : null;
+        });
+      } else bind(left.text);
+    } else if (kind === "named_expression") bind(cursor.currentNode.childForFieldName("name")?.text);
+    else if (kind === "as_pattern_target") for (const id of cursor.currentNode.descendantsOfType("identifier")) bind(id?.text);
+    else if ((kind === "import_statement" || kind === "import_from_statement") && scope !== top) {
+      for (const item of cursor.currentNode.childrenForFieldName("name")) bind(item?.childForFieldName("alias")?.text ?? item?.text.split(".", 1)[0]);
+    } else if (kind === "global_statement" || kind === "nonlocal_statement") {
+      for (const id of children(cursor.currentNode)) for (let at = scope; at; at = at.parent) at.names.set(id.text, null);
+    } else if (kind === "attribute") {
+      const node = cursor.currentNode;
+      const object = node.childForFieldName("object");
+      const field = node.childForFieldName("attribute")?.text;
+      if (object?.type === "identifier" && field) {
+        later.push(() => {
+          const value = lookup(object.text, here);
+          if (value?.is === "one") (value.item.fields ??= []).push(field);
+        });
+      }
+    } else if (kind === "call") {
+      const node = cursor.currentNode;
+      const callee = node.childForFieldName("function")?.text ?? "";
+      const list = node.childForFieldName("arguments");
+      const args2 = list?.type === "argument_list" ? children(list) : [];
+      if (callee === "hasattr" && args2[0]?.type === "identifier") here.names.set(args2[0].text, null);
+      else if (list?.type === "argument_list") {
+        later.push(() => {
+          const item = imported(callee, here);
+          if (!item) return;
+          for (const arg of args2) if (arg.type === "keyword_argument") (item.fields ??= []).push(arg.childForFieldName("name")?.text ?? "");
+          if (!args2.some((arg) => ["keyword_argument", "list_splat", "dictionary_splat"].includes(arg.type))) (item.calls ??= []).push(args2.length);
+        });
+      }
+    }
+    if (cursor.gotoFirstChild()) {
+      depth++;
+      continue;
+    }
+    for (; ; ) {
+      if (PYTHON_SCOPES.has(cursor.nodeType)) scope = scope.parent ?? top;
+      if (depth === 0) break walk;
+      if (cursor.gotoNextSibling()) break;
+      cursor.gotoParent();
+      depth--;
+    }
+  }
+  cursor.delete();
+  for (const use of later) use();
+}
 
 // packages/graph/src/resolve.ts
 import { posix } from "node:path";
@@ -4514,7 +4683,16 @@ function pythonTargets(assignment) {
 }
 function extractPython(root, check) {
   const info2 = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
-  if (check === "exports") info2.namedExports = /* @__PURE__ */ new Map();
+  if (check === "exports") {
+    info2.namedExports = /* @__PURE__ */ new Map();
+    info2.signatures = /* @__PURE__ */ new Map();
+  }
+  const bind = (name2, fields = null, signature = null) => {
+    const again = info2.namedExports?.has(name2);
+    info2.namedExports?.set(name2, again ? null : fields);
+    info2.signatures?.delete(name2);
+    if (signature && !again) info2.signatures?.set(name2, signature);
+  };
   const visit = (block, owner, top) => {
     for (const statement of named(block)) {
       const node = statement.type === "decorated_definition" ? statement.childForFieldName("definition") : statement;
@@ -4530,7 +4708,7 @@ function extractPython(root, check) {
           const alias = item.childForFieldName("alias")?.text;
           if (module2) info2.imports.push({ local: alias ?? name2, imported: name2, from }), info2.reexports.push({ exported: alias ?? name2, imported: name2, from });
           else info2.imports.push({ local: alias ?? name2.split(".", 1)[0], imported: "*", from: pythonModule(name2) });
-          info2.namedExports?.set(info2.imports.at(-1).local, null);
+          bind(info2.imports.at(-1).local);
         }
         if (named(node).some((child) => child.type === "wildcard_import")) {
           info2.imports.push({ local: "*", imported: "*", from });
@@ -4545,15 +4723,22 @@ function extractPython(root, check) {
         const kind = node.type === "class_definition" ? "class" : owner ? "method" : "function";
         if (top) add(info2, owner ? `${owner}.${name2}` : name2, kind, statement, true, statement, name2);
         if (owner) continue;
-        info2.namedExports?.set(name2 === "__getattr__" ? "*" : name2, null);
+        const decorators = named(statement).filter((child) => child.type === "decorator");
+        if (name2 === "__getattr__") bind("*");
+        else if (!top || !check) bind(name2);
+        else if (kind === "class") bind(name2, pythonFields(node, decorators));
+        else bind(name2, null, decorators.length ? null : pythonSignature(node));
         const body2 = node.childForFieldName("body");
         if (top && kind === "class" && body2) visit(body2, name2, true);
       } else if (node.type === "expression_statement") {
         for (const assignment of named(node)) {
           for (const name2 of pythonTargets(assignment)) {
             if (top) add(info2, owner ? `${owner}.${name2}` : name2, owner ? "field" : "variable", statement, true, assignment, name2);
-            if (!owner) info2.namedExports?.set(name2, null);
+            if (!owner) bind(name2);
           }
+          const target = assignment.childForFieldName("left");
+          const object = target?.type === "attribute" ? target.childForFieldName("object")?.text : void 0;
+          if (object && info2.namedExports?.has(object)) bind(object);
         }
       } else if (!owner && PYTHON_BLOCKS.has(node.type)) visit(node, null, false);
     }
@@ -4567,6 +4752,7 @@ function extractPython(root, check) {
       if (module2) info2.modules.push({ from: pythonModule(module2.text), names });
       else for (const name2 of names) info2.modules.push({ from: pythonModule(name2), names: [] });
     }
+    importedPythonFields(root, info2.imports);
   }
   return info2;
 }
@@ -4789,6 +4975,11 @@ ${name2}`;
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from, specifier, among = this.universe) {
     return resolveAmong(from, specifier, among, this.aliases);
+  }
+  /** Where `name`, imported from `file`, is declared, by the files of this checkout; an empty symbol when that cannot be told. */
+  origin(file, name2) {
+    this.refresh();
+    return splitNodeId(this.canonical(file, name2, 0));
   }
   /** The node that `name`, as exported by `file`, really is: follows default exports, aliases and re-exports. */
   canonical(file, name2, depth) {
