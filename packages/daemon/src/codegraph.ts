@@ -203,6 +203,33 @@ export class LocalGraph {
     return result;
   }
 
+  /** The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93). */
+  lost(path: string, text: string, gone: ReadonlySet<string>): Set<string> {
+    const found = new Set<string>();
+    if (!gone.size) return found;
+    const dir = posix.dirname(path);
+    const inPackage = path.endsWith('.py') && this.graph.resolve('x.py', dir) === `${dir}/__init__.py`;
+    for (const { from, names } of this.inspect(path, text, 'imports')?.modules ?? []) {
+      // In a package `import redis` is never the redis.py next to the file: look from the root only.
+      const at = inPackage && !from.startsWith('.') ? 'x.py' : path;
+      const now = this.graph.resolve(at, from);
+      const whole = now ? null : this.graph.resolve(at, from, gone);
+      if (whole && !names.length) found.add(whole);
+      for (const name of names) {
+        if (this.graph.resolve(at, `${from}/${name}`)) continue;
+        const source = this.graph.resolve(at, `${from}/${name}`, gone) ?? whole;
+        // `from pkg import name`: pkg/__init__.py may supply what pkg/name.py was.
+        if (source && !(now && this.mayExport(now, name))) found.add(source);
+      }
+    }
+    return found;
+  }
+
+  private mayExport(path: string, name: string): boolean {
+    const exports = this.inspect(path, readFileSync(join(this.repo.root, path), 'utf8'), 'exports')?.namedExports;
+    return !exports || exports.has(name) || exports.has('*');
+  }
+
   /** Only report names present here and absent there. A star re-export could still supply a name. */
   removed(path: string, here: string, there: string, imports: ImportInfo[]): string[] {
     const before = this.inspect(path, here, 'exports')?.namedExports;
