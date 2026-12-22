@@ -332,6 +332,29 @@ export async function fileAt(root: string, commit: string, path: string): Promis
   return tryGit(root, ['show', `${commit}:${path}`]);
 }
 
+/** What each of the newest 50 commits of `from..to` that touched `path` made of it, the oldest first; a merge counts as one step. */
+export async function fileSteps(root: string, from: string, to: string, path: string): Promise<{ commit: string; before: string | null; after: string | null }[]> {
+  const log = await tryGit(root, ['--literal-pathspecs', 'log', '--first-parent', '--reverse', '-n', '50', '--format=%H', `${from}..${to}`, '--', path]);
+  const commits = (log ?? '').split('\n').filter(Boolean);
+  if (!commits.length) return [];
+  // One process for all of them. The file is, before each of these commits, as the one listed before it left it.
+  const names = [`${commits[0]}^`, ...commits].map((commit) => `${commit}:${path}\n`);
+  const batch = await gitResult(root, ['cat-file', '--batch'], { input: names.join('') });
+  const out = Buffer.from(batch.stdout);
+  const texts: (string | null)[] = [];
+  for (let at = 0; batch.code === 0 && at < out.length; ) {
+    const end = out.indexOf('\n', at);
+    const header = out.toString('utf8', at, end);
+    const size = / blob (\d+)$/.exec(header)?.[1];
+    // Not UTF-8 (the sizes are then off), or not a file: nothing can be told.
+    if (size === undefined && !header.endsWith(' missing')) return [];
+    texts.push(size === undefined ? null : out.toString('utf8', end + 1, end + 1 + Number(size)));
+    at = end + 1 + (size === undefined ? 0 : Number(size) + 1);
+  }
+  if (texts.length !== names.length) return [];
+  return commits.map((commit, i) => ({ commit, before: texts[i] as string | null, after: texts[i + 1] as string | null }));
+}
+
 export async function headCommit(root: string): Promise<string | null> {
   return (await tryGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD']))?.trim() || null;
 }

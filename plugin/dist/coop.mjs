@@ -382,6 +382,26 @@ var MAX_FILES_FOR_AREAS = 200;
 async function fileAt(root, commit, path) {
   return tryGit(root, ["show", `${commit}:${path}`]);
 }
+async function fileSteps(root, from, to, path) {
+  const log = await tryGit(root, ["--literal-pathspecs", "log", "--first-parent", "--reverse", "-n", "50", "--format=%H", `${from}..${to}`, "--", path]);
+  const commits = (log ?? "").split("\n").filter(Boolean);
+  if (!commits.length) return [];
+  const names = [`${commits[0]}^`, ...commits].map((commit) => `${commit}:${path}
+`);
+  const batch = await gitResult(root, ["cat-file", "--batch"], { input: names.join("") });
+  const out = Buffer.from(batch.stdout);
+  const texts = [];
+  for (let at = 0; batch.code === 0 && at < out.length; ) {
+    const end = out.indexOf("\n", at);
+    const header = out.toString("utf8", at, end);
+    const size2 = / blob (\d+)$/.exec(header)?.[1];
+    if (size2 === void 0 && !header.endsWith(" missing")) return [];
+    texts.push(size2 === void 0 ? null : out.toString("utf8", end + 1, end + 1 + Number(size2)));
+    at = end + 1 + (size2 === void 0 ? 0 : Number(size2) + 1);
+  }
+  if (texts.length !== names.length) return [];
+  return commits.map((commit, i) => ({ commit, before: texts[i], after: texts[i + 1] }));
+}
 async function headCommit(root) {
   return (await tryGit(root, ["rev-parse", "--verify", "--quiet", "HEAD"]))?.trim() || null;
 }
@@ -476,7 +496,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.1.0+0622221eb1" : "dev";
+var BUILD = true ? "1.1.0+ad0ee34f61" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1640,6 +1660,13 @@ function landedShare(fork, versions, target) {
   return Math.min(landedScore(fork, top, target), below === void 0 ? 1 : landedScore(asFile(below), top, target));
 }
 var LANDED = 0.6;
+function carries(before, after, text2) {
+  if (text2 === after) return true;
+  if (text2 === null || after === null) return false;
+  const [was, now] = [lineCounts(before), lineCounts(text2)];
+  const added = more(was, lineCounts(after));
+  return shared(added, more(was, now)) >= LANDED * Math.max(1, size(added)) && landedScore(before, after, text2) >= LANDED;
+}
 function importSpecifiers(text2, python = false) {
   const found = /* @__PURE__ */ new Set();
   if (python) {
@@ -2591,6 +2618,10 @@ async function runDaemon(repo, origin) {
   let own = { branch: "", lights: [] };
   const stack = new Stack(repo, log);
   let ownBase = null;
+  let ownFork = null;
+  const fileStepsOf = /* @__PURE__ */ new Map();
+  const seenIn = /* @__PURE__ */ new Set();
+  const landedOn = /* @__PURE__ */ new WeakMap();
   let adopting = null;
   let lostLink = false;
   const gaveAt = /* @__PURE__ */ new Map();
@@ -2705,6 +2736,7 @@ async function runDaemon(repo, origin) {
       if (fork) await settleLanded(branch, fork);
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
+      ownFork = fork;
       let files = (await changedFiles(repo.root, base)).slice(0, LIMITS.maxLights);
       const hunks = base ? await fileHunks(repo.root, base, files) : /* @__PURE__ */ new Map();
       const taken = stack.adopted(branch);
@@ -3208,6 +3240,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const builtOn = new Set(within(path).map((on) => on.clientId));
         if (tool === "Read") {
           for (const { peer, light } of sharingOn(path)) void theirVersion(peer, light);
+          await noteLanded([path], sleep2(TRIAL_WAIT_MS), (id) => builtOn.add(id));
           return context("PreToolUse", [...takeMail(s), noteRead(s, path, hits, now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
         if (!EDIT_TOOLS.has(tool)) return null;
@@ -3218,6 +3251,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           Promise.race([forecastEdit(tool, call, path), deadline.then(() => /* @__PURE__ */ new Map())]),
           checkImports(deadline, { path, tool, call })
         ]);
+        await noteLanded([path], deadline, (id) => builtOn.add(id));
         const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
         const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path)).map((hit) => hit.peer.clientId));
         const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
@@ -3228,11 +3262,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
           return deny(decision.deny);
         }
         for (const peerClientId of decision.overlapWith) relay.send({ t: "overlap", path, peerClientId });
+        const near = nearHits(path, targets);
+        const landed = /* @__PURE__ */ new Set();
+        await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline, (id, other) => landed.add(`${id}|${other}`));
         return context("PreToolUse", [
           ...takeMail(s),
           decision.note,
           noteImports(s, broken),
-          noteNear(s, nearHits(path, targets), now),
+          noteNear(s, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
           noteDecisions(s, await decisionHits(s, path, targets, true), now)
         ]);
       }
@@ -3405,12 +3442,54 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (hash === GONE_HASH) return null;
     return stack.snapshot(hash) ?? void 0;
   };
+  const toLf = (text2) => text2?.replace(/\r\n/g, "\n") ?? null;
+  const sameText = (base, theirs) => toLf(base) === (theirs.status === "deleted" ? null : toLf(theirs.text));
   const sharedBase = async (path, theirs, peer) => {
     const snapshot = sharedSnapshot(path, peer);
     if (snapshot !== void 0) return snapshot;
     const ours = await baseCommit(repo.root);
-    const base = ours && theirs.base && ours !== theirs.base ? await commonBase(repo.root, ours, theirs.base) ?? ours : ours;
-    return base ? fileAt(repo.root, base, path) : null;
+    if (!ours) return null;
+    if (!theirs.base || ours === theirs.base) return fileAt(repo.root, ours, path);
+    const from = await commonBase(repo.root, ours, theirs.base) ?? ours;
+    const start = await fileAt(repo.root, from, path);
+    const to = from === ours ? await headCommit(repo.root) ?? ours : ours;
+    const range = `${from}..${to}|${path}`;
+    let steps = fileStepsOf.get(range);
+    if (!steps) {
+      if (fileStepsOf.size >= MAX_THEIR_VERSIONS) fileStepsOf.delete(fileStepsOf.keys().next().value);
+      fileStepsOf.set(range, steps = fileSteps(repo.root, from, to, path));
+    }
+    const text2 = theirs.status === "deleted" ? null : toLf(theirs.text);
+    let base = start;
+    for (const { commit, before, after } of await steps) {
+      const key3 = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
+      if (!seenIn.has(key3) && !carries(toLf(before), toLf(after), text2)) continue;
+      seenIn.add(key3);
+      if (base === before || base === null || before === null || after === null) base = after;
+      else {
+        const merged = await mergeFile(base, before, after);
+        base = merged.conflicts ? after : merged.merged;
+      }
+    }
+    return base;
+  };
+  const landedHere = async (path) => {
+    const found = [];
+    for (const { peer, light } of sharingOn(path)) {
+      const kept = theirVersions.get(`${peer.clientId}|${path}`);
+      if (kept?.touchedAt !== light.touchedAt || !kept.reply.ok || kept.reply.base === ownFork || sharedSnapshot(path, peer) !== void 0) continue;
+      const on = `${ownFork}|${head}`;
+      let known = landedOn.get(kept.reply);
+      if (known?.on !== on) landedOn.set(kept.reply, known = { on, here: sameText(await sharedBase(path, kept.reply, peer), kept.reply) });
+      if (known.here) found.push(peer.clientId);
+    }
+    return found;
+  };
+  const noteLanded = (paths, deadline, note) => {
+    const look = async () => {
+      for (const path of paths) for (const id of await landedHere(path)) note(id, path);
+    };
+    return Promise.race([look().catch((error) => log(`could not tell what of teammates' work is on main: ${String(error)}`)), deadline]);
   };
   const tryMerge = async (path, mine, theirs, peer) => trialMerge(mine, await sharedBase(path, theirs, peer), theirs.status === "deleted" ? null : theirs.text);
   const conflictCount = (trial) => trial.whole ? 1 : trial.conflicts.length;
@@ -3427,7 +3506,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const theirs = await theirVersion(peer, light);
       if (!theirs.ok) continue;
       const shared2 = sharedSnapshot(path, peer);
-      const state2 = `${digest(mine.text ?? "\0")}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}`;
+      const state2 = `${digest(mine.text ?? "\0")}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${ownFork}`;
       if (triedAt.get(key3) === state2) continue;
       const trial = await tryMerge(path, mine.text, theirs, peer);
       triedAt.set(key3, state2);
@@ -3568,7 +3647,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
             if (item && item.from !== peer.clientId) return;
             if (item?.hash !== (reply2.status === "deleted" ? GONE_HASH : snapshotHash(reply2.text))) {
               const here = readOwn(light.path);
-              const trial = "error" in here ? null : await tryMerge(light.path, here.text, reply2, peer);
+              const shared2 = await sharedBase(light.path, reply2, peer);
+              if (!item && sameText(shared2, reply2)) return;
+              const trial = "error" in here ? null : await trialMerge(here.text, shared2, reply2.status === "deleted" ? null : reply2.text);
               if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...trial.whole ? { whole: trial.whole } : {} });
             }
             if (item || !graph2?.isSupported(light.path) || reply2.status === "deleted") return;
