@@ -141,7 +141,7 @@ If the relay or co-op is down, every tool call goes through as if co-op were not
 
 ## Status
 
-This is co-op 1.0. It is tested end to end, and it was released once every benchmark run in a fresh batch, 15 out of 15, ended in a clean merge at no more than 15% extra cost. Every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues).
+This is co-op 1.1. It is tested end to end, and 1.0 was released once every benchmark run in a fresh batch, 15 out of 15, ended in a clean merge at no more than 15% extra cost. Every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues).
 
 Everything else, from every setting to the security model: **[the full guide](docs/guide.md)**.
 
