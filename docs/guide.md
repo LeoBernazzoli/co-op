@@ -168,6 +168,7 @@ Read with tree-sitter from `.ts`, `.tsx`, `.js`, `.jsx` (and their `m`/`c` varia
 
 - Nodes are top-level declarations and class members; a change outside any declaration (imports, top-level statements) is its own spot.
 - A changed file is diffed against where the branch left `main`, on both sides, so a function that was renamed or removed is still named.
+- In a checkout that forked from `develop` or `dev`, that branch takes the place of `main` here and in the rest of this guide, `coop restack` included. Work forked from `main` still counts against `main` after it is merged into `develop` with a merge commit or a squash. For a branch with another name (`next`, `release/x`), or when `develop` and `main` were at the same commit when you forked, name it in each clone: `git remote set-head origin <branch>`.
 - Imports are followed through relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`), default exports, `require('./a')` and `import('./a')` with a literal path, and the `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json` above the file, with the configs it `extends` by a relative path.
 - It is syntax only. A use is "this name appears here": a local variable that shadows an import still counts, and a call such as `x.save()` cannot be tied to one class, so a method answers for its class.
 - Up to 8,000 source files of at most 512 KB each are read, in the background, when the daemon starts.
@@ -179,7 +180,7 @@ Knowing that a teammate is changing a function does not tell you what they wrote
 What a sharing checkout gives, and to whom:
 
 - only on request, to a checkout in the same room, through the relay, which passes the text on and stores none of it;
-- only files it has changed against `main`, as they are on disk at that moment: never the rest of the repository, never a file over 200 KB, a binary file, a symbolic link, or a file whose name says it holds secrets (the list is below);
+- only files it has changed against `main`, as they are on disk at that moment: never the rest of the repository, never a file over 200 KB, a binary file, a symbolic link, a file with merge conflicts not resolved yet, or a file whose name says it holds secrets (the list is below);
 - every answer is written to that checkout's own log (`.git/coop/daemon.log`).
 
 A file's name says it holds secrets, in capitals or not, when it is one of these:

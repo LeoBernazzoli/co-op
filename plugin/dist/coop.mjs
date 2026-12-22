@@ -240,26 +240,61 @@ async function repoKey(root) {
 function roomFor(key2) {
   return createHash("sha256").update(`coop:1:${key2}`).digest("hex").slice(0, 32);
 }
-async function baseCommit(root) {
-  const head = (await tryGit(root, ["rev-parse", "--verify", "--quiet", "HEAD"]))?.trim();
+var MAIN_REFS = ["refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"];
+var DEVELOP_REFS = ["refs/remotes/origin/develop", "refs/remotes/origin/dev", "refs/heads/develop", "refs/heads/dev"];
+var lastTrunk = null;
+async function trunkOf(root) {
+  const head = await headCommit(root);
   if (!head) return null;
-  const candidates = [];
-  const originHead = (await tryGit(root, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]))?.trim();
-  if (originHead) candidates.push(originHead);
-  candidates.push("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master");
-  for (const ref of candidates) {
-    const base = (await tryGit(root, ["merge-base", "HEAD", ref]))?.trim();
-    if (base) return base;
+  const listed = await tryGit(root, ["for-each-ref", "--format=%(refname) %(objectname) %(symref)", "refs/remotes/origin/HEAD", ...MAIN_REFS, ...DEVELOP_REFS]) ?? "";
+  const key2 = `${head}
+${listed}`;
+  if (lastTrunk?.key === key2) return lastTrunk.trunk;
+  const tips = /* @__PURE__ */ new Map();
+  let originHead = "";
+  for (const line of listed.split("\n")) {
+    const [name = "", tip = "", target] = line.split(" ");
+    if (name === "refs/remotes/origin/HEAD") originHead = target || name;
+    if (tip) tips.set(name === "refs/remotes/origin/HEAD" ? originHead : name, tip);
   }
-  return head;
+  const mergeBase = async (tip) => (await tryGit(root, ["merge-base", head, tip]))?.trim() ?? "";
+  const leftAt = async (tip) => {
+    const missing = await tryGit(root, ["rev-list", "--first-parent", "--parents", tip, `^${head}`]);
+    return missing === "" ? tip : missing?.trim().split("\n").pop()?.split(" ")[1];
+  };
+  const mains = [originHead, ...MAIN_REFS].filter((ref) => tips.has(ref));
+  let trunk = { ref: mains[0] ?? null, base: "" };
+  for (const ref of mains) {
+    const base = await mergeBase(tips.get(ref));
+    if (!base) continue;
+    trunk = { ref, base };
+    break;
+  }
+  const main2 = trunk.base ? tips.get(trunk.ref) : null;
+  for (const ref of DEVELOP_REFS) {
+    const tip = tips.get(ref);
+    if (!tip || tip === main2 || main2 && ref.startsWith("refs/heads/") && trunk.ref?.startsWith("refs/remotes/")) continue;
+    const here = await leftAt(tip);
+    if (!here) continue;
+    if (main2) {
+      const there = await leftAt(main2);
+      if (!there || (await gitResult(root, ["merge-base", "--is-ancestor", here, there])).code !== 1) continue;
+    }
+    trunk = { ref, base: await mergeBase(tip) };
+    break;
+  }
+  if (!trunk.base) return { ...trunk, base: head };
+  lastTrunk = { key: key2, trunk };
+  return trunk;
 }
+var baseCommit = async (root) => (await trunkOf(root))?.base ?? null;
+var mainRef = async (root) => (await trunkOf(root))?.ref ?? null;
 async function changedFiles(root, base) {
-  const names = /* @__PURE__ */ new Set();
-  if (base) {
-    for (const file of splitNul(await tryGit(root, ["diff", "--name-only", "--no-renames", "-z", base, "--"]))) names.add(file);
-  }
-  for (const file of splitNul(await tryGit(root, ["ls-files", "--others", "--exclude-standard", "-z"]))) names.add(file);
-  return [...names].sort();
+  const tracked = base ? splitNul(await tryGit(root, ["diff", "--name-only", "--no-renames", "-z", base, "--"])) : [];
+  return [.../* @__PURE__ */ new Set([...tracked.sort(), ...(await untrackedFiles(root)).sort()])];
+}
+async function isUnmerged(root, path) {
+  return Boolean(await tryGit(root, ["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", path]));
 }
 async function untrackedFiles(root) {
   return splitNul(await tryGit(root, ["ls-files", "--others", "--exclude-standard", "-z"]));
@@ -438,13 +473,6 @@ async function commonBase(root, a, b) {
 async function resolveCommit(root, ref) {
   return (await tryGit(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))?.trim() || null;
 }
-async function mainRef(root) {
-  const originHead = (await tryGit(root, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]))?.trim();
-  for (const ref of [originHead, "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"]) {
-    if (ref && await resolveCommit(root, ref)) return ref;
-  }
-  return null;
-}
 async function gitVersion(root) {
   const match = /(\d+)\.(\d+)/.exec(await tryGit(root, ["version"]) ?? "");
   return match ? [Number(match[1]), Number(match[2])] : null;
@@ -501,7 +529,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.2.0+03a4d2dc95" : "dev";
+var BUILD = true ? "1.2.0+83a966325c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2517,6 +2545,7 @@ function buildViewGraph(input) {
 var IDLE_EXIT_MS = 30 * 6e4;
 var RESCAN_MS = 2e4;
 var RESCAN_DEBOUNCE_MS = 200;
+var REFUSAL_MS = 1e4;
 var NOTICE_TTL_MS = 60 * 6e4;
 var INTENT_TTL_MS = 2 * 60 * 6e4;
 var REMEMBER_MS = 24 * 60 * 6e4;
@@ -2725,6 +2754,8 @@ async function runDaemon(repo, origin) {
     if (body === lastPlanPublished) return;
     if (relay.send({ t: "plan", ...update, version: ++planVersion })) lastPlanPublished = body;
   };
+  const written = /* @__PURE__ */ new Set();
+  let wasCut = false;
   let scan = null;
   let scanNext = null;
   let scanTimer = null;
@@ -2756,7 +2787,13 @@ async function runDaemon(repo, origin) {
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
       ownFork = fork;
-      let files = (await changedFiles(repo.root, base)).slice(0, LIMITS.maxLights);
+      let files = await changedFiles(repo.root, base);
+      const cut = files.length > LIMITS.maxLights;
+      if (cut) {
+        if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first`);
+        files = [...files.filter((path) => written.has(path)), ...files.filter((path) => !written.has(path))].slice(0, LIMITS.maxLights);
+      }
+      wasCut = cut;
       const hunks = base ? await fileHunks(repo.root, base, files) : /* @__PURE__ */ new Map();
       const taken = stack.adopted(branch);
       if (taken.length > 0) {
@@ -3313,6 +3350,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         } else if (tool === "TaskCreate" || tool === "TaskUpdate") {
           if (applyTaskCall(s.tasks, tool, input.tool_input ?? {}, input.tool_response)) setPlanTasks(sessionId, [...s.tasks.values()]);
         }
+        if (path && EDIT_TOOLS.has(tool)) written.add(path);
         scheduleRescan();
         if (path && EDIT_TOOLS.has(tool) && relay?.connected && sharingOn(path).length > 0) await Promise.race([trialsFor(path, true), sleep2(TRIAL_WAIT_MS)]);
         return context("PostToolUse", [takeTeam(s, true), ...takeMail(s), planNote]);
@@ -3348,6 +3386,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (secretFile(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
     const disk = readOwn(request2.path);
     if ("error" in disk) return send({ error: `${me}'s ${request2.path} is ${disk.error}` });
+    if (await isUnmerged(repo.root, request2.path)) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = await baseCommit(repo.root) ?? "";
     const before = base ? await fileAt(repo.root, base, request2.path) : null;
     const status3 = disk.text === null ? "deleted" : before === null ? "added" : "modified";
@@ -3421,7 +3460,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const theirVersion = async (peer, light) => {
     const key3 = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key3);
-    if (kept?.touchedAt === light.touchedAt) return kept.reply;
+    if (kept?.touchedAt === light.touchedAt && (kept.reply.ok || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     const flight = `${key3}|${light.touchedAt}`;
     const asked = fetching.get(flight);
     if (asked) return asked;
@@ -3430,7 +3469,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!unanswered.has(answer)) {
         theirVersions.delete(key3);
         if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value);
-        theirVersions.set(key3, { touchedAt: light.touchedAt, reply: answer });
+        theirVersions.set(key3, { touchedAt: light.touchedAt, reply: answer, at: Date.now() });
       }
       return answer;
     });
