@@ -1,0 +1,215 @@
+// What counts as a checkout's own work (#119): branches from develop, big untracked folders, unresolved merges.
+import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { baseCommit, mainRef } from '../packages/daemon/src/git.ts';
+import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+
+const FILE = 'flow.ts';
+const ORIGINAL = 'prepare()\nvalidate()\nprocessData()\nfinish()\n';
+const DEVELOP = 'refs/remotes/origin/develop';
+const MAIN = 'refs/remotes/origin/main';
+
+/** A world whose seed clone integrates: `land` puts a commit on a branch of origin and gives its hash. */
+async function gitflow(names) {
+  const world = await makeWorld({ [FILE]: ORIGINAL }, names);
+  const seed = join(world.dir, 'seed');
+  await git(seed, 'config', 'user.name', 'Integrator');
+  await git(seed, 'config', 'user.email', 'integrator@example.invalid');
+  const commit = async (clone, name) => {
+    writeFileSync(join(clone, name), `${name}\n`);
+    await git(clone, 'add', name);
+    await git(clone, 'commit', '-qm', name);
+    return (await git(clone, 'rev-parse', 'HEAD')).trim();
+  };
+  const land = async (branch, name) => {
+    await git(seed, 'checkout', '-q', branch);
+    const hash = await commit(seed, name);
+    await git(seed, 'push', '-q', 'origin', branch);
+    return hash;
+  };
+  /** Merge a branch of origin into another, as a pull request does. */
+  const merge = async (from, into) => {
+    await git(seed, 'fetch', '-q', 'origin');
+    await git(seed, 'checkout', '-q', into);
+    await git(seed, 'merge', '-q', '--no-ff', '--no-edit', `origin/${from}`);
+    await git(seed, 'push', '-q', 'origin', into);
+  };
+  await git(seed, 'branch', 'develop');
+  return { world, seed, commit, land, merge };
+}
+
+test('a branch from develop is measured against develop, before and after develop, main and the branch move', async (t) => {
+  const { world, seed, commit, land, merge } = await gitflow(['alice']);
+  t.after(() => world.cleanup());
+  const { alice } = world.clones;
+  const at = async (base, ref) => assert.deepEqual([await baseCommit(alice), await mainRef(alice)], [base, ref]);
+  await land('develop', 'one.ts');
+  const fork = await land('develop', 'two.ts');
+  await git(alice, 'fetch', '-q', 'origin');
+  await git(alice, 'checkout', '-q', '-b', 'feat/x', 'origin/develop');
+  await at(fork, DEVELOP);
+  await commit(alice, 'mine.ts');
+  await at(fork, DEVELOP);
+
+  await land('develop', 'three.ts');
+  await git(alice, 'fetch', '-q', 'origin');
+  await at(fork, DEVELOP);
+  // A release puts the fork commit on main too: the branch is still develop's.
+  await merge('develop', 'main');
+  await git(alice, 'fetch', '-q', 'origin');
+  await at(fork, DEVELOP);
+  // Merged into develop: nothing of it is unmerged.
+  await git(alice, 'push', '-q', 'origin', 'feat/x');
+  await merge('feat/x', 'develop');
+  await git(alice, 'fetch', '-q', 'origin');
+  await at((await git(alice, 'rev-parse', 'feat/x')).trim(), DEVELOP);
+
+  // develop itself, with a commit that is not pushed, while the remote moves on.
+  await git(alice, 'checkout', '-q', 'develop');
+  const tip = (await git(alice, 'rev-parse', 'origin/develop')).trim();
+  await commit(alice, 'local.ts');
+  await at(tip, DEVELOP);
+  await land('develop', 'four.ts');
+  await git(alice, 'fetch', '-q', 'origin');
+  await at(tip, DEVELOP);
+
+  // A hotfix from the released main is main's.
+  const release = (await git(seed, 'rev-parse', 'main')).trim();
+  await git(alice, 'checkout', '-q', '-b', 'hotfix', 'origin/main');
+  await commit(alice, 'hotfix.ts');
+  await at(release, MAIN);
+});
+
+test('work from main merged into develop as a staging branch still counts against main', async (t) => {
+  const { world, seed, commit, land, merge } = await gitflow(['alice', 'bob']);
+  t.after(() => world.cleanup());
+  const { alice, bob } = world.clones;
+  await land('develop', 'staged.ts');
+  const fork = await land('main', 'released.ts');
+  for (const clone of [alice, bob]) {
+    await git(clone, 'fetch', '-q', 'origin');
+    await git(clone, 'reset', '-q', '--hard', 'origin/main');
+  }
+  await commit(alice, 'mine.ts');
+  await git(alice, 'push', '-q', 'origin', 'feat/alice');
+  await merge('feat/alice', 'develop');
+  await commit(bob, 'squashed.ts');
+  await git(bob, 'push', '-q', 'origin', 'feat/bob');
+  await git(seed, 'fetch', '-q', 'origin');
+  await git(seed, 'merge', '-q', '--squash', 'origin/feat/bob');
+  await git(seed, 'commit', '-qm', 'squash');
+  await git(seed, 'push', '-q', 'origin', 'develop');
+  for (const clone of [alice, bob]) {
+    await git(clone, 'fetch', '-q', 'origin');
+    assert.equal(await baseCommit(clone), fork);
+    assert.equal(await mainRef(clone), MAIN);
+  }
+  // A develop that was never pushed is this developer's own work.
+  await git(alice, 'push', '-q', 'origin', '--delete', 'develop');
+  await git(alice, 'checkout', '-q', '-b', 'develop');
+  assert.equal(await baseCommit(alice), fork);
+});
+
+async function start(t, world, names) {
+  const relay = await startRelay(world.dir, 'what-counts');
+  const devs = names.map((name) => developer(name, world.clones[name], relay, 'what-counts', { COOP_SHARE_CODE: 'true' }));
+  t.after(async () => {
+    for (const dev of devs) await dev.stop();
+    await relay.stop();
+    world.cleanup();
+  });
+  for (const dev of devs) await dev.hook('SessionStart');
+  return devs;
+}
+const write = async (dev, file, content) => {
+  writeFileSync(join(dev.clone, file), content);
+  await dev.hook('PostToolUse', { tool: 'Write', file, toolInput: { content } });
+};
+const read = (dev) => readFileSync(join(dev.clone, FILE), 'utf8');
+const sees = (dev, file) => waitFor(async () => (await dev.who()).peers.some((peer) => peer.lights.some((light) => light.path === file)), { what: `${dev.name} to see ${file}` });
+
+test('in a develop team adopt, land on develop and restack work without configuration', async (t) => {
+  const { world, seed, land } = await gitflow(['alice', 'bob']);
+  await land('develop', 'unreleased.ts');
+  for (const name of ['alice', 'bob']) {
+    await git(world.clones[name], 'fetch', '-q', 'origin');
+    await git(world.clones[name], 'reset', '-q', '--hard', 'origin/develop');
+  }
+  const [alice, bob] = await start(t, world, ['alice', 'bob']);
+  await write(bob, FILE, ORIGINAL.replace('validate()', 'validate(strict)'));
+  await sees(alice, FILE);
+  assert.deepEqual((await alice.who()).peers[0].lights.map((light) => light.path), [FILE], 'what is on develop is nobody’s change');
+
+  const adopted = await alice.coop('adopt', FILE, '--from', 'bob');
+  assert.equal(adopted.code, 0, adopted.stderr);
+  const mine = ORIGINAL.replace('validate()', 'validate(strict, all)');
+  await write(alice, FILE, mine);
+  for (const dev of [alice, bob]) await git(dev.clone, 'commit', '-qam', dev.name);
+  await git(bob.clone, 'push', '-q', 'origin', 'feat/bob');
+  await git(seed, 'fetch', '-q', 'origin');
+  await git(seed, 'merge', '-q', '--squash', 'origin/feat/bob');
+  await git(seed, 'commit', '-qm', 'bob');
+  await git(seed, 'push', '-q', 'origin', 'develop');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  const restacked = await alice.coop('restack', '--json');
+  assert.equal(restacked.code, 0, restacked.stderr || restacked.stdout);
+  const { status, onto } = JSON.parse(restacked.stdout);
+  assert.deepEqual([status, onto], ['done', 'origin/develop']);
+  assert.equal(read(alice), mine);
+  assert.equal(JSON.parse((await alice.coop('stack', '--json')).stdout).builtOn, null);
+  assert.deepEqual((await alice.who()).own.map((light) => light.path), [FILE]);
+});
+
+test('a big untracked folder hides neither a tracked change nor a new file an agent writes', async (t) => {
+  const world = await makeWorld({ 'src/a.ts': 'one()\n' }, ['alice']);
+  const [alice] = await start(t, world, ['alice']);
+  mkdirSync(join(alice.clone, '.venv'));
+  for (let i = 0; i < 600; i++) writeFileSync(join(alice.clone, '.venv', `${i}.py`), '');
+  writeFileSync(join(alice.clone, 'src/a.ts'), 'two()\n');
+  await write(alice, 'src/new.ts', 'three()\n');
+  const own = await waitFor(async () => {
+    const { own } = await alice.who();
+    return own.some((light) => light.path === 'src/new.ts') && own;
+  }, { what: 'the new file on the board' });
+  assert.equal(own.length, 500);
+  assert.ok(own.some((light) => light.path === 'src/a.ts'));
+  assert.match(readFileSync(join(alice.clone, '.git/coop/daemon.log'), 'utf8'), /602 changed files/);
+});
+
+test('a file with unresolved conflicts is not given, and not recommended to build on', async (t) => {
+  const world = await makeWorld({ [FILE]: ORIGINAL }, ['alice', 'bob']);
+  const [alice, bob] = await start(t, world, ['alice', 'bob']);
+  const theirs = ORIGINAL.replace('validate()', 'validate(strict)');
+  await git(bob.clone, 'checkout', '-q', '-b', 'other');
+  writeFileSync(join(bob.clone, FILE), ORIGINAL.replace('validate()', 'validate(loose)'));
+  await git(bob.clone, 'commit', '-qam', 'other');
+  await git(bob.clone, 'checkout', '-q', 'feat/bob');
+  writeFileSync(join(bob.clone, FILE), theirs);
+  await git(bob.clone, 'commit', '-qam', 'strict');
+  assert.equal((await run('git', ['merge', 'other'], { cwd: bob.clone })).code, 1);
+  // Resolved on disk and not in the index: it is the index that says.
+  await write(bob, FILE, theirs);
+  await sees(alice, FILE);
+
+  const refused = /resolving merge conflicts in flow\.ts/;
+  for (const args of [['show', FILE, '--from', 'bob'], ['show', FILE, '--diff', '--from', 'bob'], ['adopt', FILE, '--from', 'bob']]) {
+    const result = await alice.coop(...args);
+    assert.notEqual(result.code, 0, args.join(' '));
+    assert.match(result.stderr + result.stdout, refused);
+  }
+  assert.equal(read(alice), ORIGINAL);
+  const edit = { tool: 'Edit', file: FILE, toolInput: { old_string: 'validate()', new_string: 'validate(all)' } };
+  const stopped = await alice.hook('PreToolUse', edit);
+  assert.ok(stopped.stdout, 'alice is still told that bob is on the file');
+  assert.doesNotMatch(stopped.stdout, /coop adopt/);
+  await write(alice, FILE, ORIGINAL.replace('validate()', 'validate(all)'));
+  assert.match((await alice.coop('merge-check')).stdout, refused);
+
+  // `git add` ends it without touching the file: the refusal is not kept for good.
+  await git(bob.clone, 'add', FILE);
+  await waitFor(async () => /validate\(strict\)/.test((await alice.coop('merge-check')).stdout), { timeoutMs: 20_000, what: 'the trial merge to work again' });
+  const adopted = await bob.coop('adopt', FILE, '--from', 'alice');
+  assert.doesNotMatch(adopted.stderr, refused);
+});

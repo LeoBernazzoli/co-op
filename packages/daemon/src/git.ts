@@ -97,33 +97,87 @@ export function roomFor(key: string): string {
   return createHash('sha256').update(`coop:1:${key}`).digest('hex').slice(0, 32);
 }
 
+const MAIN_REFS = ['refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master'];
+const DEVELOP_REFS = ['refs/remotes/origin/develop', 'refs/remotes/origin/dev', 'refs/heads/develop', 'refs/heads/dev'];
+
+/** The branch this checkout's work goes to, and the commit it forked from it at. */
+interface Trunk {
+  ref: string | null;
+  base: string;
+}
+/** The last answer, by the commits it was worked out from: this is asked at every scan and hook. */
+let lastTrunk: { key: string; trunk: Trunk } | null = null;
+
 /**
- * The commit this checkout's work is measured against: where it forked from the
- * main branch. Null when there is no commit at all.
+ * The main branch, or `develop` when this checkout forked from that. Which one is told by their first-parent
+ * histories, where each one's own commits are: a branch forked from the one it has the later commit of. Work forked
+ * from main and merged into develop to be tried there is not on that history, so it still counts against main.
+ * Null when there is no commit at all.
  */
-export async function baseCommit(root: string): Promise<string | null> {
-  const head = (await tryGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD']))?.trim();
+async function trunkOf(root: string): Promise<Trunk | null> {
+  const head = await headCommit(root);
   if (!head) return null;
-  const candidates: string[] = [];
-  const originHead = (await tryGit(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']))?.trim();
-  if (originHead) candidates.push(originHead);
-  candidates.push('refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master');
-  for (const ref of candidates) {
-    const base = (await tryGit(root, ['merge-base', 'HEAD', ref]))?.trim();
-    if (base) return base;
+  const listed = (await tryGit(root, ['for-each-ref', '--format=%(refname) %(objectname) %(symref)', 'refs/remotes/origin/HEAD', ...MAIN_REFS, ...DEVELOP_REFS])) ?? '';
+  const key = `${head}\n${listed}`;
+  if (lastTrunk?.key === key) return lastTrunk.trunk;
+  const tips = new Map<string, string>();
+  let originHead = '';
+  for (const line of listed.split('\n')) {
+    const [name = '', tip = '', target] = line.split(' ');
+    if (name === 'refs/remotes/origin/HEAD') originHead = target || name;
+    if (tip) tips.set(name === 'refs/remotes/origin/HEAD' ? originHead : name, tip);
   }
+  const mergeBase = async (tip: string): Promise<string> => (await tryGit(root, ['merge-base', head, tip]))?.trim() ?? '';
+  /** The newest commit of a branch's first-parent history that this checkout has. */
+  const leftAt = async (tip: string): Promise<string | undefined> => {
+    const missing = await tryGit(root, ['rev-list', '--first-parent', '--parents', tip, `^${head}`]);
+    return missing === '' ? tip : missing?.trim().split('\n').pop()?.split(' ')[1];
+  };
+
+  const mains = [originHead, ...MAIN_REFS].filter((ref) => tips.has(ref));
   // No main branch to compare with: only uncommitted work counts.
-  return head;
+  let trunk: Trunk = { ref: mains[0] ?? null, base: '' };
+  for (const ref of mains) {
+    const base = await mergeBase(tips.get(ref) as string);
+    if (!base) continue;
+    trunk = { ref, base };
+    break;
+  }
+  const main = trunk.base ? (tips.get(trunk.ref as string) as string) : null;
+  for (const ref of DEVELOP_REFS) {
+    const tip = tips.get(ref);
+    // A local develop beside a remote main was never pushed: what is on it is this developer's unmerged work.
+    if (!tip || tip === main || (main && ref.startsWith('refs/heads/') && trunk.ref?.startsWith('refs/remotes/'))) continue;
+    const here = await leftAt(tip);
+    if (!here) continue;
+    if (main) {
+      const there = await leftAt(main);
+      if (!there || (await gitResult(root, ['merge-base', '--is-ancestor', here, there])).code !== 1) continue;
+    }
+    trunk = { ref, base: await mergeBase(tip) };
+    break;
+  }
+  // Not remembered: in a shallow clone a fetch can bring the common commit without moving any branch.
+  if (!trunk.base) return { ...trunk, base: head };
+  lastTrunk = { key, trunk };
+  return trunk;
 }
 
-/** Every path that differs from `base` in the working tree: committed, staged, unstaged or untracked. */
+/** The commit this checkout's work is measured against: where it forked from `mainRef`. Null when there is no commit at all. */
+export const baseCommit = async (root: string): Promise<string | null> => (await trunkOf(root))?.base ?? null;
+
+/** The main branch, or the develop this checkout forked from, as last seen on the remote; else the local one. */
+export const mainRef = async (root: string): Promise<string | null> => (await trunkOf(root))?.ref ?? null;
+
+/** Every path that differs from `base` in the working tree: committed, staged or unstaged first, then untracked. */
 export async function changedFiles(root: string, base: string | null): Promise<string[]> {
-  const names = new Set<string>();
-  if (base) {
-    for (const file of splitNul(await tryGit(root, ['diff', '--name-only', '--no-renames', '-z', base, '--']))) names.add(file);
-  }
-  for (const file of splitNul(await tryGit(root, ['ls-files', '--others', '--exclude-standard', '-z']))) names.add(file);
-  return [...names].sort();
+  const tracked = base ? splitNul(await tryGit(root, ['diff', '--name-only', '--no-renames', '-z', base, '--'])) : [];
+  return [...new Set([...tracked.sort(), ...(await untrackedFiles(root)).sort()])];
+}
+
+/** Whether a merge, rebase or cherry-pick left conflicts in `path` that are not resolved yet, by git's index. */
+export async function isUnmerged(root: string, path: string): Promise<boolean> {
+  return Boolean(await tryGit(root, ['--literal-pathspecs', 'ls-files', '--unmerged', '-z', '--', path]));
 }
 
 /** Files in the working tree that git does not track yet (ignored files excluded). */
@@ -405,15 +459,6 @@ export async function commonBase(root: string, a: string, b: string): Promise<st
 /** The commit a ref or expression names; null when it names none. */
 export async function resolveCommit(root: string, ref: string): Promise<string | null> {
   return (await tryGit(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]))?.trim() || null;
-}
-
-/** The main branch as this checkout last saw it on the remote, else its local main. */
-export async function mainRef(root: string): Promise<string | null> {
-  const originHead = (await tryGit(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']))?.trim();
-  for (const ref of [originHead, 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']) {
-    if (ref && (await resolveCommit(root, ref))) return ref;
-  }
-  return null;
 }
 
 /** `[major, minor]` of the git in use; null when it cannot be told. */

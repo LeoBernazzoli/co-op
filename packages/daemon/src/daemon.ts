@@ -57,6 +57,7 @@ import {
   hunksBetween,
   isClean,
   knownFiles,
+  isUnmerged,
   mainRef,
   repoKey,
   resolveCommit,
@@ -103,6 +104,8 @@ import { clientIdPath, lockPath, logPath, repoRelative, stateDir, statePath, typ
 const IDLE_EXIT_MS = 30 * 60_000;
 const RESCAN_MS = 20_000;
 const RESCAN_DEBOUNCE_MS = 200;
+/** How long a teammate's refusal to give a file is taken as their answer, while the file stays as it is. */
+const REFUSAL_MS = 10_000;
 const NOTICE_TTL_MS = 60 * 60_000;
 /** A plan lights its files only while the session that wrote it is still around. */
 const INTENT_TTL_MS = 2 * 60 * 60_000;
@@ -526,7 +529,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Answers made up here because none came: never kept. */
   const unanswered = new WeakSet<CodeReply>();
   /** A teammate's version of a file, kept until their light on it says it changed. Key: `clientId|path`. */
-  const theirVersions = new Map<string, { touchedAt: number; reply: CodeReply }>();
+  const theirVersions = new Map<string, { touchedAt: number; reply: CodeReply; at: number }>();
   const fetching = new Map<string, Promise<CodeReply>>();
   const quietUntil = new Map<string, number>();
   /** How many conflicts the agents here were last told about, by `clientId|path`. */
@@ -667,6 +670,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- lights: what differs from main in this checkout, and what the plan says will -----------
 
+  /** Files an agent here wrote: they keep their place on the board beside a big untracked folder. */
+  const written = new Set<string>();
+  let wasCut = false;
   /** The scan that is running, and the one that will start when it ends. */
   let scan: Promise<void> | null = null;
   let scanNext: Promise<void> | null = null;
@@ -711,7 +717,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
       ownFork = fork;
-      let files = (await changedFiles(repo.root, base)).slice(0, LIMITS.maxLights);
+      let files = await changedFiles(repo.root, base);
+      const cut = files.length > LIMITS.maxLights;
+      if (cut) {
+        if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first`);
+        files = [...files.filter((path) => written.has(path)), ...files.filter((path) => !written.has(path))].slice(0, LIMITS.maxLights);
+      }
+      wasCut = cut;
       const hunks = base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>();
       const taken = stack.adopted(branch);
       if (taken.length > 0) {
@@ -1395,6 +1407,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         } else if (tool === 'TaskCreate' || tool === 'TaskUpdate') {
           if (applyTaskCall(s.tasks, tool, input.tool_input ?? {}, input.tool_response)) setPlanTasks(sessionId, [...s.tasks.values()]);
         }
+        if (path && EDIT_TOOLS.has(tool)) written.add(path);
         scheduleRescan();
         // The file just changed here: does it still merge with the teammates' versions of it?
         if (path && EDIT_TOOLS.has(tool) && relay?.connected && sharingOn(path).length > 0) await Promise.race([trialsFor(path, true), sleep(TRIAL_WAIT_MS)]);
@@ -1444,6 +1457,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
     const disk = readOwn(request.path);
     if ('error' in disk) return send({ error: `${me}'s ${request.path} is ${disk.error}` });
+    // On disk it holds conflict markers, or half of each side: nobody's version.
+    if (await isUnmerged(repo.root, request.path)) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
     const base = (await baseCommit(repo.root)) ?? '';
     const before = base ? await fileAt(repo.root, base, request.path) : null;
     const status: CodeReply['status'] = disk.text === null ? 'deleted' : before === null ? 'added' : 'modified';
@@ -1529,7 +1544,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const theirVersion = async (peer: Presence, light: Light): Promise<CodeReply> => {
     const key = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key);
-    if (kept?.touchedAt === light.touchedAt) return kept.reply;
+    // A refusal holds for a while only: `git add` ends a merge conflict and leaves the file, and its light, as they were.
+    if (kept?.touchedAt === light.touchedAt && (kept.reply.ok || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     // The edit that follows a read joins the request the read started, instead of asking again.
     const flight = `${key}|${light.touchedAt}`;
     const asked = fetching.get(flight);
@@ -1539,7 +1555,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!unanswered.has(answer)) {
         theirVersions.delete(key);
         if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value as string);
-        theirVersions.set(key, { touchedAt: light.touchedAt, reply: answer });
+        theirVersions.set(key, { touchedAt: light.touchedAt, reply: answer, at: Date.now() });
       }
       return answer;
     });
