@@ -108,7 +108,7 @@ export async function makeWorld(files, names) {
  * works in it, and rmSync does not retry that (EBUSY on a folder): a git that a
  * stopped daemon started may still be finishing.
  */
-function removeTree(dir) {
+export function removeTree(dir) {
   for (let attempt = 1; ; attempt++) {
     try {
       return rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
