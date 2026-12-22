@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 import { LIMITS } from '@coop/protocol';
 
 function git(root: string, args: string[]): Promise<string> {
@@ -64,31 +65,73 @@ export async function gitUserName(root: string): Promise<string | null> {
   return (await tryGit(root, ['config', '--get', 'user.name']))?.trim() || null;
 }
 
-/**
- * Reduce a remote URL to `host/path`, so that SSH and HTTPS clones of the same
- * repository land in the same room. Local paths are kept as they are.
- */
-export function normalizeRemote(url: string): string {
-  let rest = url.trim();
-  const scheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.exec(rest);
+/** Other names of the same host: ssh over the https port, and Azure DevOps, whose ssh has a host of its own. */
+const SAME_HOST: Record<string, string> = {
+  'ssh.github.com': 'github.com',
+  'altssh.gitlab.com': 'gitlab.com',
+  'altssh.bitbucket.org': 'bitbucket.org',
+  'ssh.dev.azure.com': 'dev.azure.com',
+  'vs-ssh.visualstudio.com': 'dev.azure.com',
+};
+
+/** The host and path of a remote URL, without user, password, port or query; null for a path on this machine. */
+function splitRemote(url: string): { host: string; path: string; ssh: boolean } | null {
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(url);
   if (scheme) {
-    rest = rest.slice(scheme[0].length).replace(/^[^@/]+@/, '');
-  } else {
-    // scp-like syntax: [user@]host:path
-    const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/)(.+)$/.exec(rest);
-    if (scp) rest = `${scp[1]}/${scp[2]}`;
+    if (scheme[1]!.toLowerCase() === 'file') return null;
+    const [, host, path] = /^(?:[^/]*@)?([^/]*)(.*)$/.exec(scheme[2]!.replace(/[?#].*$/, ''))!;
+    return { host: host!.replace(/:\d*$/, ''), path: path!, ssh: /ssh/i.test(scheme[1]!) };
   }
-  rest = rest.replace(/\/+$/, '').replace(/\.git$/i, '');
-  const slash = rest.indexOf('/');
-  if (slash <= 0) return rest;
-  const host = rest.slice(0, slash).toLowerCase().replace(/:\d+$/, '');
-  return host + rest.slice(slash);
+  // scp-like syntax: [user@]host:path. A single letter is a drive on Windows.
+  const scp = /^(?:[^/\s]*@)?([^@:/\s]{2,}):(.+)$/.exec(url);
+  return scp ? { host: scp[1]!, path: scp[2]!, ssh: true } : null;
+}
+
+/**
+ * Reduce a remote URL to `host/path` in lower case, so that every way of writing
+ * the same repository lands in the same room. Local paths are kept as they are.
+ * `realHost`: what an ssh alias in the URL stands for.
+ */
+export function normalizeRemote(url: string, realHost?: string): string {
+  const remote = splitRemote(url.trim());
+  const tidy = (path: string) => path.replace(/\/+$/, '').replace(/\.git$/i, '');
+  if (!remote) return tidy(url.trim().replace(/^file:\/\//i, ''));
+  let host = (realHost ?? remote.host).toLowerCase();
+  host = SAME_HOST[host] ?? host;
+  let path = tidy(remote.path).toLowerCase().replace(/\/{2,}/g, '/').replace(/^\//, '');
+  const organization = /^([^.]+)\.visualstudio\.com$/.exec(host)?.[1];
+  if (organization) {
+    host = 'dev.azure.com';
+    path = `${organization}/${path.replace(/^defaultcollection\//, '')}`;
+  }
+  // Azure DevOps: `v3/org/project/repo` over ssh, `org/project/_git/repo` over https (`org/_git/repo` when both have one name).
+  if (host === 'dev.azure.com') path = path.replace(/^v3\//, '').replace(/^([^/]+)\/_git\/([^/]+)$/, '$1/$2/$2').replace('/_git/', '/');
+  // Bitbucket Server: `scm/project/repo` over https, `project/repo` over ssh.
+  path = path.replace(/^scm\/([^/]+\/[^/]+)$/, '$1');
+  return path ? `${host}/${path}` : host;
+}
+
+/** The host an ssh remote really names, read from the developer's ssh configuration without connecting; undefined when there is nothing better than the name as written. */
+function sshHost(url: string): Promise<string | undefined> {
+  const remote = splitRemote(url);
+  if (!remote?.ssh || remote.host.startsWith('-')) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    execFile('ssh', ['-G', remote.host], { timeout: 2_000, windowsHide: true }, (error, stdout) => {
+      const real = error ? undefined : /^hostname (\S+)$/m.exec(stdout)?.[1];
+      // A full name that this machine reaches at an address of its own: teammates know it by the name.
+      resolve(real && isIP(real) && remote.host.includes('.') ? undefined : real);
+    });
+  });
 }
 
 /** What identifies "the same repository" across machines: the origin URL, else the root commit. */
 export async function repoKey(root: string): Promise<string | null> {
-  const origin = (await tryGit(root, ['config', '--get', 'remote.origin.url']))?.trim();
-  if (origin) return normalizeRemote(origin);
+  const written = (await tryGit(root, ['config', '--get', 'remote.origin.url']))?.trim();
+  if (written) {
+    // Spelled out where the developer's git configuration shortens it (`insteadOf`); this does not use the network.
+    const origin = (await tryGit(root, ['ls-remote', '--get-url', 'origin']))?.trim() || written;
+    return normalizeRemote(origin, await sshHost(origin));
+  }
   const first = (await tryGit(root, ['rev-list', '--max-parents=0', 'HEAD']))?.trim().split('\n')[0];
   return first ? `root:${first}` : null;
 }

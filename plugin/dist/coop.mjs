@@ -174,6 +174,7 @@ function sanitizeCodeReply(raw) {
 // packages/daemon/src/git.ts
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 function git(root, args) {
   return new Promise((resolve4, reject) => {
     execFile(
@@ -216,24 +217,55 @@ async function currentBranch(root) {
 async function gitUserName(root) {
   return (await tryGit(root, ["config", "--get", "user.name"]))?.trim() || null;
 }
-function normalizeRemote(url) {
-  let rest = url.trim();
-  const scheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.exec(rest);
+var SAME_HOST = {
+  "ssh.github.com": "github.com",
+  "altssh.gitlab.com": "gitlab.com",
+  "altssh.bitbucket.org": "bitbucket.org",
+  "ssh.dev.azure.com": "dev.azure.com",
+  "vs-ssh.visualstudio.com": "dev.azure.com"
+};
+function splitRemote(url) {
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(url);
   if (scheme) {
-    rest = rest.slice(scheme[0].length).replace(/^[^@/]+@/, "");
-  } else {
-    const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/)(.+)$/.exec(rest);
-    if (scp) rest = `${scp[1]}/${scp[2]}`;
+    if (scheme[1].toLowerCase() === "file") return null;
+    const [, host, path] = /^(?:[^/]*@)?([^/]*)(.*)$/.exec(scheme[2].replace(/[?#].*$/, ""));
+    return { host: host.replace(/:\d*$/, ""), path, ssh: /ssh/i.test(scheme[1]) };
   }
-  rest = rest.replace(/\/+$/, "").replace(/\.git$/i, "");
-  const slash = rest.indexOf("/");
-  if (slash <= 0) return rest;
-  const host = rest.slice(0, slash).toLowerCase().replace(/:\d+$/, "");
-  return host + rest.slice(slash);
+  const scp = /^(?:[^/\s]*@)?([^@:/\s]{2,}):(.+)$/.exec(url);
+  return scp ? { host: scp[1], path: scp[2], ssh: true } : null;
+}
+function normalizeRemote(url, realHost) {
+  const remote = splitRemote(url.trim());
+  const tidy = (path2) => path2.replace(/\/+$/, "").replace(/\.git$/i, "");
+  if (!remote) return tidy(url.trim().replace(/^file:\/\//i, ""));
+  let host = (realHost ?? remote.host).toLowerCase();
+  host = SAME_HOST[host] ?? host;
+  let path = tidy(remote.path).toLowerCase().replace(/\/{2,}/g, "/").replace(/^\//, "");
+  const organization = /^([^.]+)\.visualstudio\.com$/.exec(host)?.[1];
+  if (organization) {
+    host = "dev.azure.com";
+    path = `${organization}/${path.replace(/^defaultcollection\//, "")}`;
+  }
+  if (host === "dev.azure.com") path = path.replace(/^v3\//, "").replace(/^([^/]+)\/_git\/([^/]+)$/, "$1/$2/$2").replace("/_git/", "/");
+  path = path.replace(/^scm\/([^/]+\/[^/]+)$/, "$1");
+  return path ? `${host}/${path}` : host;
+}
+function sshHost(url) {
+  const remote = splitRemote(url);
+  if (!remote?.ssh || remote.host.startsWith("-")) return Promise.resolve(void 0);
+  return new Promise((resolve4) => {
+    execFile("ssh", ["-G", remote.host], { timeout: 2e3, windowsHide: true }, (error, stdout) => {
+      const real = error ? void 0 : /^hostname (\S+)$/m.exec(stdout)?.[1];
+      resolve4(real && isIP(real) && remote.host.includes(".") ? void 0 : real);
+    });
+  });
 }
 async function repoKey(root) {
-  const origin = (await tryGit(root, ["config", "--get", "remote.origin.url"]))?.trim();
-  if (origin) return normalizeRemote(origin);
+  const written = (await tryGit(root, ["config", "--get", "remote.origin.url"]))?.trim();
+  if (written) {
+    const origin = (await tryGit(root, ["ls-remote", "--get-url", "origin"]))?.trim() || written;
+    return normalizeRemote(origin, await sshHost(origin));
+  }
   const first = (await tryGit(root, ["rev-list", "--max-parents=0", "HEAD"]))?.trim().split("\n")[0];
   return first ? `root:${first}` : null;
 }
@@ -529,7 +561,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.2.0+83a966325c" : "dev";
+var BUILD = true ? "1.2.0+8b7a082315" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -613,16 +645,19 @@ function repoRelative(repo, file) {
   if (posix4 === ".git" || posix4.startsWith(".git/")) return null;
   return posix4;
 }
+var placeOf = (repo) => realpathSync.native(repo.root);
 var stateDir = (repo) => join2(repo.gitDir, "coop");
 var statePath = (repo) => join2(stateDir(repo), "daemon.json");
 var lockPath = (repo) => join2(stateDir(repo), "daemon.lock");
 var logPath = (repo) => join2(stateDir(repo), "daemon.log");
 var clientIdPath = (repo) => join2(stateDir(repo), "client-id");
+var clientPlacePath = (repo) => join2(stateDir(repo), "client-place");
 
 // packages/daemon/src/client.ts
 function readState(repo) {
   try {
     const state = JSON.parse(readFileSync3(statePath(repo), "utf8"));
+    if (state.root !== void 0 && state.root !== placeOf(repo)) return null;
     return typeof state.port === "number" && typeof state.secret === "string" ? state : null;
   } catch {
     return null;
@@ -2234,7 +2269,7 @@ ${buildOnTopHint(user)}` : "");
 }
 
 // packages/daemon/src/relay.ts
-import { isIP } from "node:net";
+import { isIP as isIP2 } from "node:net";
 import { connect } from "node:tls";
 var LIVENESS = { pingAfterMs: 2e4, pongWithinMs: 1e4, openWithinMs: 15e3 };
 var REFUSALS = {
@@ -2245,6 +2280,9 @@ var REFUSALS = {
   user: "it did not accept the user name"
 };
 var UNREACHABLE = "cannot reach it";
+var BAD_ADDRESS = "its address is not valid: it must start with ws:// or wss://";
+var NO_WEBSOCKET = "this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer";
+var isFinal = (problem) => problem === BAD_ADDRESS || problem === NO_WEBSOCKET;
 var UNTRUSTED = "its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment Claude Code starts with)";
 var TLS_PROBLEMS = {
   DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
@@ -2276,7 +2314,7 @@ function tlsProblem(url, timeoutMs = 5e3) {
       host,
       port,
       // A server name is sent for a host name only: TLS does not allow an IP address there.
-      servername: isIP(host) ? void 0 : host,
+      servername: isIP2(host) ? void 0 : host,
       ALPNProtocols: ["http/1.1"],
       // Behind a ws:// address the question is only whether it speaks TLS at all.
       rejectUnauthorized: secure
@@ -2334,7 +2372,8 @@ var Relay = class {
     try {
       socket = new WebSocket(this.url);
     } catch (error) {
-      this.handlers.log(`relay: bad url ${this.url}: ${String(error)}`);
+      this.problem = typeof WebSocket === "undefined" ? NO_WEBSOCKET : BAD_ADDRESS;
+      this.handlers.log(`relay: cannot open ${this.url}: ${String(error)}`);
       return;
     }
     this.socket = socket;
@@ -2589,16 +2628,25 @@ function acquireLock(repo) {
     return true;
   }
 }
-function loadClientId(repo) {
-  const path = clientIdPath(repo);
+function loadClientId(repo, place) {
+  let id = "";
   try {
-    const existing = readFileSync6(path, "utf8").trim();
-    if (/^[A-Za-z0-9_-]{8,64}$/.test(existing)) return existing;
+    id = readFileSync6(clientIdPath(repo), "utf8").trim();
   } catch {
   }
-  const id = randomBytes(12).toString("hex");
-  writeFileSync4(path, id);
-  return id;
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+    id = randomBytes(12).toString("hex");
+    writeFileSync4(clientIdPath(repo), id);
+    writeFileSync4(clientPlacePath(repo), place);
+    return id;
+  }
+  try {
+    const madeFor = readFileSync6(clientPlacePath(repo), "utf8");
+    return madeFor === place ? id : createHash5("sha256").update(`${id}:${place}`).digest("hex").slice(0, 24);
+  } catch {
+    writeFileSync4(clientPlacePath(repo), place);
+    return id;
+  }
 }
 function readBody(req) {
   return new Promise((resolve4, reject) => {
@@ -2634,7 +2682,8 @@ async function runDaemon(repo, origin) {
   const secret = randomBytes(24).toString("hex");
   let settings = null;
   const viewKey = randomBytes(18).toString("hex");
-  const clientId = loadClientId(repo);
+  const place = placeOf(repo);
+  const clientId = loadClientId(repo, place);
   const sessions = /* @__PURE__ */ new Map();
   const peers = /* @__PURE__ */ new Map();
   const plans = /* @__PURE__ */ new Map();
@@ -2662,6 +2711,7 @@ async function runDaemon(repo, origin) {
   let head = null;
   let config = null;
   let relay = null;
+  let key2 = null;
   let clockOffset = 0;
   let own = { branch: "", lights: [] };
   const stack = new Stack(repo, log);
@@ -2692,6 +2742,7 @@ async function runDaemon(repo, origin) {
   const remember = () => {
     try {
       const saved = {
+        root: place,
         plan: ownPlan ? { ...ownPlan, symbols: [...ownPlan.symbols] } : null,
         sessions: [...sessions].filter(([, s]) => s.prompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen }))
       };
@@ -2704,6 +2755,7 @@ async function runDaemon(repo, origin) {
     try {
       if (Date.now() - statSync3(memoryPath).mtimeMs > REMEMBER_MS) return;
       const saved = JSON.parse(readFileSync6(memoryPath, "utf8"));
+      if (saved.root !== void 0 && saved.root !== place) return;
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== "string" || typeof item.prompt !== "string") continue;
         sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, tasks: /* @__PURE__ */ new Map(), holds: 0 });
@@ -3201,6 +3253,16 @@ async function runDaemon(repo, origin) {
     if (note || last) s.seen.add("team");
     return note;
   };
+  const relayProblem = () => {
+    if (!config?.server || relay?.connected) return null;
+    return relay ? relay.problem : joined && !key2 ? "this repository has no origin and no commit yet" : null;
+  };
+  const tellPerson = (s, output) => {
+    const problem = relayProblem();
+    if (!problem || s.seen.has("not-connected")) return output;
+    s.seen.add("not-connected");
+    return { ...output, systemMessage: `co-op is not connected to your team's relay: ${problem}. See: coop status` };
+  };
   const context = (event, lines) => {
     const text2 = lines.filter(Boolean).join("\n");
     return text2 ? { hookSpecificOutput: { hookEventName: event, additionalContext: text2 } } : null;
@@ -3248,10 +3310,11 @@ async function runDaemon(repo, origin) {
           remember();
           publish();
         }
-        return context("UserPromptSubmit", [takeTeam(s), ...takeMail(s)]);
+        return tellPerson(s, context("UserPromptSubmit", [takeTeam(s), ...takeMail(s)]));
       }
       case "Stop": {
-        if (!relay?.connected || s.holds >= MAX_STOP_HOLDS) return null;
+        if (!relay?.connected) return tellPerson(s, null);
+        if (s.holds >= MAX_STOP_HOLDS) return null;
         await rescan();
         const shared2 = own.lights.filter((light) => light.kind === "edit" && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const deadline = sleep2(STOP_WAIT_MS);
@@ -3866,8 +3929,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return same.length === 1 ? same[0].path : null;
   };
   const movedNote = (peer, path) => {
-    const place = movedTo(peer, path);
-    return place ? ` Their branch has ${place}.` : "";
+    const place2 = movedTo(peer, path);
+    return place2 ? ` Their branch has ${place2}.` : "";
   };
   const takenElsewhere = (peer, path) => {
     const here = stack.adopted(own.branch).find((item) => item.path === path);
@@ -4345,7 +4408,8 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     branch: own.branch,
     server: config?.server ?? null,
     connected: relay?.connected ?? false,
-    relayProblem: relay?.connected ? null : relay?.problem ?? null,
+    key: key2,
+    relayProblem: relayProblem(),
     now: serverNow(),
     own: own.lights,
     ownPlan: ownPlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
@@ -4453,6 +4517,33 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   const reply = (res, body) => {
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
   };
+  let joining = null;
+  let joined = false;
+  const joinBoard = () => {
+    if (key2 || !config) return joining ?? Promise.resolve();
+    joining ??= (async () => {
+      key2 = await repoKey(repo.root);
+      joined = true;
+      if (!config.server || !key2) return;
+      relay = new Relay(
+        config.server,
+        { t: "hello", v: PROTOCOL_VERSION, room: roomFor(key2), token: config.token, clientId, user: config.user },
+        {
+          onMessage: onRelayMessage,
+          onDown: () => {
+            peers.clear();
+            plans.clear();
+            lostLink = true;
+          },
+          log
+        }
+      );
+      relay.start();
+    })().finally(() => {
+      joining = null;
+    });
+    return joining;
+  };
   const http = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const route = `${req.method} ${url.pathname}`;
@@ -4516,6 +4607,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
           reply(res, await stackReport());
         } else if (route === "POST /rescan") {
           await rescan();
+          await joinBoard();
           reply(res, board2());
         } else if (route === "POST /note") {
           const body = JSON.parse(await readBody(req));
@@ -4556,33 +4648,19 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     http.once("error", reject);
     http.listen(0, "127.0.0.1", () => resolve4());
   });
-  const state = { pid: process.pid, port: http.address().port, secret, build: BUILD };
+  const state = { pid: process.pid, port: http.address().port, secret, build: BUILD, root: place };
   writeFileSync4(statePath(repo), JSON.stringify(state), { mode: 384 });
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === "start" ? "a session starting" : `a ${origin}`})`);
   recall();
   config = await resolveConfig(repo);
   settings = settingsDigest(config);
-  const key2 = await repoKey(repo.root);
-  if (config.server && key2) {
-    relay = new Relay(
-      config.server,
-      { t: "hello", v: PROTOCOL_VERSION, room: roomFor(key2), token: config.token, clientId, user: config.user },
-      {
-        onMessage: onRelayMessage,
-        onDown: () => {
-          peers.clear();
-          plans.clear();
-          lostLink = true;
-        },
-        log
-      }
-    );
-    relay.start();
-  } else {
-    log(config.server ? "no origin remote and no commits: cannot join a room" : "no relay configured: running local only");
-  }
+  await joinBoard();
+  if (!relay) log(config.server ? "no origin remote and no commits: cannot join a room yet" : "no relay configured: running local only");
   void rescan();
-  setInterval(() => void rescan(), RESCAN_MS);
+  setInterval(() => {
+    void rescan();
+    void joinBoard();
+  }, RESCAN_MS);
   graphLoad = LocalGraph.load(repo, log).then((loaded) => {
     code = loaded;
     graphLoading = false;
@@ -4590,7 +4668,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   });
   setInterval(() => {
     const owner = readState(repo);
-    if (owner && owner.pid !== process.pid) shutdown(true);
+    if (owner?.pid !== process.pid) shutdown(true);
     else if (Date.now() - lastActivity > IDLE_EXIT_MS) shutdown();
   }, 6e4);
 }
@@ -4717,8 +4795,13 @@ function connection(r) {
   if (!r.server) return "no relay configured (set COOP_SERVER or the plugin option, or commit a .coop.json)";
   if (r.connected) return `connected to ${r.server}`;
   if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
+  if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, then start a new Claude Code session)`;
   const fix = /no team token/.test(r.relayProblem) ? "; set it with /plugin configure coop@coop, then start a new Claude Code session" : /token/.test(r.relayProblem) ? "; fix the team token, then start a new Claude Code session" : "";
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
+}
+function boardName(key2) {
+  if (!key2) return "none yet: this repository has no origin and no commit";
+  return key2.startsWith("root:") ? `first commit ${key2.slice(5, 17)} (this repository has no origin)` : key2;
 }
 var symbolLabel = (name) => name === TOP_LEVEL ? "imports/top level" : name;
 function lightLines(lights, now) {
@@ -5181,6 +5264,7 @@ async function status2() {
       `user:    ${r.user}`,
       `branch:  ${r.branch}`,
       `relay:   ${connection(r)}`,
+      `board:   ${boardName(r.key)}`,
       `lights:  ${r.own.length} of yours, ${r.peers.reduce((n, p) => n + p.lights.length, 0)} from ${r.peers.length} other checkout(s)`,
       `plans:   ${r.plans.length} shared by others${r.ownPlan ? ", yours is shared" : ""}`,
       `notes:   ${r.notes.filter((n) => !n.shown).length} not yet seen by an agent here`,

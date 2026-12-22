@@ -99,7 +99,7 @@ import {
 } from './policy.ts';
 import { Relay } from './relay.ts';
 import { buildViewGraph, type ViewGraph, type ViewPerson } from './view.ts';
-import { clientIdPath, lockPath, logPath, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
+import { clientIdPath, clientPlacePath, lockPath, logPath, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
 
 const IDLE_EXIT_MS = 30 * 60_000;
 const RESCAN_MS = 20_000;
@@ -174,6 +174,8 @@ export interface DaemonState {
   port: number;
   secret: string;
   build: string;
+  /** The checkout it serves (see placeOf); absent from an older version's daemon. */
+  root?: string;
 }
 
 export interface OwnPlan {
@@ -192,6 +194,8 @@ export interface BoardReport {
   branch: string;
   server: string | null;
   connected: boolean;
+  /** What names the board: `host/org/repo`, `root:<first commit>` without an origin, null when there is neither. */
+  key: string | null;
   /** Why the relay link is down, when known: "it refused the connection: wrong team token". */
   relayProblem: string | null;
   /** Server clock now, to turn timestamps into "N min ago". */
@@ -449,17 +453,32 @@ function acquireLock(repo: Repo): boolean {
   }
 }
 
-function loadClientId(repo: Repo): string {
-  const path = clientIdPath(repo);
+/**
+ * This checkout's id on the board. Found in a folder other than the one it was made
+ * for (a copy, or a checkout that moved), it gives another id, always the same one
+ * for that folder: two checkouts with one id would take the link from each other.
+ */
+function loadClientId(repo: Repo, place: string): string {
+  let id = '';
   try {
-    const existing = readFileSync(path, 'utf8').trim();
-    if (/^[A-Za-z0-9_-]{8,64}$/.test(existing)) return existing;
+    id = readFileSync(clientIdPath(repo), 'utf8').trim();
   } catch {
     // First run in this checkout.
   }
-  const id = randomBytes(12).toString('hex');
-  writeFileSync(path, id);
-  return id;
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+    id = randomBytes(12).toString('hex');
+    writeFileSync(clientIdPath(repo), id);
+    writeFileSync(clientPlacePath(repo), place);
+    return id;
+  }
+  try {
+    const madeFor = readFileSync(clientPlacePath(repo), 'utf8');
+    return madeFor === place ? id : createHash('sha256').update(`${id}:${place}`).digest('hex').slice(0, 24);
+  } catch {
+    // An id made by an older version, which did not note the folder: it is taken to belong here.
+    writeFileSync(clientPlacePath(repo), place);
+    return id;
+  }
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -509,7 +528,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let settings: string | null = null;
   /** Given to the web page: it opens the read-only routes and nothing else. */
   const viewKey = randomBytes(18).toString('hex');
-  const clientId = loadClientId(repo);
+  const place = placeOf(repo);
+  const clientId = loadClientId(repo, place);
   const sessions = new Map<string, LocalSession>();
   const peers = new Map<string, Presence>();
   const plans = new Map<string, PeerPlan>();
@@ -545,6 +565,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let head: string | null = null;
   let config: Config | null = null;
   let relay: Relay | null = null;
+  /** What names this repository's board: see BoardReport. */
+  let key: string | null = null;
   /** serverClock - localClock, learnt at each welcome. */
   let clockOffset = 0;
   let own: { branch: string; lights: Light[] } = { branch: '', lights: [] };
@@ -597,6 +619,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const remember = (): void => {
     try {
       const saved = {
+        root: place,
         plan: ownPlan ? { ...ownPlan, symbols: [...ownPlan.symbols] } : null,
         sessions: [...sessions].filter(([, s]) => s.prompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
       };
@@ -608,7 +631,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const recall = (): void => {
     try {
       if (Date.now() - statSync(memoryPath).mtimeMs > REMEMBER_MS) return;
-      const saved = JSON.parse(readFileSync(memoryPath, 'utf8')) as { plan?: Record<string, unknown> | null; sessions?: Record<string, unknown>[] };
+      const saved = JSON.parse(readFileSync(memoryPath, 'utf8')) as { root?: unknown; plan?: Record<string, unknown> | null; sessions?: Record<string, unknown>[] };
+      // Copied along with the folder: the plan and the tasks are another checkout's.
+      if (saved.root !== undefined && saved.root !== place) return;
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== 'string' || typeof item.prompt !== 'string') continue;
         sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, tasks: new Map(), holds: 0 });
@@ -1227,6 +1252,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return note;
   };
 
+  /** Why the relay link is down, when one is configured and the reason is known. */
+  const relayProblem = (): string | null => {
+    if (!config?.server || relay?.connected) return null;
+    return relay ? relay.problem : joined && !key ? 'this repository has no origin and no commit yet' : null;
+  };
+
+  /** Adds, once per session, a line that Claude Code shows to the person and not to the agent: without it, co-op not connected looks like co-op with nothing to say. */
+  const tellPerson = (s: LocalSession, output: object | null): object | null => {
+    const problem = relayProblem();
+    if (!problem || s.seen.has('not-connected')) return output;
+    s.seen.add('not-connected');
+    return { ...output, systemMessage: `co-op is not connected to your team's relay: ${problem}. See: coop status` };
+  };
+
   const context = (event: 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit', lines: (string | undefined)[]): object | null => {
     const text = lines.filter(Boolean).join('\n');
     return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null;
@@ -1293,12 +1332,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           remember();
           publish();
         }
-        return context('UserPromptSubmit', [takeTeam(s), ...takeMail(s)]);
+        return tellPerson(s, context('UserPromptSubmit', [takeTeam(s), ...takeMail(s)]));
       }
       case 'Stop': {
         // The agent is about to end its turn. A teammate may have changed their side since its last
         // tool call, which is the only other moment it can be told anything: look once more.
-        if (!relay?.connected || s.holds >= MAX_STOP_HOLDS) return null;
+        // At the prompt the link may still have been opening.
+        if (!relay?.connected) return tellPerson(s, null);
+        if (s.holds >= MAX_STOP_HOLDS) return null;
         await rescan();
         const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const deadline = sleep(STOP_WAIT_MS);
@@ -2632,7 +2673,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     branch: own.branch,
     server: config?.server ?? null,
     connected: relay?.connected ?? false,
-    relayProblem: relay?.connected ? null : (relay?.problem ?? null),
+    key,
+    relayProblem: relayProblem(),
     now: serverNow(),
     own: own.lights,
     ownPlan: ownPlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
@@ -2759,6 +2801,39 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
   };
 
+  // ---- joining the board ---------------------------------------------------------------------
+
+  let joining: Promise<void> | null = null;
+  /** Whether what names this repository was looked for, found or not. */
+  let joined = false;
+  /** Connects to the repository's room. While nothing names the repository (no origin and no commit yet), it is asked for again. */
+  const joinBoard = (): Promise<void> => {
+    if (key || !config) return joining ?? Promise.resolve();
+    joining ??= (async () => {
+      key = await repoKey(repo.root);
+      joined = true;
+      if (!config.server || !key) return;
+      relay = new Relay(
+        config.server,
+        { t: 'hello', v: PROTOCOL_VERSION, room: roomFor(key), token: config.token, clientId, user: config.user },
+        {
+          onMessage: onRelayMessage,
+          onDown: () => {
+            // Without the relay we know nothing current about anyone: stay silent rather than act on stale lights.
+            peers.clear();
+            plans.clear();
+            lostLink = true;
+          },
+          log,
+        },
+      );
+      relay.start();
+    })().finally(() => {
+      joining = null;
+    });
+    return joining;
+  };
+
   const http = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const route = `${req.method} ${url.pathname}`;
@@ -2827,6 +2902,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           reply(res, await stackReport());
         } else if (route === 'POST /rescan') {
           await rescan();
+          await joinBoard();
           reply(res, board());
         } else if (route === 'POST /note') {
           const body = JSON.parse(await readBody(req)) as { to?: unknown; text?: unknown; about?: unknown };
@@ -2873,36 +2949,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     http.once('error', reject);
     http.listen(0, '127.0.0.1', () => resolve());
   });
-  const state: DaemonState = { pid: process.pid, port: (http.address() as AddressInfo).port, secret, build: BUILD };
+  const state: DaemonState = { pid: process.pid, port: (http.address() as AddressInfo).port, secret, build: BUILD, root: place };
   writeFileSync(statePath(repo), JSON.stringify(state), { mode: 0o600 });
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === 'start' ? 'a session starting' : `a ${origin}`})`);
 
   recall();
   config = await resolveConfig(repo);
   settings = settingsDigest(config);
-  const key = await repoKey(repo.root);
-  if (config.server && key) {
-    relay = new Relay(
-      config.server,
-      { t: 'hello', v: PROTOCOL_VERSION, room: roomFor(key), token: config.token, clientId, user: config.user },
-      {
-        onMessage: onRelayMessage,
-        onDown: () => {
-          // Without the relay we know nothing current about anyone: stay silent rather than act on stale lights.
-          peers.clear();
-          plans.clear();
-          lostLink = true;
-        },
-        log,
-      },
-    );
-    relay.start();
-  } else {
-    log(config.server ? 'no origin remote and no commits: cannot join a room' : 'no relay configured: running local only');
-  }
+  await joinBoard();
+  if (!relay) log(config.server ? 'no origin remote and no commits: cannot join a room yet' : 'no relay configured: running local only');
 
   void rescan();
-  setInterval(() => void rescan(), RESCAN_MS);
+  setInterval(() => {
+    void rescan();
+    void joinBoard();
+  }, RESCAN_MS);
   // The code graph loads after everything else is serving: until then, and if it cannot load, lights are per file.
   graphLoad = LocalGraph.load(repo, log).then((loaded) => {
     code = loaded;
@@ -2911,7 +2972,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   });
   setInterval(() => {
     const owner = readState(repo);
-    if (owner && owner.pid !== process.pid) shutdown(true);
+    // Taken over by another daemon, or no longer to be found: the checkout was moved or deleted.
+    if (owner?.pid !== process.pid) shutdown(true);
     else if (Date.now() - lastActivity > IDLE_EXIT_MS) shutdown();
   }, 60_000);
 }

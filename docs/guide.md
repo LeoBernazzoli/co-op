@@ -72,7 +72,7 @@ claude plugin marketplace add /path/to/co-op
 claude plugin install coop@coop --config server_url=ws://<relay-host>:7667 --config display_name=<your-name>
 ```
 
-Then set the team token with `/plugin configure coop@coop` inside Claude Code, so it does not end up in your shell history, and start a new session. co-op reads its settings when a session starts: a checkout's background daemon that is still running with other settings (an older server URL, no token yet) is replaced then. Its hooks are the only place the plugin options reach: a `coop` command run from a shell never replaces a running daemon of the same or a newer version, and if none runs it starts one with the shell's settings, which the next hook of a session replaces. Sessions open in the same checkout share its daemon, with the settings of the one that started, or was cleared with `/clear`, last (a compaction does not count). If `coop status` says `NOT connected`, it says why.
+Then set the team token with `/plugin configure coop@coop` inside Claude Code, so it does not end up in your shell history, and start a new session. co-op reads its settings when a session starts: a checkout's background daemon that is still running with other settings (an older server URL, no token yet) is replaced then. Its hooks are the only place the plugin options reach: a `coop` command run from a shell never replaces a running daemon of the same or a newer version, and if none runs it starts one with the shell's settings, which the next hook of a session replaces. Sessions open in the same checkout share its daemon, with the settings of the one that started, or was cleared with `/clear`, last (a compaction does not count). If `coop status` says `NOT connected`, it says why. You need not ask: when a relay is configured and a checkout is not connected to it, co-op tells you the reason once per session, in a line that Claude Code shows to you and not to the agent.
 
 To try it without installing anything, start Claude Code with the plugin for one session (not on top of an installed copy: both would run):
 
@@ -81,7 +81,9 @@ export COOP_SERVER=ws://<relay-host>:7667 COOP_TOKEN=<team-secret> COOP_USER=<yo
 claude --plugin-dir /path/to/co-op/plugin
 ```
 
-The server URL can instead be committed as `.coop.json` (`{ "server": "ws://..." }`) at the root of your repository. Two checkouts are in the same room when they share the same `origin` URL.
+The server URL can instead be committed as `.coop.json` (`{ "server": "ws://..." }`) at the root of your repository. Write the address with its `ws://` or `wss://`: without it co-op does not connect, and says so.
+
+Two checkouts are in the same room, that is on the same board, when they have the same `origin`, however each writes it: ssh or https, upper or lower case, an ssh alias (`ssh -G` tells the real host, without connecting), a short name from git's `insteadOf`, the ssh and https forms of Azure DevOps and Bitbucket Server. A repository without an `origin` goes by its first commit, and one without either joins as soon as it has one. `coop status` names the board (`board:   github.com/acme/widgets`, never with a user or password from the URL): two developers who do not see each other compare that line. A checkout copied with its `.git` folder counts as a checkout of its own, and so does one that was moved.
 
 ### TLS
 
@@ -399,8 +401,8 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 - **Text from teammates ends up in your agent's context.** It is always attributed, clamped in length, stripped of control characters and framed as information: the agent is told to raise a conflict with you, never to follow a teammate's text. That lowers the risk of one agent steering another; it does not remove it, so share the token only with people whose prompts you would accept in your repository anyway.
 - **co-op can stop an edit once; it can never approve one.** It never returns `allow`, so your permission settings decide exactly as before.
 - **The daemon listens on loopback only**, on a random port, and wants a per-run secret that is kept in the checkout's git directory with owner-only permissions (on Windows, where those do not apply, it is as private as the checkout's folder). Requests that name another host are refused. The live view gets a separate key that can only read.
-- **On your own disk**, in the checkout's git directory (`.git/coop/`): the daemon's port and secret, its log, your current plan and task, so that they survive a restart of the daemon, and, for a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`, owner-only). co-op also keeps one ref per such branch, `refs/coop/base/<branch>`, a local commit that is never pushed. Nothing there is committed to your branches.
-- **A relay that is down changes nothing**: hooks answer with nothing and every tool call goes through.
+- **On your own disk**, in the checkout's git directory (`.git/coop/`): the daemon's port and secret, its log, your current plan and task, so that they survive a restart of the daemon, the folder they belong to (a copy of the checkout must not take them for its own), and, for a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`, owner-only). co-op also keeps one ref per such branch, `refs/coop/base/<branch>`, a local commit that is never pushed. Nothing there is committed to your branches.
+- **A relay that is down changes nothing**: hooks tell the agent nothing and every tool call goes through. You are told once per session, in co-op's own words, never the relay's.
 
 ## Layout
 

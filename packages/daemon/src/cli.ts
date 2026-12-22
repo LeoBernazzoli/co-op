@@ -29,6 +29,7 @@ import {
 } from './daemon.ts';
 import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, codeLines, nameList, shellName, shellPath } from './policy.ts';
+import { isFinal } from './relay.ts';
 import { findRepo, logPath, type Repo } from './repo.ts';
 
 const HELP = `coop: a shared board between the coding agents of different developers.
@@ -178,12 +179,19 @@ function connection(r: BoardReport): string {
   if (!r.server) return 'no relay configured (set COOP_SERVER or the plugin option, or commit a .coop.json)';
   if (r.connected) return `connected to ${r.server}`;
   if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
+  if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, then start a new Claude Code session)`;
   const fix = /no team token/.test(r.relayProblem)
     ? '; set it with /plugin configure coop@coop, then start a new Claude Code session'
     : /token/.test(r.relayProblem)
       ? '; fix the team token, then start a new Claude Code session'
       : '';
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
+}
+
+/** Which board this is: two checkouts see each other when this line is the same in both. */
+function boardName(key: string | null): string {
+  if (!key) return 'none yet: this repository has no origin and no commit';
+  return key.startsWith('root:') ? `first commit ${key.slice(5, 17)} (this repository has no origin)` : key;
 }
 
 const symbolLabel = (name: string): string => (name === TOP_LEVEL ? 'imports/top level' : name);
@@ -710,6 +718,7 @@ async function status(): Promise<void> {
       `user:    ${r.user}`,
       `branch:  ${r.branch}`,
       `relay:   ${connection(r)}`,
+      `board:   ${boardName(r.key)}`,
       `lights:  ${r.own.length} of yours, ${r.peers.reduce((n, p) => n + p.lights.length, 0)} from ${r.peers.length} other checkout(s)`,
       `plans:   ${r.plans.length} shared by others${r.ownPlan ? ', yours is shared' : ''}`,
       `notes:   ${r.notes.filter((n) => !n.shown).length} not yet seen by an agent here`,
