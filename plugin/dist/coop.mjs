@@ -509,6 +509,9 @@ async function gitVersion(root) {
   const match = /(\d+)\.(\d+)/.exec(await tryGit(root, ["version"]) ?? "");
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
+async function signsCommits(root) {
+  return (await tryGit(root, ["config", "--type=bool", "--get", "commit.gpgsign"]))?.trim() === "true";
+}
 async function isClean(root) {
   const status3 = await tryGit(root, ["status", "--porcelain", "--untracked-files=no"]);
   return status3 !== null && status3.trim() === "";
@@ -561,7 +564,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.2.0+8b7a082315" : "dev";
+var BUILD = true ? "1.2.0+c7a7d0fa49" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1057,6 +1060,7 @@ var LocalGraph = class _LocalGraph {
   queue = [];
   pumping = false;
   total = 0;
+  leftOut = 0;
   baseVersions = /* @__PURE__ */ new Map();
   checked = /* @__PURE__ */ new Map();
   repo;
@@ -1084,7 +1088,7 @@ var LocalGraph = class _LocalGraph {
     }
   }
   get progress() {
-    return { indexed: Math.max(0, this.total - this.queue.length), total: this.total, indexing: this.queue.length > 0 };
+    return { indexed: Math.max(0, this.total - this.queue.length), total: this.total, leftOut: this.leftOut, indexing: this.queue.length > 0 };
   }
   get code() {
     return this.graph;
@@ -1197,12 +1201,14 @@ var LocalGraph = class _LocalGraph {
   /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
   async sync() {
     const known = await knownFiles(this.repo.root);
-    const files = known.filter(this.supported).slice(0, MAX_FILES);
+    const sources = known.filter(this.supported);
+    const files = sources.slice(0, MAX_FILES);
     this.graph.setUniverse(files);
     this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
     for (const path of this.stats.keys()) if (!present.has(path)) this.stats.delete(path);
     this.total = files.length;
+    this.leftOut = sources.length - files.length;
     this.queue = files;
     this.pump();
   }
@@ -4368,7 +4374,15 @@ If it changes what you are about to hand over, deal with it now or say so in you
 
 coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were built one on the other before either was merged. They are merged against the version that was shared, not against the commit both branches left main at.
 `;
-    const commit = await gitResult(repo.root, ["commit-tree", tree, "-p", head2, "-p", theirs, "-m", message]);
+    const sign = await signsCommits(repo.root);
+    const commit = await gitResult(repo.root, ["commit-tree", ...sign ? ["-S"] : [], tree, "-p", head2, "-p", theirs, "-m", message]);
+    if (commit.code !== 0 && sign) {
+      const why = commit.code === -1 ? "the signing program did not answer in time" : commit.stderr.trim().replace(/\s+/g, " ").slice(0, 300);
+      return refuse(
+        `could not sign the merge commit, as commit.gpgsign asks: ${why}. Nothing was changed. co-op signs in the background, without a terminal to ask for a passphrase: unlock the key first (gpg: sign something in a terminal; ssh: ssh-add, with user.signingkey naming the .pub file), then run coop restack again`,
+        { onto: name, files }
+      );
+    }
     if (commit.code !== 0) return refuse(`could not write the merge commit: ${commit.stderr.trim().split("\n")[0] ?? ""}`, { onto: name, files });
     const moved = await gitResult(repo.root, ["merge", "--ff-only", "--quiet", commit.stdout.trim()], { timeoutMs: 6e4 });
     if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().split("\n")[0] ?? ""}`, { onto: name, files });
@@ -4431,7 +4445,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     for (const peer of peers.values()) for (const light of peer.lights) add(light, { user: peer.user, branch: peer.branch, online: peer.online, own: false });
     return found;
   };
-  const graphState = () => code ? { available: true, loading: false, ...code.progress } : { available: false, loading: graphLoading, indexed: 0, total: 0, indexing: false };
+  const graphState = () => code ? { available: true, loading: false, ...code.progress } : { available: false, loading: graphLoading, indexed: 0, total: 0, leftOut: 0, indexing: false };
   const graphReport = async (query) => {
     const report = { ...graphState(), now: serverNow(), query, matches: [], node: null };
     if (!code) return report;
@@ -5270,7 +5284,7 @@ async function status2() {
       `notes:   ${r.notes.filter((n) => !n.shown).length} not yet seen by an agent here`,
       `decided: ${r.decisions} decision(s) recorded for this repository`,
       `code:    ${r.shareCode ? "teammates may read your unmerged version of the files you changed" : "not shared: your files stay on this machine, teammates see their paths and the names of what changed (COOP_SHARE_CODE=true to share)"}`,
-      `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total} source files read` : r.graph.loading ? "loading" : "off (lights work per file)"}`,
+      `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total + r.graph.leftOut} source files read${r.graph.leftOut ? ` (${r.graph.leftOut} left out: co-op reads at most ${r.graph.total})` : ""}` : r.graph.loading ? "loading" : "off (lights work per file)"}`,
       `build:   ${r.build}`
     ].join("\n")
   );

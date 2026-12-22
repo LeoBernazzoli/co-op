@@ -63,6 +63,7 @@ import {
   resolveCommit,
   roomFor,
   secretFile,
+  signsCommits,
   treeDiff,
   untrackedFiles,
   type FileHunks,
@@ -237,6 +238,8 @@ export interface GraphState {
   loading: boolean;
   indexed: number;
   total: number;
+  /** Source files past the limit on how many are read, not in `total`. */
+  leftOut: number;
   indexing: boolean;
 }
 
@@ -2627,7 +2630,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       `Merge ${name} into ${branch}\n\n` +
       `coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were built one on the other before either was merged. ` +
       `They are merged against the version that was shared, not against the commit both branches left main at.\n`;
-    const commit = await gitResult(repo.root, ['commit-tree', tree, '-p', head, '-p', theirs, '-m', message]);
+    // commit-tree does not read commit.gpgsign. A signer that waits for a passphrase nobody can type ends with gitResult's timeout.
+    const sign = await signsCommits(repo.root);
+    const commit = await gitResult(repo.root, ['commit-tree', ...(sign ? ['-S'] : []), tree, '-p', head, '-p', theirs, '-m', message]);
+    if (commit.code !== 0 && sign) {
+      const why = commit.code === -1 ? 'the signing program did not answer in time' : commit.stderr.trim().replace(/\s+/g, ' ').slice(0, 300);
+      return refuse(
+        `could not sign the merge commit, as commit.gpgsign asks: ${why}. Nothing was changed. co-op signs in the background, without a terminal to ask for a passphrase: ` +
+          `unlock the key first (gpg: sign something in a terminal; ssh: ssh-add, with user.signingkey naming the .pub file), then run coop restack again`,
+        { onto: name, files },
+      );
+    }
     if (commit.code !== 0) return refuse(`could not write the merge commit: ${commit.stderr.trim().split('\n')[0] ?? ''}`, { onto: name, files });
     const moved = await gitResult(repo.root, ['merge', '--ff-only', '--quiet', commit.stdout.trim()], { timeoutMs: 60_000 });
     if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().split('\n')[0] ?? ''}`, { onto: name, files });
@@ -2700,7 +2713,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const graphState = (): GraphState =>
-    code ? { available: true, loading: false, ...code.progress } : { available: false, loading: graphLoading, indexed: 0, total: 0, indexing: false };
+    code ? { available: true, loading: false, ...code.progress } : { available: false, loading: graphLoading, indexed: 0, total: 0, leftOut: 0, indexing: false };
 
   const graphReport = async (query: string): Promise<GraphReport> => {
     const report: GraphReport = { ...graphState(), now: serverNow(), query, matches: [], node: null };

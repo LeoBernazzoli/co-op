@@ -724,7 +724,7 @@ async function status(): Promise<void> {
       `notes:   ${r.notes.filter((n) => !n.shown).length} not yet seen by an agent here`,
       `decided: ${r.decisions} decision(s) recorded for this repository`,
       `code:    ${r.shareCode ? 'teammates may read your unmerged version of the files you changed' : 'not shared: your files stay on this machine, teammates see their paths and the names of what changed (COOP_SHARE_CODE=true to share)'}`,
-      `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total} source files read` : r.graph.loading ? 'loading' : 'off (lights work per file)'}`,
+      `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total + r.graph.leftOut} source files read${r.graph.leftOut ? ` (${r.graph.leftOut} left out: co-op reads at most ${r.graph.total})` : ''}` : r.graph.loading ? 'loading' : 'off (lights work per file)'}`,
       `build:   ${r.build}`,
     ].join('\n'),
   );

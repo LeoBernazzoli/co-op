@@ -173,7 +173,7 @@ Read with tree-sitter from `.ts`, `.tsx`, `.js`, `.jsx` (and their `m`/`c` varia
 - In a checkout that forked from `develop` or `dev`, that branch takes the place of `main` here and in the rest of this guide, `coop restack` included. Work forked from `main` still counts against `main` after it is merged into `develop` with a merge commit or a squash. For a branch with another name (`next`, `release/x`), or when `develop` and `main` were at the same commit when you forked, name it in each clone: `git remote set-head origin <branch>`.
 - Imports are followed through relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`), default exports, `require('./a')` and `import('./a')` with a literal path, and the `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json` above the file, with the configs it `extends` by a relative path.
 - It is syntax only. A use is "this name appears here": a local variable that shadows an import still counts, and a call such as `x.save()` cannot be tied to one class, so a method answers for its class.
-- Up to 8,000 source files of at most 512 KB each are read, in the background, when the daemon starts.
+- Up to 8,000 source files of at most 512 KB each are read, in the background, when the daemon starts. `coop status` says how many are left out past that number.
 
 ## Unmerged code on request
 
@@ -298,7 +298,8 @@ It changes nothing when it cannot finish, and says why:
 - the other branch is not on `main` yet. That is checked on the content of `main`, not its history, so a squash or a rebase of the other branch does not matter: at least 60% of the lines that version added or removed have to be on `main` that way. `--landed` says they are, when they landed in another shape;
 - your work is not committed, or you are not on a branch;
 - your own change collides with something that came to `main` after you took the file. Those are real conflicts between two changes, reported one by one;
-- git is older than 2.40.
+- git is older than 2.40;
+- your git signs commits (`commit.gpgsign`), so the merge commit is signed too, and the signature fails or takes more than 30 seconds, for example because the key wants a passphrase.
 
 ### More than two branches
 
