@@ -139,7 +139,7 @@ function alive(pid) {
 
 /** A developer's machine, as far as coop can tell: a clone plus the plugin's configuration. */
 export function developer(name, clone, relay, token, extraEnv = {}) {
-  const env = { COOP_SERVER: relay.url, COOP_TOKEN: token, COOP_USER: name, ...extraEnv };
+  const env = { COOP_SERVER: relay.url, COOP_TOKEN: token, COOP_USER: name, COOP_TRIAL_WAIT_MS: '3500', ...extraEnv };
   const coop = (...args) => run(process.execPath, [COOP, ...args], { cwd: clone, env });
   return {
     name,
