@@ -9,21 +9,9 @@
  * from file F") and turned into node ids when asked, so re-reading one file
  * after an edit never means recomputing the others.
  */
-import { posix } from 'node:path';
 import { nodeId, rootSymbol, splitNodeId, type FileInfo, type SymbolInfo } from './model.ts';
+import { resolveAmong, type Aliases } from './resolve.ts';
 
-/** Import aliases from tsconfig: `baseUrl` and `paths`, already relative to the repository root. */
-export interface Aliases {
-  baseUrl: string | null;
-  /** `@/*` -> prefix `@/`, suffix ``, targets `src/*`. A pattern without `*` is `exact`. */
-  paths: { prefix: string; suffix: string; targets: string[]; exact?: boolean }[];
-  /** Per-package configs, `[folder, its aliases]`, deepest folder first: a file takes those of the nearest folder above it. */
-  nested?: [string, Aliases][];
-}
-
-const EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mts', '.mjs', '.cts', '.cjs'];
-/** TypeScript sources are imported by the name of the file they compile to. */
-const COMPILED_FROM: Record<string, string[]> = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
 const MAX_REEXPORT_DEPTH = 5;
 
 /** A use of `name` as exported by `file`; an empty name is the file as a whole. */
@@ -253,43 +241,7 @@ export class CodeGraph {
 
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from: string, specifier: string): string | null {
-    const bases: string[] = [];
-    const python = from.endsWith('.py');
-    if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
-      bases.push(posix.join(posix.dirname(from), specifier));
-    } else if (python) {
-      // From the repository root, a `src/` layout, or next to a script run from its own folder.
-      bases.push(specifier, `src/${specifier}`, posix.join(posix.dirname(from), specifier));
-    } else {
-      const aliases = this.aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? this.aliases;
-      for (const alias of aliases.paths) {
-        if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
-        if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
-        const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
-        for (const target of alias.targets) bases.push(posix.normalize(target.replace('*', star)));
-      }
-      if (aliases.baseUrl !== null) bases.push(posix.join(aliases.baseUrl, specifier));
-    }
-    for (const base of bases) {
-      const hit = this.probe(base, python);
-      if (hit) return hit;
-    }
-    return null;
-  }
-
-  private probe(base: string, python: boolean): string | null {
-    const clean = posix.normalize(base).replace(/^\.\//, '').replace(/\/$/, '');
-    if (!clean || clean === '.' || clean.startsWith('../')) return null;
-    if (python) return [`${clean}.py`, `${clean}/__init__.py`].find((path) => this.universe.has(path)) ?? null;
-    if (this.universe.has(clean)) return clean;
-    for (const extension of EXTENSIONS) if (this.universe.has(clean + extension)) return clean + extension;
-    const extension = posix.extname(clean);
-    for (const source of COMPILED_FROM[extension] ?? []) {
-      const candidate = clean.slice(0, -extension.length) + source;
-      if (this.universe.has(candidate)) return candidate;
-    }
-    for (const index of EXTENSIONS) if (this.universe.has(`${clean}/index${index}`)) return `${clean}/index${index}`;
-    return null;
+    return resolveAmong(from, specifier, this.universe, this.aliases);
   }
 
   /** The node that `name`, as exported by `file`, really is: follows default exports, aliases and re-exports. */

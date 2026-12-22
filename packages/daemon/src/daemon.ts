@@ -35,6 +35,7 @@ import {
 import { ping, readState, type Origin } from './client.ts';
 import { BUILD, resolveConfig, settingsDigest, type Config } from './config.ts';
 import { TOP_LEVEL, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap } from '@coop/graph/model';
+import { resolveAmong } from '@coop/graph/resolve';
 import { LocalGraph, loadAliases } from './codegraph.ts';
 import {
   baseCommit,
@@ -63,7 +64,7 @@ import {
   type FileHunks,
 } from './git.ts';
 import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, asFile, importSpecifiers, landedScore, resolveAmong, siblingsOf, snapshotHash } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, asFile, importSpecifiers, landedScore, siblingsOf, snapshotHash } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   describeNote,
@@ -2035,7 +2036,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         got.set(path, { reply, because });
         if (!deps || all) continue;
-        for (const specifier of importSpecifiers(reply.text)) {
+        for (const specifier of importSpecifiers(reply.text, path.endsWith('.py'))) {
           const needs = resolveAmong(path, specifier, theirs, aliases);
           if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path, named: false });
         }
