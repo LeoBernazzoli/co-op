@@ -1,7 +1,7 @@
 // Unmerged code on request, end to end without Claude: a teammate's version can
 // be read, and every edit is tried against it before and after it is made.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
@@ -110,7 +110,12 @@ test("a teammate's unmerged version can be read: the file, one declaration, or w
   assert.match(byName.stdout, /bob's unmerged version of `Toolbar` in src\/Toolbar\.tsx/);
   assert.match(byName.stdout, /label="Print"/);
 
+  // Whatever bob's own git does to the diffs he looks at.
+  writeFileSync(join(bob.clone, '.git/info/attributes'), '*.tsx diff=mine\n');
+  const settings = { 'color.ui': 'always', 'diff.external': 'echo replaced', 'diff.mine.textconv': 'echo converted' };
+  for (const [name, value] of Object.entries(settings)) await git(bob.clone, 'config', name, value);
   const diff = await alice.coop('show', TOOLBAR, '--diff');
+  for (const name of Object.keys(settings)) await git(bob.clone, 'config', '--unset', name);
   assert.match(diff.stdout, /^coop: what bob changed in src\/Toolbar\.tsx/m);
   assert.match(diff.stdout, /^\+ {6}<Button label="Print" onClick=\{onNew\} \/>$/m);
 
@@ -122,7 +127,8 @@ test("a teammate's unmerged version can be read: the file, one declaration, or w
 
 test('only what a checkout changed can be read, never secrets, and only if its owner shares', async () => {
   // Every `.env*` name, as the README says: not only `.env` and `.env.<x>`.
-  const secrets = ['.env.local', '.envrc', '.env-production'];
+  const secrets = ['.env.local', '.envrc', '.env-production', 'prod.env', 'secrets/prod.yaml'];
+  for (const dev of [alice, bob]) mkdirSync(join(dev.clone, 'secrets'));
   for (const path of secrets) writeFileSync(join(bob.clone, path), 'API_KEY=not-a-real-key\n');
   await bob.hook('PostToolUse', { tool: 'Bash' });
   await waitFor(async () => {
@@ -137,6 +143,15 @@ test('only what a checkout changed can be read, never secrets, and only if its o
     assert.match(secret.stderr, new RegExp(`${path.replace(/\./g, '\\.')} looks like it holds secrets: coop never sends it`));
     assert.doesNotMatch(secret.stdout + secret.stderr, /not-a-real-key/);
   }
+  // Nor does a trial merge, which asks by itself for a file both changed, get it.
+  for (const path of ['prod.env', 'secrets/prod.yaml']) {
+    writeFileSync(join(alice.clone, path), 'API_KEY=of-alice\n');
+    const check = await alice.coop('merge-check', path);
+    assert.match(check.stdout + check.stderr, /looks like it holds secrets: coop never sends it/);
+    assert.doesNotMatch(check.stdout + check.stderr, /not-a-real-key/);
+    rmSync(join(alice.clone, path));
+  }
+  for (const path of secrets) assert.ok(!sent(bob).some((entry) => entry.includes(path)), `${path} was never sent`);
 
   // Someone with the team token who speaks the protocol directly gets no further than the command does.
   const db = new DatabaseSync(join(world.dir, 'relay.db'), { readOnly: true });

@@ -338,6 +338,10 @@ function signatureName(path, text2) {
   if (/\{$/.test(rest)) return name;
   return words.length > 0 && BRACE_BELOW_FILE.test(path) && SIGNATURE_END.test(rest) ? name : null;
 }
+var SECRET_NAME = /(^|\/)(\.env[^/]*|\.npmrc|\.yarnrc\.yml|\.netrc|\.pgpass|\.pypirc|\.htpasswd|\.docker(cfg|configjson)|\.(docker|kube|aws)\/config(\.json)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(env|pem|key|p12|p8|ppk|pfx|jks|keystore)|[^/]*\.tf(vars|state)[^/]*|[^/]*(service[-_]?account|firebase-adminsdk)[^/]*\.json|[^/]*(secret|credential)[^/]*)$/i;
+var SECRET_DATA = /(^|\/)([^/]*\.env\.[^/]+|[^/]*kubeconfig[^/]*|(password|([^/]*[-_.])?passwords)(\.[^/.]+)?|[^/]*(secret|credential)[^/]*\/.+)$/i;
+var SOURCE_FILE = /\.([cm]?[jt]sx?|vue|svelte|astro|html|css|s[ac]ss|less|pyi?|rb|go|rs|java|kts?|scala|swift|dart|c|cc|cpp|h|hpp|mm?|cs|fs|php|exs?|erl|clj|lua|graphql|gql|proto|tf)$/i;
+var secretFile = (path) => SECRET_NAME.test(path) || SECRET_DATA.test(path) && !SOURCE_FILE.test(path);
 function areaLabel(path, line) {
   const text2 = line.trim();
   if (!text2 || !CODE_FILE.test(path) || NOT_AN_AREA.test(text2)) return null;
@@ -412,6 +416,7 @@ async function fileHunks(root, base, files) {
     "-U0",
     "--no-color",
     "--no-ext-diff",
+    "--no-textconv",
     "--no-renames",
     "--src-prefix=a/",
     "--dst-prefix=b/",
@@ -425,7 +430,7 @@ async function commitsSince(root, commit, path) {
   const count2 = (await tryGit(root, ["rev-list", "--count", `${commit}..HEAD`, "--", path]))?.trim();
   return count2 && /^\d+$/.test(count2) ? Number(count2) : null;
 }
-var fileDiff = (root, commit, path) => tryGit(root, ["diff", commit, "--", path]);
+var fileDiff = (root, commit, path) => tryGit(root, ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", commit, "--", path]);
 async function commonBase(root, a, b) {
   if (a === b) return a;
   return (await tryGit(root, ["merge-base", a, b]))?.trim() || null;
@@ -478,7 +483,7 @@ async function setRef(root, ref, commit) {
   await gitResult(root, commit ? ["update-ref", ref, commit] : ["update-ref", "-d", ref]);
 }
 async function hunksBetween(root, before, after) {
-  const diff2 = await gitResult(root, ["diff", "--no-index", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--", before, after]);
+  const diff2 = await gitResult(root, ["diff", "--no-index", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--", before, after]);
   if (diff2.code !== 0 && diff2.code !== 1) return void 0;
   return [...parseHunks(diff2.stdout, LIMITS.maxAreas, LIMITS.maxAreaLength).values()][0] ?? { areas: [], oldRanges: [], newRanges: [] };
 }
@@ -487,7 +492,7 @@ async function treeDiff(root, commit, without, stat) {
   return diff2.code === 0 ? diff2.stdout : null;
 }
 async function diffBetween(root, before, after, path) {
-  const diff2 = await gitResult(root, ["diff", "--no-index", "--no-color", "--no-ext-diff", "--", before, after]);
+  const diff2 = await gitResult(root, ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", before, after]);
   if (diff2.code !== 1) return "";
   const at = diff2.stdout.indexOf("\n@@");
   return at < 0 ? "" : `diff --git a/${path} b/${path}
@@ -496,7 +501,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.2.0+040477a79d" : "dev";
+var BUILD = true ? "1.2.0+03a4d2dc95" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2540,7 +2545,6 @@ var GAVE_RECENTLY_MS = 6e4;
 var ADOPTED_CHECK_DEBOUNCE_MS = 600;
 var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md)(\/|$)/i;
 var MAX_THEIR_VERSIONS = 40;
-var SECRET_FILE = /(^|\/)(\.env[^/]*|\.npmrc|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential)[^/]*)$/i;
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 function acquireLock(repo) {
   const path = lockPath(repo);
@@ -2792,7 +2796,7 @@ async function runDaemon(repo, origin) {
           modified = deletedAt.get(path) ?? now;
           deletedAt.set(path, modified);
         }
-        const secret2 = SECRET_FILE.test(path);
+        const secret2 = secretFile(path);
         const named = secret2 ? void 0 : symbols.get(path)?.filter((name) => !credentialShaped(name));
         const names = named?.length ? named : void 0;
         const areas = [];
@@ -3341,7 +3345,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const me = config?.user ?? "that developer";
     if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
     if (!own.lights.some((light) => light.kind === "edit" && light.path === request2.path)) return send({ error: `${me} has no unmerged change to ${request2.path}` });
-    if (SECRET_FILE.test(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
+    if (secretFile(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
     const disk = readOwn(request2.path);
     if ("error" in disk) return send({ error: `${me}'s ${request2.path} is ${disk.error}` });
     const base = await baseCommit(repo.root) ?? "";
@@ -3809,7 +3813,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const unsafeToWrite = (path) => {
     if (!path || path.startsWith("/") || path.includes("\\") || path.split("/").some((part) => part === "" || part === "." || part === "..")) return "is not a path inside this repository";
     if (NEVER_ADOPTED.test(path)) return "is a hidden file or one an agent reads as instructions: coop never writes those from another machine";
-    if (SECRET_FILE.test(path)) return "looks like it holds secrets: coop never writes it";
+    if (secretFile(path)) return "looks like it holds secrets: coop never writes it";
     if (repoRelative(repo, join7(repo.root, path)) !== path) return "leads out of this repository through a link";
     try {
       if (!lstatSync2(join7(repo.root, path)).isFile()) return "is not a regular file here";

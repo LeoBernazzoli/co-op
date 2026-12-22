@@ -1,7 +1,7 @@
 // Unit tests run the TypeScript sources directly (Node strips the types).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor } from '../packages/daemon/src/git.ts';
+import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
 import { applyTaskCall } from '../packages/daemon/src/plan.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, newSessionState, notePlan, noteRead, noteTeam } from '../packages/daemon/src/policy.ts';
 import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
@@ -21,6 +21,23 @@ function peer(overrides = {}, light = {}) {
     ...overrides,
   };
 }
+
+test('a path says whether the file holds secrets; source code in a folder named for them is still source code', () => {
+  const secret = [
+    '.env', '.env.local', '.envrc', '.env.example', 'prod.env', 'config/docker.env', 'prod.env.local', 'PROD.ENV',
+    'secrets/prod.yaml', 'config/credentials/prod.yml', '.secrets/token', 'k8s/Secrets/db/password', 'terraform.tfvars', 'prod.tfvars.json', '.tfvars', 'terraform.tfstate', 'infra/terraform.tfstate.backup',
+    'serviceAccountKey.json', 'service-account.json', 'keys/service-account-prod.json', 'service_account.json', 'app-firebase-adminsdk-x1.json',
+    'kubeconfig', 'kubeconfig.yaml', 'prod.kubeconfig', '.kube/config', '.htpasswd', '.npmrc', '.pypirc', '.dockerconfigjson', '.docker/config.json', '.yarnrc.yml',
+    'key.ppk', 'app.p8', 'tls/server.key', 'server.pem', 'id_rsa', '.aws/credentials', '.aws/config', 'passwords.txt', 'db-passwords.csv', 'password.txt',
+    'src/secrets.ts', 'src/credentialStore.py',
+  ];
+  const ordinary = [
+    'src/credentials/index.ts', 'src/secrets/client.py', 'app/credentials/page.module.css', 'modules/secrets/main.tf', 'PasswordInput.tsx', 'password_reset.html', 'src/password.ts', 'reset-password.txt',
+    'src/app.env.ts', 'src/env.ts', 'src/environment.json', 'vite-env.d.ts', 'pkg/kubeconfig.go', 'src/ServiceAccount.tsx', 'docker/config.json', 'config.json', 'main.tf', 'src/keys.ts', 'src/keyboard.json', 'README.md',
+  ];
+  assert.deepEqual(secret.filter((path) => !secretFile(path)), [], 'held back');
+  assert.deepEqual(ordinary.filter(secretFile), [], 'sent');
+});
 
 test('SSH and HTTPS remotes of one repository share a room', () => {
   const forms = [
