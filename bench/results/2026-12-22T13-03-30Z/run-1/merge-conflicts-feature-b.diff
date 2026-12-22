@@ -1,0 +1,83 @@
+diff --cc src/components/Toolbar.tsx
+index c9823e3,e4e2386..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -2,9 -2,8 +2,14 @@@ import { useId } from 'react'
+  import { EMPTY_FILTERS, isFiltering } from '../lib/filter';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { DocumentFilters, ExportFormat, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { DocumentFilters, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
+++>>>>>>> origin/feature-b
+  import { FiltersMenu } from './FiltersMenu';
+  
+  export interface ToolbarProps {
+@@@ -18,10 -17,6 +23,13 @@@
+    onNewDocument: () => void;
+    filters?: DocumentFilters;
+    onFiltersChange?: (filters: DocumentFilters) => void;
+++<<<<<<< HEAD
+ +  /** Listed first in the Export menu. Defaults to CSV. */
+ +  defaultExportFormat?: ExportFormat;
+ +  /** Export the listed documents in the chosen format. */
+ +  onExport?: (format: ExportFormat) => void;
+++=======
+++>>>>>>> origin/feature-b
+  }
+  
+  export function Toolbar({
+@@@ -33,8 -28,6 +41,11 @@@
+    onNewDocument,
+    filters = EMPTY_FILTERS,
+    onFiltersChange = () => {},
+++<<<<<<< HEAD
+ +  defaultExportFormat = 'csv',
+ +  onExport = () => {},
+++=======
+++>>>>>>> origin/feature-b
+  }: ToolbarProps) {
+    const ascending = sort.direction === 'asc';
+    const searchId = useId();
+@@@ -116,7 -109,6 +127,10 @@@
+          >
+            {ascending ? '↑' : '↓'}
+          </Button>
+++<<<<<<< HEAD
+ +        <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+++=======
+++>>>>>>> origin/feature-b
+          <Button variant="primary" onClick={onNewDocument}>
+            New document
+          </Button>
+diff --cc src/pages/DocumentsPage.tsx
+index 5a13a6f,027a182..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -7,7 -7,6 +7,10 @@@ import { SEED_DOCUMENTS } from '../data
+  import { useDocumentFilters } from '../hooks/useDocumentFilters';
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+++<<<<<<< HEAD
+ +import { downloadFile, serializeDocuments } from '../lib/export';
+++=======
+++>>>>>>> origin/feature-b
+  import { EMPTY_FILTERS, filterDocuments } from '../lib/filter';
+  import { defaultDirection, sortDocuments } from '../lib/sort';
+  import type { DocumentItem, SortOrder } from '../types';
+@@@ -41,8 -40,6 +44,11 @@@ export function DocumentsPage({ initial
+          onSortChange={setSort}
+          filters={filters}
+          onFiltersChange={setFilters}
+++<<<<<<< HEAD
+ +        defaultExportFormat={settings.defaultExportFormat}
+ +        onExport={(format) => downloadFile(serializeDocuments(visibleDocuments, format))}
+++=======
+++>>>>>>> origin/feature-b
+          onNewDocument={() =>
+            setDocuments((current) => [...current, createDocument(current, settings.displayName)])
+          }
