@@ -129,6 +129,7 @@ export class LocalGraph {
   private queue: string[] = [];
   private pumping = false;
   private total = 0;
+  private leftOut = 0;
   private baseVersions = new Map<string, FileInfo | null>();
   private checked = new Map<string, FileInfo | null>();
   private readonly repo: Repo;
@@ -160,8 +161,8 @@ export class LocalGraph {
     }
   }
 
-  get progress(): { indexed: number; total: number; indexing: boolean } {
-    return { indexed: Math.max(0, this.total - this.queue.length), total: this.total, indexing: this.queue.length > 0 };
+  get progress(): { indexed: number; total: number; leftOut: number; indexing: boolean } {
+    return { indexed: Math.max(0, this.total - this.queue.length), total: this.total, leftOut: this.leftOut, indexing: this.queue.length > 0 };
   }
 
   get code(): CodeGraph {
@@ -287,12 +288,14 @@ export class LocalGraph {
   /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
   async sync(): Promise<void> {
     const known = await knownFiles(this.repo.root);
-    const files = known.filter(this.supported).slice(0, MAX_FILES);
+    const sources = known.filter(this.supported);
+    const files = sources.slice(0, MAX_FILES);
     this.graph.setUniverse(files);
     this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
     for (const path of this.stats.keys()) if (!present.has(path)) this.stats.delete(path);
     this.total = files.length;
+    this.leftOut = sources.length - files.length;
     this.queue = files;
     this.pump();
   }

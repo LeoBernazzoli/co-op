@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 async function setup(t, file, original, snapshot) {
   const world = await makeWorld({ [file]: original }, ['alice', 'bob', 'maintainer']);
@@ -85,4 +85,27 @@ test('a rescan after merging main keeps an indentation change until it lands', a
   await git(alice, 'merge', '--no-edit', 'origin/main');
   assert.equal(await stack(), null);
   assert.equal(await git(alice, 'show', 'HEAD:flow.py'), indented);
+});
+
+test('restack signs its merge commit when commit.gpgsign asks, and changes nothing when it cannot', async (t) => {
+  const { alice, recipient, assertRetained, land } = await setup(t, 'flow.ts', 'prepare()\nfinish()\n', 'validate()\nprepare()\nfinish()\n');
+  await land();
+  const key = join(alice, '..', 'signing-key');
+  const made = await run('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key]);
+  assert.equal(made.code, 0, made.stderr);
+  // In this clone's own config only.
+  for (const [name, value] of [['gpg.format', 'ssh'], ['user.signingkey', key], ['commit.gpgsign', 'true'], ['gpg.ssh.program', 'coop-no-such-signer']]) await git(alice, 'config', name, value);
+
+  const head = await git(alice, 'rev-parse', 'HEAD');
+  const refused = await recipient.coop('restack');
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /could not sign the merge commit, as commit\.gpgsign asks: .*coop-no-such-signer.*Nothing was changed.*unlock the key/s);
+  assert.equal(await git(alice, 'rev-parse', 'HEAD'), head);
+  assert.equal(await git(alice, 'symbolic-ref', 'HEAD'), 'refs/heads/feat/alice\n');
+  await assertRetained();
+
+  await git(alice, 'config', 'gpg.ssh.program', 'ssh-keygen');
+  const done = await recipient.coop('restack');
+  assert.equal(done.code, 0, done.stderr);
+  assert.match(await git(alice, 'cat-file', 'commit', 'HEAD'), /^parent .*\nparent .*\n[^]*^gpgsig -----BEGIN SSH SIGNATURE-----/m);
 });

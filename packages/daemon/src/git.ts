@@ -510,6 +510,11 @@ export async function gitVersion(root: string): Promise<[number, number] | null>
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
 
+/** Whether this developer's git signs the commits it makes (`commit.gpgsign`). */
+export async function signsCommits(root: string): Promise<boolean> {
+  return (await tryGit(root, ['config', '--type=bool', '--get', 'commit.gpgsign']))?.trim() === 'true';
+}
+
 /** True when nothing is staged or changed in tracked files: what a merge into the working tree needs. */
 export async function isClean(root: string): Promise<boolean> {
   const status = await tryGit(root, ['status', '--porcelain', '--untracked-files=no']);
