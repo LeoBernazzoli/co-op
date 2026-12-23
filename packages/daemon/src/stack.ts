@@ -33,6 +33,8 @@ export const snapshotHash = (text: string): string => createHash('sha256').updat
  */
 export const GONE = '\0coop: deleted in that version\n';
 export const GONE_HASH = snapshotHash(GONE);
+/** `snapshotHash` of a file of this checkout, whatever its line ends are. */
+export const textHash = (text: string): string => snapshotHash(text.replace(/\r\n/g, '\n'));
 /** A snapshot as a file: null when it stands for "deleted". */
 export const asFile = (snapshot: string): string | null => (snapshot === GONE ? null : snapshot);
 
@@ -58,6 +60,10 @@ export interface Adopted {
   under: string[];
   /** The branch their checkout was on. Empty when unknown. */
   branch: string;
+  /** What this adoption replaced here, the oldest first: git can bring one of them back (`git reset --hard`). */
+  before: Adopted[];
+  /** The hash of the file as it was before this was taken, with this checkout's changes: git may bring that back. Empty when nothing was written, or unknown. */
+  was: string;
 }
 
 /** A version of a file of this branch that a teammate took to build on. */
@@ -83,6 +89,7 @@ interface BranchStack {
 
 /** How many versions of one file given to one teammate are remembered. */
 const MAX_SERVED_VERSIONS = 4;
+const MAX_REPLACED = 4;
 const MAX_SERVED = 400;
 const SERVED_TTL_MS = 60 * 24 * 3_600_000;
 
@@ -95,6 +102,8 @@ export class Stack {
   private on = '';
   /** By branch, the files taken that the working tree has as main does: see `setUndone`. */
   private readonly undone = new Map<string, ReadonlySet<string>>();
+  /** By branch, the entries whose file is at a version taken earlier, with that one. */
+  private readonly back = new Map<string, ReadonlyMap<Adopted, Adopted>>();
   /** The base commit last written for each branch, and what it was made of. */
   private bases = new Map<string, { key: string; commit: string }>();
   private readonly cleared = new Set<string>();
@@ -121,24 +130,27 @@ export class Stack {
           return r && typeof r.path === 'string' && r.path && isSnapshotHash(r.hash) && typeof r.user === 'string' ? r : null;
         };
         const hashes = (value: unknown): string[] => (Array.isArray(value) ? value.filter(isSnapshotHash) : []);
-        const adopted: Adopted[] = [];
-        for (const item of Array.isArray(raw.adopted) ? raw.adopted : []) {
-          const r = entry(item);
-          if (!r || typeof r.from !== 'string') continue;
-          const hash = r.hash as string;
-          adopted.push({
-            path: r.path as string,
-            hash,
-            baseHash: isSnapshotHash(r.baseHash) ? r.baseHash : hash,
-            from: r.from,
-            user: personName(r.user as string),
-            at: Number(r.at) || 0,
-            added: r.added === true,
-            fork: typeof r.fork === 'string' ? r.fork : '',
-            under: hashes(r.under),
-            branch: typeof r.branch === 'string' ? r.branch : '',
+        const read = (value: unknown): Adopted[] =>
+          (Array.isArray(value) ? value : []).flatMap((item) => {
+            const r = entry(item);
+            if (!r || typeof r.from !== 'string') return [];
+            const hash = r.hash as string;
+            return {
+              path: r.path as string,
+              hash,
+              baseHash: isSnapshotHash(r.baseHash) ? r.baseHash : hash,
+              from: r.from,
+              user: personName(r.user as string),
+              at: Number(r.at) || 0,
+              added: r.added === true,
+              fork: typeof r.fork === 'string' ? r.fork : '',
+              under: hashes(r.under),
+              branch: typeof r.branch === 'string' ? r.branch : '',
+              before: read(r.before),
+              was: isSnapshotHash(r.was) ? r.was : '',
+            };
           });
-        }
+        const adopted = read(raw.adopted);
         const served: Served[] = [];
         for (const item of Array.isArray(raw.served) ? raw.served : []) {
           const r = entry(item);
@@ -174,12 +186,9 @@ export class Stack {
       // A snapshot nothing refers to any more is only someone's old code on this disk.
       const used = new Set<string>();
       for (const entry of this.branches.values()) {
-        for (const item of entry.adopted) {
-          used.add(item.hash);
-          used.add(item.baseHash);
-        }
-        for (const item of entry.served) used.add(item.hash);
-        for (const item of [...entry.adopted, ...entry.served]) for (const hash of item.under) used.add(hash);
+        const adopted = entry.adopted.flatMap((item) => [item, ...item.before]);
+        for (const item of adopted) used.add(item.baseHash);
+        for (const item of [...adopted, ...entry.served]) for (const hash of [item.hash, ...item.under]) used.add(hash);
       }
       for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync(join(this.snapshots, name));
     } catch (error) {
@@ -268,20 +277,28 @@ export class Stack {
   /** One for each file, or for a file deleted here one for each teammate whose version was taken. */
   adopted(branch: string): readonly Adopted[] {
     const undone = this.undone.get(branch);
-    return undone?.size ? this.recorded(branch).filter((item) => !undone.has(item.path)) : this.recorded(branch);
+    return undone?.size ? this.current(branch).filter((item) => !undone.has(item.path)) : this.current(branch);
   }
 
   /** The same with the files whose adoption is undone in the working tree. */
+  current(branch: string): readonly Adopted[] {
+    const back = this.back.get(branch);
+    return back?.size ? this.recorded(branch).map((item) => back.get(item) ?? item) : this.recorded(branch);
+  }
+
+  /** The versions taken last, whatever git has put back since. */
   recorded(branch: string): readonly Adopted[] {
     return this.branches.get(branch)?.adopted ?? [];
   }
 
   /**
-   * The files taken that git put back as they are on main (a reset, a stash, a checkout). For as long as they are,
-   * this branch is not built on them. The record stays, because `git stash pop` brings them back.
+   * The files taken that git put back as they are on main (a reset, a stash, a checkout), and those it put back at
+   * a version taken earlier. For as long as they are, this branch is not built on them, or on that one. The record
+   * stays, because `git stash pop` brings them back.
    */
-  setUndone(branch: string, paths: ReadonlySet<string>): void {
+  setUndone(branch: string, paths: ReadonlySet<string>, back: ReadonlyMap<Adopted, Adopted>): void {
     this.undone.set(branch, paths);
+    this.back.set(branch, back);
   }
 
   /**
@@ -289,7 +306,7 @@ export class Stack {
    * `text` null leaves the file as it is; `remove` deletes it (their version has no such file: `snapshot` is GONE).
    * `beside`: of a file deleted here, what was taken from others stays: a deletion can be built on several.
    */
-  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean; beside?: boolean }[], theirBranch = ''): void {
+  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean; beside?: boolean; original?: string | null }[], theirBranch = ''): void {
     const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
     const changes: FileWrite[] = [];
     for (const { path, text, remove } of files) {
@@ -297,21 +314,29 @@ export class Stack {
       else if (text !== null) changes.push({ file: join(this.repo.root, path), text });
     }
     const taking = new Map(files.map((file) => [file.path, file]));
+    const back = this.back.get(branch);
+    const stays = (item: Adopted): boolean => !taking.has(item.path) || (taking.get(item.path)?.beside === true && item.from !== from);
     const at = Date.now();
-    const taken = files.map(({ path, snapshot, onFork, under = [], added }) => {
+    const taken = files.map(({ path, text, remove, snapshot, onFork, under = [], added, original }) => {
       const hash = this.keep(snapshot, changes);
       const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
-      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((text) => this.keep(text, changes)), branch: theirBranch };
+      const was = original == null || original === text || (text === null && !remove) ? '' : textHash(original);
+      // The one that stood here last: where git had put an earlier one back, that one.
+      const old = entry.adopted.filter((item) => item.path === path && !stays(item)).flatMap((item) => [...item.before, { ...item, before: [] }, ...(back?.has(item) ? [back.get(item) as Adopted] : [])]);
+      const before = old.filter((item, i) => item.baseHash !== baseHash && old.findLastIndex((other) => other.baseHash === item.baseHash) === i);
+      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => (i || before.length <= MAX_REPLACED ? item : { ...item, was: '' })), was };
     });
-    const adopted = [...taken, ...entry.adopted.filter((item) => !taking.has(item.path) || (taking.get(item.path)?.beside && item.from !== from))].sort((a, b) => a.path.localeCompare(b.path));
+    const adopted = [...taken, ...entry.adopted.filter(stays)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
   }
 
   /** What still waits for main, as it is on a newer `fork`: what came to main meanwhile is nobody's change here. */
-  refork(branch: string, fork: string, files: { path: string; from: string; text: string; under: string[] }[]): void {
-    for (const { path, from, text, under } of files) {
-      const item = this.branches.get(branch)?.adopted.find((entry) => entry.path === path && entry.from === from);
-      if (item) Object.assign(item, { fork, baseHash: this.keep(text), under: under.map((version) => this.keep(version)) });
+  refork(branch: string, fork: string, files: { path: string; from: string; hash: string; text: string; under: string[] }[]): void {
+    const back = this.back.get(branch);
+    for (const { path, from, hash, text, under } of files) {
+      const is = (item?: Adopted): boolean => item?.path === path && item.from === from && item.hash === hash;
+      const item = this.branches.get(branch)?.adopted.find((entry) => is(entry) || is(back?.get(entry)));
+      if (item) Object.assign(item, is(item) ? {} : back?.get(item), { before: item.before, fork, baseHash: this.keep(text), under: under.map((version) => this.keep(version)) });
     }
     this.save();
   }
@@ -384,8 +409,11 @@ export class Stack {
     if (!entry) return;
     const is = (item: { path: string; hash: string }) => done.some((file) => file.path === item.path && file.hash === item.hash);
     // Theirs is on main; what this branch made of it and gave on to a third is not yet.
-    const below = new Set(entry.adopted.filter(is).map((item) => item.path));
-    entry.adopted = entry.adopted.filter((item) => !is(item));
+    const back = this.back.get(branch);
+    const [kept, gone]: [Adopted[], Adopted[]] = [[], []];
+    for (const item of entry.adopted) (is(item) || is(back?.get(item) ?? item) ? gone : kept).push(item);
+    const below = new Set(gone.map((item) => item.path));
+    entry.adopted = kept;
     const paths = new Set(done.map((file) => file.path));
     entry.served = entry.served.filter((item) => !paths.has(item.path) || (below.has(item.path) && !is(item)));
     this.save();

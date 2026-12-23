@@ -336,3 +336,38 @@ test('a file that a sparse checkout hides is not one that was deleted or undone'
   await g('sparse-checkout', 'set', '--no-cone', `/${FLOW}`);
   assert.deepEqual(await w.stack(bob), {});
 });
+
+test('a second adoption that git undid leaves the first one, and nothing of the second is lost', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  const next = TWO.replace('  third,\n', '  third,\n  extra,\n');
+  const last = next.replace('  extra,\n', '  extra,\n  another,\n');
+  await w.write(alice, LIST, TWO);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  // Also with a line of his own next to the first version.
+  await w.write(bob, LIST, TWO.replace('  second,\n', '  secondOfBob,\n'));
+  await w.write(bob, NOTE, "export const note = 'bob'\n");
+  await w.commit(bob);
+  for (const text of [next, last]) {
+    await w.write(alice, LIST, text);
+    await w.adopt(bob, LIST, '--from', 'alice');
+  }
+  assert.match(w.read(bob, LIST), /another/);
+  await g('reset', '-q', '--hard');
+  assert.deepEqual(await w.own(bob), ['-  second,', '+  secondOfBob,', '-export const note = 1', "+export const note = 'bob'"], 'measured from the first');
+  // It can be taken again, and a stash brings the newer one back.
+  await w.adopt(bob, LIST, '--from', 'alice');
+  assert.equal(w.read(bob, LIST), last.replace('  second,\n', '  secondOfBob,\n'));
+  await g('stash', '-q');
+  assert.equal((await w.own(bob)).length, 4);
+  await g('stash', 'pop', '-q');
+  assert.deepEqual((await w.own(bob)).slice(0, 2), ['-  second,', '+  secondOfBob,']);
+  await g('reset', '-q', '--hard');
+  await w.commit(alice);
+  await w.land(alice);
+  const result = await w.restack(bob);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(bob, LIST), last.replace('  second,\n', '  secondOfBob,\n'));
+  assert.deepEqual(await w.stack(bob), {});
+});
