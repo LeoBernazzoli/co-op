@@ -1083,7 +1083,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+2872b004f9" : "dev";
+var BUILD = true ? "1.4.0+33d589fa18" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3509,6 +3509,7 @@ var STALE_AFTER_COMMITS = 30;
 var MAX_DECISIONS_CHECKED = 6;
 var CODE_TIMEOUT_MS = Number(process.env.COOP_CODE_TIMEOUT_MS) || 5e3;
 var TRIAL_WAIT_MS = Number(process.env.COOP_TRIAL_WAIT_MS) || 1200;
+var FIRST_BOARD_MS = 500;
 var QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
 var MAX_ASKED_AGAIN = 5;
 var TRIAL_DEBOUNCE_MS = 400;
@@ -4301,6 +4302,11 @@ ${state2}`;
     if (config.serverProblem) return config.serverProblem;
     return relay ? relay.problem : joined && !key2 ? "this repository has no origin and no commit yet" : null;
   };
+  let upAt = 0;
+  const firstBoard = async () => {
+    const opening = () => !config || config.server && !relay?.connected && !relayProblem();
+    while (Date.now() < upAt + FIRST_BOARD_MS && opening()) await sleep2(10);
+  };
   const tellPerson = (s, output) => {
     const problem = relayProblem();
     if (!problem || s.seen.has("not-connected")) return output;
@@ -4448,6 +4454,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const decision = gatePlan(s, planOverlaps(now2), now2);
           return decision.deny ? deny(decision.deny) : null;
         }
+        if (edits.length) await firstBoard();
         if (!relay?.connected) return null;
         const now = serverNow();
         if (tool === "Read" && path) {
@@ -5394,6 +5401,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const blank = { ok: false, user: from, branch: "", files: [], skipped: [], lacking: [], conflicts: [], related: [], below: [] };
     const fail = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json)`);
+    await firstBoard();
     if (!relay?.connected) return fail("not connected to the relay");
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, "")).filter(Boolean))];
     const first = paths[0];
@@ -6137,6 +6145,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     http.once("error", reject);
     http.listen(0, "127.0.0.1", () => resolve5());
   });
+  upAt = Date.now();
   const state = { pid: process.pid, port: http.address().port, secret, build: BUILD, root: place };
   writeFileSync5(statePath(repo), JSON.stringify(state), { mode: 384 });
   process.off("exit", unlock);

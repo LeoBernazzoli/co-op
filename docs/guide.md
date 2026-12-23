@@ -50,7 +50,7 @@ What an agent is told, and when:
 
 On a file that more than four teammates are changing, a message names four of them, those an agent can act on first, and says how many more there are. Edits there are tried against four teammates' versions at a time, and every minute it is the turn of the four who waited longest, for as long as someone's changes are untried; `coop merge-check` tries them all at once. When more than four teammates plan to change files an agent has unmerged changes in, it is told of the latest four and how many more there are. A checkout may ask for teammates' versions 3,000 times an hour, more than a team of five needs; if the limit is reached, the agent is told that its edits are not all being tried.
 
-co-op never approves a tool call on your behalf, and if the relay or the daemon is unreachable every call goes through as if co-op were not installed.
+co-op never approves a tool call on your behalf, and if the relay or the daemon is unreachable every call goes through as if co-op were not installed. The edit, or the `coop adopt`, that starts the daemon waits for the relay's first answer for half a second at most.
 
 ## Install
 
