@@ -1,0 +1,167 @@
+diff --git a/pyproject.toml b/pyproject.toml
+new file mode 100644
+index 0000000..bdf7a6d
+--- /dev/null
++++ b/pyproject.toml
+@@ -0,0 +1,7 @@
++[project]
++name = "toolshed"
++version = "0.1.0"
++requires-python = ">=3.12"
++
++[project.optional-dependencies]
++labels = ["segno>=1.6"]
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+index 68037e0..356697e 100644
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@ -32,5 +32,9 @@ class CliTest(unittest.TestCase):
+         self.assertEqual(self.toolshed("overdue"), ["L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $1.50"])
+         self.assertEqual(self.toolshed("usage")[0], "Cordless drill  1 loans, 20 days out")
+ 
++    def test_label(self) -> None:
++        self.assertEqual(self.toolshed("label", "T0003")[:2], ["Claw hammer", "T0003 [hand]"])
++        self.assertEqual(self.toolshed("label", "T0099", code=1), ["error: no item with id 'T0099'"])
++
+     def test_an_error_is_one_line_and_exit_code_1(self) -> None:
+         self.assertEqual(self.toolshed("lend", "T0001", "M0002", code=1), ["error: Cordless drill is already on loan"])
+diff --git a/tests/test_http.py b/tests/test_http.py
+index 9564afe..28a953c 100644
+--- a/tests/test_http.py
++++ b/tests/test_http.py
+@@ -39,6 +39,10 @@ class HttpTest(unittest.TestCase):
+         self.storage.save_loan(make_loan(due=date(2026, 3, 18)))
+         self.assertEqual(self.request("GET", "/overdue"), (200, [{"loan": "L0001", "member": "Amara Okafor", "item": "Cordless drill", "due": "2026-03-18", "days": 2, "fee": 50}]))
+ 
++    def test_the_label_of_an_item(self) -> None:
++        self.assertEqual(self.request("GET", "/items/T0001/label")[1]["lines"][0], "Cordless drill")
++        self.assertEqual(self.request("GET", "/items/T0099/label")[0], 404)
++
+     def test_errors_have_a_status_and_a_reason(self) -> None:
+         self.assertEqual(self.request("GET", "/members/M9999"), (404, {"error": "no member with id 'M9999'"}))
+         self.assertEqual(self.request("GET", "/nowhere")[0], 404)
+diff --git a/tests/test_labels.py b/tests/test_labels.py
+new file mode 100644
+index 0000000..2967ec4
+--- /dev/null
++++ b/tests/test_labels.py
+@@ -0,0 +1,33 @@
++import io
++import json
++import tempfile
++import tomllib
++import unittest
++from pathlib import Path
++
++from tests.helpers import make_storage
++from toolshed.cli import main
++from toolshed.http import create_app
++from toolshed.labels import label
++from toolshed.models import Item
++
++
++class LabelTest(unittest.TestCase):
++    def test_the_name_and_the_id(self) -> None:
++        self.assertEqual(label(Item("T0001", "Cordless drill", "power"))[:2], ["Cordless drill", "T0001 [power]"])
++
++    def test_the_command(self) -> None:
++        with tempfile.TemporaryDirectory() as folder:
++            out = io.StringIO()
++            for command in (["seed"], ["label", "T0002"]):
++                self.assertEqual(main(["--db", str(Path(folder) / "shed.db"), *command], out), 0)
++        self.assertEqual(out.getvalue().splitlines()[0], "Circular saw")
++
++    def test_the_endpoint(self) -> None:
++        environ = {"REQUEST_METHOD": "GET", "PATH_INFO": "/items/T0002/label", "wsgi.input": io.BytesIO()}
++        answer = json.loads(b"".join(create_app(make_storage())(environ, lambda status, headers: None)))
++        self.assertEqual((answer["item"], answer["lines"][:2]), ("T0002", ["Claw hammer", "T0002 [hand]"]))
++
++    def test_the_extra(self) -> None:
++        project = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())["project"]
++        self.assertEqual(project["optional-dependencies"]["labels"], ["segno>=1.6"])
+diff --git a/toolshed/cli.py b/toolshed/cli.py
+index 87f2a8b..5a8ec3e 100644
+--- a/toolshed/cli.py
++++ b/toolshed/cli.py
+@@ -9,6 +9,7 @@ from wsgiref.simple_server import make_server
+ 
+ from toolshed.errors import ToolshedError
+ from toolshed.http import create_app
++from toolshed.labels import label
+ from toolshed.money import format_cents
+ from toolshed.reports.overdue import overdue
+ from toolshed.reports.usage import usage
+@@ -46,6 +47,9 @@ def build_parser() -> argparse.ArgumentParser:
+     commands.add_parser("overdue", help="list the loans past their due date")
+     commands.add_parser("usage", help="list how much each item is used")
+ 
++    shelf = commands.add_parser("label", help="print the label of an item")
++    shelf.add_argument("item")
++
+     serve = commands.add_parser("serve", help="run the JSON API")
+     serve.add_argument("--port", type=int, default=8000)
+     return parser
+@@ -77,6 +81,8 @@ def run(args: argparse.Namespace, storage: Storage, out: TextIO) -> None:
+     elif args.command == "usage":
+         for row in usage(storage, today):
+             print(f"{row.item}  {row.loans} loans, {row.days_out} days out", file=out)
++    elif args.command == "label":
++        print("\n".join(label(CatalogService(storage).get(args.item))), file=out)
+     elif args.command == "serve":
+         make_server("127.0.0.1", args.port, create_app(storage)).serve_forever()
+ 
+diff --git a/toolshed/http/app.py b/toolshed/http/app.py
+index b2e4524..034dbb5 100644
+--- a/toolshed/http/app.py
++++ b/toolshed/http/app.py
+@@ -8,6 +8,7 @@ from urllib.parse import parse_qs
+ from toolshed.errors import Conflict, Invalid, NotFound
+ from toolshed.http.router import Router
+ from toolshed.http.serialize import item_json, loan_json, member_json, overdue_json
++from toolshed.labels import label
+ from toolshed.reports.overdue import overdue
+ from toolshed.services import CatalogService, LoanService, MemberService
+ from toolshed.storage import Storage
+@@ -29,6 +30,9 @@ class Api:
+         items = self._catalog.search(query.get("q", ""), category=query.get("category"), available_only=query.get("available") == "1")
+         return 200, [item_json(item, self._catalog.is_available(item)) for item in items]
+ 
++    def get_label(self, query: dict[str, str], body: Any, id: str) -> tuple[int, Any]:
++        return 200, {"item": id, "lines": label(self._catalog.get(id))}
++
+     def get_member(self, query: dict[str, str], body: Any, id: str) -> tuple[int, Any]:
+         return 200, member_json(self._members.get(id))
+ 
+@@ -52,6 +56,7 @@ def create_app(storage: Storage, today: Callable[[], date] = date.today) -> Call
+     api = Api(storage, today)
+     router = Router()
+     router.add("GET", "/items", api.list_items)
++    router.add("GET", "/items/<id>/label", api.get_label)
+     router.add("GET", "/members/<id>", api.get_member)
+     router.add("POST", "/loans", api.lend)
+     router.add("POST", "/loans/<id>/return", api.give_back)
+diff --git a/toolshed/labels.py b/toolshed/labels.py
+new file mode 100644
+index 0000000..7fe6500
+--- /dev/null
++++ b/toolshed/labels.py
+@@ -0,0 +1,19 @@
++"""Labels for the shelves: a name, an id and, when segno is installed, a QR code."""
++
++import io
++
++from toolshed.models import Item
++
++try:
++    import segno
++except ImportError:
++    segno = None
++
++
++def label(item: Item) -> list[str]:
++    lines = [item.name, f"{item.id} [{item.category}]"]
++    if segno is not None:
++        drawn = io.StringIO()
++        segno.make(item.id).terminal(drawn, compact=True)
++        lines += drawn.getvalue().splitlines()
++    return lines

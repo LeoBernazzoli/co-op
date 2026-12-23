@@ -286,7 +286,7 @@ export function renderMarkdown({ current, reference, baseline, title, level = 2 
     ['Conflict files, mean', (s) => count(s?.conflictFiles), (c, r) => delta(c.conflictFiles, r?.conflictFiles, count)],
     ['Conflict hunks, mean', (s) => count(s?.conflictHunks), (c, r) => delta(c.conflictHunks, r?.conflictHunks, count)],
     ['Conflicting lines, mean', (s) => count(s?.conflictingLines), (c, r) => delta(c.conflictingLines, r?.conflictingLines, count)],
-    ['Cost of the two sessions, mean', (s) => money(s?.costUsd), (c, r) => percent(c.costUsd, r?.costUsd)],
+    ['Cost of the sessions, mean', (s) => money(s?.costUsd), (c, r) => percent(c.costUsd, r?.costUsd)],
     ['**Cost to a merged result**, mean', (s) => counted(s, money(s?.mergedCostUsd)), (c, r) => percent(c.mergedCostUsd, r?.mergedCostUsd)],
     ['Slowest session, mean', (s) => duration(s?.slowestSessionMs), (c, r) => delta(c.slowestSessionMs, r?.slowestSessionMs, duration)],
     ['**Time to a merged result**, mean', (s) => counted(s, duration(s?.toMergedMs)), (c, r) => delta(c.toMergedMs, r?.toMergedMs, duration)],

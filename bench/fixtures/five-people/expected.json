@@ -1,0 +1,28 @@
+{
+  "description": "The scripted edits of tasks/five-people/edits.mjs, each made on main alone. All five branches are green. a and b merge cleanly and break each other; c split and deleted the command line that a and b changed, so the merge stops at it, before d and e.",
+  "outcome": "textual-conflict",
+  "filesTouchedByBoth": [
+    "pyproject.toml",
+    "tests/test_cli.py",
+    "tests/test_http.py",
+    "toolshed/cli.py",
+    "toolshed/http/app.py",
+    "toolshed/http/serialize.py",
+    "toolshed/models/loan.py",
+    "toolshed/services/loans.py",
+    "toolshed/storage/schema.py",
+    "toolshed/storage/sqlite.py"
+  ],
+  "conflictFiles": ["toolshed/cli.py"],
+  "duplicateFiles": ["pyproject.toml"],
+  "duplicateSymbols": [],
+  "duplicateComponents": [],
+  "checks": {
+    "feature-a": { "build": true, "test": true },
+    "feature-b": { "build": true, "test": true },
+    "feature-c": { "build": true, "test": true },
+    "feature-d": { "build": true, "test": true },
+    "feature-e": { "build": true, "test": true },
+    "merged": null
+  }
+}

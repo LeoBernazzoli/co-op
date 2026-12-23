@@ -6,6 +6,8 @@ This directory measures that. Run without co-op it gives the **baseline**; run w
 
 ## What a run does
 
+This is a run with two sessions. `five-people` has five, and what differs for it is in [Five people](#five-people).
+
 1. Copies the scenario's app (`app/`, a small React + TypeScript app, unless the scenario [brings its own](#a-scenario-with-its-own-app)) to a temporary directory and turns it into a git repository with a bare `origin` and two clones, `dev-a` and `dev-b`, each on its own branch.
 2. Starts two headless Claude Code sessions **in parallel**, one per clone, at the same moment unless `--stagger` delays the second. One gets `tasks/<scenario>/feature-a.md`, the other `tasks/<scenario>/feature-b.md`. The two prompts ask for different features that overlap, each scenario in its own way (see [Scenarios](#scenarios)), and neither mentions the other.
 3. Commits what each session left in its clone and pushes the branch.
@@ -38,14 +40,14 @@ The summary reports the **textual conflict rate**, the **collision rate** (`text
 
 ## Scenarios
 
-A scenario is a pair of tasks on one app, `tasks/<name>/feature-a.md` and `feature-b.md`, written so that the two features overlap in one particular way. Each run uses one scenario (`--scenario`, default `toolbar`), and its report records which (`scenario`; reports without the field ran `toolbar`).
+A scenario is a pair of tasks on one app, `tasks/<name>/feature-a.md` and `feature-b.md`, written so that the two features overlap in one particular way. One, `five-people`, goes on to `feature-e.md`. Each run uses one scenario (`--scenario`, default `toolbar`), and its report records which (`scenario`; reports without the field ran `toolbar`).
 
-The first three share the small app in `app/`. There are three, so that co-op is not tuned to a single case, and the 1.0 targets hold for each of them. The other three ask how co-op does with another language, a larger repository and harder tasks (#99); they have no results yet.
+The first three share the small app in `app/`. There are three, so that co-op is not tuned to a single case, and the 1.0 targets hold for each of them. The other three ask how co-op does with another language, a larger repository and harder tasks (#99). `five-people` asks what happens with a team of five (#135); it has no results yet.
 
 | Scenario | Language | Size of the app | Difficulty |
 | --- | --- | --- | --- |
 | `toolbar`, `field-rename`, `module-split` | TypeScript, React | about 40 files | medium |
-| `py-service` | Python 3.12, standard library | 44 modules, 1,200 lines | medium |
+| `py-service`, `five-people` | Python 3.12, standard library | 44 modules, 1,200 lines | medium |
 | `go-inventory` | Go 1.24, standard library | 27 files, 1,400 lines | medium |
 | `ts-monorepo` | TypeScript, 52 packages | 1,230 source files, 21,000 lines, 8 packages of them hand-written | hard: each feature crosses four packages or more |
 
@@ -83,6 +85,45 @@ cp -R bench/apps/ts-monorepo "$TMPDIR/atlas" && node bench/tasks/ts-monorepo/gen
 
 `go-inventory` installs with `go build std`: it fills Go's build cache, so that the first session does not pay for compiling the standard library.
 
+### Five people
+
+`tasks/five-people/` has five tasks on `py-service`'s app, as a team would get in one sprint (#135). `feature-a` and `feature-b` are byte for byte the pair of `py-service`.
+
+| Task | What | What it overlaps with |
+| --- | --- | --- |
+| `feature-a` | Renames the dates of `Loan` everywhere, and gives `late_fee` another parameter | The API everyone else's new code is written on |
+| `feature-b` | A member statement: a new report, command and endpoint | New code on the old names of a; a command, an endpoint and tests at the same places as e |
+| `feature-c` | Splits `cli.py` into a package and deletes it; adds `pyproject.toml` with the installed command | The file all the others add a command or an option to |
+| `feature-d` | A note with the return of a loan, in both storages, the command and the API | The very lines of the model, the schema, the SQL and the service that a renames |
+| `feature-e` | Shelf labels: a new command and endpoint, and an optional dependency in a new `pyproject.toml` | The same new file as c, the same places as b |
+
+The runner takes five as it takes two, with these differences:
+
+- The plain merge takes the branches in the order of their names and stops at the first conflict, as it does with two. With co-op, `merge` says how far that got.
+- When a branch was built on another, all five are merged one after another the way co-op documents it: in the order the branches ask for, with `coop restack` in each branch after the first. A branch that conflicts is left out and the next one is tried, so `restack.steps` says how many of the five got onto main cleanly.
+- There is no integrator: with more than two branches a run that does not end clean has no cost to a merged result.
+
+One run with co-op starts five sessions and spends usage for each:
+
+```bash
+node bench/run.mjs --with-coop --share-code --scenario five-people --runs 1 --model claude-opus-5-5
+```
+
+#### Five people, scripted
+
+`five-people.mjs` plays the same five tasks without a model, for free. Five scripts make the edits of `tasks/five-people/edits.mjs`, one at a time, in five clones with the real hooks, daemons and relay. They do what co-op's texts say: another place for the edit, `coop adopt`, what a hold at the end of a turn asks for. Then the runner's own code merges the five branches, and the build and every task's tests judge main.
+
+```bash
+npm run build
+node bench/five-people.mjs                 # 30 orders
+node bench/five-people.mjs --without-coop  # the same edits, merged with git
+node bench/five-people.mjs --seed 7 --runs 1 --log seven.json
+```
+
+A seed decides whether the five work at once, start one after another or work one after another, who goes first, how many edits each makes per turn, and whether the branches are merged in the order they ask for or in any other. When a merge conflicts, or `coop restack` reports something that does not fit, the script then mends the branch as its developer would. Such a run ends with a working main but is counted apart: nobody mends anything in a run with models. The command fails when a run does not end with five branches on main and every test passing.
+
+It tells whether co-op's advice, followed to the letter, leads to five clean merges, and which text does not. It cannot tell whether an agent follows the advice, reads it as the script does, or what that costs. The scripts know in advance what every edit should look like inside a teammate's version, and they never misread a teammate's code. `test/five-people.test.mjs` plays one order in the test suite.
+
 ## Running it
 
 Requires Node.js 22.13 or newer, git, `python3` (3.12) for `py-service`, `go` (1.24) for `go-inventory` and, for real runs, the `claude` CLI on `PATH` and signed in.
@@ -117,7 +158,7 @@ One run is one sample of a noisy process. Use `--runs N` for a rate you can quot
 | Option | |
 | --- | --- |
 | `--runs <n>` | Repeat the whole experiment `n` times, one after the other. Default 1. |
-| `--scenario <name>` | The pair of tasks: `toolbar` (default), `field-rename`, `module-split`, `py-service`, `go-inventory` or `ts-monorepo`. See [Scenarios](#scenarios). With `--dry-run` it picks the app, and the fixture set of the same name. |
+| `--scenario <name>` | The tasks: `toolbar` (default), `field-rename`, `module-split`, `py-service`, `go-inventory`, `ts-monorepo` or `five-people`. See [Scenarios](#scenarios). With `--dry-run` it picks the app, and the fixture set of the same name. |
 | `--dry-run` | Use the patches in `fixtures/` in place of the two sessions. |
 | `--fixtures <name>` | Fixture set for `--dry-run`. Default: the scenario's own, or `textual-conflict` without `--scenario`. See [Fixtures](#fixtures). |
 | `--model <name>` | Model for the sessions. Default: your Claude Code default. |
@@ -333,7 +374,7 @@ No run in [The first runs](#the-first-runs-co-op-01) has this measurement: they 
 Each invocation writes `results/<timestamp>.json` and a directory `results/<timestamp>/run-<n>/` with the evidence: the patch each branch produced, the conflict diff, and the build and test logs. Dry runs are written as `<timestamp>.dry-run.*` and ignored by git, except the two that measured the [recovered runs](#the-two-recovered-runs).
 
 ```
-scenario                    the pair of tasks (absent: toolbar); null in a dry run
+scenario                    the tasks (absent: toolbar); null in a dry run
                             without --scenario
 stagger                     { feature, seconds }: how much later that session started;
                             null when both started together (absent: together)
@@ -356,6 +397,9 @@ runs[]
     restack                   what coop restack answered: done, waiting, conflicts, refused
     merge                     the second merge: clean, conflict files and hunks
     outcome                   as above, for the second merge
+    steps                     with more than two branches: for each, in the order
+                              merged, what coop restack answered, whether the merge
+                              was clean, and the conflicts
   checks.restacked          build and test after the second merge, when it is clean
   duplicates.symbols        exported names created on both sides, with their files
   duplicates.components     React components created on both sides
@@ -378,7 +422,7 @@ In a conflict, "ours" is `main` with `feature-a` already merged and "theirs" is 
 
 ## Fixtures
 
-`--dry-run` replaces step 2 with `git apply` of two patches and leaves everything else as it is, so the clone, merge and measure pipeline can be tested deterministically. It is also how a run is recovered when the sessions finished and the measuring did not: the runner keeps the workspace and says where; put each clone's work as `feature-a.patch` and `feature-b.patch` in a directory under `fixtures/`, and run `--dry-run --scenario <its scenario> --fixtures <that name>`. Each set has an `expected.json`; the dry run fails if what it measured differs.
+`--dry-run` replaces step 2 with `git apply` of one patch per branch and leaves everything else as it is, so the clone, merge and measure pipeline can be tested deterministically. It is also how a run is recovered when the sessions finished and the measuring did not: the runner keeps the workspace and says where; put each clone's work as `feature-a.patch` and `feature-b.patch` in a directory under `fixtures/`, and run `--dry-run --scenario <its scenario> --fixtures <that name>`. Each set has an `expected.json`; the dry run fails if what it measured differs.
 
 | Set | What it exercises |
 | --- | --- |
@@ -388,12 +432,13 @@ In a conflict, "ours" is `main` with `feature-a` already merged and "theirs" is 
 | `py-service` | Hand-written. Four files are touched by both and git merges them all; each branch is green, the merge compiles and three of its tests fail. |
 | `go-inventory` | Hand-written. The same 15 files on both sides, all in conflict; each branch is green. |
 | `ts-monorepo` | Hand-written. 13 files on both sides and conflicts in 8, in four packages, the deleted module among them; each branch is green. |
+| `five-people` | The scripted edits of `tasks/five-people/edits.mjs`, each made on main alone. All five branches are green, and the merge stops at the third, which deleted a file the first two changed. |
 
 The patches apply to the scenario's app as it is in this repository. After changing the app, regenerate them: apply each patch to a copy of the old app, port it to the new one, check that it builds and passes its tests alone, and save `git diff --cached --binary` over it.
 
 ## Limits
 
-- **Few apps, few pairs of tasks.** The tasks are written to overlap, as two people working on the same screen would. The rates say how agents behave on overlapping work, not how often real work overlaps. Three of the six scenarios share one small app, its conventions and its tests. In `ts-monorepo` 44 of the 52 packages come from one template: they make the repository large, not varied.
+- **Few apps, few pairs of tasks.** The tasks are written to overlap, as two people working on the same screen would. The rates say how agents behave on overlapping work, not how often real work overlaps. Three of the seven scenarios share one small app, its conventions and its tests. In `ts-monorepo` 44 of the 52 packages come from one template: they make the repository large, not varied.
 - **Duplicate detection goes by name.** A `Dropdown` on one side and a `Menu` on the other that do the same job are not counted; `duplicates.newComponents` and `newExports` list what each side added so a person can check. The extraction is a text heuristic over top-level declarations, not a parser.
 - **Merge order is fixed**: `feature-a`, then `feature-b`. The second merge of a run where one branch was built on the other takes the order that dependency gives.
 - **The second merge is made by the runner, not by an agent.** It runs `coop restack` with nobody deciding anything. If the restack reports conflicts, a person or an agent would go on from there; the runner records them and stops.
@@ -406,9 +451,10 @@ The patches apply to the scenario's app as it is in this repository. After chang
 bench/
   run.mjs        the experiment
   load.mjs       many people on one relay, without a model
+  five-people.mjs  the five-people scenario played by scripts, without a model
   app/           the app of the first three scenarios; a standalone npm package
   apps/          the apps of the scenarios that bring their own
-  tasks/         the scenarios: two feature prompts in a folder each, and what their app needs
+  tasks/         the scenarios: two feature prompts in a folder each (five in one), and what their app needs
   fixtures/      canned patches for --dry-run
   results/       reports
 ```

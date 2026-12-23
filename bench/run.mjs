@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * co-op benchmark: two agents, two overlapping features, one merge.
+ * co-op benchmark: two agents, two overlapping features, one merge. (Or five: a scenario has as many agents as tasks.)
  *
  * Two coding agents build two overlapping features at the same time, each in
  * its own clone of the same repository and on its own branch, with no way of
@@ -51,11 +51,9 @@ export const DEFAULT_SCENARIO = 'toolbar';
 const DEFAULT_SESSION_TIMEOUT_MIN = 45;
 const CHECK_TIMEOUT_MS = 10 * 60_000;
 
-/** The two developers. Branches are merged into `main` in this order. */
-const FEATURES = [
-  { name: 'feature-a', clone: 'dev-a', author: 'Dev A', email: 'dev-a@example.invalid' },
-  { name: 'feature-b', clone: 'dev-b', author: 'Dev B', email: 'dev-b@example.invalid' },
-];
+const DEVELOPERS = ['a', 'b', 'c', 'd', 'e'].map((id) => ({ name: `feature-${id}`, clone: `dev-${id}`, author: `Dev ${id.toUpperCase()}`, email: `dev-${id}@example.invalid` }));
+/** The developers of the scenario: two, or as many as it has tasks. Branches are merged into `main` in this order. */
+let FEATURES = DEVELOPERS.slice(0, 2);
 
 /**
  * What a headless session may do with nobody there to answer a prompt.
@@ -128,26 +126,27 @@ const HELP = `co-op benchmark: collisions between two agents working in parallel
 Usage: node bench/run.mjs [options]
 
   --runs <n>          Repeat the whole experiment n times (default 1).
-  --scenario <name>   Pair of tasks the two sessions get, from bench/tasks/<name>/
+  --scenario <name>   The tasks the sessions get, one each, from bench/tasks/<name>/
                       (default "${DEFAULT_SCENARIO}"): toolbar, field-rename, module-split,
-                      py-service, go-inventory or ts-monorepo.
-  --dry-run           Replace the two Claude sessions with the canned patches
+                      py-service, go-inventory or ts-monorepo, two tasks each, or
+                      five-people, five tasks.
+  --dry-run           Replace the Claude sessions with the canned patches
                       in bench/fixtures/, to test the pipeline for free. With
                       --scenario: on that scenario's app, with its fixture set.
   --fixtures <name>   Fixture set used by --dry-run (default: the scenario's name, or
                       "${DEFAULT_FIXTURES}" without --scenario).
   --model <name>      Model for the Claude sessions (default: your Claude Code default).
   --timeout-min <n>   Give up on a Claude session after n minutes (default ${DEFAULT_SESSION_TIMEOUT_MIN}).
-  --stagger <s>       Start feature-b's session s seconds after feature-a's (default 0:
+  --stagger <s>       Start the other sessions s seconds after feature-a's (default 0:
                       together), as when one developer starts while the other is at work.
   --keep              Keep the temporary directory with the clones.
-  --with-coop         Load the co-op plugin in both sessions, with a relay between
+  --with-coop         Load the co-op plugin in every session, with a relay between
                       them. With --dry-run it only tests that plumbing.
-  --share-code        With --with-coop: both checkouts share their unmerged code
-                      (COOP_SHARE_CODE), so edits are tried against the other's version.
+  --share-code        With --with-coop: the checkouts share their unmerged code
+                      (COOP_SHARE_CODE), so edits are tried against the others' versions.
   --help              Show this help.
 
-Each real run starts two headless Claude Code sessions and spends Claude usage.
+Each real run starts a headless Claude Code session for each task and spends Claude usage.
 `;
 
 // ---------------------------------------------------------------------------
@@ -254,9 +253,10 @@ function formatDuration(ms) {
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
-const intersect = (a, b) => {
-  const inB = new Set(b);
-  return [...new Set(a)].filter((item) => inB.has(item)).sort();
+/** What is in two of the lists or more. */
+const inSeveral = (lists) => {
+  const all = lists.flatMap((list) => [...new Set(list)]);
+  return [...new Set(all.filter((item, i) => all.indexOf(item) !== i))].sort();
 };
 
 function currentUser() {
@@ -286,8 +286,8 @@ export async function makeScrubber(root, user = currentUser()) {
 }
 
 /**
- * The two prompts of a scenario, `bench/tasks/<name>/feature-a.md` and `feature-b.md`, and the app they are
- * about. A scenario is a pair of tasks on the same app with one kind of overlap; see bench/README.md.
+ * The prompts of a scenario, `bench/tasks/<name>/feature-a.md`, `feature-b.md` and, when more than two people
+ * work at once, `feature-c.md` and so on, and the app they are about; see bench/README.md.
  */
 export async function loadScenario(name, tasksDir = TASKS_DIR) {
   const available = async () =>
@@ -299,8 +299,9 @@ export async function loadScenario(name, tasksDir = TASKS_DIR) {
     return { ok: false, reason: `"${name}" is not a scenario name. Available: ${(await available()).join(', ')}` };
   }
   const prompts = {};
-  for (const feature of FEATURES) {
+  for (const [i, feature] of DEVELOPERS.entries()) {
     const prompt = await fs.readFile(path.join(tasksDir, name, `${feature.name}.md`), 'utf8').catch(() => null);
+    if (prompt === null && i >= 2) break;
     if (!prompt?.trim()) {
       return { ok: false, reason: `Unknown scenario "${name}": no ${feature.name}.md in bench/tasks/${name}/. Available: ${(await available()).join(', ')}` };
     }
@@ -757,6 +758,85 @@ export async function measureRestack({ origin, workspace, features, artifactsDir
   }
 }
 
+/**
+ * The same with more than two branches, as the guide's "More than two branches" says: those that were built on
+ * go onto main first, and whoever shares work with another runs `coop restack` before their own merge. A branch
+ * that conflicts is left out and the next one is tried, so that the block says how many of them are on main.
+ *
+ * `order`: names, to merge in another order than the one the branches ask for. `mend`: what whoever works in that
+ * clone does about what the restack said, or about the files the merge conflicted in: true when it is worth another
+ * try. A real run has nobody there. The step then says in `mended` what was wrong at first.
+ */
+export async function landTeam({ origin, workspace, features, artifactsDir, order, mend, say = () => {} }) {
+  const ask = (feature, args) => coopJson(feature.dir, feature.env, args);
+  const byUser = new Map(features.map((feature) => [feature.user, feature]));
+  const below = new Map();
+  const builtOn = [];
+  const stacks = await Promise.all(features.map((feature) => ask(feature, ['stack', '--json'])));
+  for (const [i, feature] of features.entries()) {
+    const stack = stacks[i];
+    const on = [stack?.builtOn, ...(stack?.also ?? [])].filter(Boolean);
+    below.set(feature, on.map((item) => byUser.get(item.user)).filter(Boolean));
+    if (on.length > 0) builtOn.push({ branch: feature.name, on: on.map((item) => byUser.get(item.user)?.name ?? item.user), files: [...new Set(on.flatMap((item) => item.files.map((file) => file.path)))].sort() });
+  }
+  const queue = new Set();
+  const add = (feature) => {
+    if (queue.has(feature)) return;
+    for (const other of below.get(feature)) add(other);
+    queue.add(feature);
+  };
+  // co-op refuses rings, so what a branch is built on always comes to an end.
+  if (order) for (const name of order) queue.add(features.find((feature) => feature.name === name));
+  else features.forEach(add);
+
+  const integration = path.join(workspace, 'integration-team');
+  await cloneFor(origin, integration, { name: 'Integrator', email: 'integrator@example.invalid' });
+  const steps = [];
+  for (const feature of queue) {
+    const ref = `${feature.name}-team`;
+    let restack = null;
+    let merged;
+    let conflicts;
+    let mended = null;
+    for (let again = true; again; ) {
+      if (steps.length > 0) {
+        await git(feature.dir, ['fetch', '--quiet', 'origin']);
+        restack = (await ask(feature, ['restack', '--onto', 'origin/main-team', '--json'])) ?? { ok: false, status: 'failed', error: 'coop restack gave no answer' };
+      }
+      await git(feature.dir, ['push', '--quiet', '--force', 'origin', `HEAD:refs/heads/${ref}`]);
+      await git(integration, ['fetch', '--quiet', 'origin']);
+      merged = await git(integration, ['merge', '--no-ff', '--no-commit', `origin/${ref}`], { allowFailure: true });
+      conflicts = [];
+      if (merged.code !== 0) {
+        conflicts = await collectConflicts(integration, 'main', feature.name);
+        if (conflicts.length === 0) throw new Error(`git merge of ${ref} failed without conflicts:\n${(merged.stderr || merged.stdout).trim()}`);
+        await fs.writeFile(path.join(artifactsDir, `merge-conflicts-team-${feature.name}.diff`), (await git(integration, ['diff'], { allowFailure: true })).stdout);
+      }
+      again = Boolean(await mend?.(feature, restack, conflicts));
+      if (again) mended ??= { restack: restack?.status ?? null, conflicts: (restack?.conflicts?.length ? restack.conflicts : conflicts).map((conflict) => conflict.path), misfits: restack?.misfits ?? [] };
+      if (again || conflicts.length > 0) await git(integration, ['merge', '--abort'], { allowFailure: true });
+      else await git(integration, ['commit', '--quiet', '--no-edit'], { allowFailure: true });
+    }
+    await git(integration, ['push', '--quiet', 'origin', 'HEAD:refs/heads/main-team']);
+    const said = restack && { status: restack.status, error: restack.error ?? null, conflicts: restack.conflicts ?? [], misfits: restack.misfits ?? [] };
+    steps.push({ branch: feature.name, restack: said, clean: merged.code === 0, conflicts, ...(mended ? { mended } : {}) });
+    say(`${feature.name}: ${said ? `coop restack ${said.status}, ` : ''}merge ${merged.code === 0 ? 'clean' : `CONFLICT in ${conflicts.map((conflict) => conflict.path).join(', ')}`}`);
+  }
+  const conflicts = steps.flatMap((step) => step.conflicts);
+  return {
+    builtOn,
+    steps,
+    merge: {
+      order: steps.map((step) => step.branch),
+      clean: conflicts.length === 0,
+      conflictFiles: conflicts.length,
+      conflictHunks: conflicts.reduce((sum, conflict) => sum + conflict.hunks, 0),
+      conflicts,
+    },
+    integration,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Measurements
 // ---------------------------------------------------------------------------
@@ -1008,7 +1088,7 @@ async function listSymbols(repo, ref, seen) {
 }
 
 /**
- * Duplicated work: things that did not exist on `main` and that both branches
+ * Duplicated work: things that did not exist on `main` and that two branches or more
  * created under the same name, whether or not they landed in the same file.
  */
 async function findDuplicates(repo, base, changes) {
@@ -1020,18 +1100,16 @@ async function findDuplicates(repo, base, changes) {
     const fresh = (kind) => new Map([...symbols[kind]].filter(([name]) => !baseSymbols[kind].has(name)));
     sides.push({ exported: fresh('exported'), components: fresh('components') });
   }
-  const [a, b] = sides;
   const describe = (kind) =>
-    intersect([...a[kind].keys()], [...b[kind].keys()]).map((name) => {
-      const files = { [FEATURES[0].name]: a[kind].get(name), [FEATURES[1].name]: b[kind].get(name) };
-      return { name, files, samePath: intersect(files[FEATURES[0].name], files[FEATURES[1].name]).length > 0 };
+    inSeveral(sides.map((side) => [...side[kind].keys()])).map((name) => {
+      const files = Object.fromEntries(FEATURES.map((feature, i) => [feature.name, sides[i][kind].get(name)]).filter(([, where]) => where));
+      return { name, files, samePath: inSeveral(Object.values(files)).length > 0 };
     });
-  const added = (index) => changes[index].files.filter((file) => file.status === 'A').map((file) => file.path);
 
   const symbols = describe('exported');
   const components = describe('components');
   return {
-    files: intersect(added(0), added(1)),
+    files: inSeveral(changes.map((change) => change.files.filter((file) => file.status === 'A').map((file) => file.path))),
     symbols,
     components,
     names: [...new Set([...symbols, ...components].map((entry) => entry.name))].sort(),
@@ -1085,7 +1163,7 @@ async function runOnce(index, options, artifactsDir) {
       await cloneFor(origin, clones[i], { name: feature.author, email: feature.email, branch: feature.name });
     }
 
-    say('installing dependencies in both clones');
+    say('installing dependencies in the clones');
     const installs = await Promise.all(clones.map((clone) => ensureDeps(clone, options.app)));
     const failedInstall = installs.find((install) => !install.ok);
     if (failedInstall) throw new Error(`could not install dependencies:\n${failedInstall.output}`);
@@ -1099,7 +1177,7 @@ async function runOnce(index, options, artifactsDir) {
       if (options.dryRun) say('dry run: no session loads the plugin, this only tests that the relay starts and stops');
     }
 
-    say(options.dryRun ? `applying fixtures "${options.fixtures}"` : 'running two Claude sessions in parallel (this takes a while)');
+    say(options.dryRun ? `applying fixtures "${options.fixtures}"` : `running ${FEATURES.length} Claude sessions in parallel (this takes a while)`);
     const sessionList = await Promise.all(
       FEATURES.map(async (feature, i) => {
         if (i > 0 && options.stagger > 0) {
@@ -1163,9 +1241,9 @@ async function runOnce(index, options, artifactsDir) {
       const patch = await git(integration, ['diff', '--binary', base, `origin/${feature.name}`]);
       await fs.writeFile(path.join(artifactsDir, `${feature.name}.patch`), patch.stdout);
     }
-    const filesTouchedByBoth = intersect(...changes.map((change) => change.files.map((file) => file.path)));
+    const filesTouchedByBoth = inSeveral(changes.map((change) => change.files.map((file) => file.path)));
 
-    say('merging both branches into main');
+    say('merging the branches into main');
     const merge = await mergeInOrder(integration, artifactsDir);
 
     const checks = { merged: null };
@@ -1185,13 +1263,17 @@ async function runOnce(index, options, artifactsDir) {
     // With co-op, one branch may have been built on the other: then there is a documented way to merge them.
     let restack = null;
     if (options.withCoop && !options.dryRun) {
-      restack = await measureRestack({
-        origin,
-        workspace: root,
-        features: FEATURES.map((feature, i) => ({ name: feature.name, user: feature.clone, dir: clones[i], env: coopEnvs[i] })),
-        artifactsDir,
-        say,
-      });
+      const world = { origin, workspace: root, features: FEATURES.map((feature, i) => ({ name: feature.name, user: feature.clone, dir: clones[i], env: coopEnvs[i] })), artifactsDir, say };
+      if (FEATURES.length === 2) restack = await measureRestack(world);
+      else {
+        try {
+          restack = await landTeam(world);
+        } finally {
+          await Promise.all(world.features.map((feature) => run(process.execPath, [COOP_CLI, 'stop'], { cwd: feature.dir, env: { ...sessionEnv(), ...feature.env }, timeoutMs: 30_000 })));
+        }
+        // Nobody built on anybody: the plain merge is the documented one.
+        if (restack.builtOn.length === 0) restack = null;
+      }
       if (restack?.merge) {
         const stackedTree = restack.integration;
         delete restack.integration;
@@ -1199,17 +1281,19 @@ async function runOnce(index, options, artifactsDir) {
           say('building and testing the merge made with coop restack');
           checks.restacked = await checkTree(stackedTree, 'restacked', { app: options.app, artifactsDir, scrub });
         }
-        for (const side of [restack.restack, restack.merge]) {
+        const answers = restack.steps ? restack.steps.map((step) => step.restack).filter(Boolean) : [restack.restack];
+        for (const side of [...answers, restack.merge]) {
           for (const conflict of side.conflicts ?? []) if (typeof conflict.path === 'string') conflict.path = scrub(conflict.path);
         }
-        if (restack.restack.error) restack.restack.error = scrub(restack.restack.error);
+        for (const answer of answers) if (answer.error) answer.error = scrub(answer.error);
       }
     }
 
     // shortcut: a restacked merge that is not clean gets no integrator (it already fails the clean-merge target); give it one if such runs start to count for cost.
+    // shortcut: with more than two branches there is no integrator either: it would have to finish one merge after another; add that when the cost of a five-people baseline is wanted.
     let resolution = null;
     const valid = FEATURES.every((feature) => sessions[feature.name].ok && sessions[feature.name].hasChanges);
-    if (!options.dryRun && valid && !restack?.merge && !(merge.clean && checks.merged?.ok)) {
+    if (!options.dryRun && FEATURES.length === 2 && valid && !restack?.merge && !(merge.clean && checks.merged?.ok)) {
       say('the merge is not done: a third session finishes it');
       resolution = await resolveMerge(integration, merge, options, artifactsDir, scrub);
       say(`integrator: ${resolution.ok ? 'finished' : 'FAILED'} in ${formatDuration(resolution.durationMs)}, ${describeCheck(resolution.check)}`);
@@ -1331,7 +1415,7 @@ function printRun(run) {
       out(`    co-op: ${coop.hookCalls} hook calls, ${coop.denials.length} denials (${coop.denialsOverridden} edited anyway, ${coop.denialsRepeated} with the same change), ${coop.notes.length} notes, ${coop.agentCommands.length} coop commands run by the agent`);
     }
   }
-  out(`  files touched by both: ${run.filesTouchedByBoth.length}${run.filesTouchedByBoth.length ? ` (${run.filesTouchedByBoth.join(', ')})` : ''}`);
+  out(`  files touched by ${FEATURES.length === 2 ? 'both' : 'two or more'}: ${run.filesTouchedByBoth.length}${run.filesTouchedByBoth.length ? ` (${run.filesTouchedByBoth.join(', ')})` : ''}`);
   if (run.merge.clean) {
     out('  merge: clean');
   } else {
@@ -1342,7 +1426,15 @@ function printRun(run) {
   }
   for (const feature of FEATURES) out(`  ${feature.name} alone: ${describeCheck(run.checks[feature.name])}`);
   out(`  after merge: ${run.merge.clean ? describeCheck(run.checks.merged) : 'not testable, the merge conflicts'}`);
-  if (run.restack) {
+  if (run.restack?.steps) {
+    const { builtOn, steps, merge } = run.restack;
+    for (const { branch, on, files } of builtOn) out(`  built on: ${branch} on ${on.join(' and ')}'s unmerged work, ${files.length} file${files.length === 1 ? '' : 's'}`);
+    for (const { branch, restack, clean, conflicts } of steps) {
+      out(`  ${branch}: ${restack ? `coop restack: ${restack.status}; ` : ''}merge ${clean ? 'clean' : `CONFLICT in ${conflicts.map((conflict) => conflict.path).join(', ')}`}`);
+      for (const { path: file, source } of restack?.misfits ?? []) out(`    does not fit: ${file} with ${source}`);
+    }
+    out(`  merged that way: ${steps.filter((step) => step.clean).length} clean merges of ${steps.length}; ${merge.clean ? describeCheck(run.checks.restacked) : 'not tested'}  => ${run.restack.outcome.toUpperCase()}`);
+  } else if (run.restack) {
     const { builtOn, restack, merge } = run.restack;
     out(`  built on: ${builtOn.branch} on ${builtOn.on}'s unmerged version of ${builtOn.files.length} file${builtOn.files.length === 1 ? '' : 's'} (${builtOn.files.join(', ')})`);
     if (merge) {
@@ -1484,6 +1576,7 @@ async function main() {
   if (options.scenario) {
     const scenario = await loadScenario(options.scenario);
     if (!scenario.ok) usageError(scenario.reason);
+    FEATURES = DEVELOPERS.slice(0, Object.keys(scenario.prompts).length);
     if (!options.dryRun) options.prompts = scenario.prompts;
     options.app = scenario.app;
   }
