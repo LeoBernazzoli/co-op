@@ -123,30 +123,31 @@ for (const scanned of [true, false]) {
   });
 }
 
-test('back to the first of six versions: every line of the later ones is kept, on both sides', async (t) => {
-  const w = await world(t);
-  const { alice, bob } = w;
-  for (const file of [A, R]) await w.change(alice, file, V1);
-  await w.adopt(bob, '--all', '--from', 'alice');
-  for (const file of [A, R]) await w.change(bob, file, BOB);
-  await w.commit(bob);
-  const more = [8, 10, 12, 17, 20];
-  for (const n of more) {
-    await w.change(alice, A, swap(`m${n}()\n`, `m${n}()\na${n}new()\n`));
-    await w.change(alice, R, swap(`m${n}()\n`, `a${n}w()\n`));
+for (const first of ['bob', 'alice']) {
+  test(`back to the first of six versions: every line of the later ones is kept, ${first} lands first`, async (t) => {
+    const w = await world(t);
+    const { alice, bob } = w;
+    for (const file of [A, R]) await w.change(alice, file, V1);
     await w.adopt(bob, '--all', '--from', 'alice');
-  }
-  await git(bob.clone, 'reset', '-q', '--hard');
-  await bob.who();
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  await w.commit(alice);
-  await git(bob.clone, 'branch', 'copy');
-  await w.land(bob);
-  const result = await w.restack(alice);
-  assert.equal(result.status, 'done', JSON.stringify(result));
-  for (const n of more) assert.ok(w.read(alice, A).includes(`a${n}new()`) && w.read(alice, R).includes(`a${n}w()`), `${n}: ${JSON.stringify(result)}`);
-  assert.match(w.read(alice, A), /b15/);
-});
+    for (const file of [A, R]) await w.change(bob, file, BOB);
+    await w.commit(bob);
+    const more = [8, 10, 12, 17, 20];
+    for (const n of more) {
+      await w.change(alice, A, swap(`m${n}()\n`, `m${n}()\na${n}new()\n`));
+      await w.change(alice, R, swap(`m${n}()\n`, `a${n}w()\n`));
+      await w.adopt(bob, '--all', '--from', 'alice');
+    }
+    await git(bob.clone, 'reset', '-q', '--hard');
+    await bob.who();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const [one, other] = first === 'bob' ? [bob, alice] : [alice, bob];
+    await w.lands(one, other);
+    const result = await w.restack(other);
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    for (const n of more) assert.ok(w.read(other, A).includes(`a${n}new()`) && w.read(other, R).includes(`a${n}w()`), `${n}: ${JSON.stringify(result)}`);
+    for (const file of [A, R]) assert.match(w.read(other, file), /b15/);
+  });
+}
 
 test('an earlier pull request of the same branch is on main: the commits after it are not taken out, on either side', async (t) => {
   const w = await world(t);
