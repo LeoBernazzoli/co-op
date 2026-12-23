@@ -17,7 +17,7 @@ test("a third developer's lines go on through a teammate only while their own ch
   await waitFor(async () => (await alice.who()).peers.some((p) => p.user === 'bob' && p.online && !p.code && p.lights.length), { what: 'bob to share no more' });
   const refused = await carol.coop('adopt', FLOW, '--from', 'alice');
   assert.equal(refused.code, 1);
-  assert.match(refused.stderr, /src\/flow\.ts: it has bob's unmerged work in it, and bob does not share code now/);
+  assert.match(refused.stderr, /src\/flow\.ts: alice's checkout says "it has bob's unmerged work in it, and bob does not share code now"/);
   assert.equal(w.read(carol), FILES[FLOW]);
 });
 

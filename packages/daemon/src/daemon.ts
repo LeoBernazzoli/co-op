@@ -24,6 +24,7 @@ import {
   sanitizeUser,
   type CodeReply,
   type CodeRequest,
+  text as cleanText,
   type Decision,
   type Light,
   type Note,
@@ -76,6 +77,7 @@ import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConfl
 import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, goNeeds, importSpecifiers, landedShare, madeOf, rustNeeds, siblingsOf, snapshotHash, typeNeeds } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
+  branchName,
   describeNotes,
   gateEdit,
   gatePlan,
@@ -94,6 +96,9 @@ import {
   noteTeam,
   noteTrial,
   noteUntried,
+  personName,
+  quoted,
+  safeName,
   shellName,
   shellPath,
   trialCount,
@@ -740,7 +745,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const taken = stack.adopted(own.branch);
     const [first, ...also] = [...new Set(taken.map((item) => item.from))].map((from) => {
       const files = taken.filter((item) => item.from === from);
-      return { clientId: from, user: files[0]?.user ?? '', files: files.map(({ path, hash }) => ({ path, hash })) };
+      return { clientId: from, user: asSent(files[0]?.user ?? ''), files: files.map(({ path, hash }) => ({ path, hash })) };
     });
     const builtOn = first ? { ...first, ...(also.length ? { also } : {}) } : null;
     let update = { branch: own.branch, what: currentWhat(), lights: own.lights, ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}) };
@@ -943,13 +948,24 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     notices.push({ id, text, at: Date.now(), hold });
   };
 
+  /** Names that are shown in another form than the relay knows them by: see `personName`. */
+  const namesSent = new Map<string, string>();
+  const person = (raw: unknown): string => {
+    const sent = sanitizeUser(raw);
+    const name = personName(sent);
+    if (name !== sent) namesSent.set(name.toLowerCase(), sent);
+    return name;
+  };
+  const asSent = (name: string): string => namesSent.get(name.trim().toLowerCase()) ?? name;
+  const named = (on: BuiltOn): BuiltOn => ({ ...on, user: person(on.user), ...(on.also ? { also: on.also.map(named) } : {}) });
+
   const acceptPeer = (raw: Presence): void => {
     if (!raw || raw.clientId === clientId) return;
     // Never trust what comes off the wire, even from our own server.
     const update = sanitizePresenceUpdate(raw);
-    const user = sanitizeUser(raw.user);
+    const user = person(raw.user);
     if (!update || !user || typeof raw.clientId !== 'string') return;
-    const peer: Presence = { ...update, clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0 };
+    const peer: Presence = { ...update, branch: branchName(update.branch), ...(update.builtOn ? { builtOn: named(update.builtOn) } : {}), clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0 };
     const previous = peers.get(peer.clientId);
     peers.set(peer.clientId, peer);
 
@@ -983,7 +999,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const planned = peer.lights.filter((l) => l.kind === 'intent' && mine.has(l.path) && !noticeIds.has(`intent|${peer.clientId}|${l.path}`)).map((l) => l.path);
     if (planned.length > 0) {
       for (const path of planned) noticeIds.add(`intent|${peer.clientId}|${path}`);
-      const shown = planned.slice(0, 6).join(', ') + (planned.length > 6 ? ` and ${planned.length - 6} more` : '');
+      const shown = planned.slice(0, 6).map(safeName).join(', ') + (planned.length > 6 ? ` and ${planned.length - 6} more` : '');
       addNotice(
         `intent|${peer.clientId}|${planned.length}|${planned.join(',')}`,
         `coop: ${peer.user} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
@@ -1043,7 +1059,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!mine || !own.branch) return;
     const news = stack.confirm(own.branch, peer.clientId, mine.files);
     if (news.length === 0) return;
-    const shown = news.slice(0, 4).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
+    const shown = news.slice(0, 4).map(safeName).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
     addNotice(
       `builder|${peer.clientId}|${news.join(',')}`,
       `coop: ${peer.user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. ` +
@@ -1055,7 +1071,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const acceptPlan = (raw: PeerPlan): void => {
     if (!raw || raw.clientId === clientId || typeof raw.clientId !== 'string') return;
     const update = sanitizePlanUpdate(raw);
-    const user = sanitizeUser(raw.user);
+    const user = person(raw.user);
     if (!update || !user) return;
     if (!update.title && !update.text) plans.delete(raw.clientId);
     else plans.set(raw.clientId, { ...update, clientId: raw.clientId, user, updatedAt: Number(raw.updatedAt) || 0 });
@@ -1071,11 +1087,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     noteIds.add(raw.id);
     const note: Note = {
       id: raw.id,
-      from: sanitizeUser(raw.from) || 'someone',
+      from: person(raw.from) || 'someone',
       fromClientId: String(raw.fromClientId ?? ''),
-      to: sanitizeUser(raw.to) || '@all',
-      about: String(raw.about ?? '').slice(0, LIMITS.maxPathLength),
-      text: String(raw.text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, LIMITS.maxNoteLength),
+      to: person(raw.to) || '@all',
+      about: cleanText(raw.about, LIMITS.maxPathLength),
+      text: cleanText(raw.text, LIMITS.maxNoteLength),
       at: Number(raw.at) || serverNow(),
     };
     inbox.push(note);
@@ -1086,7 +1102,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const acceptDecision = (raw: Decision): void => {
     const fields = sanitizeDecisionFields(raw);
     if (!fields) return;
-    decisions.set(fields.id, { ...fields, author: sanitizeUser(raw.author) || 'someone', authorClientId: String(raw.authorClientId ?? ''), at: Number(raw.at) || serverNow() });
+    decisions.set(fields.id, { ...fields, author: person(raw.author) || 'someone', authorClientId: String(raw.authorClientId ?? ''), at: Number(raw.at) || serverNow() });
   };
 
   const onRelayMessage = (message: ServerMessage): void => {
@@ -1098,12 +1114,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         decisions.delete(String(message.id));
         break;
       case 'decided':
-        awaitingDecided.get(message.id)?.(message.error);
+        awaitingDecided.get(message.id)?.(cleanText(message.error, 300));
         break;
       case 'code-request': {
         const request = sanitizeCodeRequest(message);
         if (request && typeof message.from === 'string') {
-          void answerCode(message.from, sanitizeUser(message.user) || 'someone', request).catch((error) => log(`code request failed: ${String(error)}`));
+          void answerCode(message.from, person(message.user) || 'someone', request).catch((error) => log(`code request failed: ${String(error)}`));
         }
         break;
       }
@@ -1111,7 +1127,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const answer = sanitizeCodeReply(message);
         const waiting = answer ? awaitingCode.get(answer.id) : undefined;
         // Only the checkout that was asked may answer.
-        if (answer && waiting && waiting.from === message.from) waiting.done(answer);
+        // Why not, in their words; what the relay refuses comes without a name.
+        if (answer && waiting && waiting.from === message.from) waiting.done(answer.ok || !message.user ? answer : { ...answer, error: `${person(message.user)}'s checkout says ${quoted(answer.error)}` });
         // Too late for whoever asked, but they answer again.
         else if (answer && !waiting) heardFrom(message.from);
         break;
@@ -1152,14 +1169,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         acceptNote(message.note);
         break;
       case 'sent':
-        awaitingSent.get(message.id)?.({ ok: !message.error, online: message.online, error: message.error });
+        awaitingSent.get(message.id)?.({ ok: !message.error, online: message.online, error: cleanText(message.error, 300) });
         break;
       case 'overlap': {
-        const user = sanitizeUser(message.user) || 'another developer';
-        const path = String(message.path).slice(0, LIMITS.maxPathLength);
+        const user = person(message.user) || 'another developer';
+        const path = cleanText(message.path, LIMITS.maxPathLength);
         addNotice(
           `overlap|${message.clientId}|${path}`,
-          `coop: ${user}'s agent was told you are changing ${path} and is editing it anyway. ` +
+          `coop: ${user}'s agent was told you are changing ${safeName(path)} and is editing it anyway. ` +
             `Expect a merge conflict there; tell your user if it matters.`,
           true,
         );
@@ -1316,7 +1333,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       };
       const timer = setTimeout(() => done({ ok: false, online: 0, error: 'the relay did not answer' }), SEND_TIMEOUT_MS);
       awaitingSent.set(id, done);
-      if (!relay?.send({ t: 'note', id, to, about, text })) done({ ok: false, online: 0, error: 'not connected to the relay' });
+      if (!relay?.send({ t: 'note', id, to: asSent(to), about, text })) done({ ok: false, online: 0, error: 'not connected to the relay' });
     });
   };
 
@@ -1862,7 +1879,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (files.get(light.path)?.touchedAt !== light.touchedAt) files.set(light.path, { touchedAt: light.touchedAt, again: 0 });
         askAgainLater(peer.clientId);
       }
-      if (!answer.ok && answer.error.startsWith('limit reached') && Date.now() - limitSaidAt > LIMIT_SAID_MS) {
+      if (!answer.ok && answer.error.includes('limit reached') && Date.now() - limitSaidAt > LIMIT_SAID_MS) {
         limitSaidAt = Date.now();
         log(`the relay refused a request for ${peer.user}'s ${light.path}: ${answer.error}`);
         addNotice(`limit|${limitSaidAt}`, "coop: the relay's hourly limit on requests for teammates' code is reached. Until it frees up, some edits here are not tried against teammates' latest versions, so a conflict with them may go unsaid. `coop who` still shows who is changing what.");
@@ -2526,7 +2543,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
   const movedNote = (peer: Presence, path: string): string => {
     const place = movedTo(peer, path);
-    return place ? ` Their branch has ${place}.` : '';
+    return place ? ` Their branch has ${safeName(place)}.` : '';
   };
 
   /** Why `path` cannot be taken from that teammate because it is here from another one; null when it can. */
@@ -3381,17 +3398,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         else if (route === 'POST /show') {
           const body = JSON.parse(await readBody(req)) as { node?: unknown; from?: unknown; diff?: unknown };
-          reply(res, await showCode(String(body.node ?? ''), sanitizeUser(body.from), body.diff === true));
+          reply(res, await showCode(String(body.node ?? ''), person(body.from), body.diff === true));
         } else if (route === 'POST /merge-check') {
           const body = JSON.parse(await readBody(req)) as { path?: unknown; from?: unknown };
-          reply(res, await mergeCheck(String(body.path ?? ''), sanitizeUser(body.from)));
+          reply(res, await mergeCheck(String(body.path ?? ''), person(body.from)));
         } else if (route === 'POST /adopt') {
           const body = JSON.parse(await readBody(req)) as { paths?: unknown; from?: unknown; deps?: unknown; drop?: unknown; all?: unknown };
           const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path): path is string => typeof path === 'string').slice(0, LIMITS.maxAdopted);
-          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt(paths, sanitizeUser(body.from), body.deps !== false, body.all === true));
+          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt(paths, person(body.from), body.deps !== false, body.all === true));
         } else if (route === 'POST /restack') {
           const body = JSON.parse(await readBody(req)) as { onto?: unknown; landed?: unknown; whose?: unknown };
-          reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true, sanitizeUser(body.whose)));
+          reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true, person(body.whose)));
         } else if (route === 'GET /diff') {
           reply(res, await ownDiff(url.searchParams.get('stat') === '1'));
         } else if (route === 'GET /stack') {

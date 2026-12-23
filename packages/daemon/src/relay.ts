@@ -42,6 +42,7 @@ const REFUSALS: Record<string, string> = {
   room: 'it did not accept the room id',
   client: "this checkout was first used with another person's invite (to use it with yours: coop stop, delete .git/coop/client-id, start a new session)",
   user: 'it did not accept the user name',
+  checkouts: 'you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)',
 };
 
 const UNREACHABLE = 'cannot reach it';
