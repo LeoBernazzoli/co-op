@@ -112,18 +112,21 @@ async function until(check: () => boolean | Promise<boolean>, timeoutMs: number)
     if (Date.now() > deadline) return false;
   }
 }
-const isFree = (host: string, port: number) =>
+export const answers = (host: string, port: number) =>
   new Promise<boolean>((resolve) => {
-    const server = createServer().once('error', () => resolve(false));
-    server.listen(port, host, () => server.close(() => resolve(true)));
-  });
-const answers = (host: string, port: number) =>
-  new Promise<boolean>((resolve) => {
-    const socket = connect({ port, host: isWildcard(host) ? '127.0.0.1' : host }, () => done(true)).once('error', () => done(false));
+    const socket = connect({ port, host: isWildcard(host) ? '127.0.0.1' : host, timeout: 2_000 }, () => done(true)).once('error', () => done(false)).once('timeout', () => done(false));
     const done = (yes: boolean) => {
       socket.destroy();
       resolve(yes);
     };
+  });
+
+/** Asked both ways: macOS lets one program listen on every address and another on 127.0.0.1, on the same port. */
+const isFree = async (host: string, port: number) =>
+  !(await answers(host, port)) &&
+  new Promise<boolean>((resolve) => {
+    const server = createServer().once('error', () => resolve(false));
+    server.listen(port, host, () => server.close(() => resolve(true)));
   });
 
 const domain = () => `gui/${userInfo().uid}`;
