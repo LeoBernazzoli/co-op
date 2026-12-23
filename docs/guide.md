@@ -194,6 +194,26 @@ This is checked with Codex 0.179.0: its plugin commands, its hook list and its s
 
 A checkout where Cursor works is on the board like any other.
 
+Paste this into Cursor, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
+2. If ~/.claude/plugins/cache/coop exists, skip this step: Cursor already runs co-op from there. Otherwise run `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.cursor/plugins/local/coop`.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
+   #!/bin/sh
+   exec ~/.cursor/plugins/local/coop/plugin/bin/coop "$@"
+   If you skipped step 2, the second line is instead:
+   exec "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
+5. In this repository's .cursor/permissions.json, add "coop" to terminalAllowlist, and in .cursor/cli.json add "Shell(coop)" to permissions.allow. Keep everything already there. Tell me that terminalAllowlist replaces the command allowlist in Cursor's settings, so that I can copy mine into it.
+6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to restart Cursor, and then to ask you for `coop status`: it should say "relay: connected".
+```
+
+What each step is for:
+
 - **With co-op installed in Claude Code on the same machine**, there is nothing to install: Cursor runs the hooks of the Claude Code plugins it finds, as long as "Include Third-Party Plugins, Skills, and Other Configs" is on in its settings, under Agents (it is unless you changed it).
 - **Without Claude Code**, put co-op in Cursor's folder for local plugins, then restart Cursor: `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.cursor/plugins/local/coop`. To update it, `git -C ~/.cursor/plugins/local/coop pull` and restart; to remove it, delete that folder. Cursor for Enterprise loads no local plugin until an administrator allows it.
 - With both, each call is answered once.
@@ -225,6 +245,21 @@ What does not:
 This follows Cursor's documentation as of December 2026, which now calls it Grok Build, and hook calls its users published; the test suite replays inputs of that shape through the plugin's own hook files. It is not tried in Cursor itself yet.
 
 ### Copilot
+
+Paste this into Copilot, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
+2. Run `copilot plugin marketplace add LeoBernazzoli/co-op`, then `copilot plugin install coop@coop`.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
+   #!/bin/sh
+   exec sh "${COPILOT_HOME:-$HOME/.copilot}/installed-plugins/coop/coop/bin/coop" "$@"
+5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to start a new Copilot session here, and to ask you for `coop status`, allowing coop for this repository when asked: it should say "relay: connected".
+```
 
 GitHub Copilot installs the same plugin, and a checkout where it works is on the board like any other: `copilot plugin marketplace add LeoBernazzoli/co-op`, then `copilot plugin install coop@coop`, and a new session. This counts for the Copilot CLI and for VS Code where its agent runs on the CLI. To update it, `copilot plugin update coop`; to remove it, `copilot plugin uninstall coop` and `copilot plugin marketplace remove coop`. Copilot does not run what is installed in Claude Code, so nothing runs twice.
 
