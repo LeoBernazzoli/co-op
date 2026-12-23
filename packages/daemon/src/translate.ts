@@ -138,6 +138,7 @@ function applyChunks(text: string, chunks: Chunk[]): { content: string; lines: [
 
 /**
  * The calls `input` amounts to: one `Write` per file for a patch, none when the patch would fail.
+ * With `loose` (Cline), a patch that cannot be followed is one `Write` of unknown content per file it names.
  * Undefined for a call that needs no translation.
  */
 export function translate(input: HookInput, cwd: string): ToolCall[] | undefined {
@@ -148,6 +149,13 @@ export function translate(input: HookInput, cwd: string): ToolCall[] | undefined
   const before = input.hook_event_name === 'PreToolUse';
   const calls: ToolCall[] = [];
   const write = (path: string, rest: object) => calls.push({ tool_name: 'Write', tool_input: { file_path: resolve(cwd, path), ...rest } });
+  // Cline takes more than Codex's parser: what cannot be followed counts as a change to the whole of each file it names.
+  const named = (): ToolCall[] => {
+    if (input.tool_input?.loose !== true || typeof patch !== 'string') return [];
+    calls.length = 0;
+    for (const [, path = ''] of patch.matchAll(/^[ \t]*\*\*\* (?:(?:Add|Delete|Update) File|Move to): *(\S.*)$/gm)) write(path.trim(), {});
+    return calls;
+  };
   for (const hunk of hunks ?? []) {
     if (hunk.kind === 'add') write(hunk.path, { content: hunk.content });
     else if (hunk.kind === 'delete') write(hunk.path, { content: null });
@@ -159,7 +167,7 @@ export function translate(input: HookInput, cwd: string): ToolCall[] | undefined
         } catch {
           // No such file: the patch fails.
         }
-        if (!result) return [];
+        if (!result) return named();
       }
       if (hunk.to) {
         write(hunk.path, { content: null });
@@ -167,7 +175,7 @@ export function translate(input: HookInput, cwd: string): ToolCall[] | undefined
       } else write(hunk.path, { ...result });
     }
   }
-  return calls;
+  return calls.length ? calls : named();
 }
 
 const CURSOR_EVENTS: Record<string, string> = {
@@ -286,7 +294,7 @@ export function fromCline(input: HookInput): HookInput {
   const from: HookInput = { ...input, agent: 'copilot' };
   const call = (input.tool_input ?? {}) as Record<string, unknown> | string;
   const as = (tool: string, toolInput: HookInput['tool_input']): HookInput => ({ ...from, tool_name: tool, tool_input: toolInput });
-  if (input.tool_name === 'apply_patch') return as('apply_patch', { command: typeof call === 'string' ? call : call.input });
+  if (input.tool_name === 'apply_patch') return as('apply_patch', { command: typeof call === 'string' ? call : call.input, loose: true });
   if (typeof call === 'string' || typeof call.path !== 'string') return from;
   const { path, old_text: old, new_text: text, insert_line: line } = call;
   if (input.tool_name === 'read_files') return as('Read', { file_path: path });

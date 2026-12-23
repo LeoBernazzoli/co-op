@@ -13,7 +13,7 @@ import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
 const TOKEN = 'cline-token';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const lines = (name) => Array.from({ length: 12 }, (_, i) => `export const ${name}${i} = ${i};\n`).join('');
-const FILES = Object.fromEntries(['one', 'two', 'three', 'four', 'five', 'six', 'seven'].map((name) => [`src/${name}.ts`, lines(name)]));
+const FILES = Object.fromEntries(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map((name) => [`src/${name}.ts`, lines(name)]));
 
 let world;
 let relay;
@@ -117,6 +117,27 @@ test('every way Cline has to write a file is checked', async () => {
   assert.match((await host.call('editor', { path: at('src/four.ts'), old_text: null, new_text: 'export const between = 1;', insert_line: 6 })).stopped, /four5 = 500;/);
   assert.match((await host.call('editor', { path: 'src/five.ts', new_text: lines('five').replace('five5 = 5;', 'five5 = 55;') })).stopped, /five5 = 500;/);
   assert.equal((await host.call('editor', { path: at('src/new.ts'), new_text: 'export const fresh = 1;\n' })).stopped, null);
+});
+
+test('a patch only Cline can read is stopped too, by the files it names', async () => {
+  await edit('eight');
+  const lines = ['-export const eight5 = 5;', '+export const eight5 = 55;'];
+  const update = ['*** Update File: src/eight.ts', '@@', ...lines];
+  const whole = ['*** Begin Patch', ...update, '*** End Patch'];
+  const patches = {
+    plain: whole,
+    'a marker that is no line of the file': ['*** Begin Patch', '*** Update File: src/eight.ts', '@@ the fifth constant', ...lines, '*** End Patch'],
+    'no begin and end': update,
+    'a shell command': ['apply_patch <<"EOF"', ...whole, 'EOF'],
+    'a code fence': ['```', ...whole, '```'],
+    'a move alone': ['*** Begin Patch', '*** Update File: src/eight.ts', '*** Move to: src/moved.ts', '*** End Patch'],
+  };
+  for (const [name, patch] of Object.entries(patches)) {
+    // A session each: a stop that is a guess comes once per file.
+    const session = await startCline(cline.clone);
+    assert.match((await session.call('apply_patch', { input: patch.join('\n') })).stopped ?? '', /stop before editing src\/eight\.ts/, name);
+    await session.close();
+  }
 });
 
 test('a subagent works for the session that started it, and its prompt is not taken for the user', async () => {
