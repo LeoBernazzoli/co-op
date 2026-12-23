@@ -1329,7 +1329,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return { node: nodeId(resolved, symbol) };
   };
 
+  /** Why a text cannot be sent: past the limit the relay would cut it, and nobody would know. */
+  const tooLong = (value: string, max: number): string | undefined => {
+    const { length } = cleanText(value, Infinity);
+    return length > max ? `the text is ${length} characters, the most is ${max}: shorten it` : undefined;
+  };
+
   const recordDecision = async (query: string, text: string): Promise<DecideResult> => {
+    const long = tooLong(text, LIMITS.maxDecisionLength);
+    if (long) return { ok: false, error: long };
     const body = text.trim();
     if (!body) return { ok: false, error: 'say what was decided' };
     const { node, error } = await resolveNode(query);
@@ -1426,6 +1434,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const sendNote = (to: string, text: string, about: string): Promise<SendResult> => {
+    const long = tooLong(text, LIMITS.maxNoteLength);
+    if (long) return Promise.resolve({ ok: false, online: 0, error: long });
     if (!relay?.connected) return Promise.resolve({ ok: false, online: 0, error: 'not connected to the relay' });
     const id = randomBytes(9).toString('hex');
     return new Promise((resolve) => {

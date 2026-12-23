@@ -233,6 +233,14 @@ test('a bad recipient or an empty note is an error, not a silent drop', async ()
   assert.match(result.stderr, /usage: coop msg send/);
 });
 
+test('a note too long to arrive whole is refused, not cut', async () => {
+  const long = `${'x'.repeat(637)} NEVER call it before init().`;
+  assert.match((await alice.coop('msg', 'send', 'bob', long)).stderr, new RegExp(`note not sent: the text is ${long.length} characters, the most is 600: shorten it`));
+  // Measured as the relay does, on one line without what does not show.
+  const most = await alice.coop('msg', 'send', 'bob', `  ${'x'.repeat(300)}\n\n\n\u200b${'x'.repeat(299)}  `);
+  assert.equal(most.code, 0, most.stderr);
+});
+
 test('a plan and a task survive a restart of the daemon', async () => {
   const world2 = await makeWorld({ 'README.md': '# x\n', 'src/a.ts': 'export const a = 1;\n' }, ['dana', 'eli']);
   const relay2 = await startRelay(world2.dir, 'restart-token');
