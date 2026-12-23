@@ -1867,8 +1867,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // What is built on needs the base of this very moment.
     const base = (await (request.want === 'adopt' ? baseCommit(repo.root) : freshCommits())) ?? '';
     const before = base ? await fileAt(repo.root, base, request.path) : null;
-    // As git stores it: with CRLF, as Windows checks files out, every line of a large lock file would have changed.
-    const sent = disk.text !== null && disk.text.length > LIMITS.maxCodeBytes && lineEnds(disk.text) === 'crlf' ? toLf(disk.text) : disk.text;
+    // As git stores it: with CRLF, as Windows checks files out, it would be written so where others have LF, and every line of it would have changed.
+    // shortcut: a new file that only .gitattributes gives its line ends goes as it is on disk; ask `git check-attr text eol` if that is missed.
+    const converted = disk.text !== null && lineEnds(disk.text) === 'crlf' && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ['config', 'core.autocrlf'])).stdout.trim()) : lineEnds(before) !== 'crlf');
+    const sent = converted ? toLf(disk.text) : disk.text;
     const status: CodeReply['status'] = disk.text === null ? 'deleted' : before === null ? 'added' : 'modified';
     /** The whole file, with the versions `under` it: as it is, or a lock file too large for that as what changed in it. */
     const whole = async (text: string, under: string[] = []): Promise<Partial<CodeReply>> => {

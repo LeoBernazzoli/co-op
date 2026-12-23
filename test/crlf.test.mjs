@@ -91,3 +91,15 @@ test('an edit of several lines written with LF is found in her CRLF file, before
   const clash = await edit(alice, 'alice-4', '<Button label="Open" />\n      <Button label="Save" />', '<Button label="Open" />\n      <Button label="Save all" />');
   assert.match(denied(clash), /would not merge with a teammate's unmerged version of the file \(in `?Toolbar`?\)/, 'the stop names the declaration');
 });
+
+test('coop adopt from her CRLF checkout writes LF here, in a file git has and in a new one (#214)', async () => {
+  const added = 'src/refund.ts';
+  writeFileSync(join(alice.clone, added), 'export const refund = 1;\r\nexport const voucher = 2;\r\n');
+  await alice.who();
+  await waitFor(async () => (await bob.who()).peers[0]?.lights.length === 2, { what: "alice's new file" });
+  await git(bob.clone, 'checkout', '--', TOOLBAR);
+  const adopted = await bob.coop('adopt', '--all', '--from', 'alice');
+  assert.equal(adopted.code, 0, adopted.stderr);
+  assert.equal(readFileSync(join(bob.clone, TOOLBAR), 'utf8'), FILES[TOOLBAR].replace('label="New"', 'label="Create"'));
+  assert.equal(readFileSync(join(bob.clone, added), 'utf8'), 'export const refund = 1;\nexport const voucher = 2;\n');
+});
