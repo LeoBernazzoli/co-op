@@ -1821,7 +1821,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (onTop) notices = notices.filter((n) => !above.unfit.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
         // Names a teammate removed and this checkout can build on: held for, new or not (#69). The rest: only when new.
         const stale = [holdImports(s, broken), onTop].filter(Boolean).join('\n');
-        const warning = [noteImports(s, broken.filter((hit) => !hit.adoptable)), noteClashes(s, clashes)].filter(Boolean).join('\n');
+        // Of a branch built on this one, nothing: its agent is held for it.
+        const warning = [noteImports(s, broken.filter((hit) => !hit.adoptable && !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join('\n');
         const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && !s.seen.has(`notice|${n.id}`));
         // Anything lesser waits for the next tool call or the next prompt, as it always did.
         if (!news && !warning && !stale) return null;
@@ -2612,7 +2613,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             Promise.race([version, deadline]).then(async (there) => {
               if (there == null) return [];
               const told = (names: string[]) => names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-              const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source) };
+              const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) };
               const against = async (uses: ImportInfo[], as: string): Promise<BrokenImport[]> => {
                 const { missing, gained } = await misfit(graph, { path: consumer, text: as }, source, local, there, uses, peer, deadline);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
