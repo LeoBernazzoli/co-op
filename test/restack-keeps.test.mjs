@@ -220,12 +220,29 @@ test('who rewrites all that a teammate added is built on it, also after a new br
   await git(bob.clone, 'checkout', '-q', '-b', 'feat/other');
   await w.write(bob, N, 'n1(more)\n');
   assert.deepEqual(await w.stack(bob), { alice: [N] });
-  await git(bob.clone, 'reset', '-q');
-  await w.write(bob, N, 'n1(evenMore)\n');
-  assert.deepEqual(await w.stack(bob), { alice: [N] });
   await w.change(alice, A, ADDS);
   await w.adopt(bob, A, '--from', 'alice');
   await git(bob.clone, 'checkout', '-q', '-b', 'feat/third');
   await w.change(bob, A, swap('a10new()', 'b10new()'));
   assert.deepEqual(Object.values(await w.stack(bob)).flat().sort(), [A, N]);
+  await git(bob.clone, 'reset', '-q');
+  await w.write(bob, N, 'n1(evenMore)\n');
+  assert.deepEqual(await w.stack(bob), { alice: [A, N] });
+});
+
+test('a branch made again from main has nothing of what was committed on the old one: it comes with main', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.change(alice, A, ADDS);
+  await w.write(alice, N, 'n1()\n');
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.commit(bob);
+  await git(bob.clone, 'checkout', '-q', '--detach');
+  await git(bob.clone, 'branch', '-qD', 'feat/bob');
+  await git(bob.clone, 'checkout', '-q', '-b', 'feat/bob', 'origin/main');
+  await w.change(bob, A, LATER);
+  await w.lands(alice, bob);
+  assert.equal((await w.restack(bob)).status, 'done');
+  assert.equal(w.read(bob, A), all(ADDS, LATER)(MAIN));
+  assert.equal(w.read(bob, N), 'n1()\n');
 });

@@ -355,8 +355,8 @@ async function cameFrom(root, branch) {
   return names;
 }
 async function wasReset(root, at) {
-  const moves = await tryGit(root, ["log", "-g", "-n", "500", "--date=unix", "--format=%gd%x09%gs", "HEAD", "--"]) ?? "";
-  return moves.split("\n").some((line) => /\treset:/.test(line) && Number(/@\{(\d+)\}/.exec(line)?.[1]) >= Math.floor(at / 1e3));
+  const moves = (await tryGit(root, ["log", "-g", "-n", "500", "--date=unix", "--format=%H%x09%gd%x09%gs", "HEAD", "--"]) ?? "").split("\n").map((line) => line.split("	"));
+  return moves.some(([commit, when = "", what = ""], i) => (/^reset:/.test(what) || /^checkout:/.test(what) && moves[i + 1]?.[0] !== commit) && Number(/@\{(\d+)\}/.exec(when)?.[1]) >= Math.floor(at / 1e3));
 }
 async function treeStatus(root) {
   const out = await git(root, ["-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
@@ -1093,7 +1093,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+8de39d4839" : "dev";
+var BUILD = true ? "1.4.1+aa5a19da53" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
