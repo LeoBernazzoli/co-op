@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { DEFAULT_PORT } from '@coop/protocol';
 import { openDatabase, People } from './access.ts';
 import { isLoopback, startServer, type TlsFiles } from './server.ts';
-import { addressOf, install, installedSettings, uninstall } from './service.ts';
+import { addressOf, answers, install, installedSettings, uninstall } from './service.ts';
 
 const HELP = `coop-server: relay for co-op, the shared board between coding agents.
 
@@ -157,6 +157,8 @@ async function main(): Promise<void> {
   }
 
   const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
+  const inUse = `port ${port} is in use, perhaps by a relay that already runs: stop it, or choose another --port`;
+  if (port !== 0 && (await answers(host, port))) throw new Error(inUse);
   const server = await startServer({
     port,
     host,
