@@ -61,6 +61,8 @@ interface Options {
   paths?: Record<string, unknown>;
   /** Folder of the config that declares `paths`: what they are relative to without a `baseUrl`. */
   pathsDir?: string;
+  /** The configs it `references`, not those of its parents. */
+  references?: string[];
 }
 
 /**
@@ -69,7 +71,7 @@ interface Options {
  * shortcut: `extends` naming a package (`@tsconfig/node22`) is skipped, read node_modules when one with `paths` shows up.
  */
 function readOptions(root: string, file: string, depth = 0): Options {
-  const config = parseLooseJson(readFileSync(join(root, file), 'utf8')) as { extends?: unknown; compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
+  const config = parseLooseJson(readFileSync(join(root, file), 'utf8')) as { extends?: unknown; references?: { path?: unknown }[]; compilerOptions?: { baseUrl?: unknown; paths?: unknown } };
   const dir = posix.dirname(file);
   const merged: Options = {};
   for (const parent of [config.extends].flat()) {
@@ -85,13 +87,23 @@ function readOptions(root: string, file: string, depth = 0): Options {
   const options = config.compilerOptions ?? {};
   if (typeof options.baseUrl === 'string') merged.baseUrl = posix.join(dir, options.baseUrl.replace(/\\/g, '/'));
   if (options.paths && typeof options.paths === 'object') Object.assign(merged, { paths: options.paths, pathsDir: dir });
+  merged.references = [config.references].flat().flatMap((item) => (typeof item?.path === 'string' ? posix.join(dir, item.path) : []));
   return merged;
 }
 
 function aliasesIn(root: string, dir: string): Aliases | null {
+  const says = (options: Options) => options.paths !== undefined || options.baseUrl !== undefined;
   for (const name of ['tsconfig.json', 'jsconfig.json']) {
     try {
-      const options = readOptions(root, posix.join(dir, name));
+      let options = readOptions(root, posix.join(dir, name));
+      // A config that only lists others (Vite's): the first beside it that says where imports lead.
+      for (const file of says(options) ? [] : (options.references ?? [])) {
+        if (!file.endsWith('.json') || posix.dirname(file) !== posix.normalize(dir) || !existsSync(join(root, file))) continue;
+        const beside = readOptions(root, file);
+        if (!says(beside)) continue;
+        options = beside;
+        break;
+      }
       const paths: Aliases['paths'] = [];
       for (const [pattern, targets] of Object.entries(options.paths ?? {})) {
         if (!Array.isArray(targets)) continue;
