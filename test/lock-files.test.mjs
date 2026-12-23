@@ -9,9 +9,8 @@ import { CLONE, developer, git, makeWorld, run, startRelay, waitFor } from './he
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 // Local packages, so that npm needs no network. `npm` is a script on Windows, which spawn does not start.
 async function npm(cwd, ...args) {
-  const script = process.env.npm_execpath;
   const all = [...args, '--offline', '--no-audit', '--no-fund'];
-  const result = script ? await run(process.execPath, [script, ...all], { cwd }) : await run('npm', all, { cwd });
+  const result = process.platform === 'win32' ? await run('cmd', ['/c', 'npm', ...all], { cwd }) : await run('npm', all, { cwd });
   assert.equal(result.code, 0, `npm ${args.join(' ')}: ${result.stderr || result.stdout}`);
 }
 
