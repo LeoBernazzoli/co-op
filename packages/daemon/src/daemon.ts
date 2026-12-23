@@ -60,6 +60,7 @@ import {
   credentialShaped,
   headCommit,
   hiddenFiles,
+  outsideSparse,
   hunksBetween,
   isClean,
   isIgnored,
@@ -876,9 +877,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** Changed and adopted files that a sparse checkout keeps off the disk, as HEAD has them. */
   let hidden = new Map<string, string | null>();
-  const findHidden = async (paths: string[]): Promise<Map<string, string | null>> => {
-    const away = await hiddenFiles(repo.root, paths.filter((path) => !existsSync(join(repo.root, path))));
-    return new Map(await Promise.all(away.map(async (path) => [path, await fileAt(repo.root, 'HEAD', path)] as const)));
+  let hiddenKey = '';
+  /** Asked at every scan: git's other signs that nothing changed are the same after `git sparse-checkout set`, which writes the index. */
+  const findHidden = async (paths: string[]): Promise<void> => {
+    const missing = [...new Set(paths)].filter((path) => !existsSync(join(repo.root, path))).sort();
+    const index = missing.length ? statSync(join(repo.gitDir, 'index'), { throwIfNoEntry: false }) : undefined;
+    const key = [head, index?.ino, index?.mtimeMs, index?.size, ...missing].join('\0');
+    if (key === hiddenKey) return;
+    const away = await hiddenFiles(repo.root, missing);
+    // Not answered: as it was, and asked again at the next scan.
+    if (!away) return;
+    hidden = new Map(await Promise.all(away.map(async (path) => [path, await fileAt(repo.root, 'HEAD', path)] as const)));
+    hiddenKey = key;
   };
   /** The last scan's answer from `git diff`, and what it holds for. */
   let diffed: { key: string; files: string[]; gone: Set<string>; hunks: Map<string, FileHunks> } | null = null;
@@ -906,10 +916,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!isDetached(branch)) await stack.arrive(branch);
       // A merge can still be aborted, and a rebase given up: what they bring counts as landed once they end.
       if (fork && !rebasing && !merging(repo.root).length) await settleLanded(branch, fork);
-      // At every scan: git's signs that nothing changed are the same after `git sparse-checkout set`.
-      const recorded = new Set(stack.recorded(branch).map((item) => item.path));
-      const awayTaken = await findHidden([...recorded]);
-      hidden = new Map([...[...hidden].filter(([path]) => !recorded.has(path)), ...awayTaken]);
+      const recorded = stack.recorded(branch).map((item) => item.path);
+      await findHidden([...recorded, ...(diffed?.files ?? [])]);
       if (fork) stack.setUndone(branch, ...(await undoneFiles(branch, fork)));
       // What the branch builds on is not this checkout's change: it is measured from there.
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
@@ -941,7 +949,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       wasCut = cut;
       const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>());
-      if (!known) hidden = new Map([...awayTaken, ...(await findHidden(files))]);
+      if (!known) await findHidden([...recorded, ...files]);
       diffed = tracked && read && !cut ? { key, files, gone, hunks: read } : null;
       const hunks = new Map(read);
       if (taken.length > 0) {
@@ -3114,10 +3122,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const aliases = loadAliases(repo.root, known);
       const spelled = new Map<string, string[]>();
       for (const path of new Set([...known, ...theirs])) spelled.set(path.toLowerCase(), [...(spelled.get(path.toLowerCase()) ?? []), path]);
+      const folders = new Set<string>();
+      for (const path of known) for (let folder = dirname(path); folder !== '.' && !folders.has(folder); folder = dirname(folder)) folders.add(folder);
       /** Another name of the same file, on a disk that does not tell upper from lower case: git would not see that it was renamed. */
       const sameFile = (path: string): string | undefined => {
         const at = (name: string) => statSync(join(repo.root, name), { throwIfNoEntry: false })?.ino;
-        return spelled.get(path.toLowerCase())?.find((other) => other !== path && at(path) !== undefined && at(other) === at(path));
+        const other = spelled.get(path.toLowerCase())?.find((name) => name !== path && at(path) !== undefined && at(name) === at(path));
+        if (other) return other;
+        // Or a new file in a folder that they renamed so.
+        for (let folder = dirname(path); folder !== '.'; folder = dirname(folder)) {
+          if (folders.has(folder)) return undefined;
+          const same = [...folders].find((name) => name.toLowerCase() === folder.toLowerCase() && at(folder) !== undefined && at(name) === at(folder));
+          if (same) return same + path.slice(folder.length);
+        }
+        return undefined;
       };
       const got = new Map<string, { reply: CodeReply; because: string }>();
       const skipped: AdoptResult['skipped'] = [];
@@ -3130,7 +3148,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // A file git ignores here would be written where no diff and no commit ever shows it.
         const ignored = await isIgnored(repo.root, path);
         // Nor one a sparse checkout keeps away: it is not deleted here, and `git add -A` would leave what is written out of the commit without a word.
-        const away = (await findHidden([path])).size > 0;
+        const away = !existsSync(join(repo.root, path)) && ((await hiddenFiles(repo.root, [path]))?.length || (await outsideSparse(repo.root, path)));
         const other = sameFile(path);
         const problem =
           (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ??
@@ -3245,6 +3263,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           }
           onFork = aligned.merged;
         }
+
+        // As it is on this checkout's main, which is newer than theirs: nothing of theirs to take, and it would be waited for without end.
+        if (!before && onFork === atFork && atShared === atFork) continue;
 
         // Now replay only this checkout's edits. Keep the original text for the peer.
         const entry = { path, original: mine.text, snapshot: reply.text, onFork, under, added: atFork === null, because };

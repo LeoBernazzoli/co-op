@@ -60,6 +60,13 @@ test('a scan starts two git processes when nothing changed, four when something 
   writeFileSync(join(alice.clone, 'src/b c.ts'), START.replace('return 1', 'return 5'));
   const several = await scan();
   assert.deepEqual([names(several, 'src/new.ts'), names(several, 'src/b c.ts')], [['fresh'], ['one']]);
+  // Files that a sparse checkout hides are asked for once.
+  await git(alice.clone, 'add', '-A');
+  await git(alice.clone, 'commit', '-qm', 'several');
+  await git(alice.clone, 'sparse-checkout', 'set', '--no-cone', '/README.md');
+  const away = [await scan(), await scan(), await scan(), await scan()].map((seen) => seen.processes);
+  assert.ok(Math.min(...away) <= 2, `${away} git processes with files hidden`);
+  await git(alice.clone, 'sparse-checkout', 'disable');
   await git(alice.clone, 'checkout', '-q', '--detach');
   assert.match((await scan()).branch, /^detached@[0-9a-f]{4,}$/);
 });
