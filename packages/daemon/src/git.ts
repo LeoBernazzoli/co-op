@@ -119,12 +119,46 @@ const splitNul = (out: string | null): string[] => (out ? out.split('\0').filter
 
 /** The working tree as one `git status` sees it. */
 export interface TreeStatus {
+  /** During a rebase, the branch being rebased: git says that HEAD is detached until it ends. */
   branch: string;
+  /** What HEAD is on while `branch` is being rebased, as a detached HEAD is called; null otherwise. */
+  rebasing: string | null;
   head: string | null;
   /** Files git does not track yet (ignored files excluded). */
   untracked: string[];
   /** While this stays the same, `git diff` against one commit does too. */
   state: string;
+}
+
+/** The branch that a rebase under way will move when it ends; null when there is none. */
+function rebasedBranch(root: string): string | null {
+  for (const dir of ['rebase-merge', 'rebase-apply']) {
+    try {
+      const name = /^refs\/heads\/(.+)$/m.exec(readFileSync(join(findRepo(root)?.gitDir ?? '', dir, 'head-name'), 'utf8'))?.[1];
+      if (name) return name;
+    } catch {
+      // No such rebase.
+    }
+  }
+  return null;
+}
+
+/**
+ * The branches HEAD was on before `branch`, the last one first, for as long as each was left for the next at the
+ * same commit: `branch` was made from it (`git checkout -b`), or is its new name (`git branch -m`).
+ */
+export async function cameFrom(root: string, branch: string): Promise<string[]> {
+  const moves = ((await tryGit(root, ['log', '-g', '-n', '500', '--format=%H%x09%gs', 'HEAD', '--'])) ?? '').split('\n').map((line) => line.split('\t') as [string, string?]);
+  const names: string[] = [];
+  let at = branch;
+  for (const [i, [commit, what = '']] of moves.entries()) {
+    const renamed = /^Branch: renamed refs\/heads\/(\S+) to refs\/heads\/(\S+)$/.exec(what);
+    const move = renamed ?? /^checkout: moving from (\S+) to (\S+)$/.exec(what);
+    if (move?.[2] !== at) continue;
+    if (!renamed && moves[i + 1]?.[0] !== commit) break;
+    names.push((at = move[1] as string));
+  }
+  return names;
 }
 
 export async function treeStatus(root: string): Promise<TreeStatus> {
@@ -141,12 +175,17 @@ export async function treeStatus(root: string): Promise<TreeStatus> {
     else if (/^[1u] /.test(line)) tracked.push(line.split(' ').slice(line[0] === '1' ? 8 : 10).join(' '));
   }
   if (branch === '(detached)') branch = head ? `detached@${(await tryGit(root, ['rev-parse', '--short', head]))?.trim() || head.slice(0, 7)}` : 'no-commits';
+  let rebasing: string | null = null;
+  if (branch.startsWith('detached@')) {
+    const rebased = rebasedBranch(root);
+    if (rebased) [branch, rebasing] = [rebased, branch];
+  }
   // status says that a file differs from the index, not what is in it: its size and times do, as they do for git.
   const stamps = tracked.map((path) => {
     const stat = statSync(join(root, path), { throwIfNoEntry: false });
     return stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : '';
   });
-  return { branch, head, untracked, state: [out, ...stamps].join('\n') };
+  return { branch, rebasing, head, untracked, state: [out, ...stamps].join('\n') };
 }
 
 export async function gitUserName(root: string): Promise<string | null> {

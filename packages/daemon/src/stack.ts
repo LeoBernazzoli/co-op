@@ -19,7 +19,8 @@ import { rootSymbol } from '@coop/graph/model';
 import { goPackage, packageFolder, pythonModule, resolveAmong, type Aliases } from '@coop/graph/resolve';
 import { LIMITS, isSnapshotHash, type Light } from '@coop/protocol';
 import { writeBatch, type FileWrite } from './file-batch.ts';
-import { commitWithFiles, setRef } from './git.ts';
+import { cameFrom, commitWithFiles, resolveCommit, setRef } from './git.ts';
+import { mergeFile } from './merge.ts';
 import { personName } from './policy.ts';
 import { stateDir, type Repo } from './repo.ts';
 
@@ -55,6 +56,8 @@ export interface Adopted {
    * when the branch it was taken from is itself built on one. Empty when theirs was made from main.
    */
   under: string[];
+  /** The branch their checkout was on. Empty when unknown. */
+  branch: string;
 }
 
 /** A version of a file of this branch that a teammate took to build on. */
@@ -86,6 +89,10 @@ const refPart = (branch: string): string => branch.replace(/[^A-Za-z0-9._/-]+/g,
 
 export class Stack {
   private branches = new Map<string, BranchStack>();
+  /** The branch the checkout was last seen on. */
+  private on = '';
+  /** By branch, the files taken that the working tree has as main does: see `setUndone`. */
+  private readonly undone = new Map<string, ReadonlySet<string>>();
   /** The base commit last written for each branch, and what it was made of. */
   private bases = new Map<string, { key: string; commit: string }>();
   private readonly cleared = new Set<string>();
@@ -104,7 +111,8 @@ export class Stack {
 
   private load(): void {
     try {
-      const saved = JSON.parse(readFileSync(this.file, 'utf8')) as { branches?: Record<string, { adopted?: unknown; served?: unknown }> };
+      const saved = JSON.parse(readFileSync(this.file, 'utf8')) as { on?: unknown; branches?: Record<string, { adopted?: unknown; served?: unknown }> };
+      if (typeof saved.on === 'string') this.on = saved.on;
       for (const [branch, raw] of Object.entries(saved.branches ?? {})) {
         const entry = (item: unknown): Record<string, unknown> | null => {
           const r = typeof item === 'object' && item !== null ? (item as Record<string, unknown>) : null;
@@ -126,6 +134,7 @@ export class Stack {
             added: r.added === true,
             fork: typeof r.fork === 'string' ? r.fork : '',
             under: hashes(r.under),
+            branch: typeof r.branch === 'string' ? r.branch : '',
           });
         }
         const served: Served[] = [];
@@ -155,7 +164,7 @@ export class Stack {
       if (entry.adopted.length || served.length) branches.set(branch, { ...entry, served });
       else branches.delete(branch);
     }
-    changes.push({ file: this.file, text: JSON.stringify({ v: 1, branches: Object.fromEntries(branches) }), mode: 0o600 });
+    changes.push({ file: this.file, text: JSON.stringify({ v: 1, on: this.on, branches: Object.fromEntries(branches) }), mode: 0o600 });
     writeBatch(this.repo.root, changes, this.log);
     this.branches = branches;
     // The stack is committed. A cleanup failure must never undo the working tree.
@@ -188,6 +197,32 @@ export class Stack {
     let entry = this.branches.get(name);
     if (!entry) this.branches.set(name, (entry = { adopted: [], served: [] }));
     return entry;
+  }
+
+  /**
+   * The checkout is on `branch` now. One made from the branch it was on, or that one under a new name, holds the
+   * same work: what was taken and given goes with it. Asked once per change of branch, so a file dropped stays dropped.
+   */
+  async arrive(branch: string): Promise<void> {
+    if (branch === this.on) return;
+    const before = this.on;
+    this.on = branch;
+    if (before && !this.branches.has(branch)) {
+      for (const from of await cameFrom(this.repo.root, branch)) {
+        const record = this.branches.get(from);
+        if (record) {
+          this.branches.set(branch, structuredClone(record));
+          if (!(await resolveCommit(this.repo.root, `refs/heads/${from}`))) {
+            this.branches.delete(from);
+            this.bases.delete(from);
+            await setRef(this.repo.root, `refs/coop/base/${refPart(from)}`, null);
+          }
+          this.log(`stack: ${branch} goes on from ${from}, with what that one was built on`);
+        }
+        if (record || from === before) break;
+      }
+    }
+    if (this.branches.size) this.save();
   }
 
   // ---- the texts ------------------------------------------------------------------------------
@@ -230,7 +265,21 @@ export class Stack {
 
   /** One for each file, or for a file deleted here one for each teammate whose version was taken. */
   adopted(branch: string): readonly Adopted[] {
+    const undone = this.undone.get(branch);
+    return undone?.size ? this.recorded(branch).filter((item) => !undone.has(item.path)) : this.recorded(branch);
+  }
+
+  /** The same with the files whose adoption is undone in the working tree. */
+  recorded(branch: string): readonly Adopted[] {
     return this.branches.get(branch)?.adopted ?? [];
+  }
+
+  /**
+   * The files taken that git put back as they are on main (a reset, a stash, a checkout). For as long as they are,
+   * this branch is not built on them. The record stays, because `git stash pop` brings them back.
+   */
+  setUndone(branch: string, paths: ReadonlySet<string>): void {
+    this.undone.set(branch, paths);
   }
 
   /**
@@ -238,7 +287,7 @@ export class Stack {
    * `text` null leaves the file as it is; `remove` deletes it (their version has no such file: `snapshot` is GONE).
    * `beside`: of a file deleted here, what was taken from others stays: a deletion can be built on several.
    */
-  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean; beside?: boolean }[]): void {
+  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean; beside?: boolean }[], theirBranch = ''): void {
     const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
     const changes: FileWrite[] = [];
     for (const { path, text, remove } of files) {
@@ -250,7 +299,7 @@ export class Stack {
     const taken = files.map(({ path, snapshot, onFork, under = [], added }) => {
       const hash = this.keep(snapshot, changes);
       const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
-      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((text) => this.keep(text, changes)) };
+      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((text) => this.keep(text, changes)), branch: theirBranch };
     });
     const adopted = [...taken, ...entry.adopted.filter((item) => !taking.has(item.path) || (taking.get(item.path)?.beside && item.from !== from))].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
@@ -444,6 +493,53 @@ export function madeOf(fork: string | null, versions: readonly string[], target:
     return [...change(now)].every(([line, count]) => count <= theirs.reduce((sum, lines) => sum + (lines.get(line) ?? 0), 0));
   };
   return within((text) => more(before, text)) && within((text) => more(text, before));
+}
+
+/** Whether nothing of what `taken` made of `fork` is left in `text`, and what it had replaced is back. */
+export function isUndone(fork: string | null, taken: string, text: string | null): boolean {
+  if (text === asFile(taken)) return false;
+  if (text === fork) return true;
+  if (text === null || fork === null || taken === GONE) return false;
+  const { replaced, back, kept } = remains(fork, taken, text);
+  return replaced > 0 && back === replaced && kept === 0;
+}
+
+/** Of what `taken` made of `fork`: the lines it replaced or removed, how many of them `text` has again, and how many it added that are still there. */
+const remains = (fork: string, taken: string, text: string): { replaced: number; back: number; kept: number } => {
+  const [before, theirs, now] = [lineCounts(fork), lineCounts(taken), lineCounts(text)];
+  const removed = more(theirs, before);
+  return { replaced: size(removed), back: shared(removed, more(theirs, now)), kept: shared(more(before, theirs), more(before, now)) };
+};
+
+/** Whether most of the lines of `text` that `without` lacks are among `elsewhere`, what this branch added to other files: they were moved there. */
+export function movedAway(text: string, without: string | null, elsewhere: readonly { before: string | null; now: string }[]): boolean {
+  const lines = more(lineCounts(without), lineCounts(text));
+  const added = new Map<string, number>();
+  for (const { before, now } of elsewhere) for (const [line, count] of more(lineCounts(before), lineCounts(now))) added.set(line, (added.get(line) ?? 0) + count);
+  return size(lines) > 0 && shared(lines, added) >= LANDED * size(lines);
+}
+
+/**
+ * Of a file built on `taken`, where some of what that version changed is not there any more and is on `main`. Where
+ * lines it had replaced are back, or all it only added is gone, it was undone and nobody's decision: `text` is the file
+ * with those places as in `taken`; null when nothing of that version stands, so that it is no base for a merge.
+ * Undefined when it was not undone, or that cannot be told. `lost`: `main` has lines of `taken` that a merge still drops,
+ * and it may not have been meant.
+ */
+export async function undonePart(fork: string, taken: string, text: string, main: string, elsewhere: () => Promise<{ before: string | null; now: string }[]>): Promise<{ text?: string | null; lost: boolean }> {
+  if (text === taken) return { lost: false };
+  const lacking = (from: string): boolean => shared(more(lineCounts(fork), lineCounts(taken)), more(lineCounts(from), lineCounts(main))) > 0;
+  if (!lacking(text)) return { lost: false };
+  const { replaced, back, kept } = remains(fork, taken, text);
+  const undone = back > 0 || (replaced === 0 && kept === 0);
+  // Where this branch has the file as it was before `taken`, and only there, this takes `taken`.
+  const { merged } = await mergeFile(text, fork, taken, ['--ours']);
+  const again = more(lineCounts(text), lineCounts(merged));
+  if (size(again) === 0) return { lost: undone };
+  // One line more of a kind than they had: it was moved within the file.
+  const twice = shared(again, more(lineCounts(taken), lineCounts(merged))) > 0;
+  if (!undone || twice || movedAway(merged, text, await elsewhere())) return { lost: true };
+  return kept === 0 ? { text: null, lost: false } : { text: merged, lost: lacking(merged) };
 }
 
 /** From this share on, a snapshot counts as part of the commit. */
