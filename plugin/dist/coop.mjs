@@ -437,8 +437,15 @@ ${listed}`;
 var baseCommit = async (root, head) => (await trunkOf(root, head))?.base ?? null;
 var mainRef = async (root) => (await trunkOf(root))?.ref ?? null;
 async function changedFiles(root, base) {
-  const out = await tryGit(root, ["diff", "--name-only", "--no-renames", "-z", base, "--"]);
-  return out === null ? null : splitNul(out).sort();
+  const out = await tryGit(root, ["diff", "--name-status", "--no-renames", "-z", base, "--"]);
+  if (out === null) return null;
+  const fields = splitNul(out);
+  const files = fields.filter((_, i) => i % 2 === 1);
+  return { files: files.sort(), gone: fields.filter((_, i) => fields[i - 1] === "D" && i % 2 === 1) };
+}
+async function isIgnored(root, path) {
+  const { code } = await gitResult(root, ["check-ignore", "-q", "--", path]);
+  return code === 0 ? true : code === 1 ? false : null;
 }
 async function isUnmerged(root, path) {
   return Boolean(await tryGit(root, ["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", path]));
@@ -934,7 +941,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+daf0dba30f" : "dev";
+var BUILD = true ? "1.4.0+2e48e00a16" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3553,8 +3560,10 @@ async function runDaemon(repo, origin) {
       const key3 = `${base}
 ${state2}`;
       const known = diffed?.key === key3 ? diffed : null;
-      const tracked = known || !base ? [] : await changedFiles(repo.root, base);
-      let files = known?.files ?? [.../* @__PURE__ */ new Set([...tracked ?? [], ...untracked.sort()])];
+      const tracked = known || !base ? { files: [], gone: [] } : await changedFiles(repo.root, base);
+      let files = known?.files ?? [.../* @__PURE__ */ new Set([...tracked?.files ?? [], ...untracked.sort()])];
+      const gone = known?.gone ?? new Set(tracked?.gone);
+      for (const path of untracked) gone.delete(path);
       const cut = files.length > LIMITS.maxLights;
       if (cut) {
         if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first`);
@@ -3562,7 +3571,7 @@ ${state2}`;
       }
       wasCut = cut;
       const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : /* @__PURE__ */ new Map());
-      diffed = tracked && read && !cut ? { key: key3, files, hunks: read } : null;
+      diffed = tracked && read && !cut ? { key: key3, files, gone, hunks: read } : null;
       const hunks = new Map(read);
       const taken = stack.adopted(branch);
       if (taken.length > 0) {
@@ -3587,6 +3596,7 @@ ${state2}`;
           await code.sync();
         }
         for (const path of files) {
+          if (gone.has(path) ? existsSync3(join9(repo.root, path)) : !isInside(path)) continue;
           const names = await code.changedSymbols(path, base, hunks.get(path));
           if (names) symbols.set(path, names);
         }
@@ -3595,6 +3605,7 @@ ${state2}`;
       const lights = files.map((path) => {
         let modified;
         try {
+          if (gone.has(path)) throw new Error("deleted");
           modified = statSync4(join9(repo.root, path)).mtimeMs;
           deletedAt.delete(path);
         } catch {
@@ -4213,11 +4224,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const sleep2 = (ms) => new Promise((resolve5) => setTimeout(resolve5, ms));
   const digest = (text2) => createHash5("sha1").update(text2).digest("base64url");
+  const isInside = (path) => repoRelative(repo, join9(repo.root, path)) === path;
   const readOwn = (path) => {
     const full = join9(repo.root, path);
     try {
       const stat = lstatSync2(full);
       if (!stat.isFile()) return { error: "not a regular file" };
+      if (!isInside(path)) return { error: "behind a linked folder" };
       if (stat.size > (isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxCodeBytes)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
       const text2 = readFileSync7(full, "utf8");
       return text2.includes("\0") ? { error: "a binary file" } : { text: text2 };
@@ -4236,8 +4249,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
     if (!own.lights.some((light) => light.kind === "edit" && light.path === request2.path)) return send({ error: `${me} has no unmerged change to ${request2.path}` });
     if (secretFile(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
-    const disk = readOwn(request2.path);
-    if ("error" in disk) return send({ error: `${me}'s ${request2.path} is ${disk.error}` });
+    const onDisk = readOwn(request2.path);
+    if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
+    const ignored = await isIgnored(repo.root, request2.path);
+    if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored` });
+    const disk = ignored ? { text: null } : onDisk;
     if (await isUnmerged(repo.root, request2.path)) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = await baseCommit(repo.root) ?? "";
     const before = base ? await fileAt(repo.root, base, request2.path) : null;
@@ -4894,7 +4910,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!path || path.startsWith("/") || path.includes("\\") || path.split("/").some((part) => part === "" || part === "." || part === "..")) return "is not a path inside this repository";
     if (NEVER_ADOPTED.test(path)) return "is a hidden file or one an agent reads as instructions: coop never writes those from another machine";
     if (secretFile(path)) return "looks like it holds secrets: coop never writes it";
-    if (repoRelative(repo, join9(repo.root, path)) !== path) return "leads out of this repository through a link";
+    if (!isInside(path)) return "leads out of this repository through a link";
     try {
       if (!lstatSync2(join9(repo.root, path)).isFile()) return "is not a regular file here";
     } catch {
@@ -5033,7 +5049,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const { path, because, named: named2 } = next;
         if (got.has(path) || skipped.some((item) => item.path === path)) continue;
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who3);
-        const ignored = (await gitResult(repo.root, ["check-ignore", "-q", "--", path])).code === 0;
+        const ignored = await isIgnored(repo.root, path);
         const problem = unsafeToWrite(path) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? takenElsewhere(peer, path);
         if (problem && named2) return fail(`${path} ${problem}`, who3);
         if (problem) {

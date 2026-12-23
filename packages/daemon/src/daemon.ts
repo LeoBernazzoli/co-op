@@ -57,6 +57,7 @@ import {
   headCommit,
   hunksBetween,
   isClean,
+  isIgnored,
   knownFiles,
   isUnmerged,
   mainRef,
@@ -804,7 +805,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** The last scan's answer from `git diff`, and what it holds for. */
-  let diffed: { key: string; files: string[]; hunks: Map<string, FileHunks> } | null = null;
+  let diffed: { key: string; files: string[]; gone: Set<string>; hunks: Map<string, FileHunks> } | null = null;
 
   const scanOnce = async (): Promise<void> => {
     try {
@@ -819,8 +820,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Nothing changed since the last scan, by git's own signs: neither did the differences.
       const key = `${base}\n${state}`;
       const known = diffed?.key === key ? diffed : null;
-      const tracked = known || !base ? [] : await changedFiles(repo.root, base);
-      let files = known?.files ?? [...new Set([...(tracked ?? []), ...untracked.sort()])];
+      const tracked = known || !base ? { files: [], gone: [] } : await changedFiles(repo.root, base);
+      let files = known?.files ?? [...new Set([...(tracked?.files ?? []), ...untracked.sort()])];
+      // Deleted to git. What is on disk there all the same is ignored, or behind a link: nothing is told of it.
+      const gone = known?.gone ?? new Set(tracked?.gone);
+      for (const path of untracked) gone.delete(path);
       const cut = files.length > LIMITS.maxLights;
       if (cut) {
         if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first`);
@@ -828,7 +832,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       wasCut = cut;
       const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>());
-      diffed = tracked && read && !cut ? { key, files, hunks: read } : null;
+      diffed = tracked && read && !cut ? { key, files, gone, hunks: read } : null;
       const hunks = new Map(read);
       const taken = stack.adopted(branch);
       if (taken.length > 0) {
@@ -855,6 +859,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           await code.sync();
         }
         for (const path of files) {
+          if (gone.has(path) ? existsSync(join(repo.root, path)) : !isInside(path)) continue;
           const names = await code.changedSymbols(path, base, hunks.get(path));
           if (names) symbols.set(path, names);
         }
@@ -865,6 +870,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // an agent's Edit, a shell command, or the developer's editor.
         let modified: number;
         try {
+          if (gone.has(path)) throw new Error('deleted');
           modified = statSync(join(repo.root, path)).mtimeMs;
           deletedAt.delete(path);
         } catch {
@@ -1637,6 +1643,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   const digest = (text: string): string => createHash('sha1').update(text).digest('base64url');
 
+  /** Whether `path` is where it says, and not somewhere else through a linked file or folder. */
+  const isInside = (path: string): boolean => repoRelative(repo, join(repo.root, path)) === path;
+
   /** This checkout's copy of a file: its text, null when it is not there, or why it cannot be used. */
   const readOwn = (path: string): { text: string | null } | { error: string } => {
     const full = join(repo.root, path);
@@ -1644,6 +1653,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Never through a link: it could lead out of the repository.
       const stat = lstatSync(full);
       if (!stat.isFile()) return { error: 'not a regular file' };
+      if (!isInside(path)) return { error: 'behind a linked folder' };
       if (stat.size > (isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxCodeBytes)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
       const text = readFileSync(full, 'utf8');
       return text.includes('\0') ? { error: 'a binary file' } : { text };
@@ -1669,8 +1679,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
     if (!own.lights.some((light) => light.kind === 'edit' && light.path === request.path)) return send({ error: `${me} has no unmerged change to ${request.path}` });
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
-    const disk = readOwn(request.path);
-    if ('error' in disk) return send({ error: `${me}'s ${request.path} is ${disk.error}` });
+    const onDisk = readOwn(request.path);
+    if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
+    const ignored = await isIgnored(repo.root, request.path);
+    if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored` });
+    // Taken out of git and still on disk: to the branch it is deleted, and what is on disk stays here.
+    const disk = ignored ? { text: null } : onDisk;
     // On disk it holds conflict markers, or half of each side: nobody's version.
     if (await isUnmerged(repo.root, request.path)) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
     const base = (await baseCommit(repo.root)) ?? '';
@@ -2492,7 +2506,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (NEVER_ADOPTED.test(path)) return 'is a hidden file or one an agent reads as instructions: coop never writes those from another machine';
     if (secretFile(path)) return 'looks like it holds secrets: coop never writes it';
     // Through a linked directory the file would land somewhere else.
-    if (repoRelative(repo, join(repo.root, path)) !== path) return 'leads out of this repository through a link';
+    if (!isInside(path)) return 'leads out of this repository through a link';
     try {
       if (!lstatSync(join(repo.root, path)).isFile()) return 'is not a regular file here';
     } catch {
@@ -2678,7 +2692,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (got.has(path) || skipped.some((item) => item.path === path)) continue;
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who);
         // A file git ignores here would be written where no diff and no commit ever shows it.
-        const ignored = (await gitResult(repo.root, ['check-ignore', '-q', '--', path])).code === 0;
+        const ignored = await isIgnored(repo.root, path);
         const problem = unsafeToWrite(path) ?? (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ?? takenElsewhere(peer, path);
         if (problem && named) return fail(`${path} ${problem}`, who);
         if (problem) {

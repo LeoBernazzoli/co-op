@@ -586,7 +586,7 @@ Knowing that a teammate is changing a function does not tell you what they wrote
 What a sharing checkout gives, and to whom:
 
 - only on request, to a checkout in the same room, through the relay, which passes the text on and stores none of it;
-- only files it has changed against `main`, as they are on disk at that moment: never the rest of the repository, never a file over 200 KB (of a lock file up to 8 MB, only the lines changed since a commit of `main` that both checkouts have), a binary file, a symbolic link, a file with merge conflicts not resolved yet, or a file whose name says it holds secrets (the list is below);
+- only files it has changed against `main`, as they are on disk at that moment: never the rest of the repository, never a file over 200 KB (of a lock file up to 8 MB, only the lines changed since a commit of `main` that both checkouts have), a binary file, a symbolic link or anything behind a linked folder, a file with merge conflicts not resolved yet, or a file whose name says it holds secrets (the list is below). A file you took out of git and ignore is deleted to them, whatever is on your disk;
 - every answer is written to that checkout's own log (`.git/coop/daemon.log`).
 
 A file's name says it holds secrets, in capitals or not, when it is one of these:

@@ -86,7 +86,7 @@ test('one git status gives branch, HEAD and new files, in a repository without c
   await gitResult(alice, ['merge', 'other']);
   const conflicted = await treeStatus(alice);
   assert.equal(conflicted.branch, 'feat/alice');
-  assert.deepEqual(await changedFiles(alice, base), ['a b.txt']);
+  assert.deepEqual(await changedFiles(alice, base), { files: ['a b.txt'], gone: [] });
   // Its path is read from the line too: a change there is a change of state.
   utimesSync(join(alice, 'a b.txt'), 1, 1);
   assert.notEqual((await treeStatus(alice)).state, conflicted.state);
