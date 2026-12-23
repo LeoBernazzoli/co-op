@@ -1,8 +1,10 @@
 name: ci
 
-# Pull requests run on Linux only, so their checks answer in a minute or two.
+# Pull requests run on Linux only, so their checks answer in about a minute.
 # macOS and Windows runners are slower to start and to run: they run after a
 # merge to main and every Monday, and never block a pull request.
+# The test files are divided over several machines (parts), and each machine
+# runs a few at once. By hand on a branch: `gh workflow run ci.yml --ref <branch>`.
 
 on:
   push:
@@ -20,18 +22,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  part:
+    name: ${{ matrix.os }} ${{ matrix.node }}, part ${{ matrix.part }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
         node: [22, 24]
-        # GitHub cancels a job that finds no macOS runner in 15 minutes: one of them, not two, and Intel, because the arm64 ones run out.
+        part: [1, 2, 3, 4]
+        # GitHub cancels a job that finds no macOS runner in 15 minutes: few of them, and Intel, because the arm64 ones run out.
         exclude:
-          - os: macos-15-intel
-            node: 22
+          - { os: macos-15-intel, node: 22 }
+          - { os: macos-15-intel, part: 3 }
+          - { os: macos-15-intel, part: 4 }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -40,7 +45,27 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
-      - run: npm test
+        if: matrix.part == 1
+      - run: npm run build
       # The plugin is installed by copying its folder: what is committed must be what the sources build.
       - name: plugin/dist is up to date
+        if: matrix.part == 1
         run: git diff --exit-code -- plugin/dist/coop.mjs plugin/dist/graph.mjs plugin/dist/view.html
+      - run: node --test --test-concurrency=3 --test-shard=${{ matrix.part }}/${{ startsWith(matrix.os, 'macos') && 2 || 4 }} "test/*.test.mjs"
+        env:
+          # On Windows the runner's own temporary folder is on a faster disk than the user's.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+
+  # The names main's branch protection asks for: green when every part is.
+  test:
+    name: test (ubuntu-latest, ${{ matrix.node }})
+    if: always() && github.event_name == 'pull_request'
+    needs: part
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        node: [22, 24]
+    steps:
+      - run: test "${{ needs.part.result }}" = success

@@ -29,6 +29,6 @@ jobs:
     steps:
       - run: |
           # A job that never got a runner has no steps; one that someone cancelled has.
-          jobs=$(gh run view "$RUN" --json jobs --jq '[.jobs[] | select(.conclusion != "success")] | if length > 0 and all(.conclusion == "cancelled" and (.steps | length) == 0) then "retry" else "leave" end')
+          jobs=$(gh run view "$RUN" --json jobs --jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")] | if length > 0 and all(.conclusion == "cancelled" and (.steps | length) == 0) then "retry" else "leave" end')
           echo "$jobs"
           if [ "$jobs" = retry ]; then gh run rerun "$RUN" --failed; fi
