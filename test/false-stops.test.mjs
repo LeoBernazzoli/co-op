@@ -1,0 +1,125 @@
+// Ordinary git situations where git merges without a conflict, so nobody is stopped (#188). Beside each, the same
+// situation with a real clash, which still is.
+import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+
+const fn = (name) => `export function ${name}() {\n  const a = 1;\n  const b = 2;\n  return 1;\n}\n\n`;
+const A = 'src/a.ts';
+const B = 'src/b.ts';
+const FILES = { [A]: fn('one') + fn('two') + fn('three'), [B]: fn('b1') + fn('b2') };
+const LINE = 'one() {\n  const a = 1;';
+const HERS = 'one() {\n  const a = 111;';
+
+async function start(t, { share = true, files = FILES } = {}) {
+  const world = await makeWorld(files, ['alice', 'bob']);
+  const relay = await startRelay(world.dir, 'tok');
+  const devs = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', share ? { COOP_SHARE_CODE: 'true' } : {}));
+  t.after(async () => {
+    for (const dev of devs) await dev.stop();
+    await relay.stop();
+    world.cleanup();
+  });
+  for (const dev of devs) {
+    await dev.hook('SessionStart');
+    await waitFor(async () => {
+      const { connected, graph } = await dev.who();
+      return connected && graph.available && !graph.indexing;
+    }, { timeoutMs: 20_000, what: `${dev.name} on the board` });
+  }
+  return { world, alice: devs[0], bob: devs[1] };
+}
+
+const read = (dev, path) => readFileSync(join(dev.clone, path), 'utf8');
+const put = (dev, path, from, to) => writeFileSync(join(dev.clone, path), read(dev, path).replace(from, to));
+const commit = (dev) => git(dev.clone, 'commit', '-qam', 'work');
+const push = (dev) => git(dev.clone, 'push', '-qf', 'origin', 'HEAD');
+
+/** Waits until `dev` sees `other`'s board as it is now, and `dev`'s own is up to date too. */
+async function settled(dev, other) {
+  const { own } = await other.who();
+  const plain = (lights) => JSON.stringify(lights.map(({ path, touchedAt, commit }) => [path, touchedAt, commit]));
+  await waitFor(async () => plain((await dev.who()).peers.find((peer) => peer.user === other.name)?.lights ?? []) === plain(own), { what: `${dev.name} to see ${other.name}'s board` });
+}
+
+let sessions = 0;
+/** Whether an agent with nothing told yet is stopped before this edit. */
+async function stopped(dev, file, from, to) {
+  assert.ok(read(dev, file).includes(from), 'the text to change is there');
+  const { json } = await dev.hook('PreToolUse', { session: `s${++sessions}`, tool: 'Edit', file, toolInput: { old_string: from, new_string: to } });
+  return json?.hookSpecificOutput?.permissionDecision === 'deny';
+}
+
+/** A commit on origin's main; `files` by path. */
+async function onMain(world, files, ...options) {
+  const seed = join(world.dir, 'seed');
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(seed, path)), { recursive: true });
+    writeFileSync(join(seed, path), text);
+  }
+  await git(seed, 'add', '-A');
+  await git(seed, '-c', 'user.name=S', '-c', 'user.email=s@example.invalid', 'commit', '-qm', 'main moves', ...options);
+  await git(seed, 'push', '-qf', 'origin', 'main');
+}
+
+for (const share of [true, false]) {
+  test(`two people on one branch: each goes on in the lines they both have, ${share ? 'with' : 'without'} code sharing`, async (t) => {
+    const { alice, bob } = await start(t, { share });
+    put(alice, A, LINE, HERS);
+    await commit(alice);
+    await push(alice);
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'checkout', '-q', '--detach', 'origin/feat/alice');
+    await settled(alice, bob);
+    await settled(bob, alice);
+    assert.equal(await stopped(alice, A, 'a = 111', 'a = 1112'), false, 'her own line');
+    assert.equal(await stopped(bob, A, 'a = 111', 'a = 5'), false, 'a line he has as she has it');
+
+    // She goes on, committed or not: now it is a clash.
+    put(alice, A, 'a = 111', 'a = 1112');
+    await settled(bob, alice);
+    assert.equal(await stopped(bob, A, 'a = 111', 'a = 5'), true, 'not committed');
+    await commit(alice);
+    await settled(bob, alice);
+    assert.equal(await stopped(bob, A, 'a = 111', 'a = 5'), true, 'committed, and not here');
+  });
+
+  test(`the other's pushed branch merged into one's own, ${share ? 'with' : 'without'} code sharing`, async (t) => {
+    const { alice, bob } = await start(t, { share });
+    put(alice, A, LINE, HERS);
+    await alice.who();
+    await commit(alice);
+    await push(alice);
+    put(bob, B, 'return 1', 'return 5');
+    await commit(bob);
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/feat/alice');
+    await bob.who();
+    // Her daemon has not looked at the working tree since she committed; his merge commit is not known in her checkout.
+    await waitFor(async () => {
+      const { port, secret } = JSON.parse(readFileSync(join(alice.clone, '.git/coop/daemon.json'), 'utf8'));
+      const board = await (await fetch(`http://127.0.0.1:${port}/board`, { headers: { 'x-coop-secret': secret } })).json();
+      return board.peers.find((peer) => peer.user === 'bob')?.lights.some((light) => light.path === A && light.commit);
+    }, { what: 'alice to see his merge' });
+    assert.equal(await stopped(alice, A, 'a = 111', 'a = 1112'), false);
+    put(bob, A, 'a = 111', 'a = 5');
+    await commit(bob);
+    await settled(alice, bob);
+    assert.equal(await stopped(alice, A, 'a = 111', 'a = 1112'), true, 'he changed that line after the merge');
+  });
+}
+
+test('the same change made twice, without a common commit, is still compared from main', async (t) => {
+  const { alice, bob } = await start(t);
+  put(alice, A, LINE, HERS);
+  await commit(alice);
+  await push(alice);
+  await git(bob.clone, 'fetch', '-q');
+  put(bob, B, 'return 1', 'return 5');
+  await commit(bob);
+  await git(bob.clone, 'cherry-pick', 'origin/feat/alice');
+  await settled(alice, bob);
+  assert.equal(await stopped(alice, A, 'a = 111', 'a = 1112'), true);
+});

@@ -649,6 +649,21 @@ export async function fileSteps(root: string, from: string, to: string, path: st
   return commits.map((commit, i) => ({ commit, before: texts[i] as string | null, after: texts[i + 1] as string | null }));
 }
 
+/** The newest commits of `base..head`, the newest first, and which of them last changed each file. Names cut to 12 digits, for the board. */
+export async function branchCommits(root: string, base: string, head: string): Promise<{ commits: string[]; last: Map<string, string> }> {
+  // -c: a merge counts for the files it made different from both sides.
+  const log = await tryGit(root, ['log', '--topo-order', '--no-show-signature', '-n', String(LIMITS.maxCommits), '-c', '--no-renames', '--name-only', '--format=%x00%H', `${base}..${head}`]);
+  const commits: string[] = [];
+  const last = new Map<string, string>();
+  for (const entry of splitNul(log)) {
+    const [name = '', ...files] = entry.split('\n').filter(Boolean);
+    const commit = name.slice(0, 12);
+    commits.push(commit);
+    for (const file of files) if (!last.has(file)) last.set(file, commit);
+  }
+  return { commits, last };
+}
+
 export async function headCommit(root: string): Promise<string | null> {
   return (await tryGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD']))?.trim() || null;
 }

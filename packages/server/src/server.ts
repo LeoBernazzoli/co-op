@@ -85,11 +85,11 @@ export function isLoopback(host: string): boolean {
   return host === 'localhost' || host === '::1' || host.startsWith('127.');
 }
 
-/** The `built_on` column: whose work the branch is built on, and `taking` next to it. */
-const stackFromRow = (row: Row): Pick<Presence, 'builtOn' | 'taking'> => {
+/** The `built_on` column: whose work the branch is built on, with `taking` and `commits` next to it. */
+const stackFromRow = (row: Row): Pick<Presence, 'builtOn' | 'taking' | 'commits'> => {
   if (typeof row.built_on !== 'string' || !row.built_on) return {};
-  const { taking, ...builtOn } = JSON.parse(row.built_on);
-  return { ...(builtOn.clientId ? { builtOn } : {}), ...(taking ? { taking } : {}) };
+  const { taking, commits, ...builtOn } = JSON.parse(row.built_on);
+  return { ...(builtOn.clientId ? { builtOn } : {}), ...(taking ? { taking } : {}), ...(commits ? { commits } : {}) };
 };
 
 const presenceFromRow = (row: Row): Presence => ({
@@ -236,7 +236,7 @@ class Store {
            version = excluded.version, online = excluded.online, updated_at = excluded.updated_at, code = excluded.code,
            built_on = excluded.built_on`,
       )
-      .run(room, p.clientId, p.user, p.branch, p.what, JSON.stringify(p.lights), p.version, p.online ? 1 : 0, p.updatedAt, p.code ? 1 : 0, p.builtOn || p.taking ? JSON.stringify({ ...p.builtOn, taking: p.taking }) : '');
+      .run(room, p.clientId, p.user, p.branch, p.what, JSON.stringify(p.lights), p.version, p.online ? 1 : 0, p.updatedAt, p.code ? 1 : 0, p.builtOn || p.taking || p.commits ? JSON.stringify({ ...p.builtOn, taking: p.taking, commits: p.commits }) : '');
   }
 
   /** Whether the person's other checkouts already are all that one person can have on this board. */

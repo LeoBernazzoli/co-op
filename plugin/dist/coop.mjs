@@ -28,6 +28,8 @@ var LIMITS = {
   maxCodeRequestsPerHour: 3e3,
   /** The most files of a teammate's unmerged work one checkout builds on at a time. */
   maxAdopted: 40,
+  /** The most commits of a branch that are named to the others, the newest ones. */
+  maxCommits: 50,
   /** The most teammates one branch builds on at a time. All of them travel: a ring must not hide in one left out. */
   maxBuiltOn: 8,
   maxPlanText: 2e4,
@@ -68,11 +70,13 @@ function sanitizePresenceUpdate(raw) {
       kind: l.kind === "intent" ? "intent" : "edit",
       areas: (Array.isArray(l.areas) ? l.areas : []).slice(0, LIMITS.maxAreas).map((a) => text(a, LIMITS.maxAreaLength)).filter(Boolean),
       ...symbols.length ? { symbols } : {},
-      touchedAt: typeof l.touchedAt === "number" && Number.isFinite(l.touchedAt) ? Math.max(0, l.touchedAt) : 0
+      touchedAt: typeof l.touchedAt === "number" && Number.isFinite(l.touchedAt) ? Math.max(0, l.touchedAt) : 0,
+      ...isCommit(l.commit) ? { commit: l.commit } : {}
     });
   }
   const builtOn = sanitizeBuiltOn(r.builtOn);
   const taking = validId(r.taking);
+  const commits = (Array.isArray(r.commits) ? r.commits : []).slice(0, LIMITS.maxCommits).filter(isCommit);
   return {
     branch: text(r.branch, LIMITS.maxBranchLength),
     what: text(r.what, LIMITS.maxWhatLength),
@@ -80,6 +84,7 @@ function sanitizePresenceUpdate(raw) {
     ...r.code === true ? { code: true } : {},
     ...builtOn ? { builtOn } : {},
     ...taking ? { taking } : {},
+    ...commits.length ? { commits } : {},
     version: Number.isSafeInteger(r.version) ? r.version : 0
   };
 }
@@ -604,6 +609,18 @@ async function fileSteps(root, from, to, path, most = 50) {
   if (texts.length !== names.length) return [];
   return commits.map((commit, i) => ({ commit, before: texts[i], after: texts[i + 1] }));
 }
+async function branchCommits(root, base, head) {
+  const log = await tryGit(root, ["log", "--topo-order", "--no-show-signature", "-n", String(LIMITS.maxCommits), "-c", "--no-renames", "--name-only", "--format=%x00%H", `${base}..${head}`]);
+  const commits = [];
+  const last = /* @__PURE__ */ new Map();
+  for (const entry of splitNul(log)) {
+    const [name = "", ...files] = entry.split("\n").filter(Boolean);
+    const commit = name.slice(0, 12);
+    commits.push(commit);
+    for (const file of files) if (!last.has(file)) last.set(file, commit);
+  }
+  return { commits, last };
+}
 async function headCommit(root) {
   return (await tryGit(root, ["rev-parse", "--verify", "--quiet", "HEAD"]))?.trim() || null;
 }
@@ -953,7 +970,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+634d89b42f" : "dev";
+var BUILD = true ? "1.4.0+feb78c03b6" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3463,6 +3480,7 @@ async function runDaemon(repo, origin) {
   const stack = new Stack(repo, log);
   let ownBase = null;
   let ownFork = null;
+  let ownCommits = { range: "", commits: [], last: /* @__PURE__ */ new Map() };
   const fileStepsOf = /* @__PURE__ */ new Map();
   const seenIn = /* @__PURE__ */ new Set();
   const landedOn = /* @__PURE__ */ new WeakMap();
@@ -3541,7 +3559,7 @@ async function runDaemon(repo, origin) {
       return { clientId: from, user: asSent(files[0]?.user ?? ""), files: files.map(({ path, hash }) => ({ path, hash })) };
     });
     const builtOn = first ? { ...first, ...also.length ? { also } : {} } : null;
-    let update = { branch: own.branch, what: currentWhat(), lights: own.lights, ...config?.shareCode ? { code: true } : {}, ...builtOn ? { builtOn } : {}, ...adopting ? { taking: adopting } : {} };
+    let update = { branch: own.branch, what: currentWhat(), lights: own.lights, ...config?.shareCode ? { code: true } : {}, ...builtOn ? { builtOn } : {}, ...adopting ? { taking: adopting } : {}, ...ownCommits.commits.length ? { commits: ownCommits.commits } : {} };
     let body = JSON.stringify(update);
     const tooLarge = () => Buffer.byteLength(body) > LIMITS.maxMessageBytes - 1024;
     if (tooLarge()) body = JSON.stringify(update = { ...update, lights: update.lights.map(({ symbols: _, ...light }) => light) });
@@ -3583,6 +3601,12 @@ async function runDaemon(repo, origin) {
     return scanNext;
   };
   let diffed = null;
+  const readCommits = async (fork, at) => {
+    const range = `${fork}..${at}`;
+    if (range !== ownCommits.range) ownCommits = { range, ...fork && at && fork !== at ? await branchCommits(repo.root, fork, at) : { commits: [], last: /* @__PURE__ */ new Map() } };
+  };
+  let readingCommits = null;
+  const freshCommits = () => readingCommits ??= Promise.all([baseCommit(repo.root), headCommit(repo.root)]).then(([fork, at]) => readCommits(fork, at)).finally(() => readingCommits = null);
   const scanOnce = async () => {
     try {
       const asked = treeStatus(repo.root);
@@ -3592,6 +3616,7 @@ async function runDaemon(repo, origin) {
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
       ownFork = fork;
+      await readCommits(fork, at);
       const key3 = `${base}
 ${state2}`;
       const known = diffed?.key === key3 ? diffed : null;
@@ -3651,7 +3676,8 @@ ${state2}`;
         const named2 = secret2 ? void 0 : symbols.get(path)?.filter((name) => !credentialShaped(name));
         const names = named2?.length ? named2 : void 0;
         const areas = [];
-        return { nodeId: path, path, kind: "edit", areas, ...names ? { symbols: names } : {}, touchedAt: Math.round(modified + clockOffset) };
+        const commit = state2.includes(` ${path}\0`) ? void 0 : ownCommits.last.get(path);
+        return { nodeId: path, path, kind: "edit", areas, ...names ? { symbols: names } : {}, touchedAt: Math.round(modified + clockOffset), ...commit ? { commit } : {} };
       });
       for (const path of deletedAt.keys()) if (!files.includes(path)) deletedAt.delete(path);
       for (const light of lights) {
@@ -4063,7 +4089,9 @@ ${state2}`;
     const text2 = lines.filter(Boolean).join("\n");
     return text2 ? { hookSpecificOutput: { hookEventName: event, additionalContext: text2 } } : null;
   };
-  const planOverlaps = (now) => (ownPlan?.nodes ?? []).map((node) => ({ path: node, hits: hitsOn(node, peers.values(), now) })).filter((o) => o.hits.length > 0);
+  const isHere = (light) => light.commit !== void 0 && ownCommits.commits.includes(light.commit);
+  const hitsOf = (path, now) => hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light));
+  const planOverlaps = (now) => (ownPlan?.nodes ?? []).map((node) => ({ path: node, hits: hitsOf(node, now) })).filter((o) => o.hits.length > 0);
   const nearHits = (path, targets) => {
     const relations = code?.relations(path, targets) ?? [];
     if (relations.length === 0) return [];
@@ -4071,7 +4099,7 @@ ${state2}`;
     const taken = new Set(stack.adopted(own.branch).flatMap((item) => within(item.path).map((on) => `${on.clientId}|${item.path}`)));
     for (const peer of peers.values()) {
       for (const light of peer.lights) {
-        if (light.kind !== "edit" || light.path === path || taken.has(`${peer.clientId}|${light.path}`)) continue;
+        if (light.kind !== "edit" || light.path === path || isHere(light) || taken.has(`${peer.clientId}|${light.path}`)) continue;
         const theirs = (light.symbols ?? []).filter((name) => name !== TOP_LEVEL);
         for (const relation of relations) {
           if (theirs.length === 0) {
@@ -4093,14 +4121,16 @@ ${state2}`;
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason }
   });
   const checkEdit = async (s, { tool, call, path }, now) => {
-    const hits = hitsOn(path, peers.values(), now);
+    const unknown = hitsOn(path, peers.values(), now).some(({ light }) => light.commit && !isHere(light));
     const builtOn = new Set(within(path).map((on) => on.clientId));
     const targets = code?.editTargets(tool, call, path) ?? null;
     const deadline = sleep2(TRIAL_WAIT_MS);
     const [forecasts, broken] = await Promise.all([
       Promise.race([forecastEdit(tool, call, path), deadline.then(() => /* @__PURE__ */ new Map())]),
-      checkImports(deadline, { path, tool, call })
+      checkImports(deadline, { path, tool, call }),
+      unknown && Promise.race([freshCommits(), deadline])
     ]);
+    const hits = hitsOf(path, now);
     await noteLanded([path], deadline, (id) => builtOn.add(id));
     const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
     const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path)).map((hit) => hit.peer.clientId));
@@ -4193,7 +4223,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const builtOn = new Set(within(path).map((on) => on.clientId));
           for (const { peer, light } of sharingOn(path)) void theirVersion(peer, light);
           await noteLanded([path], sleep2(TRIAL_WAIT_MS), (id) => builtOn.add(id));
-          return context("PreToolUse", [...takeMail(s), noteRead(s, path, hitsOn(path, peers.values(), now), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
+          return context("PreToolUse", [...takeMail(s), noteRead(s, path, hitsOf(path, now), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
         if (!edits.length) return null;
         const verdicts = await Promise.all(edits.map((edit) => checkEdit(s, edit, now)));
@@ -4525,17 +4555,20 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const sameText = (base, theirs) => toLf(base) === (theirs.status === "deleted" ? null : toLf(theirs.text));
   const startOf = (path) => {
     let asked;
-    return () => asked ??= baseCommit(repo.root).then(async (ours) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : fileAt(repo.root, ours, path)) : null }));
+    return () => asked ??= Promise.all([baseCommit(repo.root), freshCommits()]).then(async ([ours]) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : fileAt(repo.root, ours, path)) : null }));
   };
+  const sharedCommit = (peer) => ownCommits.commits.find((commit) => peer.commits?.includes(commit));
   const sharedBase = async (path, theirs, peer, startHere = startOf(path)) => {
     const snapshot = sharedSnapshot(path, peer);
     if (snapshot !== void 0) return snapshot;
     const { ours, text: atOurs } = await startHere();
     if (!ours) return null;
-    if (!theirs.base || ours === theirs.base) return atOurs;
-    const from = await commonBase(repo.root, ours, theirs.base) ?? ours;
-    const start = await fileAt(repo.root, from, path);
-    const to = from === ours ? await headCommit(repo.root) ?? ours : ours;
+    const sameMain = !theirs.base || ours === theirs.base;
+    const main2 = sameMain ? ours : await commonBase(repo.root, ours, theirs.base) ?? ours;
+    const from = sharedCommit(peer) ?? main2;
+    const start = from === ours ? atOurs : await fileAt(repo.root, from, path);
+    if (sameMain) return start;
+    const to = main2 === ours ? await headCommit(repo.root) ?? ours : ours;
     const range = `${from}..${to}|${path}`;
     const size2 = Math.max(start?.length ?? 0, theirs.text.length);
     const large = size2 > LIMITS.maxCodeBytes;
@@ -4614,7 +4647,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? "theirs is a binary file" : theirs.error.includes("too large") ? "theirs is too large" : "");
       const shared2 = sharedSnapshot(path, peer);
       const text2 = digest(mine.text ?? "\0");
-      const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${stack.adopted(own.branch).find((item) => item.path === path)?.baseHash ?? ""}|${ownFork}`;
+      const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${stack.adopted(own.branch).find((item) => item.path === path)?.baseHash ?? ""}|${ownFork}|${sharedCommit(peer) ?? ""}`;
       if (triedAt.get(key3) === state2) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       triedAt.set(key3, state2);

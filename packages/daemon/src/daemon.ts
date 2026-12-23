@@ -41,6 +41,7 @@ import { byNamespace, movesFreely, packageFolder, resolveAmong, rewrites } from 
 import { LocalGraph, loadAliases } from './codegraph.ts';
 import {
   baseCommit,
+  branchCommits,
   changedFiles,
   commitWithFiles,
   commitsSince,
@@ -106,6 +107,7 @@ import {
   type Unfit,
   type DecisionHit,
   type EditForecast,
+  type Hit,
   type NearHit,
   type PlanOverlap,
   type SessionState,
@@ -651,6 +653,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let ownBase: string | null = null;
   /** The commit of main this branch is on, as of the last scan. */
   let ownFork: string | null = null;
+  /** The branch's own commits, as of the last scan, and the range they were read from. */
+  let ownCommits: Awaited<ReturnType<typeof branchCommits>> & { range: string } = { range: '', commits: [], last: new Map() };
   /** What commits made of a file, by range and path: see `sharedBase`. */
   const fileStepsOf = new Map<string, ReturnType<typeof fileSteps>>();
   /** Commits seen in a teammate's version of a file: still theirs when they rewrite those lines later. */
@@ -754,7 +758,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return { clientId: from, user: asSent(files[0]?.user ?? ''), files: files.map(({ path, hash }) => ({ path, hash })) };
     });
     const builtOn = first ? { ...first, ...(also.length ? { also } : {}) } : null;
-    let update = { branch: own.branch, what: currentWhat(), lights: own.lights, ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}) };
+    let update = { branch: own.branch, what: currentWhat(), lights: own.lights, ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}), ...(ownCommits.commits.length ? { commits: ownCommits.commits } : {}) };
     let body = JSON.stringify(update);
     // Too large for the relay: first without the declarations (the whole files are then assumed), then with fewer files.
     const tooLarge = () => Buffer.byteLength(body) > LIMITS.maxMessageBytes - 1024;
@@ -818,6 +822,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** The last scan's answer from `git diff`, and what it holds for. */
   let diffed: { key: string; files: string[]; gone: Set<string>; hunks: Map<string, FileHunks> } | null = null;
 
+  const readCommits = async (fork: string | null, at: string | null): Promise<void> => {
+    const range = `${fork}..${at}`;
+    if (range !== ownCommits.range) ownCommits = { range, ...(fork && at && fork !== at ? await branchCommits(repo.root, fork, at) : { commits: [], last: new Map() }) };
+  };
+  let readingCommits: Promise<void> | null = null;
+  /** The same for a hook: a commit or a pull since the last scan is one a teammate may have too. */
+  const freshCommits = (): Promise<void> =>
+    (readingCommits ??= Promise.all([baseCommit(repo.root), headCommit(repo.root)])
+      .then(([fork, at]) => readCommits(fork, at))
+      .finally(() => (readingCommits = null)));
+
   const scanOnce = async (): Promise<void> => {
     try {
       const asked = treeStatus(repo.root);
@@ -828,6 +843,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
       ownFork = fork;
+      await readCommits(fork, at);
       // Nothing changed since the last scan, by git's own signs: neither did the differences.
       const key = `${base}\n${state}`;
       const known = diffed?.key === key ? diffed : null;
@@ -897,7 +913,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const named = secret ? undefined : symbols.get(path)?.filter((name) => !credentialShaped(name));
         const names = named?.length ? named : undefined;
         const areas: string[] = [];
-        return { nodeId: path, path, kind: 'edit', areas, ...(names ? { symbols: names } : {}), touchedAt: Math.round(modified + clockOffset) };
+        // git status lists the file when it differs from HEAD.
+        const commit = state.includes(` ${path}\0`) ? undefined : ownCommits.last.get(path);
+        return { nodeId: path, path, kind: 'edit', areas, ...(names ? { symbols: names } : {}), touchedAt: Math.round(modified + clockOffset), ...(commit ? { commit } : {}) };
       });
       for (const path of deletedAt.keys()) if (!files.includes(path)) deletedAt.delete(path);
       // A file changed here by any means (a shell command, the developer's editor) is tried against teammates' versions.
@@ -1410,9 +1428,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null;
   };
 
+  /** Whether a teammate's change is a commit this branch has too: the copy here is made from it. */
+  const isHere = (light: Light): boolean => light.commit !== undefined && ownCommits.commits.includes(light.commit);
+  const hitsOf = (path: string, now: number): Hit[] => hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light));
+
   /** Files this checkout's plan names that other checkouts are changing or plan to change. */
   const planOverlaps = (now: number): PlanOverlap[] =>
-    (ownPlan?.nodes ?? []).map((node) => ({ path: node, hits: hitsOn(node, peers.values(), now) })).filter((o) => o.hits.length > 0);
+    (ownPlan?.nodes ?? []).map((node) => ({ path: node, hits: hitsOf(node, now) })).filter((o) => o.hits.length > 0);
 
   /**
    * Other checkouts' changes one step away, in this checkout's graph, from what
@@ -1427,7 +1449,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const taken = new Set(stack.adopted(own.branch).flatMap((item) => within(item.path).map((on) => `${on.clientId}|${item.path}`)));
     for (const peer of peers.values()) {
       for (const light of peer.lights) {
-        if (light.kind !== 'edit' || light.path === path || taken.has(`${peer.clientId}|${light.path}`)) continue;
+        if (light.kind !== 'edit' || light.path === path || isHere(light) || taken.has(`${peer.clientId}|${light.path}`)) continue;
         const theirs = (light.symbols ?? []).filter((name) => name !== TOP_LEVEL);
         for (const relation of relations) {
           if (theirs.length === 0) {
@@ -1457,7 +1479,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     { tool, call, path }: { tool: string; call: Record<string, unknown>; path: string },
     now: number,
   ): Promise<{ path: string; deny?: string; notes: (string | undefined)[]; overlapWith: string[] }> => {
-    const hits = hitsOn(path, peers.values(), now);
+    // A commit of theirs that is not here, as far as the last scan knows.
+    const unknown = hitsOn(path, peers.values(), now).some(({ light }) => light.commit && !isHere(light));
     const builtOn = new Set(within(path).map((on) => on.clientId));
     const targets = code?.editTargets(tool, call, path) ?? null;
     // With a teammate who shares their code, the edit is tried against their version before it is made.
@@ -1465,7 +1488,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const [forecasts, broken] = await Promise.all([
       Promise.race([forecastEdit(tool, call, path), deadline.then((): Awaited<ReturnType<typeof forecastEdit>> => new Map())]),
       checkImports(deadline, { path, tool, call }),
+      unknown && Promise.race([freshCommits(), deadline]),
     ]);
+    const hits = hitsOf(path, now);
     await noteLanded([path], deadline, (id) => builtOn.add(id));
     const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
     const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path)).map((hit) => hit.peer.clientId));
@@ -1577,7 +1602,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           // An edit follows a read: their version is asked for now, so that the trial at the edit does not wait for the link (#43).
           for (const { peer, light } of sharingOn(path)) void theirVersion(peer, light);
           await noteLanded([path], sleep(TRIAL_WAIT_MS), (id) => builtOn.add(id));
-          return context('PreToolUse', [...takeMail(s), noteRead(s, path, hitsOn(path, peers.values(), now), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
+          return context('PreToolUse', [...takeMail(s), noteRead(s, path, hitsOf(path, now), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
         if (!edits.length) return null;
         const verdicts = await Promise.all(edits.map((edit) => checkEdit(s, edit, now)));
@@ -1987,8 +2012,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Where this checkout's work on `path` started: git is asked when it is first needed, once for all the teammates on the file. */
   const startOf = (path: string) => {
     let asked: Promise<{ ours: string | null; text: string | null }> | undefined;
-    return () => (asked ??= baseCommit(repo.root).then(async (ours) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : fileAt(repo.root, ours, path)) : null })));
+    return () => (asked ??= Promise.all([baseCommit(repo.root), freshCommits()]).then(async ([ours]) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : fileAt(repo.root, ours, path)) : null })));
   };
+
+  /** The newest commit both branches have besides main's: one developer pushed it, the other pulled, merged or checked it out. */
+  const sharedCommit = (peer: Presence): string | undefined => ownCommits.commits.find((commit) => peer.commits?.includes(commit));
 
   /** The text of `path` that both this checkout's version and a teammate's come from; null when there was no such file. */
   const sharedBase = async (path: string, theirs: CodeReply, peer: Presence, startHere = startOf(path)): Promise<string | null> => {
@@ -1998,14 +2026,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // this checkout has not fetched: then this checkout's own base is the best guess.
     const { ours, text: atOurs } = await startHere();
     if (!ours) return null;
-    if (!theirs.base || ours === theirs.base) return atOurs;
-    const from = (await commonBase(repo.root, ours, theirs.base)) ?? ours;
-    const start = await fileAt(repo.root, from, path);
+    const sameMain = !theirs.base || ours === theirs.base;
+    const main = sameMain ? ours : ((await commonBase(repo.root, ours, theirs.base)) ?? ours);
+    // shortcut: when each merged a newer main into the shared branch on their own, main's lines count as changed on both sides.
+    const from = sharedCommit(peer) ?? main;
+    const start = from === ours ? atOurs : await fileAt(repo.root, from, path);
+    if (sameMain) return start;
     // One side is on a newer main, which may have the other side's work in it (#105): theirs, on the main
     // this branch is on, or this branch's own commits, on the main they are on. Both sides then have that
     // work, and what they come from is the old main with it. Read from content: a squash has no history.
     // HEAD is asked for: a commit since the last scan is one they may have on main already.
-    const to = from === ours ? ((await headCommit(repo.root)) ?? ours) : ours;
+    const to = main === ours ? ((await headCommit(repo.root)) ?? ours) : ours;
     const range = `${from}..${to}|${path}`;
     const size = Math.max(start?.length ?? 0, theirs.text.length);
     const large = size > LIMITS.maxCodeBytes;
@@ -2112,7 +2143,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? 'theirs is a binary file' : theirs.error.includes('too large') ? 'theirs is too large' : '');
       const shared = sharedSnapshot(path, peer);
       const text = digest(mine.text ?? '\0');
-      const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${stack.adopted(own.branch).find((item) => item.path === path)?.baseHash ?? ''}|${ownFork}`;
+      const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${stack.adopted(own.branch).find((item) => item.path === path)?.baseHash ?? ''}|${ownFork}|${sharedCommit(peer) ?? ''}`;
       if (triedAt.get(key) === state) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       triedAt.set(key, state);
