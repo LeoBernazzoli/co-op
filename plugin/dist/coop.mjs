@@ -1083,7 +1083,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+8c41e2d54a" : "dev";
+var BUILD = true ? "1.4.0+2872b004f9" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5430,6 +5430,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const theirs = new Set(peer.lights.filter((light) => light.kind === "edit").map((light) => light.path));
       const known = await knownFiles(repo.root);
       const aliases = loadAliases(repo.root, known);
+      const spelled = /* @__PURE__ */ new Map();
+      for (const path of /* @__PURE__ */ new Set([...known, ...theirs])) spelled.set(path.toLowerCase(), [...spelled.get(path.toLowerCase()) ?? [], path]);
+      const sameFile = (path) => {
+        const at = (name) => statSync4(join9(repo.root, name), { throwIfNoEntry: false })?.ino;
+        return spelled.get(path.toLowerCase())?.find((other) => other !== path && at(path) !== void 0 && at(other) === at(path));
+      };
       const got = /* @__PURE__ */ new Map();
       const skipped = [];
       const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: "", named: !all }));
@@ -5439,7 +5445,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who3);
         const ignored = await isIgnored(repo.root, path);
         const away = (await findHidden([path])).size > 0;
-        const problem = unsafeToWrite(path) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? (away ? "is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it" : null) ?? takenElsewhere(peer, path);
+        const other = sameFile(path);
+        const problem = (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ?? unsafeToWrite(path) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? (away ? "is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it" : null) ?? takenElsewhere(peer, path);
         if (problem && named3) return fail(`${path} ${problem}`, who3);
         if (problem) {
           skipped.push({ path, why: problem });

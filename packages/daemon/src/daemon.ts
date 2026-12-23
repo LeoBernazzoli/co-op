@@ -3098,6 +3098,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const theirs = new Set(peer.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
       const known = await knownFiles(repo.root);
       const aliases = loadAliases(repo.root, known);
+      const spelled = new Map<string, string[]>();
+      for (const path of new Set([...known, ...theirs])) spelled.set(path.toLowerCase(), [...(spelled.get(path.toLowerCase()) ?? []), path]);
+      /** Another name of the same file, on a disk that does not tell upper from lower case: git would not see that it was renamed. */
+      const sameFile = (path: string): string | undefined => {
+        const at = (name: string) => statSync(join(repo.root, name), { throwIfNoEntry: false })?.ino;
+        return spelled.get(path.toLowerCase())?.find((other) => other !== path && at(path) !== undefined && at(other) === at(path));
+      };
       const got = new Map<string, { reply: CodeReply; because: string }>();
       const skipped: AdoptResult['skipped'] = [];
       // A file that cannot be taken stops the command when it was named, and is left out otherwise.
@@ -3110,7 +3117,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const ignored = await isIgnored(repo.root, path);
         // Nor one a sparse checkout keeps away: it is not deleted here, and `git add -A` would leave what is written out of the commit without a word.
         const away = (await findHidden([path])).size > 0;
+        const other = sameFile(path);
         const problem =
+          (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ??
           unsafeToWrite(path) ??
           (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ??
           (away ? 'is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it' : null) ??
