@@ -497,7 +497,7 @@ export interface RestackResult {
   /** The ref that was merged in, and the merge commit when one was made. */
   onto: string;
   commit?: string;
-  files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean; changed?: boolean }[];
+  files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean }[];
   /** `deleted`: a conflict about the whole file, which this branch (`here`) or the target (`there`) deleted. */
   conflicts: { path: string; count: number; deleted?: 'here' | 'there' }[];
   /**
@@ -1296,7 +1296,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const noteBuilder = (peer: Presence): void => {
     const mine = buildsOn(peer).find((on) => on.clientId === clientId);
     if (!mine || !own.branch) return;
-    const news = stack.confirm(own.branch, peer.clientId, mine.files);
+    const news = stack.confirm(own.branch, peer.clientId, mine.files, peer.branch);
     if (news.length === 0) return;
     const shown = news.slice(0, 4).map(safeName).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
     const order = stack.adopted(own.branch).length ? 'merged before theirs, and after the one it is built on' : 'the one to merge first';
@@ -3416,7 +3416,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (before && before.from !== peer.clientId && mine.text === null) continue;
           const gone = { path, original: mine.text, snapshot: GONE, onFork: GONE, under, added: false, because, text: null };
           if (mine.text === null) writes.push({ ...gone, state: 'same' });
-          else if (mine.text === base) writes.push({ ...gone, remove: true, state: 'deleted' });
+          else if (toLf(mine.text) === toLf(base)) writes.push({ ...gone, remove: true, state: 'deleted' });
           else writes.push({ ...gone, state: 'orphan' });
           continue;
         }
@@ -3754,17 +3754,22 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const without = await mergeFile(given, newer, older);
       return without.conflicts ? versions : [...versions.slice(0, -1).map((version) => (version === newer ? older : version)), without.merged];
     };
-    /** The version recorded last of what `item` is one of; null when a commit shows that git went back from it. */
-    const recordedLast = async (item: (typeof known)[number], atFork: string | null): Promise<string | null> => {
-      const proven = stack.isProven(branch, item.path);
-      if (item.role === 'taken') return proven ? null : stack.snapshot((latest(item) ?? item).baseHash);
-      const newest = stack.served(branch).filter((one) => one.to === item.from && one.path === item.path).reduce((a, b) => (b.at > a.at ? b : a));
-      const text = newest.hash === item.hash && proven ? null : stack.snapshot(newest.hash);
-      return text === null || !newest.fork || newest.fork === fork ? text : ((await onMain([text], await fileAt(repo.root, newest.fork, item.path), atFork))?.[0] ?? null);
-    };
-    const noteOther = async (item: (typeof known)[number], atFork: string | null): Promise<void> => {
-      const text = await recordedLast(item, atFork);
-      if (text !== null && text !== GONE) others.set(item.path, { user: item.user, given: item.role === 'given', text });
+    /** Notes the version recorded last of what `item` is one of in `others`, unless a commit shows that git went back from it. */
+    const noteOther = async (item: (typeof known)[number], atFork: string | null, atTarget: string | null): Promise<void> => {
+      let [text, given] = [stack.isProven(branch, item.path) ? null : stack.snapshot(((item.role === 'taken' && latest(item)) || item).baseHash), false];
+      if (item.role === 'given') {
+        const sent = stack.served(branch).filter((one) => one.to === item.from && one.path === item.path);
+        const now = sent.find((one) => one.hash === item.hash);
+        // Sent is not taken, and may have been taken on another branch than the one that is on main; and main may have this version from here. Nothing is said of a teammate that is not shown.
+        const newest = sent.filter((one) => one.confirmedAt > 0 && one.branch === now?.branch && one.at >= item.at).reduce((a, b) => (b.at > a.at ? b : a), item);
+        const own = stack.snapshot(item.hash);
+        given = newest.hash !== item.hash && own !== null && !madeOf(atFork, [own], atTarget);
+        if (given) text = stack.snapshot(newest.hash);
+        else if (text !== null) text = own;
+        const from = given ? newest.fork : item.fork;
+        if (text && from && from !== fork) text = (await onMain([text], await fileAt(repo.root, from, item.path), atFork))?.[0] ?? null;
+      }
+      if (text !== null && text !== GONE) others.set(item.path, { user: item.user, given, text });
     };
     const elsewhere = (path: string) => () => addedElsewhere(path, ownBase ?? fork, untracked);
     for (const item of known) {
@@ -3792,7 +3797,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const there = (force && (!whose || item.user.toLowerCase() === whose.toLowerCase())) || share >= LANDED;
           files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
           if (there) landed.push(item);
-          if (there && !stale) await noteOther(item, atFork);
+          if (there && !stale) await noteOther(item, atFork, atTarget);
           if (there && !stale && atTarget !== atFork) noteUndone(item.path, item.user, true);
           continue;
         }
@@ -3858,13 +3863,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // A new file that the target does not have is not there, whatever is said: as the base it would leave this branch too.
       const there = (force && (!whose || item.user.toLowerCase() === whose.toLowerCase()) && (atFork !== null || atTarget !== null || text === GONE)) || share >= LANDED || (item.role === 'given' && atFork !== null && atTarget === null && text !== GONE && (await cameFirst(item.from)));
       if (there && item.role === 'given' && atTarget === null && text !== GONE) movedOn.add(item.path);
-      // Whoever built on it may have merged it without what it had from here.
-      const changed = !there && item.role === 'given' && atTarget !== atFork;
-      files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there, ...(changed ? { changed } : {}) });
-      if (changed && atTarget !== null && (await cameFirst(item.from))) noteUndone(item.path, item.user, true, true);
+      files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
         await put(text);
-        await noteOther(item, atFork);
+        await noteOther(item, atFork, atTarget);
         landed.push(item);
       } else if (item.role === 'taken') {
         let count = versions.length - 1;
