@@ -86,7 +86,7 @@ import {
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
 import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, type Adopted, asFile, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, lostInMerge, isUndone, madeOf, movedAway, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, type Adopted, asFile, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   branchName,
@@ -757,6 +757,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const landedOn = new WeakMap<CodeReply, { on: string; here: boolean }>();
   /** Files taken that were not on main when last looked at, by `fork|version`: every scan asks, and for a large lock file that is 50 ms. */
   const notLanded = new Map<string, string>();
+  /** The branch and the commit for which `Stack.cameIn` was last looked at. */
+  let settledAt = '';
   /** Whether a file taken was as on main when last looked at, by path and version, and what that holds for. */
   const undoneAt = new Map<string, { key: string; is: boolean; at: string; head: string | null; guess: boolean }>();
   /** The teammate's checkout this one is taking files from at this moment. */
@@ -3025,6 +3027,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * here on they are main's, and nothing of them needs remembering.
    */
   const settleLanded = async (branch: string, fork: string): Promise<void> => {
+    // A merge or a rebase of main that was given up after its commit: nothing of it counts.
+    const at = `${branch}|${head}`;
+    for (const main of settledAt === at ? [] : stack.cameIn(branch).reverse()) {
+      if (main === fork || (await stillOn(main, 'HEAD')) || !(await resolveCommit(repo.root, main))) break;
+      stack.giveUp(branch);
+      log(`stack: ${branch} is not on ${main.slice(0, 10)} any more: what it was built on is as before that came in`);
+    }
+    settledAt = at;
     const back: Parameters<Stack['refork']>[2] = [];
     const done: { path: string; hash: string }[] = [];
     for (const item of stack.recorded(branch)) {
@@ -3055,7 +3065,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
     if (back.length) stack.refork(branch, fork, back);
     if (done.length === 0) return;
-    stack.settle(branch, done);
+    stack.settle(branch, fork, done);
     log(`stack: ${done.length} file(s) ${branch} was built on are on main now`);
   };
 
@@ -3723,7 +3733,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const movedOn = new Set<string>();
     const undone: RestackResult['undone'] = [];
     const noteUndone = (path: string, user: string, kept: boolean, yours = false): void => {
-      if (!undone.some((file) => file.path === path && file.kept === kept)) undone.push({ path, user, kept, ...(yours ? { yours } : {}) });
+      if (!undone.some((file) => file.path === path && file.kept === kept && Boolean(file.yours) === yours)) undone.push({ path, user, kept, ...(yours ? { yours } : {}) });
     };
     /** Files of this branch merged with the places where a teammate's version was undone as in that version. */
     const mended = new Map<string, string>();
@@ -3741,7 +3751,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head, item.path)];
       const kept = stack.versions(item.under, item.baseHash);
       // Main may have come in here since it was given: what it brought is not part of that version.
-      const onHere = kept && item.role === 'given' && item.fork && item.fork !== fork ? ((await onMain(kept, await fileAt(repo.root, item.fork, item.path), atFork)) ?? kept) : kept;
+      const movedHere = kept && item.role === 'given' && item.fork && item.fork !== fork ? await onMain(kept, await fileAt(repo.root, item.fork, item.path), atFork) : null;
+      const onHere = movedHere ?? kept;
       const versions = onHere && item.role === 'given' ? await wentBackIn(item.path, onHere) : onHere;
       let text = versions?.at(-1);
       if (!versions || text === undefined) continue;
@@ -3754,7 +3765,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const start = item.role === 'taken' && item.fork && item.fork !== fork ? await fileAt(repo.root, item.fork, item.path) : atFork;
         const share = shareOf(item, atFork, versions, atTarget);
         // Taken or given on a main that this branch left again, and not put on this one: as the base it would take that main's lines out.
-        const stale = !(await stillOn(item.fork, head));
+        const stale = !movedHere && !(await stillOn(item.fork, head));
         const back = item.role === 'taken' && atHead !== null && !last.has(item.path) && !stack.adopted(branch).some((entry) => entry.path === item.path);
         while (versions.length && (stale || back || atHead === atFork || isUndone(versions.length > 1 ? asFile(versions.at(-2) as string) : start, versions.at(-1) as string, atHead))) versions.pop();
         if (!versions.length) {
@@ -3809,6 +3820,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Of a file that is a teammate's too, their version is the base.
         if (merged && !force && !passedOn(item)) {
           bases.set(item.path, merged);
+          mergedFrom.set(item.path, { user: item.user, given: true, version: merged, previous: atFork, atFork });
           files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: false });
           partly = true;
           continue;
@@ -3866,17 +3878,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split('\n')[0] ?? 'no output'}`, { onto: name, files });
 
     // No side's lines go without a word: see `lostInMerge`.
-    for (const [path, { user, given, version, previous, atFork }] of mergedFrom) {
-      const [mine, main, now] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, theirs, path), await fileAt(repo.root, tree, path)];
-      if (now === null) {
-        // A deletion taken from a teammate whose other work is on the target, and the deletion is not.
-        if (mine === null && main !== null && !carried.has(path) && files.some((file) => file.landed && file.user === user)) noteUndone(path, user, false);
-        continue;
-      }
-      const [side, other] = given ? [mine, main] : [main, mine];
-      if (side === null || other === null) continue;
-      const lost = await lostInMerge(atFork, previous, version, side, other, now, async () => (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '-U0', base, tree, '--', path])).stdout);
-      if (lost.length) noteUndone(path, user, false, given);
+    for (const path of bases.keys()) {
+      const [mine, main, now, atFork] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, theirs, path), await fileAt(repo.root, tree, path), await fileAt(repo.root, fork, path)];
+      const from = mergedFrom.get(path);
+      // A deletion taken from a teammate whose other work is on the target, and the deletion is not.
+      if (from && now === null && mine === null && main !== null && !carried.has(path) && files.some((file) => file.landed && file.user === from.user)) noteUndone(path, from.user, false);
+      if (now === null || mine === null || main === null) continue;
+      const lost = async (side: string, other: string): Promise<boolean> =>
+        from !== undefined &&
+        (await lostInMerge(atFork, from.previous, from.version, side, other, now, async () => (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '-U0', base, tree, '--', path])).stdout)).length > 0;
+      if (from?.given && (await lost(mine, main))) noteUndone(path, from.user, false, true);
+      // Main's lines count whatever the record says: it may be wrong about what this branch was built on.
+      if ((await lost(main, mine)) || (await droppedByBase(atFork, mine, main, now, async () => (await fileSteps(repo.root, fork, head, path)).map((step) => step.after)))) noteUndone(path, from && !from.given ? from.user : '', false);
     }
 
     const theirNames = [...new Set(files.filter((file) => file.landed).map((file) => file.user))].join(', ');
@@ -3912,7 +3925,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (moved) waiting.push({ path: item.path, from: item.from, hash: item.hash, text: moved.pop() as string, under: moved, before: recorded ? await earlierOn(recorded, now) : [] });
     }
     if (waiting.length) stack.refork(branch, theirs, waiting);
-    stack.settle(branch, landed);
+    stack.settle(branch, theirs, landed);
     log(`stack: ${branch} restacked on ${name} (${commit.stdout.trim().slice(0, 10)}), ${bases.size} shared file(s)`);
     lastPublished = '';
     // This command often starts the daemon: the graph may still be loading, and the rescan fills it.
