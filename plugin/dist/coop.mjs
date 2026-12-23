@@ -934,7 +934,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+137688f829" : "dev";
+var BUILD = true ? "1.4.0+b61962dc84" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1357,13 +1357,19 @@ async function mergeFile(mine, base, theirs, flags = []) {
   const { conflicts, merged } = await mergeTexts(a, b, c, flags);
   return { conflicts, merged: same.back(merged) };
 }
+var underWay = /* @__PURE__ */ new Set();
+process.on("exit", () => {
+  for (const dir of underWay) rmSync(dir, { recursive: true, force: true });
+});
 function mergeTexts(mine, base, theirs, flags = []) {
   const dir = mkdtempSync(join4(tmpdir(), "coop-merge-"));
+  underWay.add(dir);
   const files = ["mine", "base", "theirs"].map((name) => join4(dir, name));
   [mine, base, theirs].forEach((text2, i) => writeFileSync(files[i], text2, { mode: 384 }));
   return new Promise((resolve5, reject) => {
     runGit(["merge-file", "-p", ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
       rmSync(dir, { recursive: true, force: true });
+      underWay.delete(dir);
       const status3 = error ? typeof error.code === "number" ? error.code : -1 : 0;
       if (status3 < 0 || status3 > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
       else resolve5({ conflicts: status3, merged: stdout });

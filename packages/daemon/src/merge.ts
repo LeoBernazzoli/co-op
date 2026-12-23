@@ -110,13 +110,21 @@ export async function mergeFile(mine: string, base: string, theirs: string, flag
   return { conflicts, merged: same.back(merged) };
 }
 
+/** Folders of merges under way: they hold teammates' unmerged code, so none outlives the daemon (#177). */
+const underWay = new Set<string>();
+process.on('exit', () => {
+  for (const dir of underWay) rmSync(dir, { recursive: true, force: true });
+});
+
 function mergeTexts(mine: string, base: string, theirs: string, flags: string[] = []): Promise<{ conflicts: number; merged: string }> {
   const dir = mkdtempSync(join(tmpdir(), 'coop-merge-'));
+  underWay.add(dir);
   const files = ['mine', 'base', 'theirs'].map((name) => join(dir, name));
   [mine, base, theirs].forEach((text, i) => writeFileSync(files[i] as string, text, { mode: 0o600 }));
   return new Promise((resolve, reject) => {
     runGit(['merge-file', '-p', ...flags, `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
       rmSync(dir, { recursive: true, force: true });
+      underWay.delete(dir);
       // The exit status is the number of conflicts; anything else (a binary file, no git) is a failure.
       const status = error ? (typeof error.code === 'number' ? error.code : -1) : 0;
       if (status < 0 || status > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));

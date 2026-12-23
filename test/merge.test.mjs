@@ -1,9 +1,13 @@
 // Unit tests for the trial merge and for the rules that speak about it.
 import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { collision, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
 import { MAX_MEASURED_STOPS, codeLines, gateEdit, hitsOn, newSessionState, noteRead, noteTrial, shellPath } from '../packages/daemon/src/policy.ts';
 import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
+import { run } from './helpers.mjs';
 
 const NOW = 1_800_000_000_000;
 const text = (...lines) => lines.map((l) => `${l}\n`).join('');
@@ -230,4 +234,22 @@ test('what travels for a code request is checked on arrival, and source text is 
   const update = { branch: 'b', what: '', lights: [], version: 1 };
   assert.equal(sanitizePresenceUpdate({ ...update, code: true }).code, true);
   assert.equal('code' in sanitizePresenceUpdate({ ...update, code: 'true' }), false, 'only a real yes counts');
+});
+
+test('a process that ends during a trial merge leaves no copy of the code behind (#177)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-exit-'));
+  try {
+    const merge = new URL('../packages/daemon/src/merge.ts', import.meta.url).href;
+    const script = `import { readdirSync } from 'node:fs';
+      import { trialMerge } from ${JSON.stringify(merge)};
+      void trialMerge('a', 'b', 'c');
+      process.stdout.write(String(readdirSync(${JSON.stringify(dir)}).length));
+      process.exit(0);`;
+    const { code, stdout, stderr } = await run(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir } });
+    assert.equal(code, 0, stderr);
+    assert.equal(stdout, '1', 'it was under way');
+    assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
