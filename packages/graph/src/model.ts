@@ -180,7 +180,8 @@ export function outermost(info: FileInfo): string[] {
 /** Two symbol names denote overlapping code: the same one, or a class and one of its members. */
 export const symbolsOverlap = (a: string, b: string): boolean => a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
 
-const MAX_LINES_PER_RANGE = 5000;
+/** `symbolsAt` looks no further into a range. */
+export const MAX_LINES_PER_RANGE = 5000;
 
 /**
  * The innermost symbol on each line of the given ranges (1-based, inclusive).
