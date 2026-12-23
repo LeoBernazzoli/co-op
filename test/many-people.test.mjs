@@ -1,0 +1,114 @@
+// A team of five on one file, and half a company on one file (#136): nobody is left out unsaid,
+// and what one agent reads does not grow with the number of people.
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { repoKey, roomFor } from '../packages/daemon/src/git.ts';
+import { gateEdit, gatePlan, hitsOn, newSessionState, noteRead } from '../packages/daemon/src/policy.ts';
+import { Relay } from '../packages/daemon/src/relay.ts';
+import { PROTOCOL_VERSION } from '../packages/protocol/src/index.ts';
+import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+
+const NOW = 10_000_000;
+const TOKEN = 'many-token';
+const FILE = 'src/list.ts';
+const START = `export const list = [\n${Array.from({ length: 50 }, (_, i) => `  row${i},\n`).join('')}]\n`;
+const crowd = (size) => Array.from({ length: size }, (_, i) => ({
+  clientId: `client-${i}`, user: `dev${i}`, branch: `feat/${i}`, what: `the task of ${i}`, code: true, online: true, updatedAt: NOW, version: 1,
+  lights: [{ nodeId: FILE, path: FILE, kind: 'edit', areas: [], symbols: ['list'], touchedAt: NOW - 1000 * (i + 1) }],
+}));
+
+/** Alice's real checkout, and teammates who answer for theirs: each changed its files an hour ago, so that only a trial merge can tell. */
+async function setup(t, files) {
+  const world = await makeWorld(files, ['alice']);
+  const relay = await startRelay(world.dir, TOKEN);
+  const alice = developer('alice', world.clones.alice, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
+  const links = [];
+  t.after(async () => {
+    for (const link of links) link.stop();
+    await alice.stop();
+    await relay.stop();
+    world.cleanup();
+  });
+  const room = roomFor(await repoKey(alice.clone));
+  const base = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
+  await alice.hook('SessionStart');
+  const teammate = (user, texts) => {
+    const lights = Object.keys(texts).map((path) => ({ nodeId: path, path, kind: 'edit', areas: [], touchedAt: Date.now() - 60 * 60_000 }));
+    const link = new Relay(relay.url, { t: 'hello', v: PROTOCOL_VERSION, room, token: TOKEN, clientId: `client-${user}`, user }, {
+      log: () => {},
+      onDown: () => {},
+      onMessage: (message) => {
+        if (message.t === 'welcome') link.send({ t: 'presence', branch: `feat/${user}`, what: '', code: true, version: 1, lights });
+        if (message.t === 'code-request') {
+          link.send({ t: 'code-reply', to: message.from, id: message.id, ok: true, error: '', path: message.path, symbol: '', status: files[message.path] ? 'modified' : 'added', base, text: texts[message.path], lines: null, truncated: false });
+        }
+      },
+    });
+    link.start();
+    links.push(link);
+    return waitFor(async () => (await alice.who()).peers.some((peer) => peer.user === user && peer.lights.length), { what: `${user} on the board` });
+  };
+  return { alice, teammate };
+}
+
+test('what an agent is told about a file does not grow with the people on it, and a team of five is named in full', () => {
+  const said = (size) => {
+    const hits = hitsOn(FILE, crowd(size), NOW);
+    const session = newSessionState();
+    const stop = gateEdit(session, FILE, hits, NOW, ['list']).deny;
+    const retry = gateEdit(session, FILE, hits, NOW, ['list']);
+    return { texts: [stop, noteRead(newSessionState(), FILE, hits, NOW).note, gatePlan(newSessionState(), [{ path: FILE, hits }], NOW).deny], retry };
+  };
+  const [five, fifty] = [said(4), said(49)];
+  for (const [i, text] of fifty.texts.entries()) {
+    for (const user of ['dev0', 'dev3']) assert.match(five.texts[i], new RegExp(`${user}\\b`));
+    assert.doesNotMatch(five.texts[i], /more teammates/);
+    assert.match(text, /and 45 more teammates/);
+    assert.ok(text.length < five.texts[i].length + 60, `${text.length} characters for fifty people, ${five.texts[i].length} for five`);
+  }
+  // Only those it was told about hear that it goes on: otherwise everyone on the file holds everyone else.
+  assert.deepEqual(fifty.retry.overlapWith, five.retry.overlapWith);
+  assert.equal(fifty.retry.overlapWith.length, 4);
+});
+
+test('"merges with their version" is not said of a teammate whose version was not tried', () => {
+  const people = crowd(2);
+  for (const peer of people) peer.lights[0].touchedAt = 1;
+  const forecasts = new Map([['client-0', { before: 0, after: 0, theirs: [] }]]);
+  const note = (peers) => gateEdit(newSessionState(), FILE, hitsOn(FILE, peers, NOW), NOW, ['list'], { forecasts, editKey: 'k' }).note;
+  assert.match(note(people.slice(0, 1)), /merges with their version/);
+  assert.doesNotMatch(note(people), /merges with their version/);
+  // A plan has no version to try.
+  people[1].lights[0].kind = 'intent';
+  assert.match(note(people), /merges with their version/);
+});
+
+test('at the end of a turn, a teammate who seems done is heard whoever else has changed many files', async (t) => {
+  const misc = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`src/misc/m${i}.ts`, `export const m${i} = 1\n`]));
+  const { alice, teammate } = await setup(t, { 'src/api.ts': 'export function getUser(id: string) {\n  return id\n}\n', ...misc });
+  await teammate('bob', Object.fromEntries(Object.keys(misc).map((path) => [path, 'export const changed = 2\n'])));
+  await teammate('zoe', { 'src/page.ts': "import { getUser } from './api'\nexport const user = getUser('1')\n" });
+  await waitFor(async () => (await alice.who()).graph.indexed >= 15, { what: 'the code graph' });
+  writeFileSync(join(alice.clone, 'src/api.ts'), 'export function loadUser(id: string) {\n  return id\n}\n');
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /zoe's unmerged src\/page\.ts uses `getUser`, which your src\/api\.ts no longer has/);
+});
+
+test('five people on one file: the edit is tried against all four others, and merge-check against everyone', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  const rewrites = (user, row) => ({ [FILE]: START.replace(`  row${row},`, `  ${user},`) });
+  for (const [i, user] of ['bob', 'carol', 'dave', 'erin'].entries()) await teammate(user, rewrites(user, 10 * i));
+
+  const edit = { tool: 'Edit', file: FILE, toolInput: { old_string: '  row30,', new_string: '  mine,' } };
+  const stop = (await alice.hook('PreToolUse', edit)).json.hookSpecificOutput;
+  assert.equal(stop.permissionDecision, 'deny');
+  assert.match(stop.permissionDecisionReason, /- erin \(.*1 conflict added/);
+
+  writeFileSync(join(alice.clone, FILE), START.replace('  row30,', '  mine,').replace('  row40,', '  mine too,'));
+  await teammate('frank', rewrites('frank', 40));
+  const { stdout } = await alice.coop('merge-check');
+  assert.match(stdout, /bob's unmerged version: merges cleanly/);
+  assert.match(stdout, /frank's unmerged version: 1 conflict/);
+  assert.match((await alice.coop('merge-check', '--from', 'frank')).stdout, /1 conflict/);
+});

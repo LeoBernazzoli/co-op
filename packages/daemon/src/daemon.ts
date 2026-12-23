@@ -146,7 +146,8 @@ const DONE_AFTER_MS = 60_000;
 const MAX_MERGED_READ = 300;
 /** A session is kept from finishing at most this many times: an agent can always end its turn. */
 const MAX_STOP_HOLDS = 3;
-const MAX_TRIAL_PEERS = 3;
+/** Everyone else in a team of five. shortcut: on a file more people share, only the first are tried; raise it once a trial per teammate costs less. */
+const MAX_TRIAL_PEERS = 4;
 /** Bound the extra work per edit, even for one that imports hundreds of files. The end of a turn has time for MAX_STOP_TRIALS. */
 const MAX_IMPORT_SOURCES = 3;
 /** After a teammate took a file of this checkout to build on, this checkout does not build on theirs for this long, whatever their board says yet. */
@@ -1643,14 +1644,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** Teammates who are changing `path` and whose checkout can be asked for its version. */
-  const sharingOn = (path: string): { peer: Presence; light: Light }[] => {
+  const sharingOn = (path: string, max = MAX_TRIAL_PEERS): { peer: Presence; light: Light }[] => {
     const found: { peer: Presence; light: Light }[] = [];
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
       const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
       if (light) found.push({ peer, light });
     }
-    return found.slice(0, MAX_TRIAL_PEERS);
+    return found.slice(0, max);
   };
 
   /**
@@ -1942,54 +1943,63 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const before = new Map<string, Promise<string | null>>();
     const checks: Promise<void>[] = [];
     const isApart = (peer: Presence) => !taken.some((item) => item.from === peer.clientId);
-    // Those this branch is built on first: only so many files are read.
-    for (const peer of [...peers.values()].sort((a, b) => Number(isApart(a)) - Number(isApart(b)))) {
+    /** A file that may use what changed here: one this checkout does not have, or one that uses it here too. */
+    const mayUse = (path: string): boolean => {
+      const file = graph?.code.file(path);
+      return !file || file.imports.some((i) => mine.has(graph?.code.resolve(path, i.from) ?? ''));
+    };
+    // Only so many files are read: those of the branch this one is built on first, then those that may matter, whoever's they are.
+    const files: { peer: Presence; light: Light; apart: boolean; rank: number }[] = [];
+    for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
       const apart = isApart(peer);
       if (apart && (!mine.size || peer.lights.some((light) => light.kind === 'edit' && light.touchedAt > serverNow() - DONE_AFTER_MS))) continue;
       for (const light of peer.lights) {
-        if (light.kind !== 'edit' || unsafeToWrite(light.path)) continue;
-        if (apart && !(graph?.isSupported(light.path) && canAdoptFrom(peer, light.path))) continue;
-        // shortcut: only their first MAX_STOP_TRIALS files are read; raise it if a larger change is missed.
-        if (checks.length >= MAX_STOP_TRIALS) break;
-        checks.push(
-          Promise.race([theirVersion(peer, light), deadline]).then(async (reply) => {
-            const { hits } = found;
-            if (!reply?.ok || reply.truncated || reply.path !== light.path) return;
-            const item = taken.find((entry) => entry.path === light.path);
-            // A file that is here from another teammate: whether the two fit is between those branches.
-            if (item && item.from !== peer.clientId) return;
-            let text = reply.text;
-            if (item?.hash !== (reply.status === 'deleted' ? GONE_HASH : snapshotHash(reply.text))) {
-              const here = readOwn(light.path);
-              const shared = await sharedBase(light.path, reply, peer);
-              // On the main this branch is on: nothing of it is unmerged, and its callers here are main's.
-              if (!item && sameText(shared, reply)) return;
-              const trial = 'error' in here ? null : await trialMerge(here.text, shared, reply.status === 'deleted' ? null : reply.text);
-              // Changed on both sides: what counts is what the merge makes of it.
-              text = trial?.merged ?? text;
-              if (trial && conflictCount(trial) > 0 && apart) return;
-              if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...(trial.whole ? { whole: trial.whole } : {}) });
-            }
-            if (item || !graph?.isSupported(light.path) || reply.status === 'deleted') return;
-            for (const [source, imports] of graph.imports(light.path, text)) {
-              if (!mine.has(source)) continue;
-              const here = readOwn(source);
-              if ('error' in here || here.text === null) continue;
-              if (!before.has(source)) before.set(source, fileAt(repo.root, base, source));
-              const was = await before.get(source);
-              if (was == null) continue;
-              const missing = graph.removed(source, was, here.text, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-              const how = { adoptable: true, ...(apart ? { apart } : {}) };
-              if (missing.length) hits.push({ consumer: light.path, source, peer, missing, ...how });
-              for (const [of, parts] of graph.gained(source, was, here.text, imports)) {
-                const asked = parts.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-                if (asked.length) hits.push({ consumer: light.path, source, peer, missing: asked, ...how, of });
-              }
-            }
-          }),
-        );
+        if (light.kind !== 'edit' || (apart && !graph?.isSupported(light.path))) continue;
+        files.push({ peer, light, apart, rank: !apart ? 0 : mayUse(light.path) ? 1 : 2 });
       }
+    }
+    for (const { peer, light, apart } of files.sort((a, b) => a.rank - b.rank)) {
+      // shortcut: only the first MAX_STOP_TRIALS files are read; raise it if a larger change is missed.
+      if (checks.length >= MAX_STOP_TRIALS) break;
+      if (unsafeToWrite(light.path) || (apart && !canAdoptFrom(peer, light.path))) continue;
+      checks.push(
+        Promise.race([theirVersion(peer, light), deadline]).then(async (reply) => {
+          const { hits } = found;
+          if (!reply?.ok || reply.truncated || reply.path !== light.path) return;
+          const item = taken.find((entry) => entry.path === light.path);
+          // A file that is here from another teammate: whether the two fit is between those branches.
+          if (item && item.from !== peer.clientId) return;
+          let text = reply.text;
+          if (item?.hash !== (reply.status === 'deleted' ? GONE_HASH : snapshotHash(reply.text))) {
+            const here = readOwn(light.path);
+            const shared = await sharedBase(light.path, reply, peer);
+            // On the main this branch is on: nothing of it is unmerged, and its callers here are main's.
+            if (!item && sameText(shared, reply)) return;
+            const trial = 'error' in here ? null : await trialMerge(here.text, shared, reply.status === 'deleted' ? null : reply.text);
+            // Changed on both sides: what counts is what the merge makes of it.
+            text = trial?.merged ?? text;
+            if (trial && conflictCount(trial) > 0 && apart) return;
+            if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...(trial.whole ? { whole: trial.whole } : {}) });
+          }
+          if (item || !graph?.isSupported(light.path) || reply.status === 'deleted') return;
+          for (const [source, imports] of graph.imports(light.path, text)) {
+            if (!mine.has(source)) continue;
+            const here = readOwn(source);
+            if ('error' in here || here.text === null) continue;
+            if (!before.has(source)) before.set(source, fileAt(repo.root, base, source));
+            const was = await before.get(source);
+            if (was == null) continue;
+            const missing = graph.removed(source, was, here.text, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+            const how = { adoptable: true, ...(apart ? { apart } : {}) };
+            if (missing.length) hits.push({ consumer: light.path, source, peer, missing, ...how });
+            for (const [of, parts] of graph.gained(source, was, here.text, imports)) {
+              const asked = parts.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              if (asked.length) hits.push({ consumer: light.path, source, peer, missing: asked, ...how, of });
+            }
+          }
+        }),
+      );
     }
     await Promise.all(checks);
     return found;
@@ -2085,7 +2095,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const paths = own.lights.filter((light) => light.kind === 'edit' && (!wanted || light.path === wanted)).map((light) => light.path);
     const files: MergeCheckFile[] = [];
     for (const path of paths) {
-      for (const { peer, light } of sharingOn(path)) {
+      for (const { peer, light } of sharingOn(path, Infinity)) {
         if (from && peer.user.toLowerCase() !== from.toLowerCase()) continue;
         if (files.length >= MAX_GRAPH_LIST) break;
         const mine = readOwn(path);

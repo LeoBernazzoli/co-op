@@ -564,7 +564,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+4fb540346e" : "dev";
+var BUILD = true ? "1.3.0+48059683a9" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1883,6 +1883,13 @@ function hitsOn(path, peers, now) {
 }
 var key = (kind, path, hit) => `${kind}|${path}|${hit.peer.clientId}`;
 var MAX_NAMES_SHOWN = 8;
+var MAX_HITS_SHOWN = 4;
+function closest(hits, tried = /* @__PURE__ */ new Map()) {
+  if (hits.length <= MAX_HITS_SHOWN) return { shown: hits, more: 0 };
+  const isTried = (hit) => Number(hit.light.kind === "edit" && tried.has(hit.peer.clientId));
+  const shown = [...hits].sort((a, b) => isTried(b) - isTried(a) || Number(b.active) - Number(a.active) || Number(b.peer.online) - Number(a.peer.online) || b.light.touchedAt - a.light.touchedAt).slice(0, MAX_HITS_SHOWN);
+  return { shown, more: hits.length - shown.length };
+}
 function nameList(symbols) {
   const shown = symbols.slice(0, MAX_NAMES_SHOWN).map((name) => name === TOP_LEVEL ? "imports and top-level code" : `\`${name}\``);
   return shown.join(", ") + (symbols.length > shown.length ? ` and ${symbols.length - shown.length} more` : "");
@@ -1959,11 +1966,12 @@ function gateEdit(session, path, hits, now, targets = null, {
     (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS)
   );
   const measured = fresh.filter((hit) => forecast(hit));
+  const { shown, more: more2 } = closest(fresh, forecasts);
+  for (const hit of shown) session.pendingAck.add(pair(hit));
   if (measured.length > 0) {
     for (const hit of fresh) {
       session.seen.add(gateKey(hit));
       session.seen.add(key("note", path, hit));
-      session.pendingAck.add(pair(hit));
       if (forecast(hit)) session.stops.set(pair(hit), (session.stops.get(pair(hit)) ?? 0) + 1);
     }
     const gone = measured.find((hit) => forecast(hit)?.gone);
@@ -2004,9 +2012,9 @@ ${who3}
 `;
     const onTop = measured.find((hit) => adoptable.has(hit.peer.clientId) && sameLines(hit)) ?? measured.find((hit) => adoptable.has(hit.peer.clientId));
     if (onTop && sameLines(onTop)) {
-      const told = `ontop|${onTop.peer.clientId}`;
-      const again = session.seen.has(told);
-      session.seen.add(told);
+      const told2 = `ontop|${onTop.peer.clientId}`;
+      const again = session.seen.has(told2);
+      session.seen.add(told2);
       return {
         deny: head + (again ? `Same lines again, and the same way out: ${adoptAll(onTop.peer.user)}, then write this edit inside their lines.` : buildOnTop(onTop.peer.user)) + `
 Only if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.`,
@@ -2026,10 +2034,10 @@ If this edit is still needed as it is, retry it: it will go through and they wil
     for (const hit of fresh) {
       session.seen.add(key("gate", path, hit));
       session.seen.add(key("note", path, hit));
-      session.pendingAck.add(`${path}|${hit.peer.clientId}`);
     }
-    const who3 = fresh.map((hit) => `- ${describe(hit, now, session, true)}`).join("\n");
-    const see2 = [...new Set(fresh.map((hit) => seeTheirs(path, targets, hit)).filter((command) => command !== null))];
+    const who3 = shown.map((hit) => `- ${describe(hit, now, session, true)}`).join("\n") + (more2 ? `
+- and ${more2} more teammates` : "");
+    const see2 = [...new Set(shown.map((hit) => seeTheirs(path, targets, hit)).filter((command) => command !== null))];
     return {
       deny: `coop: stop before editing ${path}. Another developer's agent is changing ${targets?.length ? "the same code" : "this file"} right now:
 ${who3}
@@ -2049,11 +2057,12 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId) || (forecast(hit)?.after ?? 0) > 0);
   const tried = quiet.map(forecast).filter((f) => f !== void 0);
   const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : "";
-  const merges = tried.length && tried.every((f) => f.after === 0) ? " A trial merge says this edit, as written, merges with their version." : "";
+  const merges = tried.length && quiet.every((hit) => hit.light.kind === "intent" || forecast(hit)?.after === 0) ? " A trial merge says this edit, as written, merges with their version." : "";
   const left = tried.some((f) => f.after > 0) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : "";
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? " Your copy does not include their work; keep this edit narrow to ease the merge." : "";
-  const see = [...new Set(quiet.map((hit) => seeTheirs(path, targets, hit)).filter((command) => command !== null))];
-  const note = quiet.length ? `coop: about ${path}: ${quiet.map((hit) => describe(hit, now, session)).join(" | ")}.${elsewhere}${merges}` + // An edit that merges needs no reading of their version: the pointer would cost a command for nothing.
+  const told = closest(quiet, forecasts);
+  const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command) => command !== null))];
+  const note = quiet.length ? `coop: about ${path}: ${told.shown.map((hit) => describe(hit, now, session)).join(" | ")}${told.more ? ` | and ${told.more} more teammates` : ""}.${elsewhere}${merges}` + // An edit that merges needs no reading of their version: the pointer would cost a command for nothing.
   (merges ? "" : left || `${apart}${see.length ? ` Their version: ${see.join(" ; ")}` : ""}`) : void 0;
   return { note, overlapWith };
 }
@@ -2173,9 +2182,10 @@ function noteRead(session, path, hits, now, builtOn = /* @__PURE__ */ new Set())
   const lines = [];
   const apart = fresh.filter((hit) => !builtOn.has(hit.peer.clientId));
   if (apart.length) {
-    const see = [...new Set(apart.map((hit) => seeTheirs(path, null, hit)).filter((command) => command !== null))];
+    const { shown, more: more2 } = closest(apart);
+    const see = [...new Set(shown.map((hit) => seeTheirs(path, null, hit)).filter((command) => command !== null))];
     lines.push(
-      `coop: heads-up about ${path}: ${apart.map((hit) => describe(hit, now, session)).join(" | ")}. What you are reading does not include their work.` + (see.length ? ` Their version: ${see.join(" ; ")}` : "")
+      `coop: heads-up about ${path}: ${shown.map((hit) => describe(hit, now, session)).join(" | ")}${more2 ? ` | and ${more2} more teammates` : ""}. What you are reading does not include their work.` + (see.length ? ` Their version: ${see.join(" ; ")}` : "")
     );
   }
   return { note: lines.length ? lines.join("\n") : void 0, overlapWith: [] };
@@ -2185,15 +2195,16 @@ function planOverlapText(session, overlaps, now) {
   const fresh = overlaps.map((o) => ({ path: o.path, hits: o.hits.filter((hit) => !told(o.path, hit)) })).filter((o) => o.hits.length > 0);
   if (fresh.length === 0) return null;
   for (const o of fresh) for (const hit of o.hits) session.seen.add(key("plan", o.path, hit));
+  const people = /* @__PURE__ */ new Map();
   const shown = fresh.slice(0, 8).map((o) => {
-    const who3 = o.hits.map(
+    const near = closest(o.hits);
+    for (const hit of near.shown) if (people.size < MAX_HITS_SHOWN) people.set(hit.peer.clientId, hit.peer);
+    const who3 = near.shown.map(
       (hit) => hit.light.kind === "intent" ? `${hit.peer.user} plans to change it` : `${hit.peer.user} has unmerged changes${hit.light.touchedAt > 0 ? ` (edited ${ago(now - hit.light.touchedAt)} ago)` : ""}`
     );
-    return `- ${o.path}: ${who3.join("; ")}`;
+    return `- ${o.path}: ${who3.join("; ")}${near.more ? `; and ${near.more} more teammates` : ""}`;
   });
   if (fresh.length > shown.length) shown.push(`- and ${fresh.length - shown.length} more files`);
-  const people = /* @__PURE__ */ new Map();
-  for (const o of fresh) for (const hit of o.hits) people.set(hit.peer.clientId, hit.peer);
   const tasks = [...people.values()].filter((p) => p.what).map((p) => `${p.user}'s task, in their words: "${p.what}"`);
   const commands = [...new Set([...people.values()].map((p) => `coop plan ${shellName(p.user)}`))];
   return {
@@ -2666,7 +2677,7 @@ var MAX_STOP_TRIALS = 12;
 var DONE_AFTER_MS = 6e4;
 var MAX_MERGED_READ = 300;
 var MAX_STOP_HOLDS = 3;
-var MAX_TRIAL_PEERS = 3;
+var MAX_TRIAL_PEERS = 4;
 var MAX_IMPORT_SOURCES = 3;
 var GAVE_RECENTLY_MS = 6e4;
 var ADOPTED_CHECK_DEBOUNCE_MS = 600;
@@ -3621,14 +3632,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     fetching.set(flight, asking);
     return asking;
   };
-  const sharingOn = (path) => {
+  const sharingOn = (path, max = MAX_TRIAL_PEERS) => {
     const found = [];
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
       const light = peer.lights.find((l) => l.kind === "edit" && l.path === path);
       if (light) found.push({ peer, light });
     }
-    return found.slice(0, MAX_TRIAL_PEERS);
+    return found.slice(0, max);
   };
   const sharedSnapshot = (path, peer) => {
     const mine = within(path);
@@ -3850,49 +3861,57 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const before = /* @__PURE__ */ new Map();
     const checks = [];
     const isApart = (peer) => !taken.some((item) => item.from === peer.clientId);
-    for (const peer of [...peers.values()].sort((a, b) => Number(isApart(a)) - Number(isApart(b)))) {
+    const mayUse = (path) => {
+      const file = graph2?.code.file(path);
+      return !file || file.imports.some((i) => mine.has(graph2?.code.resolve(path, i.from) ?? ""));
+    };
+    const files = [];
+    for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
       const apart = isApart(peer);
       if (apart && (!mine.size || peer.lights.some((light) => light.kind === "edit" && light.touchedAt > serverNow() - DONE_AFTER_MS))) continue;
       for (const light of peer.lights) {
-        if (light.kind !== "edit" || unsafeToWrite(light.path)) continue;
-        if (apart && !(graph2?.isSupported(light.path) && canAdoptFrom(peer, light.path))) continue;
-        if (checks.length >= MAX_STOP_TRIALS) break;
-        checks.push(
-          Promise.race([theirVersion(peer, light), deadline]).then(async (reply2) => {
-            const { hits } = found;
-            if (!reply2?.ok || reply2.truncated || reply2.path !== light.path) return;
-            const item = taken.find((entry) => entry.path === light.path);
-            if (item && item.from !== peer.clientId) return;
-            let text2 = reply2.text;
-            if (item?.hash !== (reply2.status === "deleted" ? GONE_HASH : snapshotHash(reply2.text))) {
-              const here = readOwn(light.path);
-              const shared2 = await sharedBase(light.path, reply2, peer);
-              if (!item && sameText(shared2, reply2)) return;
-              const trial = "error" in here ? null : await trialMerge(here.text, shared2, reply2.status === "deleted" ? null : reply2.text);
-              text2 = trial?.merged ?? text2;
-              if (trial && conflictCount(trial) > 0 && apart) return;
-              if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...trial.whole ? { whole: trial.whole } : {} });
-            }
-            if (item || !graph2?.isSupported(light.path) || reply2.status === "deleted") return;
-            for (const [source, imports] of graph2.imports(light.path, text2)) {
-              if (!mine.has(source)) continue;
-              const here = readOwn(source);
-              if ("error" in here || here.text === null) continue;
-              if (!before.has(source)) before.set(source, fileAt(repo.root, base, source));
-              const was = await before.get(source);
-              if (was == null) continue;
-              const missing = graph2.removed(source, was, here.text, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-              const how = { adoptable: true, ...apart ? { apart } : {} };
-              if (missing.length) hits.push({ consumer: light.path, source, peer, missing, ...how });
-              for (const [of, parts] of graph2.gained(source, was, here.text, imports)) {
-                const asked = parts.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-                if (asked.length) hits.push({ consumer: light.path, source, peer, missing: asked, ...how, of });
-              }
-            }
-          })
-        );
+        if (light.kind !== "edit" || apart && !graph2?.isSupported(light.path)) continue;
+        files.push({ peer, light, apart, rank: !apart ? 0 : mayUse(light.path) ? 1 : 2 });
       }
+    }
+    for (const { peer, light, apart } of files.sort((a, b) => a.rank - b.rank)) {
+      if (checks.length >= MAX_STOP_TRIALS) break;
+      if (unsafeToWrite(light.path) || apart && !canAdoptFrom(peer, light.path)) continue;
+      checks.push(
+        Promise.race([theirVersion(peer, light), deadline]).then(async (reply2) => {
+          const { hits } = found;
+          if (!reply2?.ok || reply2.truncated || reply2.path !== light.path) return;
+          const item = taken.find((entry) => entry.path === light.path);
+          if (item && item.from !== peer.clientId) return;
+          let text2 = reply2.text;
+          if (item?.hash !== (reply2.status === "deleted" ? GONE_HASH : snapshotHash(reply2.text))) {
+            const here = readOwn(light.path);
+            const shared2 = await sharedBase(light.path, reply2, peer);
+            if (!item && sameText(shared2, reply2)) return;
+            const trial = "error" in here ? null : await trialMerge(here.text, shared2, reply2.status === "deleted" ? null : reply2.text);
+            text2 = trial?.merged ?? text2;
+            if (trial && conflictCount(trial) > 0 && apart) return;
+            if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...trial.whole ? { whole: trial.whole } : {} });
+          }
+          if (item || !graph2?.isSupported(light.path) || reply2.status === "deleted") return;
+          for (const [source, imports] of graph2.imports(light.path, text2)) {
+            if (!mine.has(source)) continue;
+            const here = readOwn(source);
+            if ("error" in here || here.text === null) continue;
+            if (!before.has(source)) before.set(source, fileAt(repo.root, base, source));
+            const was = await before.get(source);
+            if (was == null) continue;
+            const missing = graph2.removed(source, was, here.text, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+            const how = { adoptable: true, ...apart ? { apart } : {} };
+            if (missing.length) hits.push({ consumer: light.path, source, peer, missing, ...how });
+            for (const [of, parts] of graph2.gained(source, was, here.text, imports)) {
+              const asked = parts.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              if (asked.length) hits.push({ consumer: light.path, source, peer, missing: asked, ...how, of });
+            }
+          }
+        })
+      );
     }
     await Promise.all(checks);
     return found;
@@ -3974,7 +3993,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const paths = own.lights.filter((light) => light.kind === "edit" && (!wanted || light.path === wanted)).map((light) => light.path);
     const files = [];
     for (const path of paths) {
-      for (const { peer, light } of sharingOn(path)) {
+      for (const { peer, light } of sharingOn(path, Infinity)) {
         if (from && peer.user.toLowerCase() !== from.toLowerCase()) continue;
         if (files.length >= MAX_GRAPH_LIST) break;
         const mine = readOwn(path);

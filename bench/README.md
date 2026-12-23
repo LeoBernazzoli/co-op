@@ -150,6 +150,42 @@ Three more scenarios, with `claude-opus-5-5`, co-op 1.1 and code sharing. Costs 
 
 Reports: `py-service` without co-op `2026-12-22T14-41-29Z` and `16-51-49Z`, with it `16-04-40Z` and `16-32-18Z`, before the fix `14-46-00Z`; `go-inventory` `14-50-29Z` and `15-05-29Z`; `ts-monorepo` `15-17-57Z` without, `15-27-50Z` and `16-23-47Z` with.
 
+## Many people
+
+`load.mjs` measures what co-op itself costs as a team grows (#136). It is free: no model, no Claude session. It needs `npm run build` first, takes 40 to 60 seconds and runs on macOS and Linux:
+
+```bash
+node bench/load.mjs --people 50
+node bench/load.mjs --people 50 --sharing all
+node bench/load.mjs --people 200 --repos 20
+```
+
+It starts a real relay and two real checkouts, with their daemons and real hook calls, on a generated repository of 301 TypeScript files. Everyone else is a simulated checkout on the daemon's own relay link: a file changed every 3 to 6 seconds, seven files on the board, a plan whose tasks move every 15 seconds, notes, decisions, and answers to requests for code that git can merge. `apart` works where nobody else does. `shared` adds lines to `src/routes.ts`, which `--sharing` of the others (default 3, or `all`) change too. The relay is then killed, stays down for five seconds and comes back on the same database.
+
+Results on 2026-12-23, Apple M2 Pro, 12 cores, 16 GB, Node.js 22.22, other work running on the machine. Times are median / 95th percentile, and include the start of the hook's own process (23 ms for an empty one):
+
+| People / repositories / others on the shared file | 5 / 1 / 3 | 20 / 1 / 3 | 50 / 1 / 3 | 50 / 1 / 48 | 200 / 20 / 3 |
+| --- | --- | --- | --- | --- | --- |
+| `apart`: prompt, ms | 48 / 50 | 47 / 48 | 47 / 51 | 48 / 49 | 50 / 54 |
+| `apart`: read, ms | 48 / 51 | 48 / 54 | 47 / 50 | 47 / 52 | 50 / 58 |
+| `apart`: edit, ms (the first one) | 49 / 51 (104) | 49 / 52 (109) | 48 / 52 (109) | 48 / 52 (107) | 51 / 53 (124) |
+| `apart`: end of turn, ms | 157 / 161 | 148 / 161 | 142 / 154 | 146 / 159 | 268 / 286 |
+| `shared`: edit, ms (the first one) | 123 / 134 (211) | 124 / 129 (207) | 122 / 134 (217) | 131 / 137 (219) | 125 / 187 (208) |
+| `shared`: after the edit, ms | 224 / 249 | 225 / 234 | 221 / 242 | 281 / 294 | 230 / 242 |
+| `shared`: end of turn, ms | 220 / 222 | 215 / 219 | 216 / 226 | 160 / 160 | 206 / 208 |
+| `apart`: characters told in a session | 1,000 | 1,001 | 1,001 | 1,001 | 1,010 |
+| the same, with a note to everyone from one person in five | 1,418 | 2,675 | 5,189 | 5,189 | 1,846 |
+| `shared`: characters told in a session | 1,711 | 1,716 | 1,712 | 3,972 (22,825 before #136) | 1,792 |
+| A change reaches the others through the relay, ms | 3 / 4 | 3 / 4 | 3 / 6 | 3 / 5 | 2 / 3 |
+| A change reaches everyone, from the write, ms | 376 / 455 | 354 / 416 | 372 / 424 | 195 / 387 | 345 / 457 |
+| Relay: processor, memory | 0.3%, 50 MB | 1.4%, 53 MB | 2.7%, 55 MB | 2.8%, 54 MB | 5.5%, 61 MB |
+| Relay: messages and KB sent a second | 2, 3 | 89, 151 | 653, 1,102 | 640, 1,143 | 515, 866 |
+| Daemon while its own agent does nothing (`shared`) | 0.7%, 82 MB | 0.7%, 88 MB | 1.1%, 96 MB | 1.4%, 97 MB | 0.9%, 92 MB |
+| Relay killed: everyone back after, s; anything lost | 2.8; no | 2.8; no | 2.9; no | 2.9; no | 2.9; no |
+| Relay database after the run, KB | 604 | 1,935 | 4,347 | 4,343 | 5,163 |
+
+What the numbers leave out: the processor time of the `git` commands a daemon starts, a real network between the machines, checkouts with hundreds of changed files, and more than a minute of work. The database is mostly SQLite's write-ahead log, which stops growing at about 4 MB.
+
 ## The first runs, co-op 0.1
 
 Ten runs, all on 2026-12-14 with `claude-opus-5-5`, on the same app tree and the same prompts (same hashes in the reports), all in the `toolbar` scenario, the only one there was: four without co-op, one with co-op, five with co-op and `--share-code`.
@@ -367,6 +403,7 @@ The patches apply to the scenario's app as it is in this repository. After chang
 ```
 bench/
   run.mjs        the experiment
+  load.mjs       many people on one relay, without a model
   app/           the app of the first three scenarios; a standalone npm package
   apps/          the apps of the scenarios that bring their own
   tasks/         the scenarios: two feature prompts in a folder each, and what their app needs
