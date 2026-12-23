@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
 import { applyTaskCall } from '../packages/daemon/src/plan.ts';
-import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, newSessionState, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
+import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, newSessionState, noteImports, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -291,6 +291,22 @@ test('a crossed plan names `coop plan` only of those who have a plan (#218)', ()
     assert.match(said(rule, [alice]), /\nAdjust the plan, or say in it/);
     assert.match(said(rule, [alice, bob]), /\nRead what they intend with: coop plan bob\. (Then a|A)djust the plan, or say in it/);
   }
+});
+
+test('files that lack the same names are listed in one sentence, and the owner is named once (#218)', () => {
+  const alice = peer({ code: true });
+  const hits = ['src/b.ts', 'src/c.ts', 'src/a.ts'].map((consumer) => ({ consumer, source: 'src/types.ts', peer: alice, missing: ['Loan.due'], adoptable: true }));
+  hits.push({ ...hits[0], consumer: 'src/d.ts', of: 'fee', missing: ['rate'] });
+  assert.match(noteImports(newSessionState(), hits), /^coop: src\/b\.ts uses `Loan\.due`, which alice's unmerged src\/types\.ts no longer has\. src\/d\.ts uses `fee` without/, 'each name once');
+  assert.match(holdImports(newSessionState(), hits), /src\/a\.ts, src\/b\.ts, src\/c\.ts use `Loan\.due`, which alice's unmerged src\/types\.ts no longer has\. src\/d\.ts uses `fee` without `rate`, which alice's unmerged src\/types\.ts now requires\. git will merge/);
+  assert.match(
+    holdAbove(newSessionState(), hits),
+    /finish, and alice's unmerged src\/a\.ts, src\/b\.ts, src\/c\.ts use `Loan\.due`, which your src\/types\.ts no longer has\. alice's unmerged src\/d\.ts uses `fee` without `rate`, which your src\/types\.ts now requires\. git will merge/,
+  );
+  // Further teammates get the whole way out too.
+  const both = holdAbove(newSessionState(), [...hits, { ...hits[0], peer: { ...alice, clientId: 'client-bob', user: 'bob' } }]).split('\n');
+  assert.equal(both.length, 2);
+  for (const text of both) assert.match(text, /Do not stop to ask.*Run `coop adopt --all --from (alice|bob)`.*Then change their files.*build and test.*Say in your final answer/);
 });
 
 test('a task list is rebuilt from calls that change one task at a time', () => {

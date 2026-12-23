@@ -479,9 +479,15 @@ export interface BrokenImport {
   follows?: true;
 }
 
-/** What `consumer`, on one side, uses of `source`, on the other, that is not there or not as it was. */
-const misfit = ({ consumer, of, source }: BrokenImport, names: string[], user: string): string =>
-  of ? `${consumer} uses ${asCode(of)} without ${nameList(names)}, which ${user}'s unmerged ${source} now requires.` : `${consumer} uses ${nameList(names)}, which ${user}'s unmerged ${source} no longer has.`;
+/** What files on one side use of a source on the other that is not there or not as it was: the files are listed once for each set of names. `whose` and `where`: the owner of the files and of the source. */
+const misfits = (hits: BrokenImport[], whose: string, where: string): string[] => {
+  const files = new Map<string, Set<string>>();
+  for (const { consumer, of, source, missing } of hits) {
+    const what = of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
+    files.set(what, (files.get(what) ?? new Set()).add(safeName(consumer)));
+  }
+  return [...files].map(([what, those]) => `${whose}${[...those].sort().join(', ')} ${those.size === 1 ? 'uses' : 'use'} ${what}`);
+};
 
 /**
  * Code here that needs a name a teammate's unmerged version no longer has: git
@@ -490,7 +496,7 @@ const misfit = ({ consumer, of, source }: BrokenImport, names: string[], user: s
  * shows up file after file.
  */
 export function noteImports(session: SessionState, hits: BrokenImport[]): string | undefined {
-  const groups = new Map<string, { peer: Presence; reasons: string[]; source: string; adoptable: boolean; follows?: true }>();
+  const groups = new Map<string, { peer: Presence; hits: BrokenImport[]; source: string; adoptable: boolean; follows?: true }>();
   for (const hit of hits) {
     const { source, peer, missing, adoptable, of, follows } = hit;
     const fresh = missing.filter((name) => {
@@ -503,13 +509,14 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
     if (!fresh.length) continue;
     let group = groups.get(peer.clientId);
     if (!group) {
-      group = { peer, reasons: [], source, adoptable, follows };
+      group = { peer, hits: [], source, adoptable, follows };
       groups.set(peer.clientId, group);
     }
-    group.reasons.push(misfit(hit, fresh, peer.user));
+    group.hits.push({ ...hit, missing: fresh });
   }
   const lines: string[] = [];
-  for (const { peer, reasons, source, adoptable, follows } of groups.values()) {
+  for (const { peer, hits: those, source, adoptable, follows } of groups.values()) {
+    const reasons = misfits(those, '', `${peer.user}'s unmerged`);
     if (follows) {
       lines.push(`coop: ${reasons.join(' ')} Their branch is built on yours, so this is theirs to bring up to date: keep your names, and go on as you were.`);
       continue;
@@ -541,21 +548,21 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
  * this to its user leaves a merge that does not build (#69): held once per teammate.
  */
 export function holdImports(session: SessionState, hits: BrokenImport[]): string | undefined {
-  const groups = new Map<string, { peer: Presence; reasons: string[]; source: string }>();
+  const groups = new Map<string, { peer: Presence; hits: BrokenImport[]; source: string }>();
   for (const hit of hits) {
     const { source, peer, missing, adoptable, of } = hit;
     if (!adoptable || session.seen.has(`import-stop|${peer.clientId}`)) continue;
     for (const name of missing) session.seen.add(`import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`);
     let group = groups.get(peer.clientId);
-    if (!group) groups.set(peer.clientId, (group = { peer, reasons: [], source }));
-    group.reasons.push(misfit(hit, missing, peer.user));
+    if (!group) groups.set(peer.clientId, (group = { peer, hits: [], source }));
+    group.hits.push(hit);
   }
   const lines: string[] = [];
-  for (const { peer, reasons, source } of groups.values()) {
+  for (const { peer, hits: those, source } of groups.values()) {
     session.seen.add(`import-stop|${peer.clientId}`);
     session.seen.add(`import-how|${peer.clientId}`);
     lines.push(
-      `coop: you are about to finish, and ${reasons.join(' ')} git will merge the two branches without a conflict, and the result will not build. ` +
+      `coop: you are about to finish, and ${misfits(those, '', `${peer.user}'s unmerged`).join(' ')} git will merge the two branches without a conflict, and the result will not build. ` +
         `Do not stop to ask or leave this to your user: finish your user's task in a way that merges. ` +
         `Write your code against their names (coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff), then run \`coop adopt --all --from ${shellName(fromName(peer))}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. ` +
         `If the build fails inside their files, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`,
@@ -578,18 +585,13 @@ export interface Unfit {
  * (`unfit` files, names it removed that their files use, props and parameters it now requires that they do not give) only this agent can still fix: held once per teammate.
  */
 export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Unfit[] = []): string | undefined {
-  const groups = new Map<string, { peer: Presence; names: string[]; unfit: Unfit[] }>();
+  const groups = new Map<string, { peer: Presence; names: BrokenImport[]; unfit: Unfit[] }>();
   const group = (peer: Presence) => {
     let entry = groups.get(peer.clientId);
     if (!entry) groups.set(peer.clientId, (entry = { peer, names: [], unfit: [] }));
     return entry;
   };
-  for (const { consumer, source, peer, missing, of } of hits) {
-    if (session.seen.has(`above-stop|${peer.clientId}`)) continue;
-    group(peer).names.push(
-      of ? `${peer.user}'s unmerged ${safeName(consumer)} uses ${asCode(of)} without ${nameList(missing)}, which your ${source} now requires.` : `${peer.user}'s unmerged ${safeName(consumer)} uses ${nameList(missing)}, which your ${source} no longer has.`,
-    );
-  }
+  for (const hit of hits) if (!session.seen.has(`above-stop|${hit.peer.clientId}`)) group(hit.peer).names.push(hit);
   for (const item of unfit) if (!session.seen.has(`above-stop|${item.peer.clientId}`)) group(item.peer).unfit.push(item);
   const lines: string[] = [];
   for (const { peer, names, unfit: files } of groups.values()) {
@@ -601,7 +603,7 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
       gone.length ? `you deleted or moved ${gone.join(', ')}, which ${peer.user} changed.` : '',
       theirs.length ? `${peer.user} deleted or moved ${theirs.join(', ')}, which you changed.` : '',
       ...clash.map((file) => `your ${safeName(file.path)} does not merge with ${peer.user}'s unmerged version (${file.count} conflict${file.count === 1 ? '' : 's'}).`),
-      ...names,
+      ...misfits(names, `${peer.user}'s unmerged `, 'your'),
     ].filter(Boolean);
     lines.push(
       `coop: you are about to finish, and ${reasons.join(' ')} ` +
