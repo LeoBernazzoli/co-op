@@ -596,7 +596,7 @@ test('Python: an absolute import is looked for from the folders above its packag
   const lib = ['lib/__init__.py', 'lib/typing.py', 'lib/util/__init__.py', 'lib/util/typing.py', 'lib/bare/a.py'];
   for (const from of ['lib/a.py', 'lib/util/lang.py', 'lib/bare/a.py']) assert.equal(resolve(from, 'typing', ...lib), null, from);
   assert.equal(resolve('lib/util/lang.py', './typing', ...lib), 'lib/util/typing.py');
-  assert.equal(resolve('__init__.py', 'typing', '__init__.py', 'typing.py'), 'typing.py');
+  assert.equal(resolve('__init__.py', 'lang', '__init__.py', 'lang.py'), 'lang.py');
   // Asked among a few files only (those that are gone), the packages are those of the whole repository.
   const code = new CodeGraph();
   code.setUniverse([...backend, ...lib]);
@@ -1152,4 +1152,16 @@ test('what a file has twice, and the names it uses without binding them (#202)',
   const free = extract('a.tsx', "import { z } from './z';\nconst a = (b: B, { c, d: e }: P) => { for (const f of g) h(f, b, c, e); };\ntry { i(); } catch (j) { k(j); }\nexport const l = <M n={o}>{p.q}</M>;\ntype R<S> = S extends infer U ? React.T<U> : { v: w };\n", 'names').free;
   assert.deepEqual(free.sort(), ['B', 'M', 'P', 'g', 'h', 'i', 'k', 'o', 'p', 'w']);
   assert.equal(extract('a.go', 'package a\n', 'names'), null);
+});
+
+test("Python: an absolute import of a standard module is Python's own, and any other name still the repository's (#217)", () => {
+  const files = new Set(['ns/typing.py', 'ns/money.py', 'ns/code/utils.py', 'ns/email/mime.py', 'ns/inner/a.py']);
+  const resolve = (specifier, from = 'ns/inner/a.py') => resolveAmong(from, specifier, files, { baseUrl: null, paths: [] });
+  assert.equal(resolve('typing'), null);
+  assert.equal(resolve('email/mime'), null, 'a module inside one');
+  assert.equal(resolve('money'), 'ns/money.py');
+  assert.equal(resolve('code/utils'), 'ns/code/utils.py', "Python's code has no modules inside");
+  assert.equal(resolve('ns/typing'), 'ns/typing.py');
+  assert.equal(resolve('../typing'), 'ns/typing.py');
+  assert.equal(resolve('./typing', 'ns/b.py'), 'ns/typing.py');
 });
