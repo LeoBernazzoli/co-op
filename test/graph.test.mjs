@@ -298,7 +298,7 @@ test('what a function requires of its callers, and what each use of an import gi
   assert.deepEqual(api.get('Toolbar'), { params: ['argument 1'], props: new Set(['title', 'onExport']) });
   assert.deepEqual(api.get('Row'), { params: ['argument 1', 'key'], props: new Set(['title']) });
   assert.deepEqual(api.get('Loose'), { params: ['props'], props: null });
-  assert(!api.has('hidden') && !api.has('Wrapped') && !api.has('Props'));
+  assert(!api.has('hidden') && !api.has('Wrapped') && api.get('Props').shape && !api.get('Props').props);
   const uses = extract('use.tsx', `import { Toolbar, format, Other } from './Toolbar';
     const a = <Toolbar title="a" onExport={go} />;
     const b = <Toolbar><i /></Toolbar>;
@@ -687,7 +687,7 @@ test('Go: what a file uses, by scope and by type; silent where the syntax does n
 
   const api = extract('a.go', 'package a\ntype T struct { A, B int }\nfunc F(a, b int, _ string, rest ...int) {}\nfunc (t T) M(x int) {}\nfunc G(int, string) {}\n', 'exports');
   assert.deepEqual([...api.namedExports.keys()], ['T', 'T.A', 'T.B', 'F', 'T.M', 'G']);
-  assert.deepEqual([...api.signatures].map(([name, { params }]) => [name, params]), [['F', ['a', 'b', 'argument 3']], ['T.M', ['x']], ['G', ['argument 1', 'argument 2']]]);
+  assert.deepEqual([...api.signatures].map(([name, { params, shape }]) => [name, shape ? [...shape.required] : params]), [['T', ['A', 'B']], ['F', ['a', 'b', 'argument 3']], ['T.M', ['x']], ['G', ['argument 1', 'argument 2']]]);
   assert.deepEqual(extract('a.go', 'package a\ntype A struct { io.Reader }\ntype B = C\ntype D C\ntype E interface { F; G() }\ntype H int\ntype I []C\n').open, ['A', 'B', 'D', 'E']);
 });
 
@@ -945,4 +945,15 @@ test('Rust: what a file uses, and what it gives; silent where the text does not 
   assert.deepEqual([...api.signatures].map(([name, { params }]) => [name, params.join()]), [['B.f', 'self,a'], ['h', 'a,_']]);
   assert.deepEqual(api.open, ['A'], 'a derive that may add to it');
   for (const text of ['cfg_rt! { fn a() {} }', 'pub use x::*;']) assert(extract('a.rs', text, 'exports').namedExports.has('*'), text);
+});
+
+test('what a file has twice, and the names it uses without binding them (#202)', () => {
+  const twice = (path, text) => extract(path, text, 'exports').repeated;
+  const ts = (text) => twice('a.ts', text);
+  assert.deepEqual(ts("import { a } from './a';\nimport a from './b';\nexport function f() {}\nconst f = 1;\nclass C {}\ntype C = 1;\nexport { x };\nexport { y as x } from './y';\ninterface I { p: 1; q: 2; p: 3 }\n"), ['a', 'f', 'C', 'x', 'I.p']);
+  assert.deepEqual(ts('function f(a: 1): 1;\nfunction f(a: 2): 2;\nfunction f(a: unknown) { return a; }\ninterface I { p: 1 }\ninterface I { p: 1 }\nclass I {}\nnamespace f {}\nenum E { A }\nenum E { B }\ntype T = 1;\nconst T = 1;\nvar v = 1;\nvar v = 2;\ndeclare function g(): 1;\ndeclare function g(a: 1): 2;\n'), []);
+  assert.deepEqual(twice('a.go', 'package a\n\nimport "fmt"\nimport "fmt"\nimport _ "x"\nimport _ "x"\n\ntype T struct { A int; A string }\n\nfunc (T) M() {}\nfunc (*T) M() {}\nfunc init() {}\nfunc init() {}\nvar _ = 1\nvar _ = 2\nfunc f() {}\nconst f = 1\n'), ['T.A', 'T.M', 'f', '"fmt"']);
+  const free = extract('a.tsx', "import { z } from './z';\nconst a = (b: B, { c, d: e }: P) => { for (const f of g) h(f, b, c, e); };\ntry { i(); } catch (j) { k(j); }\nexport const l = <M n={o}>{p.q}</M>;\ntype R<S> = S extends infer U ? React.T<U> : { v: w };\n", 'names').free;
+  assert.deepEqual(free.sort(), ['B', 'M', 'P', 'g', 'h', 'i', 'k', 'o', 'p', 'w']);
+  assert.equal(extract('a.go', 'package a\n', 'names'), null);
 });

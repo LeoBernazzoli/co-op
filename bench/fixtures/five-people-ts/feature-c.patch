@@ -1,0 +1,139 @@
+diff --git a/packages/api/src/app.test.ts b/packages/api/src/app.test.ts
+index 9266c35..58a7391 100644
+--- a/packages/api/src/app.test.ts
++++ b/packages/api/src/app.test.ts
+@@ -44,6 +44,12 @@ it('reports on the orders placed', () => {
+   expect(call('GET', '/reports/bestsellers').body).toMatchObject([{ sku: 'LAMP-1', quantity: 1 }]);
+ });
+ 
++it('reminds nobody before an order is due', () => {
++  call('POST', '/orders', LAMP);
++  expect(call('POST', '/orders/O-1/remind').body).toEqual({ sent: false });
++  expect(call('POST', '/orders/O-9/remind').status).toBe(404);
++});
++
+ it('tells a malformed request from one that is refused', () => {
+   expect(call('POST', '/orders', { items: [] }).status).toBe(400);
+   expect(call('POST', '/orders', { ...LAMP, items: [{ sku: 'LAMP-1' }] }).status).toBe(400);
+diff --git a/packages/api/src/app.ts b/packages/api/src/app.ts
+index 621ebd5..a6f75a6 100644
+--- a/packages/api/src/app.ts
++++ b/packages/api/src/app.ts
+@@ -27,6 +27,7 @@ export function createApp({ catalog, customers, today, sendMail }: AppParts): Ro
+     .add('POST', '/orders/:id/ship', order.advanceTo('shipped'))
+     .add('POST', '/orders/:id/cancel', order.advanceTo('cancelled'))
+     .add('GET', '/orders/:id/invoice', order.invoice)
++    .add('POST', '/orders/:id/remind', order.remind)
+     .add('GET', '/reports/sales', report.sales)
+     .add('GET', '/reports/bestsellers', report.top);
+ }
+diff --git a/packages/api/src/handlers/orders.ts b/packages/api/src/handlers/orders.ts
+index 7e7afe4..1a6a69e 100644
+--- a/packages/api/src/handlers/orders.ts
++++ b/packages/api/src/handlers/orders.ts
+@@ -1,4 +1,4 @@
+-import { confirmationMail, renderInvoice, type Mail } from '@atlas/documents';
++import { confirmationMail, reminderMail, renderInvoice, type Mail } from '@atlas/documents';
+ import type { CustomerDirectory } from '@atlas/customers';
+ import { ok, type Day } from '@atlas/kernel';
+ import type { OrderRepository, OrderService, OrderStatus } from '@atlas/orders';
+@@ -43,5 +43,14 @@ export function orderHandlers({ service, orders, customers, today, sendMail }: O
+     return respond(customer.ok ? ok(renderInvoice(order.value, customer.value)) : customer, (text) => ({ text }));
+   };
+ 
+-  return { quote, place, get, advanceTo, invoice };
++  const remind: Handler = ({ id = '' }) => {
++    const order = orders.find(id);
++    const customer = order.ok ? customers.find(order.value.customerId) : order;
++    if (!order.ok || !customer.ok) return respond(customer, (value) => value);
++    const mail = reminderMail(order.value, customer.value, today());
++    if (mail) sendMail(mail);
++    return { status: 200, body: { sent: mail !== null } };
++  };
++
++  return { quote, place, get, advanceTo, invoice, remind };
+ }
+diff --git a/packages/documents/src/index.ts b/packages/documents/src/index.ts
+index b032660..8b4c3da 100644
+--- a/packages/documents/src/index.ts
++++ b/packages/documents/src/index.ts
+@@ -1,2 +1,3 @@
+ export { confirmationMail, type Mail } from './confirmation';
+ export { renderInvoice } from './invoice';
++export { reminderMail } from './reminder';
+diff --git a/packages/documents/src/invoice.ts b/packages/documents/src/invoice.ts
+index fa3e640..5e27a4a 100644
+--- a/packages/documents/src/invoice.ts
++++ b/packages/documents/src/invoice.ts
+@@ -3,7 +3,7 @@ import { addDays, formatCents } from '@atlas/kernel';
+ import type { Order } from '@atlas/orders';
+ import { amountRows } from './table';
+ 
+-const PAYMENT_DAYS = 30;
++export const PAYMENT_DAYS = 30;
+ 
+ /** The invoice of an order, as plain text. */
+ export function renderInvoice(order: Order, customer: Customer): string {
+diff --git a/packages/documents/src/reminder.test.ts b/packages/documents/src/reminder.test.ts
+new file mode 100644
+index 0000000..11cbf68
+--- /dev/null
++++ b/packages/documents/src/reminder.test.ts
+@@ -0,0 +1,13 @@
++import type { Customer } from '@atlas/customers';
++import type { Order } from '@atlas/orders';
++import { expect, it } from 'vitest';
++import { reminderMail } from './index';
++
++const shop: Customer = { id: 'C-1', name: 'Libreria Alba', country: 'IT', tier: 'standard' };
++const order: Order = { id: 'O-1', customerId: 'C-1', placedOn: '2026-02-10', status: 'placed', quote: { lines: [{ sku: 'LAMP-1', name: 'Desk lamp', quantity: 1, unitPrice: 2500, discount: 0, total: 2500 }], subtotal: 2500, discount: 0, shipping: 690, tax: 702, total: 3892 } };
++
++it('asks for the money once an order is late', () => {
++  expect(reminderMail(order, shop, '2026-03-12')).toBeNull();
++  expect(reminderMail(order, shop, '2026-03-20')?.body).toBe('Dear Libreria Alba,\n38.92 for order O-1 was due 8 days ago.');
++  expect(reminderMail({ ...order, status: 'paid' }, shop, '2026-03-20')).toBeNull();
++});
+diff --git a/packages/documents/src/reminder.ts b/packages/documents/src/reminder.ts
+new file mode 100644
+index 0000000..6e60dde
+--- /dev/null
++++ b/packages/documents/src/reminder.ts
+@@ -0,0 +1,12 @@
++import type { Customer } from '@atlas/customers';
++import { daysBetween, formatCents } from '@atlas/kernel';
++import type { Order } from '@atlas/orders';
++import type { Mail } from './confirmation';
++import { PAYMENT_DAYS } from './invoice';
++
++/** The mail for an order that is not paid when it is due; null when there is nothing to ask for yet. */
++export function reminderMail(order: Order, customer: Customer, today: string): Mail | null {
++  const late = daysBetween(order.placedOn, today) - PAYMENT_DAYS;
++  if (order.status !== 'placed' || late <= 0) return null;
++  return { subject: `Order ${order.id} is not paid`, body: `Dear ${customer.name},\n${formatCents(order.quote.total)} for order ${order.id} was due ${late} days ago.` };
++}
+diff --git a/packages/kernel/src/dates.ts b/packages/kernel/src/dates.ts
+index 6177e57..32061ca 100644
+--- a/packages/kernel/src/dates.ts
++++ b/packages/kernel/src/dates.ts
+@@ -7,6 +7,11 @@ export function addDays(day: Day, days: number): Day {
+   return new Date(Date.parse(day) + days * DAY_MS).toISOString().slice(0, 10);
+ }
+ 
++/** How many days after `from` the day `to` is: negative when it is before. */
++export function daysBetween(from: Day, to: Day): number {
++  return Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS);
++}
++
+ export function isDay(text: string): boolean {
+   return /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(Date.parse(text)) && addDays(text, 0) === text;
+ }
+diff --git a/packages/kernel/src/index.ts b/packages/kernel/src/index.ts
+index 1a5cfc6..90680aa 100644
+--- a/packages/kernel/src/index.ts
++++ b/packages/kernel/src/index.ts
+@@ -1,4 +1,4 @@
+-export { addDays, isDay, monthOf, type Day } from './dates';
++export { addDays, daysBetween, isDay, monthOf, type Day } from './dates';
+ export { idSequence } from './ids';
+ export { formatCents, portion, sum, type Cents } from './money';
+ export { err, ok, type Result } from './result';

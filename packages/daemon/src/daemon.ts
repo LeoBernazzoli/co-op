@@ -94,6 +94,7 @@ import {
   isBinary,
   isLockFile,
   manifestsOf,
+  noteClashes,
   noteImports,
   noteMoreFiles,
   noteNear,
@@ -109,6 +110,7 @@ import {
   shellPath,
   trialCount,
   type BrokenImport,
+  type Clash,
   type Unfit,
   type DecisionHit,
   type EditForecast,
@@ -491,9 +493,10 @@ export interface RestackResult {
   fork?: string;
   /**
    * What git cannot see in the merge it made (#87): a file one side brought uses names the other side's `source`
-   * removed or, with `of`, that function without the props or parameters it now requires. Nothing in `missing`: `source` itself is gone (#93). `own`: the file is this branch's.
+   * removed or, with `of`, that function without the props or parameters it now requires. Nothing in `missing`: `source` itself is gone (#93). `why`: `missing` is in `path` and
+   * in `source` (which may be the same file), or is what `path` uses and imports no more (#202). `own`: the file is this branch's.
    */
-  misfits: { path: string; own: boolean; source: string; missing: string[]; of?: string }[];
+  misfits: { path: string; own: boolean; source: string; missing: string[]; of?: string; why?: 'twice' | 'unimported' }[];
 }
 
 interface LocalSession extends SessionState {
@@ -1583,9 +1586,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const targets = code?.editTargets(tool, call, path) ?? null;
     // With a teammate who shares their code, the edit is tried against their version before it is made.
     const deadline = sleep(TRIAL_WAIT_MS);
-    const [forecasts, broken] = await Promise.all([
+    const [forecasts, broken, clashes] = await Promise.all([
       Promise.race([forecastEdit(tool, call, path), deadline.then((): Awaited<ReturnType<typeof forecastEdit>> => new Map())]),
       checkImports(deadline, { path, tool, call }),
+      checkPackage(path, deadline, { tool, call }),
       unknown && Promise.race([freshCommits(), deadline]),
     ]);
     const hits = hitsOf(path, now);
@@ -1607,6 +1611,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       path,
       notes: [
         decision.note,
+        noteClashes(s, [...sharingOn(path).flatMap(({ peer }) => clashIn(path, path, peer, forecasts.get(peer.clientId)?.twice ?? [])), ...clashes]),
         noteImports(s, broken),
         noteNear(s, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
         noteDecisions(s, await decisionHits(s, path, targets, true), now),
@@ -1652,12 +1657,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         await rescan();
         const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const deadline = sleep(STOP_WAIT_MS);
-        const [, broken, above] = await Promise.all([
+        const [, broken, above, clashes] = await Promise.all([
           Promise.race([Promise.all(shared.map((light) => trialsFor(light.path))), deadline]),
           checkImports(deadline),
           checkAbove(deadline).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
             return { hits: [], unfit: [] };
+          }),
+          Promise.race([findClashes(deadline), deadline.then((): Clash[] => [])]).catch((error) => {
+            log(`could not compare the names added here with teammates': ${String(error)}`);
+            return [];
           }),
         ]);
         const onTop = holdAbove(s, above.hits, above.unfit);
@@ -1665,7 +1674,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (onTop) notices = notices.filter((n) => !above.unfit.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
         // Names a teammate removed and this checkout can build on: held for, new or not (#69). The rest: only when new.
         const stale = [holdImports(s, broken), onTop].filter(Boolean).join('\n');
-        const warning = noteImports(s, broken.filter((hit) => !hit.adoptable));
+        const warning = [noteImports(s, broken.filter((hit) => !hit.adoptable)), noteClashes(s, clashes)].filter(Boolean).join('\n');
         const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && !s.seen.has(`notice|${n.id}`));
         // Anything lesser waits for the next tool call or the next prompt, as it always did.
         if (!news && !warning && !stale) return null;
@@ -2540,6 +2549,69 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return found;
   };
 
+  /** What a clean merge of the two versions has twice. */
+  const twiceIn = (path: string, trial: Trial, mine: string | null, theirs: CodeReply): { twice?: string[] } => {
+    const twice = code?.isSupported(path) && trial.merged != null && !conflictCount(trial) ? code.doubled(path, trial.merged, [mine ?? '', theirs.text]) : [];
+    return twice.length ? { twice } : {};
+  };
+
+  const clashIn = (path: string, source: string, peer: Presence, names: string[]): Clash[] => {
+    const told = names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+    return told.length ? [{ path, source, peer, names: told, adoptable: canAdoptFrom(peer, source) }] : [];
+  };
+
+  /** Go: names that `path` adds to its package and that a sharing teammate adds in another file of it. Fails open, like checkImports. */
+  const checkPackage = async (path: string, deadline: Promise<void>, edit?: { tool: string; call: Record<string, unknown> }, since = Infinity): Promise<Clash[]> => {
+    const graph = code;
+    if (!graph || !path.endsWith('.go')) return [];
+    const near = [...peers.values()].flatMap((peer) =>
+      peer.online && peer.code ? peer.lights.filter((light) => light.kind === 'edit' && light.path !== path && light.path.endsWith('.go') && packageFolder(light.path) === packageFolder(path) && light.touchedAt <= since && !unsafeToWrite(light.path)).map((light) => ({ peer, light })) : [],
+    );
+    if (!near.length) return [];
+    const look = async (): Promise<Clash[]> => {
+      const disk = readOwn(path);
+      const text = 'error' in disk ? null : edit ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
+      if (!text || Buffer.byteLength(text) > LIMITS.maxCodeBytes) return [];
+      const names = graph.adds(path, text);
+      // Their lights say what they changed: nobody is asked for a file that has none of these names.
+      const asked = near.filter(({ light }) => !light.symbols || light.symbols.length >= LIMITS.maxSymbols || names.some((name) => light.symbols?.includes(name))).slice(0, MAX_IMPORT_SOURCES);
+      if (!names.length || !asked.length) return [];
+      // A name this file had from the start, or in the version taken from a teammate, may have moved on their side.
+      const item = stack.adopted(own.branch).find((entry) => entry.path === path);
+      const before = item ? (stack.snapshot(item.hash) ?? null) : (await startOf(path)()).text;
+      const had = before === null ? [] : graph.adds(path, before);
+      const fresh = names.filter((name) => !had.includes(name));
+      const found = await Promise.all(
+        asked.map(async ({ peer, light }) => {
+          const theirs = await theirVersion(peer, light);
+          if (!fresh.length || !theirs.ok || theirs.truncated || theirs.status === 'deleted') return [];
+          return clashIn(path, light.path, peer, graph.sameInPackage(path, text, fresh, light.path, theirs.text, await sharedBase(light.path, theirs, peer)));
+        }),
+      );
+      return found.flat();
+    };
+    return Promise.race([look(), deadline.then((): Clash[] => [])]).catch((error) => {
+      log(`could not compare the names of ${path} with teammates': ${String(error)}`);
+      return [];
+    });
+  };
+
+  /** At the end of a turn: the same for every file changed here, of a teammate who changed theirs before. One who came later is told at their edit. */
+  const findClashes = async (deadline: Promise<void>): Promise<Clash[]> => {
+    const found = await Promise.all(
+      own.lights.filter((light) => light.kind === 'edit' && code?.isSupported(light.path)).slice(0, MAX_STOP_TRIALS).map(async ({ path, touchedAt }) => {
+        const mine = readOwn(path);
+        const same = sharingOn(path).filter(({ light }) => light.touchedAt <= touchedAt).map(async ({ peer, light }) => {
+          const theirs = await Promise.race([theirVersion(peer, light), deadline]);
+          if (!theirs?.ok || theirs.truncated || 'error' in mine) return [];
+          return clashIn(path, path, peer, twiceIn(path, await tryMerge(path, mine.text, theirs, peer), mine.text, theirs).twice ?? []);
+        });
+        return [...(await Promise.all(same)).flat(), ...(await checkPackage(path, deadline, undefined, touchedAt))];
+      }),
+    );
+    return found.flat();
+  };
+
   /**
    * Before an edit is made: would the file still merge with each sharing
    * teammate's version once it is? Empty when nobody shares, or the edit cannot
@@ -2576,6 +2648,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           after: conflictCount(after),
           ...(rewrite ? { rewrite } : {}),
           theirs: added.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
+          ...twiceIn(path, after, next, theirs),
           ...(after.whole === 'deleted-here' ? { deletes: true } : {}),
           ...(after.whole === 'deleted-there' ? { gone: true, movedTo: movedTo(peer, path) } : {}),
         });
@@ -3225,6 +3298,28 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (missing.length) misfits.push({ path, own, source, missing });
           for (const [of, parts] of gained) misfits.push({ path, own, source, missing: parts, of });
         }
+      }
+    }
+    // What both sides changed, or added next to each other, each right by itself (#202).
+    const goFiles = [...brought].filter((path) => path.endsWith('.go')).slice(0, MAX_MERGED_READ);
+    for (const path of [...mine].slice(0, MAX_MERGED_READ)) {
+      const file = readOwn(path);
+      if ('error' in file || file.text === null) continue;
+      const text = file.text;
+      if (brought.has(path)) {
+        const sides = (await Promise.all([fileAt(repo.root, head, path), fileAt(repo.root, theirs, path)])).map((side) => side ?? '');
+        const [twice, unimported] = [graph.doubled(path, text, sides), graph.unimported(path, text, sides)];
+        if (twice.length) misfits.push({ path, own: true, source: path, missing: twice, why: 'twice' });
+        if (unimported.length) misfits.push({ path, own: true, source: path, missing: unimported, why: 'unimported' });
+      }
+      if (!path.endsWith('.go')) continue;
+      const had = new Set(graph.declares(path, (await fileAt(repo.root, theirs, path)) ?? ''));
+      const names = graph.declares(path, text).filter((name) => !had.has(name));
+      for (const source of names.length ? goFiles : []) {
+        const other = source === path || packageFolder(source) !== packageFolder(path) ? null : readOwn(source);
+        if (!other || 'error' in other || other.text === null) continue;
+        const twice = graph.sameInPackage(path, text, names, source, other.text, await fileAt(repo.root, head, source));
+        if (twice.length) misfits.push({ path, own: true, source, missing: twice, why: 'twice' });
       }
     }
     return misfits;

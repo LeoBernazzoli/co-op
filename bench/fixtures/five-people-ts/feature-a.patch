@@ -1,0 +1,157 @@
+diff --git a/packages/api/src/app.test.ts b/packages/api/src/app.test.ts
+index 9266c35..18bb1e0 100644
+--- a/packages/api/src/app.test.ts
++++ b/packages/api/src/app.test.ts
+@@ -23,7 +23,7 @@ const LAMP = { customerId: 'C-1', items: [{ sku: 'LAMP-1', quantity: 1 }] };
+ it('quotes without placing anything', () => {
+   expect(call('POST', '/quotes', LAMP)).toEqual({
+     status: 200,
+-    body: { lines: [{ sku: 'LAMP-1', name: 'Desk lamp', quantity: 1, unitPrice: 2500, discount: 0, total: 2500 }], subtotal: 2500, discount: 0, shipping: 690, tax: 702, total: 3892 },
++    body: { lines: [{ sku: 'LAMP-1', name: 'Desk lamp', origin: 'CN', quantity: 1, unitPrice: 2500, discount: 0, total: 2500 }], subtotal: 2500, discount: 0, shipping: 690, tax: 702, total: 3892 },
+   });
+   expect(call('GET', '/orders/O-1').status).toBe(404);
+   expect(mails).toEqual([]);
+diff --git a/packages/api/src/serialize.ts b/packages/api/src/serialize.ts
+index 06ad6e1..13f2ecf 100644
+--- a/packages/api/src/serialize.ts
++++ b/packages/api/src/serialize.ts
+@@ -4,7 +4,7 @@ import type { Quote } from '@atlas/pricing';
+ /** A quote as the API returns it: amounts in cents. The field names are part of the API. */
+ export function quoteJson(quote: Quote) {
+   return {
+-    lines: quote.lines.map(({ sku, name, quantity, unitPrice, discount, total }) => ({ sku, name, quantity, unitPrice, discount, total })),
++    lines: quote.lines.map(({ sku, name, origin, quantity, unitPrice, discount, total }) => ({ sku, name, origin, quantity, unitPrice, discount, total })),
+     subtotal: quote.subtotal,
+     discount: quote.discount,
+     shipping: quote.shipping,
+diff --git a/packages/catalog/src/product.ts b/packages/catalog/src/product.ts
+index 9e9fe2f..7c78131 100644
+--- a/packages/catalog/src/product.ts
++++ b/packages/catalog/src/product.ts
+@@ -9,4 +9,6 @@ export interface Product {
+   category: Category;
+   price: Cents;
+   weightGrams: number;
++  /** The country it is made in, as two letters. */
++  origin: string;
+ }
+diff --git a/packages/catalog/src/sample.ts b/packages/catalog/src/sample.ts
+index 4d868f5..750f706 100644
+--- a/packages/catalog/src/sample.ts
++++ b/packages/catalog/src/sample.ts
+@@ -2,8 +2,8 @@ import type { Product } from './product';
+ 
+ /** A few products of every category, for tests and demos. */
+ export const SAMPLE_PRODUCTS: readonly Product[] = [
+-  { sku: 'ATLAS-1', name: 'World atlas', category: 'books', price: 4000, weightGrams: 1800 },
+-  { sku: 'COFFEE-1', name: 'Coffee beans 1 kg', category: 'food', price: 1600, weightGrams: 1000 },
+-  { sku: 'LAMP-1', name: 'Desk lamp', category: 'household', price: 2500, weightGrams: 900 },
+-  { sku: 'RADIO-1', name: 'Pocket radio', category: 'electronics', price: 6000, weightGrams: 300 },
++  { sku: 'ATLAS-1', name: 'World atlas', category: 'books', price: 4000, weightGrams: 1800, origin: 'IT' },
++  { sku: 'COFFEE-1', name: 'Coffee beans 1 kg', category: 'food', price: 1600, weightGrams: 1000, origin: 'BR' },
++  { sku: 'LAMP-1', name: 'Desk lamp', category: 'household', price: 2500, weightGrams: 900, origin: 'CN' },
++  { sku: 'RADIO-1', name: 'Pocket radio', category: 'electronics', price: 6000, weightGrams: 300, origin: 'VN' },
+ ];
+diff --git a/packages/documents/src/customs.test.ts b/packages/documents/src/customs.test.ts
+new file mode 100644
+index 0000000..171d9a2
+--- /dev/null
++++ b/packages/documents/src/customs.test.ts
+@@ -0,0 +1,13 @@
++import { Catalog, SAMPLE_PRODUCTS } from '@atlas/catalog';
++import { CustomerDirectory, SAMPLE_CUSTOMERS } from '@atlas/customers';
++import { OrderRepository, OrderService } from '@atlas/orders';
++import { expect, it } from 'vitest';
++import { customsRows } from './index';
++
++it('adds up the goods of each country', () => {
++  const service = new OrderService({ catalog: new Catalog(SAMPLE_PRODUCTS), customers: new CustomerDirectory(SAMPLE_CUSTOMERS), orders: new OrderRepository() });
++  const items = ['RADIO-1', 'ATLAS-1', 'LAMP-1'].map((sku) => ({ sku, quantity: 1 }));
++  const placed = service.place({ customerId: 'C-1', items }, '2026-03-20');
++  if (!placed.ok) throw new Error(placed.error);
++  expect(customsRows(placed.value).map((row) => row.replace(/ +/, ' '))).toEqual(['CN 25.00', 'IT 40.00', 'VN 60.00']);
++});
+diff --git a/packages/documents/src/customs.ts b/packages/documents/src/customs.ts
+new file mode 100644
+index 0000000..30d534b
+--- /dev/null
++++ b/packages/documents/src/customs.ts
+@@ -0,0 +1,9 @@
++import { formatCents, sum } from '@atlas/kernel';
++import type { Order } from '@atlas/orders';
++import { amountRows } from './table';
++
++/** What customs asks for: the value of the goods from each country, by country. */
++export function customsRows(order: Order): string[] {
++  const origins = [...new Set(order.quote.lines.map((line) => line.origin))].sort();
++  return amountRows(origins.map((origin) => [origin, formatCents(sum(order.quote.lines.filter((line) => line.origin === origin).map((line) => line.total)))] as const));
++}
+diff --git a/packages/documents/src/documents.test.ts b/packages/documents/src/documents.test.ts
+index b43003b..8e819cb 100644
+--- a/packages/documents/src/documents.test.ts
++++ b/packages/documents/src/documents.test.ts
+@@ -19,7 +19,7 @@ it('prints an invoice', () => {
+     'Libreria Alba (IT)',
+     'Date 2026-03-20, due 2026-04-19',
+     '',
+-    '1 x Desk lamp                              25.00',
++    '1 x Desk lamp (CN)                         25.00',
+     '',
+     'Subtotal                                   25.00',
+     'Shipping                                    6.90',
+diff --git a/packages/documents/src/index.ts b/packages/documents/src/index.ts
+index b032660..bbb595d 100644
+--- a/packages/documents/src/index.ts
++++ b/packages/documents/src/index.ts
+@@ -1,2 +1,3 @@
+ export { confirmationMail, type Mail } from './confirmation';
++export { customsRows } from './customs';
+ export { renderInvoice } from './invoice';
+diff --git a/packages/documents/src/invoice.ts b/packages/documents/src/invoice.ts
+index fa3e640..321a5f1 100644
+--- a/packages/documents/src/invoice.ts
++++ b/packages/documents/src/invoice.ts
+@@ -8,7 +8,7 @@ const PAYMENT_DAYS = 30;
+ /** The invoice of an order, as plain text. */
+ export function renderInvoice(order: Order, customer: Customer): string {
+   const { quote } = order;
+-  const lines = quote.lines.map((line) => [`${line.quantity} x ${line.name}`, formatCents(line.unitPrice * line.quantity)] as const);
++  const lines = quote.lines.map((line) => [`${line.quantity} x ${line.name} (${line.origin})`, formatCents(line.unitPrice * line.quantity)] as const);
+   const totals: [string, string][] = [['Subtotal', formatCents(quote.subtotal)]];
+   if (quote.discount > 0) totals.push(['Discount', formatCents(-quote.discount)]);
+   totals.push(['Shipping', quote.shipping === 0 ? 'free' : formatCents(quote.shipping)]);
+diff --git a/packages/pricing/src/quote.ts b/packages/pricing/src/quote.ts
+index 76ea20e..72b86bb 100644
+--- a/packages/pricing/src/quote.ts
++++ b/packages/pricing/src/quote.ts
+@@ -11,6 +11,8 @@ export interface Item {
+ export interface QuoteLine {
+   sku: string;
+   name: string;
++  /** Where the product is made. */
++  origin: string;
+   quantity: number;
+   unitPrice: Cents;
+   /** What the volume and tier discounts take off this line. */
+@@ -50,7 +52,7 @@ function lineDiscountBps(quantity: number, tier: Tier): number {
+ function quoteLine({ product, quantity }: Item, tier: Tier): QuoteLine {
+   const full = product.price * quantity;
+   const discount = portion(full, lineDiscountBps(quantity, tier));
+-  return { sku: product.sku, name: product.name, quantity, unitPrice: product.price, discount, total: full - discount };
++  return { sku: product.sku, name: product.name, origin: product.origin, quantity, unitPrice: product.price, discount, total: full - discount };
+ }
+ 
+ /** Shipping by weight: a base for the first two kilos, then so much for every kilo that is started. */
+diff --git a/packages/reports/src/reports.test.ts b/packages/reports/src/reports.test.ts
+index a18d6d7..609e17f 100644
+--- a/packages/reports/src/reports.test.ts
++++ b/packages/reports/src/reports.test.ts
+@@ -5,7 +5,7 @@ import { bestsellers, monthlySales } from './index';
+ let count = 0;
+ function order(placedOn: string, sku: string, quantity: number, status: OrderStatus = 'paid'): Order {
+   const subtotal = quantity * 1000;
+-  const lines = [{ sku, name: `Product ${sku}`, quantity, unitPrice: 1000, discount: 100, total: subtotal - 100 }];
++  const lines = [{ sku, name: `Product ${sku}`, origin: 'IT', quantity, unitPrice: 1000, discount: 100, total: subtotal - 100 }];
+   return { id: `O-${++count}`, customerId: 'C-1', placedOn, status, quote: { lines, subtotal, discount: 100, shipping: 500, tax: 200, total: subtotal + 600 } };
+ }
+ 

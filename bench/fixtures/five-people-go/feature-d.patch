@@ -1,0 +1,136 @@
+diff --git a/internal/cli/cli.go b/internal/cli/cli.go
+index 0ad4692..457f642 100644
+--- a/internal/cli/cli.go
++++ b/internal/cli/cli.go
+@@ -26,6 +26,8 @@ const usage = `usage: stockroom [-file shop.json] <command>
+   fulfil <order>                           ship an order
+   cancel <order>                           cancel an order
+   low                                      what to order again
++  value                                    what the stock would sell for
++  orders                                   every order, the oldest first
+   serve [-addr 127.0.0.1:8080]             run the JSON API`
+ 
+ var errUsage = errors.New(usage)
+@@ -59,6 +61,10 @@ func Run(args []string, out io.Writer, now func() time.Time) error {
+ 		err = closeOrder(state, command, rest, out, now())
+ 	case "low":
+ 		return low(state, out)
++	case "value":
++		return value(state, out)
++	case "orders":
++		return listOrders(state, out)
+ 	case "serve":
+ 		addr := "127.0.0.1:8080"
+ 		if len(rest) == 2 && rest[0] == "-addr" {
+@@ -96,3 +102,7 @@ func number(text string) (int, error) {
+ 	}
+ 	return n, nil
+ }
++
++func cents(n int) string {
++	return fmt.Sprintf("%d.%02d", n/100, n%100)
++}
+diff --git a/internal/cli/orders.go b/internal/cli/orders.go
+index e6a65be..1d77008 100644
+--- a/internal/cli/orders.go
++++ b/internal/cli/orders.go
+@@ -30,7 +30,14 @@ func place(state *snapshot.State, args []string, out io.Writer, now time.Time) e
+ 	if err != nil {
+ 		return err
+ 	}
+-	fmt.Fprintf(out, "%s: %d.%02d\n", order.ID, order.TotalCents()/100, order.TotalCents()%100)
++	fmt.Fprintf(out, "%s: %s\n", order.ID, cents(order.TotalCents()))
++	return nil
++}
++
++func listOrders(state *snapshot.State, out io.Writer) error {
++	for _, order := range state.Orders.List() {
++		fmt.Fprintf(out, "%s %s %s %s\n", order.ID, order.Customer, cents(order.TotalCents()), order.Status)
++	}
+ 	return nil
+ }
+ 
+diff --git a/internal/cli/stock.go b/internal/cli/stock.go
+index 091ac3c..190d865 100644
+--- a/internal/cli/stock.go
++++ b/internal/cli/stock.go
+@@ -35,6 +35,15 @@ func levels(state *snapshot.State, out io.Writer) error {
+ 	return nil
+ }
+ 
++func value(state *snapshot.State, out io.Writer) error {
++	total, err := report.StockValue(state.Catalog, state.Ledger)
++	if err != nil {
++		return err
++	}
++	fmt.Fprintf(out, "%d units, %s, of which %s reserved\n", total.Units, cents(total.TotalCents), cents(total.ReservedCents))
++	return nil
++}
++
+ func low(state *snapshot.State, out io.Writer) error {
+ 	for _, row := range report.LowStock(state.Catalog, state.Ledger) {
+ 		fmt.Fprintf(out, "%-12s %s: %d available, reorder at %d\n", row.SKU, row.Name, row.Available, row.ReorderAt)
+diff --git a/internal/cli/value_test.go b/internal/cli/value_test.go
+new file mode 100644
+index 0000000..2271cd5
+--- /dev/null
++++ b/internal/cli/value_test.go
+@@ -0,0 +1,13 @@
++package cli
++
++import (
++	"path/filepath"
++	"testing"
++)
++
++func TestValueAndOrders(t *testing.T) {
++	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
++	s.want("", "seed")
++	s.want("66 units, 464.40, of which 12.60 reserved\n", "value")
++	s.want("O0001 Ada Moreau 36.00 fulfilled\nO0002 Tomas Lind 12.60 open\n", "orders")
++}
+diff --git a/internal/httpapi/server_test.go b/internal/httpapi/server_test.go
+index bc1ea1b..75bef80 100644
+--- a/internal/httpapi/server_test.go
++++ b/internal/httpapi/server_test.go
+@@ -60,5 +60,5 @@ func TestOrders(t *testing.T) {
+ 	expect(t, h, "POST", "/orders/O0001/fulfil", "", 201, `"status":"fulfilled"`)
+ 	expect(t, h, "POST", "/orders/O0001/cancel", "", 409, "not open")
+ 	expect(t, h, "POST", "/orders/O0007/cancel", "", 404, "unknown order")
+-	expect(t, h, "GET", "/reports/value", "", 200, `{"units":5,"totalCents":2250}`)
++	expect(t, h, "GET", "/reports/value", "", 200, `{"units":5,"totalCents":2250,"reservedCents":0}`)
+ }
+diff --git a/internal/report/report_test.go b/internal/report/report_test.go
+index ee56174..5db5d75 100644
+--- a/internal/report/report_test.go
++++ b/internal/report/report_test.go
+@@ -38,7 +38,7 @@ func TestLowStockGoesByWhatIsAvailable(t *testing.T) {
+ 
+ func TestStockValueCountsReservedStockToo(t *testing.T) {
+ 	got, err := StockValue(shop(t))
+-	if want := (Value{Units: 12, TotalCents: 6300}); err != nil || got != want {
++	if want := (Value{Units: 12, TotalCents: 6300, ReservedCents: 2250}); err != nil || got != want {
+ 		t.Errorf("StockValue = %+v, %v, want %+v", got, err, want)
+ 	}
+ }
+diff --git a/internal/report/value.go b/internal/report/value.go
+index de607f2..64457cb 100644
+--- a/internal/report/value.go
++++ b/internal/report/value.go
+@@ -9,6 +9,8 @@ import (
+ type Value struct {
+ 	Units      int `json:"units"`
+ 	TotalCents int `json:"totalCents"`
++	// ReservedCents is the part of it that is promised to orders.
++	ReservedCents int `json:"reservedCents"`
+ }
+ 
+ // StockValue adds up everything on the shelf at today's prices, reserved or not.
+@@ -21,6 +23,7 @@ func StockValue(c *catalog.Catalog, l *stock.Ledger) (Value, error) {
+ 		}
+ 		value.Units += level.OnHand
+ 		value.TotalCents += level.OnHand * product.PriceCents
++		value.ReservedCents += level.Reserved * product.PriceCents
+ 	}
+ 	return value, nil
+ }

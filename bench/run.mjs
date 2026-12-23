@@ -129,7 +129,7 @@ Usage: node bench/run.mjs [options]
   --scenario <name>   The tasks the sessions get, one each, from bench/tasks/<name>/
                       (default "${DEFAULT_SCENARIO}"): toolbar, field-rename, module-split,
                       py-service, go-inventory or ts-monorepo, two tasks each, or
-                      five-people, five tasks.
+                      five-people, five-people-ts and five-people-go, five tasks each.
   --dry-run           Replace the Claude sessions with the canned patches
                       in bench/fixtures/, to test the pipeline for free. With
                       --scenario: on that scenario's app, with its fixture set.

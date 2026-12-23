@@ -1083,7 +1083,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+a47b4d434d" : "dev";
+var BUILD = true ? "1.4.1+b73570a405" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1693,6 +1693,9 @@ var ENUMERABLE = /(Enumerable|Queryable|Collection|List|Set|Dictionary|Lookup|Gr
 var inSpaces = (info, name, spaces) => !spaces || info?.symbols.some((symbol) => symbol.name === rootSymbol(name) && spaces.includes(symbol.namespace ?? "")) === true;
 var spaceIn = (path, text2) => path.endsWith(".razor") ? /^\uFEFF?@namespace[ \t]+([\w.]+)/m.exec(text2)?.[1] ?? null : [...text2.matchAll(/^\uFEFF?package[ \t]+([^\s;{]+)/gm)].map((match) => match[1]).join(".").replaceAll("`", "");
 var lacks = (heir, label) => !heir.members.includes(shapeOf(label));
+var alone = (names) => names.filter((name) => name === rootSymbol(name) || !names.includes(rootSymbol(name)));
+var OUTSIDE_GO = /(^|\/)(testdata\/|[._])/;
+var goPlatform = (path) => /((_(aix|android|darwin|dragonfly|freebsd|illumos|ios|js|linux|netbsd|openbsd|plan9|solaris|wasip1|windows))?(_(386|amd64|arm|arm64|loong64|mips|mipsle|mips64|mips64le|ppc64|ppc64le|riscv64|s390x|wasm))?)(_test)?\.go$/.exec(path)?.[1] ?? "";
 var LocalGraph = class _LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   known = [];
@@ -1775,8 +1778,32 @@ var LocalGraph = class _LocalGraph {
       add(source, item);
       const origin = this.graph.origin(source, item.imported);
       if (origin.symbol && origin.path !== source && origin.path !== path) add(origin.path, { ...item, imported: origin.symbol, indirect: true });
+      for (const { at, gives } of item.literals ?? []) {
+        const type = at.length ? this.typeAt(origin, at) : null;
+        if (type?.symbol && type.path !== path) add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, literals: [{ at: [], gives }] });
+      }
     }
     return result;
+  }
+  /** TypeScript: the type of what is inside a value of the type `at`, by what the types on the way are declared with here. */
+  typeAt(at, steps) {
+    let many = false;
+    for (const step of steps) {
+      if (step === "[]") {
+        if (!many) return null;
+        many = false;
+        continue;
+      }
+      if (many || !at.symbol || !existsSync2(join5(this.repo.root, at.path))) return null;
+      const info = this.inspect(at.path, readFileSync5(join5(this.repo.root, at.path), "utf8"), "exports");
+      const [, name = "", array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? "") ?? [];
+      const from = info?.imports.find((item) => item.local === name);
+      const file = from ? this.graph.resolve(at.path, from.from) : at.path;
+      if (!name || !file || !from && !info?.symbols.some((symbol) => symbol.name === name)) return null;
+      at = from ? this.graph.origin(file, from.imported) : { path: file, symbol: name };
+      many = array !== void 0;
+    }
+    return many ? null : at;
   }
   /** Rust: the same; a name that a module only passes on (`pub use store::Loan`) is asked of the file that declares it. */
   rustImports(path, text2, also) {
@@ -1892,7 +1919,7 @@ var LocalGraph = class _LocalGraph {
   goImports(path, text2, also) {
     const result = /* @__PURE__ */ new Map();
     const info = this.inspect(path, text2, "imports");
-    if (!info?.uses?.length || /(^|\/)(testdata\/|[._])/.test(path)) return result;
+    if (!info?.uses?.length || OUTSIDE_GO.test(path)) return result;
     const here = packageFolder(path);
     const declared = new Set(info.symbols.map((symbol) => symbol.name));
     const folders = /* @__PURE__ */ new Map([["", here]]);
@@ -1908,10 +1935,10 @@ var LocalGraph = class _LocalGraph {
       wanted.get(key2).items.push({ local: own ? "" : folder, from: folder, ...item });
     };
     const dots = info.imports.filter((item) => item.local === ".").flatMap((item) => this.graph.resolve(path, item.from) ?? []);
-    for (const { of, name, calls, held, steps = [] } of info.uses) {
+    for (const { of, name, calls, literals, held, steps = [] } of info.uses) {
       const folder = folderOf(of);
-      if (!of && !held && !steps.length) for (const dot of dots) want(dot, false, { imported: name, calls });
-      if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls });
+      if (!of && !held && !steps.length) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
+      if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls, literals });
       else if (folder) this.followGo(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
       else {
         if (!held && !steps.length) want(here, true, { imported: `${of}.${name}`, calls });
@@ -2030,7 +2057,7 @@ var LocalGraph = class _LocalGraph {
       const there = existsSync2(dir) ? readdirSync(dir).filter((file) => file.endsWith(".go")).map((file) => posix2.join(folder, file)) : [];
       const files = [.../* @__PURE__ */ new Set([...there, ...[...theirs.keys()].filter((file) => packageFolder(file) === folder)])].filter((file) => file !== path);
       return names.filter((name) => {
-        const items = uses.filter((item) => item.imported === name);
+        const items = uses.filter((item) => item.imported === name || item.literals && item.imported === rootSymbol(name));
         const own = items.some((item) => !item.local);
         const seen = files.map((file) => versionsOf(file).filter((one) => this.visible(path, info, file, one, own))).filter((all) => all.length);
         if (seen.some((all) => all.includes(null))) return false;
@@ -2100,6 +2127,53 @@ var LocalGraph = class _LocalGraph {
     if (maker) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === "?" || bare && base === "System.Nullable"));
     return !owners.some((one) => inherits(one, owner));
   }
+  /** What `merged` has twice and neither of the `sides` it was made from (#202). */
+  doubled(path, merged, sides) {
+    const twice = this.inspect(path, merged, "exports")?.repeated ?? [];
+    return alone(twice.filter((name) => !sides.some((side) => this.inspect(path, side, "exports")?.repeated?.includes(name))));
+  }
+  /** What `merged` uses and does not import any more, though one of the `sides` it was made from did (#202). */
+  unimported(path, merged, sides) {
+    const now = this.inspect(path, merged, "imports");
+    const before = sides.map((side) => this.inspect(path, side, "imports"));
+    if (!now || before.includes(null)) return [];
+    const imports = (info) => info?.imports ?? [];
+    if (path.endsWith(".go")) {
+      const used = new Set(now.uses?.map((use) => use.of));
+      const nameOf = (item) => item.local || this.graph.packageName(item, this.graph.resolve(path, item.from));
+      const names = new Set(now.imports.map(nameOf));
+      if (now.imports.some((item) => !item.local && !this.graph.resolve(path, item.from) && !used.has(nameOf(item)))) return [];
+      const declared = (name) => [path, ...this.graph.filesOf(packageFolder(path))].some((file) => this.graph.symbol(nodeId(file, name))) || now.symbols.some((symbol) => symbol.name === name);
+      return [...new Set(before.flatMap(imports).map(nameOf))].filter((name) => used.has(name) && !names.has(name) && !declared(name));
+    }
+    if (!/\.[cm]?[jt]sx?$/.test(path)) return [];
+    const has = (info, name) => imports(info).some((item) => item.local === name);
+    const lost = [...new Set(before.flatMap(imports).map((item) => item.local))].filter((name) => !has(now, name) && !(name in globalThis));
+    const free = lost.length ? this.inspect(path, merged, "names")?.free : null;
+    return lost.filter((name) => free?.includes(name) && !sides.some((side, i) => !has(before[i] ?? null, name) && this.inspect(path, side, "names")?.free?.includes(name)));
+  }
+  /** Go: what this file declares at the top level of its package and no file of the package does here. */
+  adds(path, text2) {
+    const others = this.graph.filesOf(packageFolder(path)).filter((file) => file !== path);
+    return this.declares(path, text2).filter((name) => !others.some((file) => this.graph.symbol(nodeId(file, name))));
+  }
+  /** Go: the names a file declares that its package can have once. */
+  declares(path, text2) {
+    const info = OUTSIDE_GO.test(path) ? null : this.inspect(path, text2, "imports");
+    return !info || info.broken ? [] : info.symbols.map((symbol) => symbol.name).filter((name) => name !== "init");
+  }
+  /**
+   * Go: the part of `names`, which `text` adds, that another file of the package declares too, as `theirs` now and not in `base`:
+   * a name that was there is one that moved. Only of two files that every build with the one has the other in.
+   */
+  sameInPackage(path, text2, names, source, theirs, base) {
+    const [mine, other] = [this.inspect(path, text2, "imports"), this.inspect(source, theirs, "imports")];
+    if (OUTSIDE_GO.test(source) || !mine || !other || other.broken || mine.package !== other.package || mine.build !== other.build || goPlatform(path) !== goPlatform(source)) return [];
+    const had = base === null ? null : this.inspect(source, base, "imports");
+    const has = (info, name) => info?.symbols.some((symbol) => symbol.name === name) === true;
+    if (mine.package === "main" && has(mine, "main") && has(other, "main")) return [];
+    return alone(names.filter((name) => has(other, name) && !has(had, name)));
+  }
   /** The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93). */
   lost(path, text2, gone) {
     const found = /* @__PURE__ */ new Set();
@@ -2143,22 +2217,26 @@ var LocalGraph = class _LocalGraph {
         missing.add(`${imported}(${old.params.join(", ")})`);
       }
     }
-    for (const { imported, fields, indirect, spaces } of imports) {
+    for (const { imported, fields = [], literals = [], indirect, spaces } of imports) {
       if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect) missing.add(imported);
       } else {
+        const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
+        for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) {
+          for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
+        }
         const oldFields = before.get(imported);
         const newFields = after.get(imported);
         if (!oldFields || !newFields) continue;
-        for (const key2 of fields ?? []) if (oldFields.has(key2) && !newFields.has(key2) && !newFields.has(`${key2}()`)) missing.add(`${imported}.${key2}`);
+        for (const key2 of [...fields, ...literals.flatMap(({ at, gives }) => at.length || typeof gives === "number" ? [] : gives)]) if (oldFields.has(key2) && !newFields.has(key2) && !newFields.has(`${key2}()`)) missing.add(`${imported}.${key2}`);
       }
     }
     return [...missing];
   }
   /**
    * What an imported function asks for in `now` and not in `was`, and a use in the importing file does not give:
-   * required props missing from a `<Name />`, required parameters past the arguments of a call that `was` accepted.
+   * required props missing from a `<Name />`, required fields missing from a value of an imported type, required parameters past the arguments of a call that `was` accepted.
    * By imported name. Not for JavaScript, where a missing argument still runs.
    */
   gained(path, was, now, imports) {
@@ -2167,7 +2245,7 @@ var LocalGraph = class _LocalGraph {
     const before = from?.signatures;
     const after = before && this.inspect(path, now, "exports")?.signatures;
     if (!before || !after) return found;
-    for (const { imported, jsx = [], calls = [], spaces, heir } of imports) {
+    for (const { imported, jsx = [], calls = [], literals = [], spaces, heir } of imports) {
       if (!inSpaces(from, imported, spaces)) continue;
       const needed = heir && from?.needs?.get(imported);
       if (needed) {
@@ -2181,6 +2259,13 @@ var LocalGraph = class _LocalGraph {
       const parts = /* @__PURE__ */ new Set();
       if (old.props && next.props) {
         for (const given of jsx) for (const prop of next.props) if (!old.props.has(prop) && !given.includes(prop)) parts.add(prop);
+      }
+      if (old.shape && next.shape) {
+        const fresh = [...next.shape.required].filter((name) => !old.shape.required.has(name));
+        for (const { at, gives } of literals) {
+          if (at.length) continue;
+          for (const name of fresh) if (typeof gives === "number" ? gives === old.shape.required.size && gives < next.shape.required.size : !gives.includes(name)) parts.add(name);
+        }
       }
       const added = next.params.filter((param) => !old.params.includes(param));
       for (const count2 of calls) {
@@ -2688,7 +2773,7 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   const quiet = unseen.filter((hit) => !builtOn.has(hit.peer.clientId) || (forecast(hit)?.after ?? 0) > 0);
   const tried = quiet.map(forecast).filter((f) => f !== void 0);
   const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : "";
-  const merges = tried.length && quiet.every((hit) => hit.light.kind === "intent" || forecast(hit)?.after === 0) ? " A trial merge says this edit, as written, merges with their version." : "";
+  const merges = tried.length && quiet.every((hit) => hit.light.kind === "intent" || forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length) ? " A trial merge says this edit, as written, merges with their version." : "";
   const left = tried.some((f) => f.after > 0) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : "";
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? " Your copy does not include their work; keep this edit narrow to ease the merge." : "";
   const told = closest(quiet, forecasts);
@@ -2698,6 +2783,20 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   return { note, overlapWith };
 }
 var MAX_NEAR_LINES = 3;
+function noteClashes(session, clashes) {
+  const lines = [];
+  for (const { path, source, peer, names, adoptable } of clashes) {
+    const fresh = names.filter((name) => !session.seen.has(`twice|${peer.clientId}|${source}#${name}`));
+    if (!fresh.length) continue;
+    for (const name of fresh) session.seen.add(`twice|${peer.clientId}|${source}#${name}`);
+    const [it, user] = [fresh.length === 1 ? "it" : "them", peer.user];
+    lines.push(
+      `coop: ${path} adds ${nameList(fresh)}, and ${user}'s unmerged ${source === path ? "version of it adds" : `${source} adds`} ${it} too${source === path ? ", at another place" : ", in the same package"}. git will merge the two without a conflict, with ${it} declared twice, and the result will not build. See theirs: ${seeName(source, fresh[0], user)}. Give yours another name now` + (adoptable ? `, or, if theirs does what you need, leave yours out and build on theirs: \`${adoptAll(user)}\`.` : `, or settle with ${user} who leaves it out (coop msg send ${shellName(user)} "...").`) + (source === path ? " An import goes on the same line as theirs instead." : "")
+    );
+  }
+  return lines.join("\n") || void 0;
+}
+var seeName = (source, name, user) => `coop show ${shellPath(/^[\w$.]+$/.test(name) ? `${source}#${name}` : source)} --from ${shellName(user)}`;
 var misfit = ({ consumer, of, source }, names, user) => of ? `${consumer} uses ${asCode(of)} without ${nameList(names)}, which ${user}'s unmerged ${source} now requires.` : `${consumer} uses ${nameList(names)}, which ${user}'s unmerged ${source} no longer has.`;
 function noteImports(session, hits) {
   const groups = /* @__PURE__ */ new Map();
@@ -4477,9 +4576,10 @@ ${state2}`;
     const builtOn = new Set(within(path).map((on) => on.clientId));
     const targets = code?.editTargets(tool, call, path) ?? null;
     const deadline = sleep2(TRIAL_WAIT_MS);
-    const [forecasts, broken] = await Promise.all([
+    const [forecasts, broken, clashes] = await Promise.all([
       Promise.race([forecastEdit(tool, call, path), deadline.then(() => /* @__PURE__ */ new Map())]),
       checkImports(deadline, { path, tool, call }),
+      checkPackage(path, deadline, { tool, call }),
       unknown && Promise.race([freshCommits(), deadline])
     ]);
     const hits = hitsOf(path, now);
@@ -4500,6 +4600,7 @@ ${state2}`;
       path,
       notes: [
         decision.note,
+        noteClashes(s, [...sharingOn(path).flatMap(({ peer }) => clashIn(path, path, peer, forecasts.get(peer.clientId)?.twice ?? [])), ...clashes]),
         noteImports(s, broken),
         noteNear(s, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
         noteDecisions(s, await decisionHits(s, path, targets, true), now)
@@ -4534,18 +4635,22 @@ ${state2}`;
         await rescan();
         const shared2 = own.lights.filter((light) => light.kind === "edit" && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const deadline = sleep2(STOP_WAIT_MS);
-        const [, broken, above] = await Promise.all([
+        const [, broken, above, clashes] = await Promise.all([
           Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path))), deadline]),
           checkImports(deadline),
           checkAbove(deadline).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
             return { hits: [], unfit: [] };
+          }),
+          Promise.race([findClashes(deadline), deadline.then(() => [])]).catch((error) => {
+            log(`could not compare the names added here with teammates': ${String(error)}`);
+            return [];
           })
         ]);
         const onTop = holdAbove(s, above.hits, above.unfit);
         if (onTop) notices = notices.filter((n) => !above.unfit.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
         const stale = [holdImports(s, broken), onTop].filter(Boolean).join("\n");
-        const warning = noteImports(s, broken.filter((hit) => !hit.adoptable));
+        const warning = [noteImports(s, broken.filter((hit) => !hit.adoptable)), noteClashes(s, clashes)].filter(Boolean).join("\n");
         const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && !s.seen.has(`notice|${n.id}`));
         if (!news && !warning && !stale) return null;
         s.holds += 1;
@@ -5239,6 +5344,60 @@ If it changes what you are about to hand over, deal with it now or say so in you
     await Promise.all(checks);
     return found;
   };
+  const twiceIn = (path, trial, mine, theirs) => {
+    const twice = code?.isSupported(path) && trial.merged != null && !conflictCount(trial) ? code.doubled(path, trial.merged, [mine ?? "", theirs.text]) : [];
+    return twice.length ? { twice } : {};
+  };
+  const clashIn = (path, source, peer, names) => {
+    const told = names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+    return told.length ? [{ path, source, peer, names: told, adoptable: canAdoptFrom(peer, source) }] : [];
+  };
+  const checkPackage = async (path, deadline, edit, since = Infinity) => {
+    const graph2 = code;
+    if (!graph2 || !path.endsWith(".go")) return [];
+    const near = [...peers.values()].flatMap(
+      (peer) => peer.online && peer.code ? peer.lights.filter((light) => light.kind === "edit" && light.path !== path && light.path.endsWith(".go") && packageFolder(light.path) === packageFolder(path) && light.touchedAt <= since && !unsafeToWrite(light.path)).map((light) => ({ peer, light })) : []
+    );
+    if (!near.length) return [];
+    const look = async () => {
+      const disk = readOwn(path);
+      const text2 = "error" in disk ? null : edit ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
+      if (!text2 || Buffer.byteLength(text2) > LIMITS.maxCodeBytes) return [];
+      const names = graph2.adds(path, text2);
+      const asked = near.filter(({ light }) => !light.symbols || light.symbols.length >= LIMITS.maxSymbols || names.some((name) => light.symbols?.includes(name))).slice(0, MAX_IMPORT_SOURCES);
+      if (!names.length || !asked.length) return [];
+      const item = stack.adopted(own.branch).find((entry) => entry.path === path);
+      const before = item ? stack.snapshot(item.hash) ?? null : (await startOf(path)()).text;
+      const had = before === null ? [] : graph2.adds(path, before);
+      const fresh = names.filter((name) => !had.includes(name));
+      const found = await Promise.all(
+        asked.map(async ({ peer, light }) => {
+          const theirs = await theirVersion(peer, light);
+          if (!fresh.length || !theirs.ok || theirs.truncated || theirs.status === "deleted") return [];
+          return clashIn(path, light.path, peer, graph2.sameInPackage(path, text2, fresh, light.path, theirs.text, await sharedBase(light.path, theirs, peer)));
+        })
+      );
+      return found.flat();
+    };
+    return Promise.race([look(), deadline.then(() => [])]).catch((error) => {
+      log(`could not compare the names of ${path} with teammates': ${String(error)}`);
+      return [];
+    });
+  };
+  const findClashes = async (deadline) => {
+    const found = await Promise.all(
+      own.lights.filter((light) => light.kind === "edit" && code?.isSupported(light.path)).slice(0, MAX_STOP_TRIALS).map(async ({ path, touchedAt }) => {
+        const mine = readOwn(path);
+        const same = sharingOn(path).filter(({ light }) => light.touchedAt <= touchedAt).map(async ({ peer, light }) => {
+          const theirs = await Promise.race([theirVersion(peer, light), deadline]);
+          if (!theirs?.ok || theirs.truncated || "error" in mine) return [];
+          return clashIn(path, path, peer, twiceIn(path, await tryMerge(path, mine.text, theirs, peer), mine.text, theirs).twice ?? []);
+        });
+        return [...(await Promise.all(same)).flat(), ...await checkPackage(path, deadline, void 0, touchedAt)];
+      })
+    );
+    return found.flat();
+  };
   const forecastEdit = async (tool, input, path) => {
     const forecasts = /* @__PURE__ */ new Map();
     const sharing = sharingOn(path);
@@ -5267,6 +5426,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           after: conflictCount(after),
           ...rewrite ? { rewrite } : {},
           theirs: added.flatMap((conflict, i) => i > 0 && conflict.theirs.length ? ["...", ...conflict.theirs] : conflict.theirs),
+          ...twiceIn(path, after, next, theirs),
           ...after.whole === "deleted-here" ? { deletes: true } : {},
           ...after.whole === "deleted-there" ? { gone: true, movedTo: movedTo(peer, path) } : {}
         });
@@ -5807,6 +5967,27 @@ If it changes what you are about to hand over, deal with it now or say so in you
           if (missing.length) misfits.push({ path, own: own2, source, missing });
           for (const [of, parts] of gained) misfits.push({ path, own: own2, source, missing: parts, of });
         }
+      }
+    }
+    const goFiles = [...brought].filter((path) => path.endsWith(".go")).slice(0, MAX_MERGED_READ);
+    for (const path of [...mine].slice(0, MAX_MERGED_READ)) {
+      const file = readOwn(path);
+      if ("error" in file || file.text === null) continue;
+      const text2 = file.text;
+      if (brought.has(path)) {
+        const sides = (await Promise.all([fileAt(repo.root, head2, path), fileAt(repo.root, theirs, path)])).map((side) => side ?? "");
+        const [twice, unimported] = [graph2.doubled(path, text2, sides), graph2.unimported(path, text2, sides)];
+        if (twice.length) misfits.push({ path, own: true, source: path, missing: twice, why: "twice" });
+        if (unimported.length) misfits.push({ path, own: true, source: path, missing: unimported, why: "unimported" });
+      }
+      if (!path.endsWith(".go")) continue;
+      const had = new Set(graph2.declares(path, await fileAt(repo.root, theirs, path) ?? ""));
+      const names = graph2.declares(path, text2).filter((name) => !had.has(name));
+      for (const source of names.length ? goFiles : []) {
+        const other = source === path || packageFolder(source) !== packageFolder(path) ? null : readOwn(source);
+        if (!other || "error" in other || other.text === null) continue;
+        const twice = graph2.sameInPackage(path, text2, names, source, other.text, await fileAt(repo.root, head2, source));
+        if (twice.length) misfits.push({ path, own: true, source, missing: twice, why: "twice" });
       }
     }
     return misfits;
@@ -7172,13 +7353,15 @@ async function restack(args) {
         ] : [],
         ...r.misfits.length ? [
           "The merge is made, but these do not fit together in the result, which git cannot see:",
-          ...r.misfits.map(({ path, own, source, missing, of }) => {
+          ...r.misfits.map(({ path, own, source, missing, of, why }) => {
+            if (why === "unimported") return `  your ${path} uses ${nameList(missing)}, which it does not import any more`;
+            if (why) return `  ${source === path ? `your ${path} has ${nameList(missing)} twice, once from each side` : `your ${path} and ${source} from ${r.onto} both declare ${nameList(missing)}`}`;
             const [user, provider] = own ? [`your ${path}`, `${source} on ${r.onto}`] : [`${path} from ${r.onto}`, `your ${source}`];
             if (!missing.length) return `  ${user} imports ${provider}, which is not there any more`;
             return `  ${user} uses ${of ? `\`${of}\` without ${nameList(missing)}, which ${provider} now requires` : `${nameList(missing)}, which ${provider} no longer has`}`;
           }),
           "Fix them on this branch, build and test, and commit before you push it."
-        ] : []
+        ] : ["co-op compares names, not behavior: build and run the tests on this merge before you push it or go on."]
       ].join("\n")
     );
     return;

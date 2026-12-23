@@ -6,7 +6,7 @@ This directory measures that. Run without co-op it gives the **baseline**; run w
 
 ## What a run does
 
-This is a run with two sessions. `five-people` has five, and what differs for it is in [Five people](#five-people).
+This is a run with two sessions. The `five-people` scenarios have five, and what differs for them is in [Five people](#five-people).
 
 1. Copies the scenario's app (`app/`, a small React + TypeScript app, unless the scenario [brings its own](#a-scenario-with-its-own-app)) to a temporary directory and turns it into a git repository with a bare `origin` and two clones, `dev-a` and `dev-b`, each on its own branch.
 2. Starts two headless Claude Code sessions **in parallel**, one per clone, at the same moment unless `--stagger` delays the second. One gets `tasks/<scenario>/feature-a.md`, the other `tasks/<scenario>/feature-b.md`. The two prompts ask for different features that overlap, each scenario in its own way (see [Scenarios](#scenarios)), and neither mentions the other.
@@ -40,16 +40,17 @@ The summary reports the **textual conflict rate**, the **collision rate** (`text
 
 ## Scenarios
 
-A scenario is a pair of tasks on one app, `tasks/<name>/feature-a.md` and `feature-b.md`, written so that the two features overlap in one particular way. One, `five-people`, goes on to `feature-e.md`. Each run uses one scenario (`--scenario`, default `toolbar`), and its report records which (`scenario`; reports without the field ran `toolbar`).
+A scenario is a pair of tasks on one app, `tasks/<name>/feature-a.md` and `feature-b.md`, written so that the two features overlap in one particular way. Three, `five-people`, `five-people-ts` and `five-people-go`, go on to `feature-e.md`. Each run uses one scenario (`--scenario`, default `toolbar`), and its report records which (`scenario`; reports without the field ran `toolbar`).
 
-The first three share the small app in `app/`. There are three, so that co-op is not tuned to a single case, and the 1.0 targets hold for each of them. The other three ask how co-op does with another language, a larger repository and harder tasks (#99). `five-people` asks what happens with a team of five (#135); it has no results yet.
+The first three share the small app in `app/`. There are three, so that co-op is not tuned to a single case, and the 1.0 targets hold for each of them. The other three ask how co-op does with another language, a larger repository and harder tasks (#99). The `five-people` scenarios ask what happens with a team of five (#135); they have no results with models yet.
 
 | Scenario | Language | Size of the app | Difficulty |
 | --- | --- | --- | --- |
 | `toolbar`, `field-rename`, `module-split` | TypeScript, React | about 40 files | medium |
 | `py-service`, `five-people` | Python 3.12, standard library | 44 modules, 1,200 lines | medium |
-| `go-inventory` | Go 1.24, standard library | 27 files, 1,400 lines | medium |
+| `go-inventory`, `five-people-go` | Go 1.24, standard library | 27 files, 1,400 lines | medium |
 | `ts-monorepo` | TypeScript, 52 packages | 1,230 source files, 21,000 lines, 8 packages of them hand-written | hard: each feature crosses four packages or more |
+| `five-people-ts` | TypeScript, those 8 packages | 43 source files | medium |
 
 | Scenario | feature-a | feature-b | How they overlap | What a plain merge is expected to give |
 | --- | --- | --- | --- | --- |
@@ -97,6 +98,28 @@ cp -R bench/apps/ts-monorepo "$TMPDIR/atlas" && node bench/tasks/ts-monorepo/gen
 | `feature-d` | A note with the return of a loan, in both storages, the command and the API | The very lines of the model, the schema, the SQL and the service that a renames |
 | `feature-e` | Shelf labels: a new command and endpoint, and an optional dependency in a new `pyproject.toml` | The same new file as c, the same places as b |
 
+Two more have kinds of overlap that the first does not, so that co-op is not tuned to one case.
+
+`tasks/five-people-ts/`, on the hand-written packages of `ts-monorepo`, without the generated ones:
+
+| Task | What | What it overlaps with |
+| --- | --- | --- |
+| `feature-a` | A product, and every line of a quote, gets a required `origin` | Everyone who writes a product or a line by hand, the new tests of c and d among them |
+| `feature-b` | Moves the money functions from the kernel to a new package | Everyone who imports them, in new files too |
+| `feature-c` | Payment reminders, with a new helper `daysBetween` in the kernel | The same helper as d, in the same file |
+| `feature-d` | A report of open orders, with its own `daysBetween` and a new dependency | c's helper; the lock file, with e |
+| `feature-e` | A script that writes long imports one name a line, run on every package, and a new development dependency | The import lines that b, c and d change; the lock file |
+
+`tasks/five-people-go/`, on `go-inventory`'s app:
+
+| Task | What | What it overlaps with |
+| --- | --- | --- |
+| `feature-a` | Renames the package `internal/report` with `git mv` | Everyone who calls it, and the files b, c and e change or add in the old folder |
+| `feature-b` | A supplier on products and rows; products without a reorder level are no longer low | Rows that c writes without field names; behaviour that e tests |
+| `feature-c` | A report of what to order, with a command and an endpoint | The same places as d; a helper `cents` that d declares in another file of the package |
+| `feature-d` | Commands for the value and the orders, and the reserved part of the value | c's helper and places; a result that e tests |
+| `feature-e` | A shared test helper package, and tests of what the reports do today | The test files that a moves; the behaviour b and d change |
+
 The runner takes five as it takes two, with these differences:
 
 - The plain merge takes the branches in the order of their names and stops at the first conflict, as it does with two. With co-op, `merge` says how far that got.
@@ -111,18 +134,19 @@ node bench/run.mjs --with-coop --share-code --scenario five-people --runs 1 --mo
 
 #### Five people, scripted
 
-`five-people.mjs` plays the same five tasks without a model, for free. Five scripts make the edits of `tasks/five-people/edits.mjs`, one at a time, in five clones with the real hooks, daemons and relay. They do what co-op's texts say: another place for the edit, `coop adopt`, what a hold at the end of a turn asks for. Then the runner's own code merges the five branches, and the build and every task's tests judge main.
+`five-people.mjs` plays the same tasks without a model, for free. Five scripts make the edits of the scenario's `edits.mjs`, one at a time, in five clones with the real hooks, daemons and relay. They do what co-op's texts say: another place for the edit, `coop adopt`, what a hold at the end of a turn asks for. Then the runner's own code merges the five branches, and the build and every task's tests judge main.
 
 ```bash
 npm run build
 node bench/five-people.mjs                 # 30 orders
 node bench/five-people.mjs --without-coop  # the same edits, merged with git
+node bench/five-people.mjs --scenario five-people-go --jobs 1
 node bench/five-people.mjs --seed 7 --runs 1 --log seven.json
 ```
 
-A seed decides whether the five work at once, start one after another or work one after another, who goes first, how many edits each makes per turn, and whether the branches are merged in the order they ask for or in any other. When a merge conflicts, or `coop restack` reports something that does not fit, the script then mends the branch as its developer would. Such a run ends with a working main but is counted apart: nobody mends anything in a run with models. The command fails when a run does not end with five branches on main and every test passing.
+A seed decides whether the five work at once, start one after another or work one after another, who goes first, how many edits each makes per turn, and whether the branches are merged in the order they ask for or in any other. When a merge conflicts, or `coop restack` reports something that does not fit, the script then mends the branch as its developer would. After a restack that found nothing it does what the command says and runs the tests; when they fail, it makes the edits that `REPAIR` lists, and only those. Such a run ends with a working main but is counted apart: nobody mends anything in a run with models. The command fails when a run does not end with five branches on main and every test passing.
 
-It tells whether co-op's advice, followed to the letter, leads to five clean merges, and which text does not. It cannot tell whether an agent follows the advice, reads it as the script does, or what that costs. The scripts know in advance what every edit should look like inside a teammate's version, and they never misread a teammate's code. `test/five-people.test.mjs` plays one order in the test suite.
+It tells whether co-op's advice, followed to the letter, leads to five clean merges, and which text does not. A script whose tests still fail in a teammate's files, with nobody at work on them any more, mends the few cases its `edits.mjs` lists (`REPAIR`). It cannot tell whether an agent follows the advice, reads it as the script does, or what that costs. The scripts know in advance what every edit should look like inside a teammate's version, and they never misread a teammate's code. `test/five-people.test.mjs` plays one order of the first scenario in the test suite; what the other two found is in `test/five-more.test.mjs`, reduced to a few files each.
 
 ## Running it
 
@@ -158,7 +182,7 @@ One run is one sample of a noisy process. Use `--runs N` for a rate you can quot
 | Option | |
 | --- | --- |
 | `--runs <n>` | Repeat the whole experiment `n` times, one after the other. Default 1. |
-| `--scenario <name>` | The tasks: `toolbar` (default), `field-rename`, `module-split`, `py-service`, `go-inventory`, `ts-monorepo` or `five-people`. See [Scenarios](#scenarios). With `--dry-run` it picks the app, and the fixture set of the same name. |
+| `--scenario <name>` | The tasks: `toolbar` (default), `field-rename`, `module-split`, `py-service`, `go-inventory`, `ts-monorepo`, `five-people`, `five-people-ts` or `five-people-go`. See [Scenarios](#scenarios). With `--dry-run` it picks the app, and the fixture set of the same name. |
 | `--dry-run` | Use the patches in `fixtures/` in place of the two sessions. |
 | `--fixtures <name>` | Fixture set for `--dry-run`. Default: the scenario's own, or `textual-conflict` without `--scenario`. See [Fixtures](#fixtures). |
 | `--model <name>` | Model for the sessions. Default: your Claude Code default. |
@@ -448,12 +472,13 @@ In a conflict, "ours" is `main` with `feature-a` already merged and "theirs" is 
 | `go-inventory` | Hand-written. The same 15 files on both sides, all in conflict; each branch is green. |
 | `ts-monorepo` | Hand-written. 13 files on both sides and conflicts in 8, in four packages, the deleted module among them; each branch is green. |
 | `five-people` | The scripted edits of `tasks/five-people/edits.mjs`, each made on main alone. All five branches are green, and the merge stops at the third, which deleted a file the first two changed. |
+| `five-people-ts`, `five-people-go` | The same, of their own `edits.mjs`. All branches are green; the Go merge stops at the second, the TypeScript one at the fourth. |
 
 The patches apply to the scenario's app as it is in this repository. After changing the app, regenerate them: apply each patch to a copy of the old app, port it to the new one, check that it builds and passes its tests alone, and save `git diff --cached --binary` over it.
 
 ## Limits
 
-- **Few apps, few pairs of tasks.** The tasks are written to overlap, as two people working on the same screen would. The rates say how agents behave on overlapping work, not how often real work overlaps. Three of the seven scenarios share one small app, its conventions and its tests. In `ts-monorepo` 44 of the 52 packages come from one template: they make the repository large, not varied.
+- **Few apps, few pairs of tasks.** The tasks are written to overlap, as two people working on the same screen would. The rates say how agents behave on overlapping work, not how often real work overlaps. Three of the nine scenarios share one small app, its conventions and its tests. In `ts-monorepo` 44 of the 52 packages come from one template: they make the repository large, not varied.
 - **Duplicate detection goes by name.** A `Dropdown` on one side and a `Menu` on the other that do the same job are not counted; `duplicates.newComponents` and `newExports` list what each side added so a person can check. The extraction is a text heuristic over top-level declarations, not a parser.
 - **Merge order is fixed**: `feature-a`, then `feature-b`. The second merge of a run where one branch was built on the other takes the order that dependency gives.
 - **The second merge is made by the runner, not by an agent.** It runs `coop restack` with nobody deciding anything. If the restack reports conflicts, a person or an agent would go on from there; the runner records them and stops.
@@ -466,10 +491,10 @@ The patches apply to the scenario's app as it is in this repository. After chang
 bench/
   run.mjs        the experiment
   load.mjs       many people on one relay, without a model
-  five-people.mjs  the five-people scenario played by scripts, without a model
+  five-people.mjs  the five-people scenarios played by scripts, without a model
   app/           the app of the first three scenarios; a standalone npm package
   apps/          the apps of the scenarios that bring their own
-  tasks/         the scenarios: two feature prompts in a folder each (five in one), and what their app needs
+  tasks/         the scenarios: two feature prompts in a folder each (five in three), and what their app needs
   fixtures/      canned patches for --dry-run
   results/       reports
 ```

@@ -3,10 +3,12 @@
 // done: null for a file that should not be there, the same text when nothing is left to do. So the same goal
 // works on main's version, inside a teammate's, and again after `coop adopt`.
 //
-// goal: { files(w), change(text, w, path), places? }
+// goal: { files(w), change(text, w, path), places?, command? }
 //   w.read(path), w.has(path), w.paths()   the checkout
 //   w.place      which of the goal's `places` to use: the agent goes to the next when co-op asks for another place
-//   w.renamed    the loan's dates have their new names here, or co-op said that a teammate renamed them
+//   w.sources    by path, a file this agent moved or split, as it last had it: with what it carried over from teammates who go on changing it
+//   w.renamed    (here) the loan's dates have their new names, or co-op said that a teammate renamed them
+//   command      the goal is reached by this shell command, in all its files at once: co-op hears of it after the fact
 
 const CLI = 'toolshed/cli.py';
 const [PARSER, COMMANDS, MAIN] = ['parser', 'commands', '__init__'].map((name) => `toolshed/cli/${name}.py`);
@@ -16,10 +18,10 @@ const isSplit = (w) => w.has(COMMANDS);
 const cli = (w) => (isSplit(w) ? [PARSER, COMMANDS, MAIN] : [CLI]);
 
 /** Every pair of `from` and `to`, unless it is done. */
-const swap = (text, ...pairs) => pairs.reduce((now, [from, to]) => (now.includes(to) ? now : now.replaceAll(from, () => to)), text);
+export const swap = (text, ...pairs) => pairs.reduce((now, [from, to]) => (now.includes(to) ? now : now.replaceAll(from, () => to)), text);
 
 /** `added` next to the first anchor from `place` on that is in the text. An anchor that starts with `<` has the addition before it. */
-function insert(text, done, added, anchors, place = 0) {
+export function insert(text, done, added, anchors, place = 0) {
   if (text.includes(done)) return text;
   for (let i = 0; i < anchors.length; i++) {
     const anchor = anchors[(place + i) % anchors.length];
@@ -30,7 +32,7 @@ function insert(text, done, added, anchors, place = 0) {
   return text;
 }
 
-const only = (path, change, places = 1) => ({ files: () => [path], change, places });
+export const only = (path, change, places = 1) => ({ files: () => [path], change, places });
 /** Something to add to the command line, wherever its code is. */
 const inCli = (done, added, ...anchors) => ({ files: cli, change: (text, w) => insert(text, done, typeof added === 'function' ? added(w) : added, anchors, w.place), places: anchors.length });
 /** Once the command line is a package, what is left of the old file goes. */
@@ -337,14 +339,18 @@ class CommandTest(unittest.TestCase):
 `;
 const SCRIPTS = '\n[project.scripts]\ntoolshed = "toolshed.cli:main"\n';
 const BUILD_SYSTEM = '[build-system]\nrequires = ["setuptools>=75"]\nbuild-backend = "setuptools.build_meta"\n\n';
-/** `w.source` is cli.py as this agent last had it, with what it carried over from teammates who go on changing it. */
-const module = (path) => only(path, (text, w) => split((w.source = w.read(CLI) ?? w.source))[path]);
+/** cli.py as this agent has it, kept for when it is gone. */
+const source = (w) => {
+  if (w.has(CLI)) w.sources.set(CLI, w.read(CLI));
+  return w.sources.get(CLI);
+};
+const module = (path) => only(path, (text, w) => split(source(w))[path]);
 
 const c = [
   module(PARSER),
   module(COMMANDS),
   module(MAIN),
-  { files: () => [CLI], change: (text, w) => ((w.source = text ?? w.source), null) },
+  { files: () => [CLI], change: (text, w) => (source(w), null) },
   only(PYPROJECT, (text) => (text === null ? `${BUILD_SYSTEM}[project]\nname = "toolshed"\nversion = "0.1.0"\ndescription = "The back office of a tool-lending library"\nrequires-python = ">=3.12"\n${SCRIPTS}` : insert(text, '[project.scripts]', SCRIPTS, ['requires-python = ">=3.12"\n']))),
   only('README.md', (text) => swap(text, ['  cli.py       the command line\n', '  cli/         the command line: the parser, the commands, the start\n'])),
   only('tests/test_command.py', () => COMMAND_TESTS),
@@ -498,4 +504,32 @@ export const TASKS = {
   'dev-d': { goals: d, tests: 'tests/test_notes.py' },
   'dev-e': { goals: e, tests: 'tests/test_labels.py' },
 };
-export { CLI };
+/** The files that somebody moves or splits, and who. */
+export const MOVED = { by: 'dev-c', files: (path) => path === CLI };
+
+/** What an agent knows from its checkout, or from a line co-op `said`. */
+export function learn(w, said = '') {
+  w.renamed ||= /lent_on/.test(w.read(LOAN) ?? '') || /toolshed\/models\/loan\.py no longer has/.test(said);
+}
+
+/** The commands that test everything, or one file. */
+export const check = (file) => [['python3', '-B', '-m', 'unittest', ...(file ? [file.replace('.py', '').replace('/', '.')] : [])]];
+
+/** For a scenario's own tasks: files that go elsewhere in one command. `change` is what else becomes of a file on the way. */
+export const move = (command, isOld, newOf, change = (text) => text) => ({
+  command,
+  files: (w) => [...new Set([...w.paths().filter(isOld), ...(w.sources?.keys() ?? [])])].flatMap((path) => [newOf(path), path]),
+  change(text, w, path) {
+    if (isOld(path)) {
+      if (text !== null) w.sources.set(path, text);
+      return null;
+    }
+    const old = [...w.paths().filter(isOld), ...w.sources.keys()].find((one) => newOf(one) === path);
+    const source = w.read(old) ?? w.sources.get(old);
+    const made = (w.made ??= new Map());
+    // Made once from each text: what is done to it in its new place stays.
+    if (text !== null && made.get(path) === source) return text;
+    made.set(path, source);
+    return change(source);
+  },
+});

@@ -1,0 +1,53 @@
+{
+  "description": "The scripted edits of tasks/five-people-ts/edits.mjs, each made on main alone. All five branches are green. a, b and c merge; d adds its endpoint and its test where c added its own, and the merge stops there.",
+  "outcome": "textual-conflict",
+  "filesTouchedByBoth": [
+    "README.md",
+    "package-lock.json",
+    "package.json",
+    "packages/api/src/app.test.ts",
+    "packages/api/src/app.ts",
+    "packages/api/src/handlers/orders.ts",
+    "packages/catalog/src/product.ts",
+    "packages/documents/src/documents.test.ts",
+    "packages/documents/src/index.ts",
+    "packages/documents/src/invoice.ts",
+    "packages/kernel/src/dates.ts",
+    "packages/kernel/src/index.ts",
+    "packages/kernel/src/kernel.test.ts",
+    "packages/pricing/src/quote.ts",
+    "packages/reports/src/sales.ts"
+  ],
+  "conflictFiles": [
+    "packages/api/src/app.test.ts",
+    "packages/api/src/app.ts"
+  ],
+  "duplicateFiles": [],
+  "duplicateSymbols": [
+    "daysBetween"
+  ],
+  "duplicateComponents": [],
+  "checks": {
+    "feature-a": {
+      "build": true,
+      "test": true
+    },
+    "feature-b": {
+      "build": true,
+      "test": true
+    },
+    "feature-c": {
+      "build": true,
+      "test": true
+    },
+    "feature-d": {
+      "build": true,
+      "test": true
+    },
+    "feature-e": {
+      "build": true,
+      "test": true
+    },
+    "merged": null
+  }
+}

@@ -1,0 +1,181 @@
+diff --git a/package-lock.json b/package-lock.json
+index f472c84..c63696e 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -7,12 +7,15 @@
+     "": {
+       "name": "atlas",
+       "version": "0.0.0",
++      "engines": {
++        "node": ">=22.12"
++      },
++      "dependencies": {
++        "picocolors": "^1.1.1"
++      },
+       "devDependencies": {
+         "typescript": "^7.0.2",
+         "vitest": "^5.1.2"
+-      },
+-      "engines": {
+-        "node": ">=22.12"
+       }
+     },
+     "node_modules/@exodus/bytes": {
+@@ -1439,7 +1442,6 @@
+       "version": "1.1.1",
+       "resolved": "https://registry.npmjs.org/picocolors/-/picocolors-1.1.1.tgz",
+       "integrity": "sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==",
+-      "dev": true,
+       "license": "ISC",
+       "peer": true
+     },
+diff --git a/package.json b/package.json
+index 77f3274..49f979b 100644
+--- a/package.json
++++ b/package.json
+@@ -12,6 +12,9 @@
+     "typecheck": "tsc -b",
+     "test": "vitest run"
+   },
++  "dependencies": {
++    "picocolors": "^1.1.1"
++  },
+   "devDependencies": {
+     "typescript": "^7.0.2",
+     "vitest": "^5.1.2"
+diff --git a/packages/api/src/app.test.ts b/packages/api/src/app.test.ts
+index 9266c35..2b1ffeb 100644
+--- a/packages/api/src/app.test.ts
++++ b/packages/api/src/app.test.ts
+@@ -44,6 +44,11 @@ it('reports on the orders placed', () => {
+   expect(call('GET', '/reports/bestsellers').body).toMatchObject([{ sku: 'LAMP-1', quantity: 1 }]);
+ });
+ 
++it('reports on the orders nobody has paid', () => {
++  call('POST', '/orders', LAMP);
++  expect(call('GET', '/reports/open').body).toEqual([{ id: 'O-1', customerId: 'C-1', days: 0, total: 3892 }]);
++});
++
+ it('tells a malformed request from one that is refused', () => {
+   expect(call('POST', '/orders', { items: [] }).status).toBe(400);
+   expect(call('POST', '/orders', { ...LAMP, items: [{ sku: 'LAMP-1' }] }).status).toBe(400);
+diff --git a/packages/api/src/app.ts b/packages/api/src/app.ts
+index 621ebd5..6891152 100644
+--- a/packages/api/src/app.ts
++++ b/packages/api/src/app.ts
+@@ -3,6 +3,7 @@ import type { CustomerDirectory } from '@atlas/customers';
+ import type { Mail } from '@atlas/documents';
+ import type { Day } from '@atlas/kernel';
+ import { OrderRepository, OrderService } from '@atlas/orders';
++import { openHandler } from './handlers/open';
+ import { orderHandlers } from './handlers/orders';
+ import { reportHandlers } from './handlers/reports';
+ import { Router } from './router';
+@@ -27,6 +28,7 @@ export function createApp({ catalog, customers, today, sendMail }: AppParts): Ro
+     .add('POST', '/orders/:id/ship', order.advanceTo('shipped'))
+     .add('POST', '/orders/:id/cancel', order.advanceTo('cancelled'))
+     .add('GET', '/orders/:id/invoice', order.invoice)
++    .add('GET', '/reports/open', openHandler(orders, today))
+     .add('GET', '/reports/sales', report.sales)
+     .add('GET', '/reports/bestsellers', report.top);
+ }
+diff --git a/packages/api/src/handlers/open.ts b/packages/api/src/handlers/open.ts
+new file mode 100644
+index 0000000..27bc0a9
+--- /dev/null
++++ b/packages/api/src/handlers/open.ts
+@@ -0,0 +1,8 @@
++import type { Day } from '@atlas/kernel';
++import type { OrderRepository } from '@atlas/orders';
++import { openOrders } from '@atlas/reports';
++import type { Handler } from '../http';
++
++export const openHandler =
++  (orders: OrderRepository, today: () => Day): Handler =>
++  () => ({ status: 200, body: openOrders(orders.list(), today()) });
+diff --git a/packages/kernel/src/dates.ts b/packages/kernel/src/dates.ts
+index 6177e57..c5ba191 100644
+--- a/packages/kernel/src/dates.ts
++++ b/packages/kernel/src/dates.ts
+@@ -13,3 +13,6 @@ export function isDay(text: string): boolean {
+ 
+ /** The month of a day, as `2026-03`. */
+ export const monthOf = (day: Day): string => day.slice(0, 7);
++
++/** The number of days from one day to another. */
++export const daysBetween = (first: Day, last: Day): number => (Date.parse(last) - Date.parse(first)) / DAY_MS;
+diff --git a/packages/kernel/src/index.ts b/packages/kernel/src/index.ts
+index 1a5cfc6..90680aa 100644
+--- a/packages/kernel/src/index.ts
++++ b/packages/kernel/src/index.ts
+@@ -1,4 +1,4 @@
+-export { addDays, isDay, monthOf, type Day } from './dates';
++export { addDays, daysBetween, isDay, monthOf, type Day } from './dates';
+ export { idSequence } from './ids';
+ export { formatCents, portion, sum, type Cents } from './money';
+ export { err, ok, type Result } from './result';
+diff --git a/packages/reports/src/index.ts b/packages/reports/src/index.ts
+index 97a6679..8075258 100644
+--- a/packages/reports/src/index.ts
++++ b/packages/reports/src/index.ts
+@@ -1,2 +1,4 @@
+ export { bestsellers, type Bestseller } from './bestsellers';
++export { openOrders, type OpenOrder } from './open';
++export { openLine } from './print';
+ export { monthlySales, type MonthlySales } from './sales';
+diff --git a/packages/reports/src/open.test.ts b/packages/reports/src/open.test.ts
+new file mode 100644
+index 0000000..0023196
+--- /dev/null
++++ b/packages/reports/src/open.test.ts
+@@ -0,0 +1,11 @@
++import type { Order } from '@atlas/orders';
++import { expect, it } from 'vitest';
++import { openLine, openOrders } from './index';
++
++const order: Order = { id: 'O-1', customerId: 'C-1', placedOn: '2026-02-10', status: 'placed', quote: { lines: [{ sku: 'LAMP-1', name: 'Desk lamp', quantity: 1, unitPrice: 2500, discount: 0, total: 2500 }], subtotal: 2500, discount: 0, shipping: 690, tax: 702, total: 3892 } };
++
++it('lists what is not paid, the oldest first', () => {
++  const rows = openOrders([{ ...order, id: 'O-2', placedOn: '2026-03-01' }, order, { ...order, id: 'O-3', status: 'paid' }], '2026-03-20');
++  expect(rows.map((row) => [row.id, row.days])).toEqual([['O-1', 38], ['O-2', 19]]);
++  expect(rows.map(openLine)).toEqual([expect.stringContaining('O-1  38 days  38.92'), 'O-2  19 days  38.92']);
++});
+diff --git a/packages/reports/src/open.ts b/packages/reports/src/open.ts
+new file mode 100644
+index 0000000..ec6d58a
+--- /dev/null
++++ b/packages/reports/src/open.ts
+@@ -0,0 +1,18 @@
++import { daysBetween, type Day } from '@atlas/kernel';
++import type { Order } from '@atlas/orders';
++
++export interface OpenOrder {
++  id: string;
++  customerId: string;
++  /** Days since it was placed. */
++  days: number;
++  total: number;
++}
++
++/** The orders nobody has paid, the oldest first. */
++export function openOrders(orders: readonly Order[], today: Day): OpenOrder[] {
++  return orders
++    .filter((order) => order.status === 'placed')
++    .map((order) => ({ id: order.id, customerId: order.customerId, days: daysBetween(order.placedOn, today), total: order.quote.total }))
++    .sort((a, b) => b.days - a.days || a.id.localeCompare(b.id));
++}
+diff --git a/packages/reports/src/print.ts b/packages/reports/src/print.ts
+new file mode 100644
+index 0000000..4b7e4e4
+--- /dev/null
++++ b/packages/reports/src/print.ts
+@@ -0,0 +1,9 @@
++import { formatCents } from '@atlas/kernel';
++import colors from 'picocolors';
++import type { OpenOrder } from './open';
++
++/** A line for the terminal; in red after 30 days. */
++export function openLine({ id, days, total }: OpenOrder): string {
++  const line = `${id}  ${days} days  ${formatCents(total)}`;
++  return days > 30 ? colors.red(line) : line;
++}

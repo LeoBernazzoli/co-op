@@ -1,0 +1,10 @@
+{
+  "dir": "apps/go-inventory",
+  "install": "go build std",
+  "build": "go build ./...",
+  "test": "go test ./...",
+  "countedTest": "go test -count=1 -v ./...",
+  "counts": "go",
+  "version": "go version",
+  "allowedTools": ["Bash(go build:*)", "Bash(go test:*)", "Bash(go vet:*)", "Bash(gofmt:*)", "Bash(git mv:*)"]
+}

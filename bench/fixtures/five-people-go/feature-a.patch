@@ -1,0 +1,144 @@
+diff --git a/README.md b/README.md
+index 39e7922..8b89b28 100644
+--- a/README.md
++++ b/README.md
+@@ -19,7 +19,7 @@ cmd/stockroom/       main: flags and exit code
+ internal/catalog/    products
+ internal/stock/      the ledger: levels per product, and the movements that made them
+ internal/orders/     orders, which reserve stock when placed and ship it when fulfilled
+-internal/report/     low stock, stock value
++internal/reports/    low stock, stock value
+ internal/snapshot/   the whole state to and from a JSON file
+ internal/httpapi/    the JSON API
+ internal/cli/        the commands
+diff --git a/internal/cli/stock.go b/internal/cli/stock.go
+index 091ac3c..5bd99c2 100644
+--- a/internal/cli/stock.go
++++ b/internal/cli/stock.go
+@@ -5,7 +5,7 @@ import (
+ 	"io"
+ 	"time"
+ 
+-	"stockroom/internal/report"
++	"stockroom/internal/reports"
+ 	"stockroom/internal/snapshot"
+ )
+ 
+@@ -36,7 +36,7 @@ func levels(state *snapshot.State, out io.Writer) error {
+ }
+ 
+ func low(state *snapshot.State, out io.Writer) error {
+-	for _, row := range report.LowStock(state.Catalog, state.Ledger) {
++	for _, row := range reports.LowStock(state.Catalog, state.Ledger) {
+ 		fmt.Fprintf(out, "%-12s %s: %d available, reorder at %d\n", row.SKU, row.Name, row.Available, row.ReorderAt)
+ 	}
+ 	return nil
+diff --git a/internal/httpapi/reports_test.go b/internal/httpapi/reports_test.go
+new file mode 100644
+index 0000000..a89c87d
+--- /dev/null
++++ b/internal/httpapi/reports_test.go
+@@ -0,0 +1,9 @@
++package httpapi
++
++import "testing"
++
++func TestTheReportsAreListed(t *testing.T) {
++	h, _ := shop(t)
++	expect(t, h, "GET", "/reports", "", 200, `"low-stock"`)
++	expect(t, h, "GET", "/reports/low-stock", "", 200, `"sku":"TEA"`)
++}
+diff --git a/internal/httpapi/server.go b/internal/httpapi/server.go
+index 2fe4998..9da57c7 100644
+--- a/internal/httpapi/server.go
++++ b/internal/httpapi/server.go
+@@ -30,6 +30,7 @@ func New(state *snapshot.State, now func() time.Time, save func() error) http.Ha
+ 	mux.HandleFunc("POST /orders", s.write(s.placeOrder))
+ 	mux.HandleFunc("POST /orders/{id}/fulfil", s.write(s.fulfilOrder))
+ 	mux.HandleFunc("POST /orders/{id}/cancel", s.write(s.cancelOrder))
++	mux.HandleFunc("GET /reports", s.read(s.listReports))
+ 	mux.HandleFunc("GET /reports/low-stock", s.read(s.lowStock))
+ 	mux.HandleFunc("GET /reports/value", s.read(s.stockValue))
+ 	return mux
+diff --git a/internal/httpapi/stock.go b/internal/httpapi/stock.go
+index c6cc142..29057ee 100644
+--- a/internal/httpapi/stock.go
++++ b/internal/httpapi/stock.go
+@@ -3,7 +3,7 @@ package httpapi
+ import (
+ 	"net/http"
+ 
+-	"stockroom/internal/report"
++	"stockroom/internal/reports"
+ 	"stockroom/internal/stock"
+ )
+ 
+@@ -60,9 +60,13 @@ func (s *Server) receive(r *http.Request) (any, error) {
+ }
+ 
+ func (s *Server) lowStock(*http.Request) (any, error) {
+-	return report.LowStock(s.state.Catalog, s.state.Ledger), nil
++	return reports.LowStock(s.state.Catalog, s.state.Ledger), nil
+ }
+ 
+ func (s *Server) stockValue(*http.Request) (any, error) {
+-	return report.StockValue(s.state.Catalog, s.state.Ledger)
++	return reports.StockValue(s.state.Catalog, s.state.Ledger)
++}
++
++func (s *Server) listReports(*http.Request) (any, error) {
++	return reports.Names(), nil
+ }
+diff --git a/internal/report/lowstock.go b/internal/reports/lowstock.go
+similarity index 89%
+rename from internal/report/lowstock.go
+rename to internal/reports/lowstock.go
+index 599da88..a625937 100644
+--- a/internal/report/lowstock.go
++++ b/internal/reports/lowstock.go
+@@ -1,5 +1,5 @@
+-// Package report answers questions about the stock without changing it.
+-package report
++// Package reports answers questions about the stock without changing it.
++package reports
+ 
+ import (
+ 	"stockroom/internal/catalog"
+diff --git a/internal/reports/names.go b/internal/reports/names.go
+new file mode 100644
+index 0000000..9d3a54d
+--- /dev/null
++++ b/internal/reports/names.go
+@@ -0,0 +1,6 @@
++package reports
++
++// Names lists the reports the API serves, under /reports/.
++func Names() []string {
++	return []string{"low-stock", "value"}
++}
+diff --git a/internal/report/report_test.go b/internal/reports/report_test.go
+similarity index 98%
+rename from internal/report/report_test.go
+rename to internal/reports/report_test.go
+index ee56174..00f4d2b 100644
+--- a/internal/report/report_test.go
++++ b/internal/reports/report_test.go
+@@ -1,4 +1,4 @@
+-package report
++package reports
+ 
+ import (
+ 	"errors"
+diff --git a/internal/report/value.go b/internal/reports/value.go
+similarity index 97%
+rename from internal/report/value.go
+rename to internal/reports/value.go
+index de607f2..d21576a 100644
+--- a/internal/report/value.go
++++ b/internal/reports/value.go
+@@ -1,4 +1,4 @@
+-package report
++package reports
+ 
+ import (
+ 	"stockroom/internal/catalog"

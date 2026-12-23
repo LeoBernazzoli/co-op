@@ -9,6 +9,7 @@ export {
   splitNodeId,
   symbolsAt,
   symbolsOverlap,
+  type Check,
   type FileInfo,
   type Form,
   type Heir,

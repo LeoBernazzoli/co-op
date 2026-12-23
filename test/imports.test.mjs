@@ -763,3 +763,63 @@ for (const [language, { files, his, fits, breaks, said }] of Object.entries(REAC
     for (const name of said) assert.match(context, name);
   });
 }
+
+test('TypeScript: a field that a type now requires, or no longer has, is told of a value written by hand (#202)', async (t) => {
+  const files = {
+    'src/pricing/line.ts': 'export interface Line {\n  sku: string;\n  total: number;\n  note?: string;\n}\n\nexport interface Open extends Line {\n  open: boolean;\n}\n',
+    'src/pricing/index.ts': "export * from './line';\n",
+    'src/quote.ts': "import type { Line, Open } from './pricing/index';\n\nexport interface Quote {\n  first: Line;\n  lines: readonly Line[];\n  open: Open;\n}\n",
+  };
+  const { bob, alice, put, sees, propose } = await goSetup(t, {}, files);
+  const his = { 'src/pricing/line.ts': files['src/pricing/line.ts'].replaceAll('total: number', 'origin: string;\n  sum: number').replace('open: boolean', 'open: boolean;\n  since: string') };
+  await put(bob, his);
+  await sees(alice, his);
+  const line = "import type { Line, Open } from './pricing';\n";
+  const quote = "import type { Quote } from './quote';\n";
+  const told = {
+    'an array': `${line}const a: Line[] = [{ sku: 'a', total: 1 }];\n`,
+    'what a function returns': `${line}export function a(total: number): Line {\n  return { sku: 'a', total };\n}\n`,
+    'an arrow function': `${line}export const a = (total: number): Line => ({ 'sku': 'a', total });\n`,
+    'inside a value of another type': `${quote}export const a: Quote = { ...b, lines: [{ sku: 'a', total: 1 }] };\n`,
+  };
+  for (const [what, text] of Object.entries(told)) {
+    const said = await propose(`src/${what.replaceAll(' ', '-')}.ts`, text);
+    // Said once for each name.
+    if (what === 'an array') assert.match(said, /uses `Line\.total`, which bob's unmerged src\/pricing\/line\.ts no longer has\. .*uses `Line` without `origin`, `sum`, which/s, what);
+    await alice.hook('SessionStart', { session: what });
+    const { json } = await alice.hook('PreToolUse', { tool: 'Write', file: 'src/a.ts', session: what, toolInput: { content: text } });
+    assert.match(json?.hookSpecificOutput?.additionalContext ?? '', /`Line` without `origin`, `sum`, which/, what);
+  }
+  const silent = {
+    'a spread or a computed key': `${line}export const a: Line = { ...b, sku: 'a' };\nexport const c: Line = { sku: 'a', [k]: 1 };\n`,
+    'a type that extends another': `${line}export const a: Open = { sku: 'a', open: true };\n`,
+    'no type of theirs': `${line}type Mine = Partial<Line>;\nexport const a: Mine = { sku: 'a' };\nexport const b: Partial<Line> = { sku: 'a' };\nexport const c = { sku: 'a' };\nexport const d = { sku: 'a' } as Line;\n`,
+    'a function inside one that returns it': `${line}export function a(): Line {\n  [1].map(() => ({ sku: 'a' }));\n  return b;\n}\n`,
+    'what they ask for': `${line}export const a: Line = { sku: 'a', origin: 'CN', sum: 1 };\n`,
+    'an open type on the way': `${quote}export const a: Quote = { ...b, open: { sku: 'a' } };\n`,
+  };
+  for (const [what, content] of Object.entries(silent)) {
+    const { json } = await alice.hook('PreToolUse', { tool: 'Write', file: 'src/a.ts', session: what, toolInput: { content } });
+    assert.doesNotMatch(json?.hookSpecificOutput?.additionalContext ?? '', /will not build/, what);
+  }
+});
+
+test('Go: a struct whose fields are given without their names has to get them all (#202)', async (t) => {
+  const { bob, alice, put, sees } = await goSetup(t);
+  const his = { 'stock/level.go': shed['stock/level.go'].replace('Reserved int\n', 'Reserved int\n\tHeld     int\n') };
+  await put(bob, his);
+  await sees(alice, his);
+  const said = async (what, body, path = 'main.go') => {
+    const content = `package ${path === 'main.go' ? 'main\n\nimport "example.com/shed/stock"' : 'stock'}\n\n${body}\n`;
+    return (await alice.hook('PreToolUse', { tool: 'Write', file: path, session: what, toolInput: { content } })).json?.hookSpecificOutput?.additionalContext ?? '';
+  };
+  assert.match(await said('import', 'var a = &stock.Level{1, 2}'), /`Level` without `Held`, which bob's unmerged stock\/level\.go now requires/);
+  assert.match(await said('list', 'var a = []*Level{{1, 2}}', 'stock/a.go'), /`Level` without `Held`/);
+  assert.match(await said('map', 'var a = map[string]Level{"a": {1, 2}}', 'stock/a.go'), /`Level` without `Held`/);
+  for (const body of ['var a = stock.Level{OnHand: 1}', 'var a = stock.Level{}', 'var a = stock.Level{1, 2, 3}', 'var a = []stock.Level{b, c}', 'var a = stock.Ledger{nil, ""}'])
+    assert.doesNotMatch(await said(body, body), /will not build/, body);
+
+  const less = { 'stock/level.go': shed['stock/level.go'].replace('\tReserved int\n', '').replace(' - l.Reserved', '') };
+  await put(bob, less);
+  await waitFor(async () => /`Level\.Reserved`/.test(await said(`less${Date.now()}`, 'var a = stock.Level{1, 2}')));
+});

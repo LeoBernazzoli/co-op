@@ -31,6 +31,49 @@ export function declaredFields(root: Node): Map<string, Set<string> | null> {
   return shapes;
 }
 
+/** What is there twice and may be only once. Not so: overloads, interfaces, namespaces and enums, which merge, and a type and a value of one name. */
+export function repeated(root: Node): string[] {
+  const count = new Map<string, number>();
+  const add = (space: string, name: string | undefined): void => {
+    if (name) count.set(`${space} ${name}`, (count.get(`${space} ${name}`) ?? 0) + 1);
+  };
+  const specifiers = (node: Node, type: string, space: string): void => {
+    for (const item of node.descendantsOfType(type)) add(space, (item?.childForFieldName('alias') ?? item?.childForFieldName('name'))?.text);
+  };
+  for (const statement of root.namedChildren) {
+    const node = statement?.type === 'export_statement' ? (statement.childForFieldName('declaration') ?? statement) : statement;
+    const name = node?.childForFieldName('name')?.text;
+    if (node?.type === 'import_statement') {
+      specifiers(node, 'import_specifier', 'import');
+      add('import', node.namedChildren.find((child) => child?.type === 'import_clause')?.namedChildren.find((child) => child?.type === 'identifier')?.text);
+    } else if (node?.type === 'export_statement') specifiers(node, 'export_specifier', 'export');
+    else if (/^(generator_)?function_declaration$/.test(node?.type ?? '')) add('value', name);
+    else if (node?.type === 'lexical_declaration') {
+      for (const item of node.namedChildren) if (item?.childForFieldName('name')?.type === 'identifier') add('value', item.childForFieldName('name')?.text);
+    } else if (/^(abstract_)?class_declaration$/.test(node?.type ?? '')) add('value', name), add('type', name);
+    else if (node?.type === 'type_alias_declaration') add('type', name);
+    const body = /^(interface|type_alias)_declaration$/.test(node?.type ?? '') ? (node?.childForFieldName('body') ?? node?.childForFieldName('value')) : null;
+    // By its place too: two interfaces of one name may both have the field.
+    if (body && /^(interface_body|object_type)$/.test(body.type)) for (const member of body.namedChildren) if (member?.type === 'property_signature') add(`${body.id}`, `${name}.${member.childForFieldName('name')?.text}`);
+  }
+  return [...new Set([...count].filter(([, times]) => times > 1).map(([key]) => key.slice(key.indexOf(' ') + 1)))];
+}
+
+/** The names a file uses and binds in none of its scopes, its imports aside. One that is bound anywhere is left out, wherever it is used. */
+export function freeNames(root: Node): string[] {
+  const used = new Set<string>();
+  const bound = new Set<string>();
+  for (const node of root.descendantsOfType(['identifier', 'type_identifier', 'shorthand_property_identifier', 'shorthand_property_identifier_pattern'])) {
+    const parent = node?.parent;
+    // `React.ReactNode` is a type of a global when React is not imported.
+    if (!node || !parent || /^(import_specifier|import_clause|namespace_import|nested_type_identifier)$/.test(parent.type)) continue;
+    const is = (field: string) => parent.childForFieldName(field)?.id === node.id;
+    const binds = node.type.endsWith('_pattern') || /_pattern$|^infer_type$/.test(parent.type) || is('pattern') || is('parameter') || (is('name') && !parent.type.startsWith('jsx_')) || (parent.type === 'for_in_statement' && is('left'));
+    (binds ? bound : used).add(node.text);
+  }
+  return [...used].filter((name) => !bound.has(name));
+}
+
 /** The fields without `?` of an object type; null when it has anything but plain properties. */
 function requiredFields(body: Node | undefined): Set<string> | null {
   if (!body) return null;
@@ -45,7 +88,7 @@ function requiredFields(body: Node | undefined): Set<string> | null {
 }
 
 /**
- * What each top-level function asks of its callers (#85). `shapes` is `declaredFields(root)`.
+ * What each top-level function asks of its callers (#85), and each type of its values (#202). `shapes` is `declaredFields(root)`.
  * shortcut: overloads, `React.FC<Props>`, `memo()` and `forwardRef()` are not read; add them if such a component is missed.
  */
 export function signatures(root: Node, shapes: Map<string, Set<string> | null>): Map<string, Signature> {
@@ -82,6 +125,11 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
     const props = type?.type === 'object_type' ? requiredFields(type) : type?.type === 'type_identifier' ? requiredFields(bodies.get(type.text)) : null;
     found.set(name, { params, props });
   }
+  for (const [name, body] of bodies) {
+    const required = requiredFields(body);
+    const types = new Map(body.namedChildren.map((member) => [member?.childForFieldName('name')?.text ?? '', member?.childForFieldName('type')?.firstNamedChild?.text ?? '']));
+    if (required) found.set(name, { ...(found.get(name) ?? { params: [], props: null }), shape: { required, types } });
+  }
   return found;
 }
 
@@ -113,26 +161,63 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
     const list = receiver?.type === 'identifier' ? bindings.get(receiver.text) : null;
     return list?.array ? { item: list.item, array: false } : null;
   };
+  /** `T`, `T[]` or `readonly T[]` of an import. */
+  const typeOf = (annotation: Node | null): Binding | null => {
+    let type = annotation?.firstNamedChild;
+    if (type?.type === 'readonly_type') type = type.firstNamedChild;
+    const array = type?.type === 'array_type';
+    if (array) type = type?.firstNamedChild;
+    const item = type?.type === 'type_identifier' ? byName.get(type.text) : null;
+    return item ? { item, array } : null;
+  };
+  /** What a value written out gives, and those written inside it, down to where a spread or a computed key hides something. */
+  const written = (value: Node | null | undefined, item: ImportInfo, at: string[] = []): void => {
+    if (value?.type === 'parenthesized_expression') written(value.firstNamedChild, item, at);
+    else if (value?.type === 'array') for (const element of value.namedChildren) written(element, item, [...at, '[]']);
+    else if (value?.type === 'object') {
+      const gives: string[] = [];
+      let whole = true;
+      for (const member of value.namedChildren) {
+        if (!member || member.type === 'comment') continue;
+        const key = member.type === 'shorthand_property_identifier' ? member : (member.childForFieldName('key') ?? (member.type === 'method_definition' ? member.childForFieldName('name') : null));
+        const name = key && /^(shorthand_property_identifier|property_identifier|string)$/.test(key.type) ? key.text.replace(/^(["'])(.*)\1$/, '$2') : null;
+        if (name === null) whole = false;
+        else gives.push(name), written(member.childForFieldName('value'), item, [...at, name]);
+      }
+      if (whole) (item.literals ??= []).push({ at, gives });
+    }
+  };
+  /** Of an array only what is in a literal array is a value of the type. */
+  const checked = (value: Node | null, type: Binding | null | undefined): void => {
+    if (type?.array && value?.type === 'array') for (const element of value.namedChildren) written(element, type.item);
+    else if (type && !type.array) written(value, type.item);
+  };
+  /** What the function around each scope returns, where it says so. */
+  const returns: (Binding | null)[] = [];
   const cursor = root.walk();
   let depth = 0;
   const scoped = new Set(['program', 'statement_block', 'function_declaration', 'function_expression', 'arrow_function', 'method_definition', 'for_in_statement']);
   walk: for (;;) {
     const kind = cursor.nodeType;
-    if (scoped.has(kind)) scopes.push(new Map());
+    if (scoped.has(kind)) {
+      scopes.push(new Map());
+      returns.push(/^(function|arrow|method)_/.test(kind) ? typeOf(cursor.currentNode.childForFieldName('return_type')) : (returns.at(-1) ?? null));
+    }
     if (kind === 'required_parameter' || kind === 'optional_parameter' || kind === 'variable_declarator') {
       const node = cursor.currentNode;
-      let type = node.childForFieldName('type')?.firstNamedChild;
-      if (type?.type === 'readonly_type') type = type.firstNamedChild;
-      const array = type?.type === 'array_type';
-      if (array) type = type?.firstNamedChild;
-      const item = type?.type === 'type_identifier' ? byName.get(type.text) : null;
+      const type = node.childForFieldName('type');
+      const binding = typeOf(type);
       const params = !type && kind === 'required_parameter' ? node.parent : null;
       const inferred = params?.firstNamedChild?.id === node.id ? element(params.parent) : null;
-      bind(node.childForFieldName('pattern') ?? node.childForFieldName('name'), item ? { item, array } : inferred);
+      bind(node.childForFieldName('pattern') ?? node.childForFieldName('name'), binding ?? inferred);
+      checked(node.childForFieldName('value'), binding);
+    } else if (kind === 'return_statement') {
+      checked(cursor.currentNode.firstNamedChild, returns.at(-1));
     } else if (kind === 'arrow_function') {
       const arrow = cursor.currentNode;
       const parameter = arrow.childForFieldName('parameter');
       if (parameter) bind(parameter, element(arrow));
+      checked(arrow.childForFieldName('body'), returns.at(-1));
     } else if (kind === 'for_in_statement') {
       const node = cursor.currentNode;
       const right = node.childForFieldName('right');
@@ -162,7 +247,10 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
       continue;
     }
     for (;;) {
-      if (scoped.has(cursor.nodeType)) for (const [id, previous] of scopes.pop()!) bindings.set(id, previous);
+      if (scoped.has(cursor.nodeType)) {
+        for (const [id, previous] of scopes.pop()!) bindings.set(id, previous);
+        returns.pop();
+      }
       if (depth === 0) break walk;
       if (cursor.gotoNextSibling()) break;
       cursor.gotoParent();

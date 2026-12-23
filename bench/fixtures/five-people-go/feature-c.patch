@@ -1,0 +1,150 @@
+diff --git a/internal/cli/cli.go b/internal/cli/cli.go
+index 0ad4692..761822d 100644
+--- a/internal/cli/cli.go
++++ b/internal/cli/cli.go
+@@ -26,6 +26,7 @@ const usage = `usage: stockroom [-file shop.json] <command>
+   fulfil <order>                           ship an order
+   cancel <order>                           cancel an order
+   low                                      what to order again
++  reorder                                  how much to order of it
+   serve [-addr 127.0.0.1:8080]             run the JSON API`
+ 
+ var errUsage = errors.New(usage)
+@@ -59,6 +60,8 @@ func Run(args []string, out io.Writer, now func() time.Time) error {
+ 		err = closeOrder(state, command, rest, out, now())
+ 	case "low":
+ 		return low(state, out)
++	case "reorder":
++		return reorder(state, out)
+ 	case "serve":
+ 		addr := "127.0.0.1:8080"
+ 		if len(rest) == 2 && rest[0] == "-addr" {
+diff --git a/internal/cli/cli_test.go b/internal/cli/cli_test.go
+index 1313199..4d8062f 100644
+--- a/internal/cli/cli_test.go
++++ b/internal/cli/cli_test.go
+@@ -43,6 +43,12 @@ func TestSeed(t *testing.T) {
+ 	s.want("POT-IRON     Iron teapot: 2 available, reorder at 2\nTEA-BLACK    Black tea 100 g: 9 available, reorder at 10\n", "low")
+ }
+ 
++func TestReorder(t *testing.T) {
++	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
++	s.want("", "seed")
++	s.want("POT-IRON        2     108.00\nTEA-BLACK      11      46.20\n", "reorder")
++}
++
+ func TestErrors(t *testing.T) {
+ 	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
+ 	for _, args := range [][]string{{}, {"dance"}, {"receive", "TEA"}, {"receive", "TEA", "1"}, {"order", "Ada", "TEA"}, {"add", "TEA", "Tea", "x", "1"}} {
+diff --git a/internal/cli/stock.go b/internal/cli/stock.go
+index 091ac3c..6e9eeef 100644
+--- a/internal/cli/stock.go
++++ b/internal/cli/stock.go
+@@ -28,6 +28,11 @@ func receive(state *snapshot.State, args []string, out io.Writer, now time.Time)
+ 	return nil
+ }
+ 
++// cents prints an amount of money.
++func cents(amount int) string {
++	return fmt.Sprintf("%d.%02d", amount/100, amount%100)
++}
++
+ func levels(state *snapshot.State, out io.Writer) error {
+ 	for _, level := range state.Ledger.Levels() {
+ 		fmt.Fprintf(out, "%-12s %4d on hand %4d reserved %4d available\n", level.SKU, level.OnHand, level.Reserved, level.Available())
+@@ -35,6 +40,17 @@ func levels(state *snapshot.State, out io.Writer) error {
+ 	return nil
+ }
+ 
++func reorder(state *snapshot.State, out io.Writer) error {
++	rows, err := report.Reorder(state.Catalog, report.LowStock(state.Catalog, state.Ledger))
++	if err != nil {
++		return err
++	}
++	for _, row := range rows {
++		fmt.Fprintf(out, "%-12s %4d %10s\n", row.SKU, row.Quantity, cents(row.ValueCents))
++	}
++	return nil
++}
++
+ func low(state *snapshot.State, out io.Writer) error {
+ 	for _, row := range report.LowStock(state.Catalog, state.Ledger) {
+ 		fmt.Fprintf(out, "%-12s %s: %d available, reorder at %d\n", row.SKU, row.Name, row.Available, row.ReorderAt)
+diff --git a/internal/httpapi/server.go b/internal/httpapi/server.go
+index 2fe4998..6aa5396 100644
+--- a/internal/httpapi/server.go
++++ b/internal/httpapi/server.go
+@@ -32,6 +32,7 @@ func New(state *snapshot.State, now func() time.Time, save func() error) http.Ha
+ 	mux.HandleFunc("POST /orders/{id}/cancel", s.write(s.cancelOrder))
+ 	mux.HandleFunc("GET /reports/low-stock", s.read(s.lowStock))
+ 	mux.HandleFunc("GET /reports/value", s.read(s.stockValue))
++	mux.HandleFunc("GET /reports/reorder", s.read(s.reorder))
+ 	return mux
+ }
+ 
+diff --git a/internal/httpapi/stock.go b/internal/httpapi/stock.go
+index c6cc142..690590d 100644
+--- a/internal/httpapi/stock.go
++++ b/internal/httpapi/stock.go
+@@ -63,6 +63,10 @@ func (s *Server) lowStock(*http.Request) (any, error) {
+ 	return report.LowStock(s.state.Catalog, s.state.Ledger), nil
+ }
+ 
++func (s *Server) reorder(*http.Request) (any, error) {
++	return report.Reorder(s.state.Catalog, report.LowStock(s.state.Catalog, s.state.Ledger))
++}
++
+ func (s *Server) stockValue(*http.Request) (any, error) {
+ 	return report.StockValue(s.state.Catalog, s.state.Ledger)
+ }
+diff --git a/internal/report/reorder.go b/internal/report/reorder.go
+new file mode 100644
+index 0000000..1d478dc
+--- /dev/null
++++ b/internal/report/reorder.go
+@@ -0,0 +1,25 @@
++package report
++
++import "stockroom/internal/catalog"
++
++// ReorderRow is how much of a product to order, and what that would sell for.
++type ReorderRow struct {
++	SKU        string `json:"sku"`
++	Quantity   int    `json:"quantity"`
++	ValueCents int    `json:"valueCents"`
++}
++
++// Reorder fills every product that is low up to twice its reorder level.
++func Reorder(c *catalog.Catalog, low []LowStockRow) ([]ReorderRow, error) {
++	rows := []ReorderRow{}
++	for _, row := range low {
++		product, err := c.Get(row.SKU)
++		if err != nil {
++			return nil, err
++		}
++		if quantity := 2*row.ReorderAt - row.Available; quantity > 0 {
++			rows = append(rows, ReorderRow{row.SKU, quantity, quantity * product.PriceCents})
++		}
++	}
++	return rows, nil
++}
+diff --git a/internal/report/reorder_test.go b/internal/report/reorder_test.go
+new file mode 100644
+index 0000000..28ba9a4
+--- /dev/null
++++ b/internal/report/reorder_test.go
+@@ -0,0 +1,14 @@
++package report
++
++import (
++	"reflect"
++	"testing"
++)
++
++func TestReorderFillsUpToTwiceTheLevel(t *testing.T) {
++	c, _ := shop(t)
++	got, err := Reorder(c, []LowStockRow{{"CUP", "Cup", 3, 1}, {"TEA", "Green tea", 4, 5}})
++	if want := []ReorderRow{{"TEA", 6, 2700}}; err != nil || !reflect.DeepEqual(got, want) {
++		t.Errorf("Reorder = %+v, %v, want %+v", got, err, want)
++	}
++}
