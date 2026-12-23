@@ -162,27 +162,29 @@ node bench/load.mjs --people 200 --repos 20
 
 It starts a real relay and two real checkouts, with their daemons and real hook calls, on a generated repository of 301 TypeScript files. Everyone else is a simulated checkout on the daemon's own relay link: a file changed every 3 to 6 seconds, seven files on the board, a plan whose tasks move every 15 seconds, notes, decisions, and answers to requests for code that git can merge. `apart` works where nobody else does. `shared` adds lines to `src/routes.ts`, which `--sharing` of the others (default 3, or `all`) change too. The relay is then killed, stays down for five seconds and comes back on the same database.
 
-Results on 2026-12-23, Apple M2 Pro, 12 cores, 16 GB, Node.js 22.22, other work running on the machine. Times are median / 95th percentile, and include the start of the hook's own process (23 ms for an empty one):
+Results on 2026-12-23 after #149 and #150, Apple M2 Pro, 12 cores, 16 GB, Node.js 22.22, other work running on the machine. Times are median / 95th percentile, and include the start of the hook's own process (21 to 25 ms for an empty one). Five people on one file is the second column: the hook's own checkout and four others.
 
-| People / repositories / others on the shared file | 5 / 1 / 3 | 20 / 1 / 3 | 50 / 1 / 3 | 50 / 1 / 48 | 200 / 20 / 3 |
-| --- | --- | --- | --- | --- | --- |
-| `apart`: prompt, ms | 48 / 50 | 47 / 48 | 47 / 51 | 48 / 49 | 50 / 54 |
-| `apart`: read, ms | 48 / 51 | 48 / 54 | 47 / 50 | 47 / 52 | 50 / 58 |
-| `apart`: edit, ms (the first one) | 49 / 51 (104) | 49 / 52 (109) | 48 / 52 (109) | 48 / 52 (107) | 51 / 53 (124) |
-| `apart`: end of turn, ms | 157 / 161 | 148 / 161 | 142 / 154 | 146 / 159 | 268 / 286 |
-| `shared`: edit, ms (the first one) | 123 / 134 (211) | 124 / 129 (207) | 122 / 134 (217) | 131 / 137 (219) | 125 / 187 (208) |
-| `shared`: after the edit, ms | 224 / 249 | 225 / 234 | 221 / 242 | 281 / 294 | 230 / 242 |
-| `shared`: end of turn, ms | 220 / 222 | 215 / 219 | 216 / 226 | 160 / 160 | 206 / 208 |
-| `apart`: characters told in a session | 1,000 | 1,001 | 1,001 | 1,001 | 1,010 |
-| the same, with a note to everyone from one person in five | 1,418 | 2,675 | 5,189 | 5,189 | 1,846 |
-| `shared`: characters told in a session | 1,711 | 1,716 | 1,712 | 3,972 (22,825 before #136) | 1,792 |
-| A change reaches the others through the relay, ms | 3 / 4 | 3 / 4 | 3 / 6 | 3 / 5 | 2 / 3 |
-| A change reaches everyone, from the write, ms | 376 / 455 | 354 / 416 | 372 / 424 | 195 / 387 | 345 / 457 |
-| Relay: processor, memory | 0.3%, 50 MB | 1.4%, 53 MB | 2.7%, 55 MB | 2.8%, 54 MB | 5.5%, 61 MB |
-| Relay: messages and KB sent a second | 2, 3 | 89, 151 | 653, 1,102 | 640, 1,143 | 515, 866 |
-| Daemon while its own agent does nothing (`shared`) | 0.7%, 82 MB | 0.7%, 88 MB | 1.1%, 96 MB | 1.4%, 97 MB | 0.9%, 92 MB |
-| Relay killed: everyone back after, s; anything lost | 2.8; no | 2.8; no | 2.9; no | 2.9; no | 2.9; no |
-| Relay database after the run, KB | 604 | 1,935 | 4,347 | 4,343 | 5,163 |
+| People / repositories / others on the shared file | 5 / 1 / 3 | 6 / 1 / 4 | 20 / 1 / 3 | 50 / 1 / 3 | 50 / 1 / 48 | 200 / 20 / 3 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `apart`: prompt, ms (the first one) | 47 / 48 (106) | 52 / 52 (116) | 46 / 48 (111) | 52 / 52 (106) | 45 / 46 (108) | 48 / 51 (106) |
+| `apart`: read, ms | 47 / 51 | 51 / 95 | 46 / 85 | 49 / 68 | 45 / 49 | 46 / 53 |
+| `apart`: edit, ms | 48 / 72 | 52 / 94 | 47 / 52 | 50 / 59 | 46 / 49 | 49 / 52 |
+| `apart`: end of turn, ms | 89 / 92 | 86 / 107 | 78 / 87 | 88 / 101 | 77 / 90 | 83 / 92 |
+| `shared`: edit, ms | 69 / 72 | 73 / 99 | 66 / 85 | 72 / 81 | 68 / 75 | 68 / 75 |
+| `shared`: after the edit, ms | 68 / 71 | 72 / 82 | 65 / 73 | 69 / 78 | 65 / 70 | 66 / 68 |
+| `shared`: end of turn, ms | 62 / 64 | 69 / 84 | 60 / 63 | 63 / 65 | 59 / 59 | 81 / 82 |
+| `apart`: characters told in a session | 1,000 | 1,000 | 1,001 | 1,001 | 1,001 | 1,010 |
+| the same, with a note to everyone from one person in five | 1,418 | 1,418 | 2,675 | 5,189 | 5,189 | 1,846 |
+| `shared`: characters told in a session | 1,711 | 2,001 | 1,712 | 1,712 | 3,945 | 1,792 |
+| A change reaches the others through the relay, ms | 3 / 5 | 2 / 3 | 3 / 5 | 3 / 7 | 3 / 6 | 2 / 4 |
+| A change reaches everyone, from the write, ms | 332 / 382 | 314 / 382 | 327 / 374 | 312 / 364 | 321 / 364 | 322 / 363 |
+| Relay: processor, memory | 0.3%, 50 MB | 0.3%, 46 MB | 1.4%, 53 MB | 3.3%, 54 MB | 3.1%, 57 MB | 6.0%, 60 MB |
+| Relay: messages and KB sent a second | 2, 3 | 4, 7 | 91, 153 | 692, 1,147 | 689, 1,204 | 532, 886 |
+| Daemon while its own agent does nothing (`shared`) | 0.5%, 76 MB | 0.5%, 70 MB | 0.8%, 86 MB | 1.2%, 81 MB | 1.3%, 92 MB | 0.8%, 84 MB |
+| Relay killed: everyone back after, s; anything lost | 2.6; no | 2.6; no | 2.6; no | 2.7; no | 2.7; no | 2.9; no |
+| Relay database after the run, KB | 539 | 616 | 1,722 | 4,347 | 4,351 | 5,176 |
+
+Before #149 and #150, on the same machine and day: with 6 / 1 / 4, 137 / 147 ms for an edit of the shared file, 292 / 318 after it, 161 / 162 at the end of a turn, and 157 / 188 at the end of a turn `apart`; with 50 / 1 / 48, 133 / 141, 285 / 292, 163 / 167 and 158 / 164. The code graph is loaded once: that wait of about 60 ms was in the first edit, and is now in the first prompt.
 
 What the numbers leave out: the processor time of the `git` commands a daemon starts, a real network between the machines, checkouts with hundreds of changed files, and more than a minute of work. The database is mostly SQLite's write-ahead log, which stops growing at about 4 MB.
 

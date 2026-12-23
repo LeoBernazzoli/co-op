@@ -1,11 +1,12 @@
 // What a look at the working tree costs in git processes (#149), and that asking git less
 // does not make the board older than the files.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { baseCommit, changedFiles, findGit, gitResult, treeStatus } from '../packages/daemon/src/git.ts';
+import { baseCommit, changedFiles, findGit, gitResult, MAX_GIT_AT_ONCE, treeStatus } from '../packages/daemon/src/git.ts';
 import { developer, git, makeWorld, removeTree, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
@@ -111,4 +112,25 @@ test('the git behind Apple’s launcher is used directly, and when it is gone th
   // Found again where it is now.
   process.env.GIT_EXEC_PATH = join(dir, 'moved');
   assert.equal(await findGit(), join(dir, 'moved', 'git'));
+});
+
+test('git processes run a few at a time, and all of them run', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-many-'));
+  t.after(() => removeTree(dir));
+  const log = join(dir, 'log');
+  writeFileSync(join(dir, 'git'), `#!/bin/sh\necho start >> '${log}'\nsleep 0.1\necho end >> '${log}'\n`, { mode: 0o755 });
+  // In a process of its own: here an earlier test may have found another git.
+  const child = `
+    const { gitResult } = await import(${JSON.stringify(new URL('../packages/daemon/src/git.ts', import.meta.url).href)});
+    await Promise.all(Array.from({ length: 30 }, () => gitResult('.', ['version'])));
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', child], { stdio: 'ignore', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+  let [now, most, ended] = [0, 0, 0];
+  for (const line of readFileSync(log, 'utf8').trim().split('\n')) {
+    now += line === 'start' ? 1 : -1;
+    if (line === 'end') ended++;
+    most = Math.max(most, now);
+  }
+  assert.equal(ended, 30);
+  assert.ok(most > 1 && most <= MAX_GIT_AT_ONCE, `${most} at once`);
 });

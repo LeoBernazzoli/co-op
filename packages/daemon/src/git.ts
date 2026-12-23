@@ -20,8 +20,26 @@ export async function findGit(): Promise<string> {
   return program;
 }
 
-/** Every git co-op runs. `input` goes to its stdin. */
+/** How many git processes a daemon has at once: more is no faster, and takes the machine from the developer. */
+export const MAX_GIT_AT_ONCE = 8;
+let running = 0;
+const waiting: (() => void)[] = [];
+
+/** Every git co-op runs, a few at a time. `input` goes to its stdin. */
 export function runGit(args: string[], options: ExecFileOptions, done: (error: ExecFileException | null, stdout: string, stderr: string) => void, input = ''): void {
+  const start = () => {
+    running++;
+    startGit(args, options, (...result) => {
+      running--;
+      waiting.shift()?.();
+      done(...result);
+    }, input);
+  };
+  if (running < MAX_GIT_AT_ONCE) start();
+  else waiting.push(start);
+}
+
+function startGit(args: string[], options: ExecFileOptions, done: (error: ExecFileException | null, stdout: string, stderr: string) => void, input = ''): void {
   const used = program;
   const child = execFile(used, args, { ...options, encoding: 'utf8', windowsHide: true }, (error, stdout, stderr) => {
     // The real git was moved or removed, or is being replaced: back to the one on PATH, and look for it again.
@@ -31,7 +49,7 @@ export function runGit(args: string[], options: ExecFileOptions, done: (error: E
         program = 'git';
         void findGit();
       }
-      if (missing) return runGit(args, options, done, input);
+      if (missing) return startGit(args, options, done, input);
     }
     done(error, stdout, stderr);
   });

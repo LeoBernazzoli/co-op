@@ -33,7 +33,8 @@ var LIMITS = {
   /** The most text of the versions below a file that go with it (`under`). */
   maxUnderBytes: 400 * 1024,
   /** Reading a teammate's unmerged code is on request: a checkout may ask this many times per rolling hour. */
-  maxCodeRequestsPerHour: 600,
+  /** Everyone else in a team of five, changing a file this checkout changes too every five seconds. */
+  maxCodeRequestsPerHour: 3e3,
   /** The most files of a teammate's unmerged work one checkout builds on at a time. */
   maxAdopted: 40,
   /** The most teammates one branch builds on at a time. All of them travel: a ring must not hide in one left out. */
@@ -185,7 +186,22 @@ async function findGit() {
   if (dir && existsSync(join(dir, "git"))) program = join(dir, "git");
   return program;
 }
+var MAX_GIT_AT_ONCE = 8;
+var running = 0;
+var waiting = [];
 function runGit(args, options, done, input = "") {
+  const start = () => {
+    running++;
+    startGit(args, options, (...result) => {
+      running--;
+      waiting.shift()?.();
+      done(...result);
+    }, input);
+  };
+  if (running < MAX_GIT_AT_ONCE) start();
+  else waiting.push(start);
+}
+function startGit(args, options, done, input = "") {
   const used = program;
   const child = execFile(used, args, { ...options, encoding: "utf8", windowsHide: true }, (error, stdout, stderr) => {
     const missing = error?.syscall?.startsWith("spawn") === true;
@@ -194,7 +210,7 @@ function runGit(args, options, done, input = "") {
         program = "git";
         void findGit();
       }
-      if (missing) return runGit(args, options, done, input);
+      if (missing) return startGit(args, options, done, input);
     }
     done(error, stdout, stderr);
   });
@@ -601,7 +617,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+ba0f086dcc" : "dev";
+var BUILD = true ? "1.3.0+fcf40e4781" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -780,17 +796,17 @@ function spawnDaemon(repo, script, origin) {
 var MAX_RESPAWNS = 2;
 async function ensureDaemon(repo, options) {
   const starting = options.settings !== void 0;
-  let running = await ping(repo, 300);
-  for (let wait = 0; starting && running?.build === BUILD && !running.settings && wait < 25; wait++) {
+  let running2 = await ping(repo, 300);
+  for (let wait = 0; starting && running2?.build === BUILD && !running2.settings && wait < 25; wait++) {
     await sleep(40);
-    running = await ping(repo, 200);
+    running2 = await ping(repo, 200);
   }
   const fits = (found) => (starting ? found.build === BUILD && found.settings === options.settings : serves(found.build)) && (options.origin === "command" || found.origin !== "command");
-  if (running && fits(running)) return running.state;
-  if (!options.start) return running?.state ?? null;
+  if (running2 && fits(running2)) return running2.state;
+  if (!options.start) return running2?.state ?? null;
   const script = process.argv[1];
   if (!script) return null;
-  if (running) await request(running.state, "POST", "/stop", void 0, 300).catch(() => null);
+  if (running2) await request(running2.state, "POST", "/stop", void 0, 300).catch(() => null);
   spawnDaemon(repo, script, options.origin);
   let respawns = 0;
   let spawnedAt = Date.now();
@@ -798,7 +814,7 @@ async function ensureDaemon(repo, options) {
   while (Date.now() < deadline) {
     await sleep(40);
     let found = await ping(repo, 200);
-    if (found && found.state.pid === running?.state.pid) found = null;
+    if (found && found.state.pid === running2?.state.pid) found = null;
     if (found && fits(found)) return found.state;
     if (!starting) continue;
     if (found?.origin === "start" && found.build === BUILD && found.settings) return found.state;
@@ -2718,7 +2734,9 @@ var MAX_IMPORT_SOURCES = 3;
 var GAVE_RECENTLY_MS = 6e4;
 var ADOPTED_CHECK_DEBOUNCE_MS = 600;
 var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md)(\/|$)/i;
-var MAX_THEIR_VERSIONS = 40;
+var MAX_THEIR_VERSIONS = 200;
+var MAX_FILE_STEPS = 40;
+var LIMIT_SAID_MS = 60 * 6e4;
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 function acquireLock(repo) {
   const path = lockPath(repo);
@@ -2812,7 +2830,8 @@ async function runDaemon(repo, origin) {
   const triedAt = /* @__PURE__ */ new Map();
   const trialTimers = /* @__PURE__ */ new Map();
   const ownTouched = /* @__PURE__ */ new Map();
-  let trialQueue = Promise.resolve();
+  const trialQueues = /* @__PURE__ */ new Map();
+  let limitSaidAt = 0;
   let trialSeq = 0;
   let head = null;
   let config = null;
@@ -3171,8 +3190,8 @@ ${state2}`;
       }
       case "code-reply": {
         const answer = sanitizeCodeReply(message);
-        const waiting = answer ? awaitingCode.get(answer.id) : void 0;
-        if (answer && waiting && waiting.from === message.from) waiting.done(answer);
+        const waiting2 = answer ? awaitingCode.get(answer.id) : void 0;
+        if (answer && waiting2 && waiting2.from === message.from) waiting2.done(answer);
         break;
       }
       case "welcome":
@@ -3666,6 +3685,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (asked) return asked;
     const asking = askCode(peer, light.path, "", "text").then((answer) => {
       fetching.delete(flight);
+      if (!answer.ok && answer.error.startsWith("limit reached") && Date.now() - limitSaidAt > LIMIT_SAID_MS) {
+        limitSaidAt = Date.now();
+        log(`the relay refused a request for ${peer.user}'s ${light.path}: ${answer.error}`);
+        addNotice(`limit|${limitSaidAt}`, "coop: the relay's hourly limit on requests for teammates' code is reached. Until it frees up, some edits here are not tried against teammates' latest versions, so a conflict with them may go unsaid. `coop who` still shows who is changing what.");
+      }
       if (!unanswered.has(answer)) {
         theirVersions.delete(key3);
         if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value);
@@ -3702,19 +3726,23 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const toLf = (text2) => text2?.replace(/\r\n/g, "\n") ?? null;
   const sameText = (base, theirs) => toLf(base) === (theirs.status === "deleted" ? null : toLf(theirs.text));
-  const sharedBase = async (path, theirs, peer) => {
+  const startOf = (path) => {
+    let asked;
+    return () => asked ??= baseCommit(repo.root).then(async (ours) => ({ ours, text: ours ? await fileAt(repo.root, ours, path) : null }));
+  };
+  const sharedBase = async (path, theirs, peer, startHere = startOf(path)) => {
     const snapshot = sharedSnapshot(path, peer);
     if (snapshot !== void 0) return snapshot;
-    const ours = await baseCommit(repo.root);
+    const { ours, text: atOurs } = await startHere();
     if (!ours) return null;
-    if (!theirs.base || ours === theirs.base) return fileAt(repo.root, ours, path);
+    if (!theirs.base || ours === theirs.base) return atOurs;
     const from = await commonBase(repo.root, ours, theirs.base) ?? ours;
     const start = await fileAt(repo.root, from, path);
     const to = from === ours ? await headCommit(repo.root) ?? ours : ours;
     const range = `${from}..${to}|${path}`;
     let steps = fileStepsOf.get(range);
     if (!steps) {
-      if (fileStepsOf.size >= MAX_THEIR_VERSIONS) fileStepsOf.delete(fileStepsOf.keys().next().value);
+      if (fileStepsOf.size >= MAX_FILE_STEPS) fileStepsOf.delete(fileStepsOf.keys().next().value);
       fileStepsOf.set(range, steps = fileSteps(repo.root, from, to, path));
     }
     const text2 = theirs.status === "deleted" ? null : toLf(theirs.text);
@@ -3732,24 +3760,24 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return base;
   };
   const landedHere = async (path) => {
-    const found = [];
-    for (const { peer, light } of sharingOn(path)) {
+    const start = startOf(path);
+    const here = async ({ peer, light }) => {
       const kept = theirVersions.get(`${peer.clientId}|${path}`);
-      if (kept?.touchedAt !== light.touchedAt || !kept.reply.ok || kept.reply.base === ownFork || sharedSnapshot(path, peer) !== void 0) continue;
+      if (kept?.touchedAt !== light.touchedAt || !kept.reply.ok || kept.reply.base === ownFork || sharedSnapshot(path, peer) !== void 0) return [];
       const on = `${ownFork}|${head}`;
       let known = landedOn.get(kept.reply);
-      if (known?.on !== on) landedOn.set(kept.reply, known = { on, here: sameText(await sharedBase(path, kept.reply, peer), kept.reply) });
-      if (known.here) found.push(peer.clientId);
-    }
-    return found;
+      if (known?.on !== on) landedOn.set(kept.reply, known = { on, here: sameText(await sharedBase(path, kept.reply, peer, start), kept.reply) });
+      return known.here ? [peer.clientId] : [];
+    };
+    return (await Promise.all(sharingOn(path).map(here))).flat();
   };
   const noteLanded = (paths, deadline, note) => {
     const look = async () => {
-      for (const path of paths) for (const id of await landedHere(path)) note(id, path);
+      await Promise.all([...paths].map(async (path) => (await landedHere(path)).forEach((id) => note(id, path))));
     };
     return Promise.race([look().catch((error) => log(`could not tell what of teammates' work is on main: ${String(error)}`)), deadline]);
   };
-  const tryMerge = async (path, mine, theirs, peer) => trialMerge(mine, await sharedBase(path, theirs, peer), theirs.status === "deleted" ? null : theirs.text);
+  const tryMerge = async (path, mine, theirs, peer, start = startOf(path)) => trialMerge(mine, await sharedBase(path, theirs, peer, start), theirs.status === "deleted" ? null : theirs.text);
   const conflictCount = (trial) => trial.whole ? 1 : trial.conflicts.length;
   const located = (path, conflicts) => {
     code?.refresh(path);
@@ -3757,16 +3785,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return conflicts.map((conflict) => ({ ...conflict, symbols: info && conflict.lines ? symbolsAt(info, [conflict.lines], 4) : [] }));
   };
   const runTrials = async (path, afterOwnEdit = false) => {
-    for (const { peer, light } of sharingOn(path)) {
+    const mine = readOwn(path);
+    if ("error" in mine) return;
+    const start = startOf(path);
+    const tryOne = async ({ peer, light }) => {
       const key3 = `${peer.clientId}|${path}`;
-      const mine = readOwn(path);
-      if ("error" in mine) continue;
       const theirs = await theirVersion(peer, light);
-      if (!theirs.ok) continue;
+      if (!theirs.ok) return;
       const shared2 = sharedSnapshot(path, peer);
       const state2 = `${digest(mine.text ?? "\0")}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${ownFork}`;
-      if (triedAt.get(key3) === state2) continue;
-      const trial = await tryMerge(path, mine.text, theirs, peer);
+      if (triedAt.get(key3) === state2) return;
+      const trial = await tryMerge(path, mine.text, theirs, peer, start);
       triedAt.set(key3, state2);
       const report = {
         path,
@@ -3793,11 +3822,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
         notices = notices.filter((n) => !n.id.startsWith(prefix));
         addNotice(`${prefix}${++trialSeq}`, note, count2 > 0);
       }
-    }
+    };
+    await Promise.all(sharingOn(path).map((one) => tryOne(one).catch((error) => log(`trial merge of ${path} with ${one.peer.user} failed: ${String(error)}`))));
   };
   const trialsFor = (path, afterOwnEdit = false) => {
-    const run = trialQueue.then(() => runTrials(path, afterOwnEdit)).catch((error) => log(`trial merge of ${path} failed: ${String(error)}`));
-    trialQueue = run;
+    const run = (trialQueues.get(path) ?? Promise.resolve()).then(() => runTrials(path, afterOwnEdit)).catch((error) => log(`trial merge of ${path} failed: ${String(error)}`)).finally(() => {
+      if (trialQueues.get(path) === run) trialQueues.delete(path);
+    });
+    trialQueues.set(path, run);
     return run;
   };
   const queueTrial = (path) => {
@@ -3968,16 +4000,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if ("error" in mine) return forecasts;
     const next = afterEdit(tool, input, mine.text);
     if (next === void 0 || Buffer.byteLength(next ?? "") > LIMITS.maxCodeBytes) return forecasts;
+    const start = startOf(path);
     await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
         if (!theirs.ok) return;
-        const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer), tryMerge(path, next, theirs, peer)]);
+        const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer, start), tryMerge(path, next, theirs, peer, start)]);
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join("\n")));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join("\n")));
         let rewrite;
         if (!after.whole && after.conflicts.length > before.conflicts.length && theirs.status !== "deleted") {
-          const base = await sharedBase(path, theirs, peer);
+          const base = await sharedBase(path, theirs, peer, start);
           rewrite = base === null || next === null ? "mine" : await collision(next, base, theirs.text).catch(() => void 0);
         }
         forecasts.set(peer.clientId, {
@@ -4037,18 +4070,18 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const paths = own.lights.filter((light) => light.kind === "edit" && (!wanted || light.path === wanted)).map((light) => light.path);
     const files = [];
     for (const path of paths) {
-      for (const { peer, light } of sharingOn(path, Infinity)) {
-        if (from && peer.user.toLowerCase() !== from.toLowerCase()) continue;
-        if (files.length >= MAX_GRAPH_LIST) break;
+      const start = startOf(path);
+      const check = async ({ peer, light }) => {
         const mine = readOwn(path);
         const theirs = "error" in mine ? null : await theirVersion(peer, light);
         if ("error" in mine || !theirs?.ok) {
-          files.push({ path, user: peer.user, error: "error" in mine ? `your ${path} is ${mine.error}` : theirs?.error ?? "no answer", conflicts: [] });
-          continue;
+          return { path, user: peer.user, error: "error" in mine ? `your ${path} is ${mine.error}` : theirs?.error ?? "no answer", conflicts: [] };
         }
-        const trial = await tryMerge(path, mine.text, theirs, peer);
-        files.push({ path, user: peer.user, ...trial.whole ? { whole: trial.whole } : {}, conflicts: located(path, trial.conflicts) });
-      }
+        const trial = await tryMerge(path, mine.text, theirs, peer, start);
+        return { path, user: peer.user, ...trial.whole ? { whole: trial.whole } : {}, conflicts: located(path, trial.conflicts) };
+      };
+      const asked = sharingOn(path, Infinity).filter(({ peer }) => !from || peer.user.toLowerCase() === from.toLowerCase());
+      files.push(...await Promise.all(asked.slice(0, MAX_GRAPH_LIST - files.length).map(check)));
     }
     if (files.length > 0) return { files };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : "you have no unmerged changes", files };
@@ -4528,7 +4561,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     if (commit.code !== 0) return refuse(`could not write the merge commit: ${commit.stderr.trim().split("\n")[0] ?? ""}`, { onto: name, files });
     const moved = await gitResult(repo.root, ["merge", "--ff-only", "--quiet", commit.stdout.trim()], { timeoutMs: 6e4 });
     if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().split("\n")[0] ?? ""}`, { onto: name, files });
-    const waiting = [];
+    const waiting2 = [];
     for (const item of taken) {
       const versions = stack.versions(item.under, item.baseHash);
       const count2 = lower.get(item.path);
@@ -4543,9 +4576,9 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
           if (!merged2.conflicts) moved2.push(merged2.merged);
         }
       }
-      if (moved2.length === versions.length - count2) waiting.push({ path: item.path, text: moved2.pop(), under: moved2 });
+      if (moved2.length === versions.length - count2) waiting2.push({ path: item.path, text: moved2.pop(), under: moved2 });
     }
-    if (waiting.length) stack.refork(branch, theirs, waiting);
+    if (waiting2.length) stack.refork(branch, theirs, waiting2);
     stack.settle(branch, landed);
     log(`stack: ${branch} restacked on ${name} (${commit.stdout.trim().slice(0, 10)}), ${bases.size} shared file(s)`);
     lastPublished = "";
@@ -5519,12 +5552,12 @@ async function restack(args) {
     return `  ${file.path}  ${whose}: ${file.landed ? `on ${r.onto}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
   });
   if (r.ok) {
-    const waiting = r.files.filter((file) => !file.landed).length;
+    const waiting2 = r.files.filter((file) => !file.landed).length;
     console.log(
       [
         `coop: merged ${r.onto} into your branch (${(r.commit ?? "").slice(0, 10)}), on top of the versions that were shared:`,
         ...shared2,
-        `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` + (waiting ? ` ${count(waiting, "file")} still wait${waiting === 1 ? "s" : ""} for the other branch.` : ""),
+        `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` + (waiting2 ? ` ${count(waiting2, "file")} still wait${waiting2 === 1 ? "s" : ""} for the other branch.` : ""),
         ...r.carried.length ? [
           `${r.carried.join(", ")}: changed by ${[...new Set(r.files.filter((file) => r.carried.includes(file.path)).map((file) => file.user))].join(", ")}, deleted or moved on your branch. The merge keeps your deletion, so their changes there are in the result only if they were carried over by hand into your files. What they changed: git diff ${(r.fork ?? "").slice(0, 12)} ${r.onto} -- ${r.carried.map(shellPath).join(" ")}. Check that it is all in your files, and tell your user which files these are and where their changes went.`
         ] : [],
