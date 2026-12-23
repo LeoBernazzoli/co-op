@@ -128,6 +128,19 @@ export function pythonModule(name: string): string {
 }
 
 /**
+ * Python: the file next to `from` that `queue/Job`, for `from queue import Job`, names although Python has a module of that name:
+ * a script's own folder, one without `__init__.py`, comes first. Only when the file declares the name itself: one that has it from
+ * elsewhere, such as a library's typing.py, is not what is meant.
+ */
+export function besideScript(from: string, specifier: string, has: (path: string) => boolean, declares: (path: string, name: string) => boolean): string | null {
+  const cut = specifier.lastIndexOf('/');
+  const module = specifier.slice(0, Math.max(0, cut));
+  if (!from.endsWith('.py') || !(PYTHON_MODULES.has(module) || PYTHON_PACKAGES.has(module))) return null;
+  const [file, init] = [`${module}.py`, '__init__.py'].map((name) => posix.join(posix.dirname(from), name)) as [string, string];
+  return file !== from && declares(file, specifier.slice(cut + 1)) && !has(init) ? file : null;
+}
+
+/**
  * The file among `candidates` that `specifier`, written in `from`, names; null when it names none of them. In Go it names
  * a folder: see `goPackage`. `known`: where Python's `__init__.py` files are looked for, when `candidates` is only a part.
  */
