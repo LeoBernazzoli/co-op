@@ -62,7 +62,7 @@ test('the person, not the agent, is told once per session that the relay is not 
   await d.hook('SessionStart');
   await waitFor(async () => /cannot reach it/.test(await line(d, 'relay')), { what: 'the failed connection' });
   assert.deepEqual((await d.hook('UserPromptSubmit', { prompt: 'hello' })).json, {
-    systemMessage: "co-op is not connected to your team's relay: cannot reach it. See: coop status",
+    systemMessage: "co-op is not connected to your team's relay: cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open. See: coop status",
   });
   assert.equal((await d.hook('UserPromptSubmit', { prompt: 'again' })).stdout, '');
   assert.equal((await d.hook('Stop')).stdout, '');

@@ -113,7 +113,7 @@ test('a daemon a command started from a shell gives way to the first hook, which
 test('status says when the relay cannot be reached', async () => {
   const away = developer('dana', world.clones.dana, { url: 'ws://127.0.0.1:9' }, TOKEN);
   await away.hook('SessionStart');
-  await waitFor(async () => (await relayLine(away)) === 'NOT connected to ws://127.0.0.1:9: cannot reach it (retrying)', { what: 'the unreachable relay to be reported' });
+  await waitFor(async () => (await relayLine(away)) === 'NOT connected to ws://127.0.0.1:9: cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open (retrying)', { what: 'the unreachable relay to be reported' });
 });
 
 test("a relay's own words about a refusal never reach coop status, which agents read", async () => {

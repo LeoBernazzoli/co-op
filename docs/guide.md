@@ -120,10 +120,12 @@ Ask your agent for `coop status` and look at the `relay:` and `board:` lines. Af
 
 | It says | What to do |
 | --- | --- |
-| `no relay configured` | The invite is not set, or not whole: it is one line with the address, a `#` and the secret. |
+| `no relay configured` | No invite is set: [README](../README.md#2-join-everyone-in-your-repository). |
+| `an invite is set but it is not whole` | Paste the entire line again: the address, a `#` and the secret. |
+| `~/.coop/config.json is not valid JSON` | Compare the file with the example in the same line. |
 | `cannot reach it` | Is the relay's machine on and awake, and are you on its network or VPN? `nc -vz <host> 7667` from your machine tells whether the port answers: if not, open it in the firewall there. If the relay's address has changed, run its `install` again with `--address`, then `remove` and `invite` each person again: an invite holds the address it was made with. |
 | `it does not know your invite` | Paste the whole line again. If it is whole, it is for another relay, or was replaced by a newer one: ask for a new invite. |
-| `your invite does not open this repository` | If there is a `fork:` line, do what that says: you need no other invite. Otherwise ask for one made with what `board:` shows. |
+| `your invite does not open this repository` | If it says to see the `fork:` line, do what that says. Otherwise ask for an invite made with what `board:` shows. |
 | `connected`, but you do not see a teammate | Compare the `relay:` and `board:` lines: you two must be on the same relay and the same board. A teammate shows up once they have started a session in that clone. |
 | `coop: command not found` | In your own terminal that is normal: see [Commands](#commands). In your agent, the plugin is not installed, or the session is older than it. |
 | nothing at all, ever | The hooks need `node` on the `PATH` your agent starts with: check `node --version` there. |

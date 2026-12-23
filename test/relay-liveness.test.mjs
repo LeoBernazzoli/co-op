@@ -104,7 +104,7 @@ test('a link being opened over a network that swallows everything gives up, and 
   const link = new Relay(`ws://127.0.0.1:${proxy.port}`, hello, { onMessage() {}, onDown() {}, log() {} }, QUICK);
   link.start();
   try {
-    await waitFor(() => link.problem === 'cannot reach it', { what: 'the hanging handshake to be given up' });
+    await waitFor(() => link.problem?.startsWith('cannot reach it'), { what: 'the hanging handshake to be given up' });
     assert.equal(link.connected, false);
     proxy.restore();
     await waitFor(() => link.connected, { what: 'a later attempt to get through', timeoutMs: 8000 });

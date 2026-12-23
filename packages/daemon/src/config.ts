@@ -4,7 +4,7 @@ import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { sanitizeUser } from '@coop/protocol';
 import { gitUserName, projectOf, type Project } from './git.ts';
-import { SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY } from './relay.ts';
+import { FILE_NOT_VALID, INVITE_NOT_WHOLE, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY } from './relay.ts';
 import type { Repo } from './repo.ts';
 
 declare const __COOP_BUILD__: string | undefined;
@@ -14,7 +14,7 @@ export const BUILD: string = typeof __COOP_BUILD__ === 'string' ? __COOP_BUILD__
 export interface Config {
   /** WebSocket URL of the team's relay, or null when none is configured (the daemon then stays local). Safe to show. */
   server: string | null;
-  /** Why that address must not be used: a secret was put in it. */
+  /** Why no connection is tried: a secret was put in that address, or the invite or the user's own file is broken. In fixed words, never what was set. */
   serverProblem: string | null;
   /** The secret of a personal invite, or the team token. Read from the environment, or from the file the user keeps it in (see ownFile): it is never written to disk by coop. */
   token: string;
@@ -51,21 +51,22 @@ function env(...names: string[]): string | undefined {
 const option = (key: string): string | undefined =>
   env(`CLAUDE_PLUGIN_OPTION_${key.toUpperCase()}`, `CLAUDE_PLUGIN_OPTION_${key}`);
 
-function readJson(path: string): Record<string, unknown> {
+/** Empty when there is no such file, null when it cannot be read as settings. */
+function readJson(path: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return {};
+    return typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown> | null) : null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null;
   }
 }
 
 /**
  * The two halves of the line `coop-server invite` prints, `<address>#<secret>`; null for a team token, which may hold a #.
- * An address without its ws:// is still one: the secret must not go anywhere else.
+ * An address without its ws:// is still one: the secret must not go anywhere else. Quotes around the line are not part of it.
  */
 function inviteOf(token: string | undefined): { address: string; secret: string } | null {
-  const [, address, secret] = /^(.+)#([^#]*)$/s.exec(token ?? '') ?? [];
+  const [, address, secret] = /^(.+)#([^#]*)$/s.exec((token ?? '').replace(/^(["'`“‘])(.*)["'`”’]$/s, '$2')) ?? [];
   return address !== undefined && secret !== undefined && (address.includes('://') || /^[\w-]{43}$/.test(secret)) ? { address: address.trim(), secret: secret.trim() } : null;
 }
 
@@ -80,11 +81,14 @@ function shownAddress(raw: string): string {
  * keys. It counts for the relay it names, in its invite or else its `server_url`, and no other, so that its token never reaches the address
  * a repository's `.coop.json` gives.
  */
-function ownFile(server: string | undefined): (key: string) => string | undefined {
+function ownFile(server: string | undefined): { own: (key: string) => string | undefined; problem: string | null } {
   const file = readJson(join(homedir(), '.coop', 'config.json'));
-  const own = (key: string) => String(file[key] ?? '').trim() || undefined;
-  const named = inviteOf(own('team_token'))?.address ?? own('server_url');
-  return named && (!server || server === named) ? own : () => undefined;
+  const read = (key: string) => String(file?.[key] ?? '').trim() || undefined;
+  const named = inviteOf(read('team_token'))?.address ?? read('server_url');
+  return {
+    own: named && (!server || server === named) ? read : () => undefined,
+    problem: !file ? FILE_NOT_VALID : read('team_token') && !named ? INVITE_NOT_WHOLE : null,
+  };
 }
 
 /**
@@ -93,15 +97,18 @@ function ownFile(server: string | undefined): (key: string) => string | undefine
  * An invite names its own relay: its secret goes there, whatever address is given elsewhere.
  */
 export async function resolveConfig(repo: Repo): Promise<Config> {
-  const shared = readJson(join(repo.root, '.coop.json'));
+  const shared = readJson(join(repo.root, '.coop.json')) ?? {};
   const named = env('COOP_SERVER') ?? option('server_url');
   const given = env('COOP_TOKEN') ?? option('team_token');
-  const own = ownFile(inviteOf(given)?.address ?? named);
+  const { own, problem } = ownFile(inviteOf(given)?.address ?? named);
   const setting = (key: string) => option(key) ?? own(key);
   const token = given ?? own('team_token') ?? '';
   const invite = inviteOf(token);
   const personal = invite?.address ?? named ?? own('server_url');
   const address = personal ?? (typeof shared.server === 'string' ? shared.server.trim() : '');
+  // Without its # an invite is only an address; without an address, only a secret, or the text it was to replace.
+  const broken = invite ? !invite.secret || invite.address.includes('#') : token && (!address || /^wss?:\/\//.test(token));
+  const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes('#') ? (personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY) : broken ? INVITE_NOT_WHOLE : token ? null : problem;
   const user =
     sanitizeUser(env('COOP_USER') ?? setting('display_name') ?? (await gitUserName(repo.root)) ?? '') ||
     sanitizeUser(userInfo().username) ||
@@ -110,8 +117,8 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
   const asked = (value: string | undefined) => ['true', '1', 'yes', 'on'].includes((value ?? '').toLowerCase());
   const share = env('COOP_SHARE_CODE') ?? setting('share_code');
   return {
-    server: shownAddress(address) || null,
-    serverProblem: !address.includes('#') ? null : personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY,
+    server: shownAddress(address) || (serverProblem && "your team's relay"),
+    serverProblem,
     token: invite?.secret ?? token,
     user,
     sharePrompt: enabled(env('COOP_SHARE_PROMPT') ?? option('share_prompt')),
