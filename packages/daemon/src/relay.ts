@@ -34,11 +34,13 @@ export interface RelayHandlers {
  * `.coop.json` names) only goes to the daemon's log.
  */
 const REFUSALS: Record<string, string> = {
-  auth: 'wrong team token, or a personal access that is unknown or was removed',
-  repository: 'your access does not open this repository (ask whoever runs the relay for an invite that does)',
+  auth: 'wrong team token (it was started with one, and takes no invites)',
+  unknown: 'it does not know your invite',
+  removed: 'your invite was removed',
+  repository: 'your invite does not open this repository',
   version: 'it speaks another protocol version (update the plugin, or the relay)',
   room: 'it did not accept the room id',
-  client: "this checkout was first used with another person's access (to use it with yours: coop stop, delete .git/coop/client-id, start a new session)",
+  client: "this checkout was first used with another person's invite (to use it with yours: coop stop, delete .git/coop/client-id, start a new session)",
   user: 'it did not accept the user name',
 };
 
@@ -46,7 +48,11 @@ const UNREACHABLE = 'cannot reach it';
 /** Trying again does not help with these: the settings or the Node.js have to change. */
 const BAD_ADDRESS = 'its address is not valid: it must start with ws:// or wss://';
 const NO_WEBSOCKET = 'this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer';
-export const isFinal = (problem: string): boolean => problem === BAD_ADDRESS || problem === NO_WEBSOCKET;
+export const SECRET_IN_ADDRESS =
+  'a secret was pasted into its address, which is not kept secret: put the whole invite in the team token instead, and leave the address empty';
+export const SECRET_IN_REPOSITORY =
+  "the address in this repository's .coop.json holds a secret, which everyone with the repository can read: take it out, and ask whoever runs the relay to remove that person and invite them again";
+export const isFinal = (problem: string): boolean => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY].includes(problem);
 
 /**
  * Why a `wss://` relay could not be reached, in fixed words for the same reason as above.
@@ -223,8 +229,8 @@ export class Relay {
           const token = this.hello.t === 'hello' ? this.hello.token : '';
           this.problem =
             message.code === 'auth' && !token
-              ? 'no team token is set'
-              : `it refused the connection: ${REFUSALS[String(message.code)] ?? 'for a reason of its own (in .git/coop/daemon.log)'}`;
+              ? 'no invite or team token is set'
+              : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? 'for a reason of its own (in .git/coop/daemon.log)'}`;
         }
         this.handlers.log(`relay: refused (${message.code}): ${message.message}`);
       }

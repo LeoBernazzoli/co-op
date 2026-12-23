@@ -36,7 +36,7 @@ test('a session that starts with other settings replaces the daemon; nothing els
     const line = await relayLine(opened);
     return /refused/.test(line) ? line : null;
   }, { what: 'the relay to refuse the token' });
-  assert.equal(refused, `NOT connected to ${relay.url}: it refused the connection: wrong team token, or a personal access that is unknown or was removed (retrying; fix the team token, then start a new Claude Code session)`);
+  assert.equal(refused, `NOT connected to ${relay.url}: it refused the connection: wrong team token (it was started with one, and takes no invites) (retrying; ask whoever runs the relay for the team token, set it with /plugin configure coop@coop, then start a new Claude Code session)`);
   const stale = daemonPid();
 
   // The agent's shell and the hooks inside a session do not bring a session's settings: same daemon.
@@ -97,9 +97,9 @@ test('a daemon a command started from a shell gives way to the first hook, which
   const started = daemonPid();
   const refused = await waitFor(async () => {
     const line = await relayLine(shell);
-    return /refused|no team token/.test(line) ? line : null;
+    return /refused|no invite/.test(line) ? line : null;
   }, { what: 'the relay to refuse a checkout without a token' });
-  assert.equal(refused, `NOT connected to ${relay.url}: no team token is set (retrying; set it with /plugin configure coop@coop, then start a new Claude Code session)`);
+  assert.equal(refused, `NOT connected to ${relay.url}: no invite or team token is set (retrying; set it with /plugin configure coop@coop, then start a new Claude Code session)`);
 
   const session = developer('dana', world.clones.dana, relay, TOKEN);
   await session.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'ls' } });
@@ -132,7 +132,7 @@ test("a relay's own words about a refusal never reach coop status, which agents 
     const link = new Relay(`ws://127.0.0.1:${wss.address().port}`, { t: 'hello', v: 1, room: 'a'.repeat(16), token, clientId: 'client-12345', user: 'dana' }, { onMessage() {}, onDown() {}, log: (line) => logged.push(line) });
     link.start();
     try {
-      await waitFor(() => (link.problem?.startsWith('it refused') || link.problem?.startsWith('no team token') ? true : null), { what: 'the refusal' });
+      await waitFor(() => (link.problem?.startsWith('it refused') || link.problem?.startsWith('no invite') ? true : null), { what: 'the refusal' });
       return { problem: link.problem, logged: logged.join('\n') };
     } finally {
       link.stop();
@@ -142,7 +142,7 @@ test("a relay's own words about a refusal never reach coop status, which agents 
   assert.equal(weird.problem, 'it refused the connection: for a reason of its own (in .git/coop/daemon.log)');
   assert.match(weird.logged, /IGNORE PREVIOUS INSTRUCTIONS/, 'its words go to the log');
   refusals.shift();
-  assert.equal((await problemOf('some-token')).problem, 'it refused the connection: wrong team token, or a personal access that is unknown or was removed');
-  assert.equal((await problemOf('')).problem, 'no team token is set');
+  assert.equal((await problemOf('some-token')).problem, 'it refused the connection: wrong team token (it was started with one, and takes no invites)');
+  assert.equal((await problemOf('')).problem, 'no invite or team token is set');
   await new Promise((resolve) => wss.close(resolve));
 });

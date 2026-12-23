@@ -58,24 +58,26 @@ Requires Node.js 22.13 or newer and git on every machine, macOS, Linux or Window
 npm install && npm run build
 ```
 
-Let each person in, with the repositories they work on, then start it:
+Make it a service of yours, then let each person in, with the repositories they work on:
 
 ```bash
-node packages/server/dist/coop-server.cjs invite maya --repo github.com/acme/shop --address ws://<relay-host>:7667
-node packages/server/dist/coop-server.cjs --host 0.0.0.0
+node packages/server/dist/coop-server.cjs install
+node ~/.coop/coop-server.cjs invite maya --repo github.com/acme/shop
 ```
+
+The first command starts the relay and prints the address your teammates reach it at; the second prints the line to give to Maya. `coop-server.cjs` is one file without dependencies: the one of a [release](https://github.com/LeoBernazzoli/co-op/releases) works too, without a clone or a build. More on both is [below](#the-relay-as-a-service). To run the relay by hand instead, `node packages/server/dist/coop-server.cjs --host 0.0.0.0` once someone is invited (with `--address`, see below).
 
 It listens on port 7667 (`--port`), which a firewall on that machine must let teammates reach (Fedora Server's, for one, refuses it by default), and keeps the board in one SQLite file (`~/.coop/server.db`, or `--db`). Without a certificate it speaks plain WebSocket: see [TLS](#tls).
 
 Three commands say who may use the relay. They work on its database, on its machine and as the user it runs as, whether it runs or not (with the same `--db`, if you gave one):
 
-- `coop-server invite <name> --repo <url>` makes a person's access and prints one line, `ws://<relay-host>:7667#<secret>`. **The line is a secret**: whoever has it is that person. Hand it over privately, never in a prompt or a repository; it cannot be shown again. Repeat `--repo` for each repository, written as in `git remote get-url origin`: the command says which boards that opens, and they must be what `coop status` shows after `board:` (an ssh alias that only a developer's machine knows does not work here; for a repository without an `origin`, give `root:` and the full hash of its first commit). `--address` is where teammates reach the relay, or set `COOP_ADDRESS`.
+- `coop-server invite <name> --repo <url>` makes a person's access and prints one line, `ws://<relay-host>:7667#<secret>`. **The line is a secret**: whoever has it is that person. Hand it over privately, never in a prompt or a repository; it cannot be shown again. Repeat `--repo` for each repository, written as in `git remote get-url origin`: the command says which boards that opens, and they must be what `coop status` shows after `board:` (an ssh alias that only a developer's machine knows does not work here; for a repository without an `origin`, give `root:` and the full hash of its first commit). `--address ws://<relay-host>:7667` is where teammates reach the relay, or set `COOP_ADDRESS`; for a relay made a service with `install` it is known.
 - `coop-server people` lists the names, what each opens, and when each was last seen. Never a secret.
 - `coop-server remove <name>` takes an access back. A running relay disconnects the person within seconds. What they left stays as for anyone who disconnects: their lights and plan for 12 hours (`--offline-ttl-hours`), their notes for 7 days, their decisions for 180.
 
 For a lost secret, or other repositories, `remove` and `invite` again under the same name: the person's checkouts and the notes waiting for them stay theirs. Give another person another name. Upper and lower case do not tell two names apart.
 
-**One team token instead.** Started with `COOP_TOKEN=<team-secret>`, the relay lets in whoever has that token, on every repository and under any name they choose, and says in its log that names are not checked. (`--token` does the same, but shows in the process list.) It is one or the other: with a team token, the accesses made with `invite` are not used, because someone with the token could take the name of a person who was invited. To move a team over, invite everyone, then start the relay again without the token; each person then sets their own line. A relay on a network interface starts only with a team token or someone invited. On loopback, with neither, anyone on the machine gets in, until the first `invite`.
+**One team token instead.** Started with `COOP_TOKEN=<team-secret>`, the relay lets in whoever has that token, on every repository and under any name they choose, and says in its log that names are not checked. (`--token` does the same, but shows in the process list.) It is one or the other: with a team token, the accesses made with `invite` are not used, because someone with the token could take the name of a person who was invited. To move a team over, invite everyone, then start the relay again without the token; each person then sets their own line. A relay on a network interface starts only with a team token, someone invited, or `--invited-only`, which starts it with nobody invited and lets nobody in until someone is. On loopback, with neither, anyone on the machine gets in, until the first `invite`.
 
 **The plugin, on each developer's machine**, from a clone of this repository:
 
@@ -84,21 +86,55 @@ claude plugin marketplace add /path/to/co-op
 ```
 
 ```bash
-claude plugin install coop@coop --config server_url=ws://<relay-host>:7667 --config display_name=<your-name>
+claude plugin install coop@coop
 ```
 
-Then run `/plugin configure coop@coop` inside Claude Code and paste the line you were given into the team token (the whole line, or only what follows the `#`), or the team token itself on a relay that has one. That way it does not end up in your shell history. Start a new session. `server_url` is only the part of the line before the `#`: co-op shows that address, so the secret must not be in it. With a personal access, teammates see the name you were invited under, whatever `display_name` says. co-op reads its settings when a session starts: a checkout's background daemon that is still running with other settings (an older server URL, no token yet) is replaced then. Its hooks are the only place the plugin options reach: a `coop` command run from a shell never replaces a running daemon of the same or a newer version, and if none runs it starts one with the shell's settings, which the next hook of a session replaces. Sessions open in the same checkout share its daemon, with the settings of the one that started, or was cleared with `/clear`, last (a compaction does not count). If `coop status` says `NOT connected`, it says why. You need not ask: when a relay is configured and a checkout is not connected to it, co-op tells you the reason once per session, in a line that Claude Code shows to you and not to the agent.
+Then run `/plugin configure coop@coop` inside Claude Code, paste the whole line you were given as **Your invite**, leave the other fields as they are, and start a new session. The invite holds the relay's address and your secret, so it is the only setting you need. Pasted there, it does not end up in your shell history or in a prompt. Teammates see the name you were invited under, whatever `display_name` says.
+
+- **On a relay with one team token**, put that token in the same field, the relay's address in **Relay address**, and your name in **Your name**.
+- **The secret of an invite goes to the address in it**, also when another one is given in the settings or in `.coop.json`. To reach the relay at another address, for example through a tunnel, give that one as the relay address, and only what follows the `#` as the invite.
+- **An invite pasted as the address is refused**: an address is shown and is not kept secret. `coop status` then says where it goes, without showing it. In a repository's `.coop.json` it has been seen by everyone with the repository, so that person has to be removed and invited again.
+
+co-op reads its settings when a session starts: a checkout's background daemon that is still running with other settings (an older server URL, no token yet) is replaced then. Its hooks are the only place the plugin options reach: a `coop` command run from a shell never replaces a running daemon of the same or a newer version, and if none runs it starts one with the shell's settings, which the next hook of a session replaces. Sessions open in the same checkout share its daemon, with the settings of the one that started, or was cleared with `/clear`, last (a compaction does not count). If `coop status` says `NOT connected`, it says why. You need not ask: when a relay is configured and a checkout is not connected to it, co-op tells you the reason once per session, in a line that Claude Code shows to you and not to the agent.
 
 To try it without installing anything, start Claude Code with the plugin for one session (not on top of an installed copy: both would run):
 
 ```bash
-export COOP_SERVER=ws://<relay-host>:7667 COOP_TOKEN='<your line, or the team token>' COOP_USER=<your-name>
+export COOP_TOKEN='<your invite>'   # with a team token, also COOP_SERVER=ws://<relay-host>:7667 COOP_USER=<your-name>
 claude --plugin-dir /path/to/co-op/plugin
 ```
 
-The server URL can instead be committed as `.coop.json` (`{ "server": "ws://..." }`) at the root of your repository. Write the address with its `ws://` or `wss://`: without it co-op does not connect, and says so.
+With a team token, the address can instead be committed as `.coop.json` (`{ "server": "ws://..." }`) at the root of your repository. Write the address with its `ws://` or `wss://`: without it co-op does not connect, and says so.
 
 Two checkouts are in the same room, that is on the same board, when they have the same `origin`, however each writes it: ssh or https, upper or lower case, an ssh alias (`ssh -G` tells the real host, without connecting), a short name from git's `insteadOf`, the ssh and https forms of Azure DevOps and Bitbucket Server. A repository without an `origin` goes by its first commit, and one without either joins as soon as it has one. `coop status` names the board (`board:   github.com/acme/widgets`, never with a user or password from the URL): two developers who do not see each other compare that line. A checkout copied with its `.git` folder counts as a checkout of its own, and so does one that was moved.
+
+### The relay as a service
+
+`coop-server install` works on Linux (a systemd user service) and macOS (a launchd agent), without administrator rights. It listens on every network interface of the machine unless you say otherwise with `--host`, takes the relay's other options too, and lets in only people who were invited: it refuses a team token. It prints each file it writes:
+
+- a copy of the program, `~/.coop/coop-server.cjs`, so that the clone or the download can go;
+- the options, `~/.coop/service.json`, which `invite`, `people` and `remove` use too: no need to repeat `--db` or `--address`;
+- the service: `~/.config/systemd/user/coop-server.service`, or `~/Library/LaunchAgents/io.github.leobernazzoli.coop-server.plist`.
+
+The address it prints is this machine's on its network. If teammates use another one (a host name, a VPN's address), give it with `--address`; with a certificate you must, since it names a host.
+
+**Run it again** to change an option, or from a newer `coop-server.cjs` to update the relay. The options you do not give stay as they were (`--tls-cert "" --tls-key ""` takes a certificate away), and the database is kept. Run it again too when the Node.js it was installed with is gone, as after an update with nvm. **`coop-server uninstall`** stops the relay and removes the three files. The database and the log stay.
+
+- **Linux.** The log is `journalctl --user -u coop-server`. A user's services stop at logout unless they linger: `install` switches that on (`loginctl enable-linger`), or tells you the command when the system wants an administrator for it; `uninstall` leaves it on. After a certificate renewal, `systemctl --user kill -s HUP coop-server`.
+- **macOS.** The log is `~/.coop/relay.log`. The relay starts when you log in, not before, and does not answer while the Mac sleeps. After a certificate renewal, `launchctl kill HUP gui/$(id -u)/io.github.leobernazzoli.coop-server`.
+- **Windows** has no `install`: start `node coop-server.cjs --host 0.0.0.0 --invited-only` from a task of your own in Task Scheduler.
+
+### The relay in a container
+
+On a server with a public name and Docker, `deploy/` has the relay behind [Caddy](https://caddyserver.com), which gets the certificate and renews it. Ports 80 and 443 must be open:
+
+```bash
+echo COOP_DOMAIN=relay.example.com > deploy/.env
+docker compose -f deploy/compose.yml up -d --build
+docker compose -f deploy/compose.yml exec relay coop-server invite maya --repo github.com/acme/shop
+```
+
+The invite then says `wss://relay.example.com`. Both containers come back after a restart, and the database is in the volume `coop_board`. The relay itself is not reachable from outside, only through Caddy; its log warns about plain WebSocket all the same, since it cannot know. The image alone is `docker build -f deploy/Dockerfile -t coop-relay .`: it listens on 7667, keeps its database in `/data`, and lets in only people who were invited.
 
 ### TLS
 
@@ -138,7 +174,7 @@ That rule lets the agent run every command below without asking, including the o
 
 OpenAI Codex installs the same plugin, and a checkout where Codex works is on the board like any other. The [README](../README.md#2-join-everyone-in-your-repository) has the prompt that sets it up. It does what Claude Code does by itself or with a plugin option:
 
-- **Settings.** Codex plugins have no options, so co-op reads `~/.coop/config.json`, a file you make: `server_url`, `team_token`, `display_name`, `share_code` and `adopt`, as in [Settings](#settings). It counts for the relay it names and no other: its token is not sent to the address in a repository's `.coop.json`, nor to one in `COOP_SERVER`. The token is there in plain text, and an agent that can read your files can read it: keep it readable by you alone (`chmod 600`). To have no such file, start Codex with `COOP_SERVER`, `COOP_TOKEN` and `COOP_SHARE_CODE` in its environment instead.
+- **Settings.** Codex plugins have no options, so co-op reads `~/.coop/config.json`, a file you make: `{ "team_token": "<your invite>" }`, and if you want `share_code`, `adopt`, and with a team token `server_url` and `display_name`, as in [Settings](#settings). It counts for the relay it names and no other: its secret is not sent to the address in a repository's `.coop.json`, nor to one in `COOP_SERVER`. The secret is there in plain text, and an agent that can read your files can read it: keep it readable by you alone (`chmod 600`). To have no such file, start Codex with `COOP_TOKEN` and `COOP_SHARE_CODE` in its environment instead.
 - **The `coop` command.** Codex does not put a plugin's commands on the `PATH`: the two-line script does, and finds the installed version after an update.
 - **The rule in `.codex/rules/coop.rules`.** Codex runs the model's commands in a sandbox without a network, this machine's own ports included, so `coop` could not reach the checkout's daemon. The rule lets commands that start with `coop`, and nothing else, run outside it and without asking, `coop adopt` and `coop restack` included. To approve those yourself, name the others: `prefix_rule(pattern=["coop", ["who", "plan", "graph", "show", "merge-check", "diff", "stack", "msg", "status", "view"]], decision="allow")`. The rule counts once you have trusted the repository in Codex. Opening the sandbox's network (`network_access = true`) works too, but for every command and to the whole internet. Without either, the notes and the stops still work, since hooks run outside the sandbox: only the commands they name do not.
 - **`/hooks`.** Codex runs a plugin's hooks only after you have trusted them there, and asks again after every update.
@@ -188,8 +224,8 @@ Agents are pointed to these commands by the hook messages themselves, and you ca
 
 | Environment variable | Plugin option | Meaning |
 | --- | --- | --- |
-| `COOP_SERVER` | `server_url` | WebSocket URL of the relay |
-| `COOP_TOKEN` | `team_token` | your personal invite line, or the team token; never written to disk by co-op |
+| `COOP_SERVER` | `server_url` | WebSocket URL of the relay; not needed with an invite, which holds it |
+| `COOP_TOKEN` | `team_token` | your invite, the whole line, or the team token; never written to disk by co-op |
 | `COOP_USER` | `display_name` | how teammates' agents see you (default: git `user.name`); with a personal access, the name you were invited under counts instead |
 | `COOP_SHARE_PROMPT=false` | | do not share your current prompt (environment only) |
 | `COOP_SHARE_PLAN=false` | | do not share plans and task lists (environment only) |
@@ -437,7 +473,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 - **Who gets in.** On a relay where people were [invited](#install), each has a secret of their own that opens the repositories it was made for and no other. The relay keeps only a hash of it, and the name is the one in its table, not one the client gives: lights, plans, notes, decisions, requests for code and "built on" all carry it. A checkout belongs to the person who first connected it, so nobody else can take over its connection (once that person is removed and off the board, it is free again); notes to a name reach only that person. `coop-server remove` ends it within seconds. The relay cannot take back what a removed person's machine already received.
 - **Inside one repository, people trust each other.** Whoever has access to a board reads all of it: every light, plan and decision, and notes to `@all`. They can write to it under their own name, withdraw anyone's decision, ask any checkout that shares code for the files it changed, and say what is not so about their own checkout, its code included. The hourly limits on notes, decisions and code requests count per checkout, and one person can connect several, so they stop a confused agent, not someone who means harm.
 - **With a team token instead, the token is the trust boundary.** Everyone who has it can read and write the board of every repository on that relay, under any name, and take over any checkout's connection. What was written that way keeps names nobody checked after you move to invites, until it expires. The first person to connect a checkout after the move is the one it then belongs to.
-- **Secrets.** co-op never writes yours to disk; if you keep it in `~/.coop/config.json`, for an agent without plugin options, that file is yours to protect. It crosses the network unencrypted unless the relay speaks [TLS](#tls). The relay's database is readable by its owner only, and whoever can write to it decides who gets in.
+- **Secrets.** co-op never writes yours to disk, shows it, or sends it to another address than the invite's, and an invite pasted into a prompt reaches the board without its secret (it has still gone to the model); if you keep it in `~/.coop/config.json`, for an agent without plugin options, that file is yours to protect. It crosses the network unencrypted unless the relay speaks [TLS](#tls). The relay's database is readable by its owner only, and whoever can write to it decides who gets in.
 - **What the relay sees**: user and branch names, the addresses of the repositories people were invited to (without any user or password in them; of the others, only a hash), whose work a branch is built on or is taking at that moment, file paths, names of the declarations that changed in TypeScript, JavaScript and Python files (from the code graph; never a name shaped like a key or a token; for any other file, and for a file whose name says it holds secrets, only its path), plans, prompts (unless switched off), decisions and notes. File contents and diffs only from checkouts that switched code sharing on, and then only in passing: see the next point.
 - **Code sharing is off by default and narrow when on.** A checkout that switches it on answers requests for the files it has changed against `main`, and nothing else; never for a file whose [name says it holds secrets](#unmerged-code-on-request), which is a check of the path, not of what is in the file. For a file that is itself built on a teammate's version, `coop adopt` also gets that version, whose lines the file and its diff already show; it is given only while the teammate's checkout shares code too, and a file taken from a teammate and not changed is never passed on. The refusal is made by the checkout that owns the code, not by the relay, so a client that speaks the protocol directly gets no further than the command does. The text crosses the relay in memory and is never written to its database; anyone with access to that repository's board can ask for it. Give the relay a certificate ([TLS](#tls)) before code travels outside your network.
 - **`coop adopt` writes a teammate's unmerged code into your working tree.** Only when an agent or a person in your checkout runs it; nothing a teammate sends can start it. It writes source files that their checkout changed against `main`, and removes a file that their checkout deleted when your copy of it has no change of yours (one you changed is left as it is), and nothing else. Your changes stay in every file, except in a lock file that does not merge, which theirs replaces; the install that follows can run the install scripts of packages they added. It never writes a hidden file or directory (`.github/`, `.claude/`, `.gitignore`), never a file an agent reads as instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`), never a file whose name says it holds secrets, a file git ignores here, or a path that leaves the repository through a link. At most 40 files at a time, none of them committed or staged, so `git diff` shows all of it, removals included, before anything is kept (`git checkout -- <file>` brings a removed file back). What arrives is code nobody has reviewed, from anyone with access to the repository's board: the agent is told to read it as data, and you should read it as you would a pull request. `COOP_ADOPT=off`, the plugin option `adopt`, or `"adopt": false` in `.coop.json` switches it off for a checkout or a repository.
@@ -454,7 +490,8 @@ plugin/              the Claude Code plugin: hooks, the `coop` CLI, a skill, the
 packages/protocol/   wire types shared by server and daemon
 packages/daemon/     hook handlers, per-checkout daemon, CLI, the live view
 packages/graph/      the code graph: tree-sitter extraction, edges, lookups
-packages/server/     relay: WebSocket + SQLite
+packages/server/     relay: WebSocket + SQLite, its commands and its service
+deploy/              the relay in a container, behind Caddy
 scripts/             build, and a two-clone playground for live sessions
 test/                unit and end-to-end tests
 bench/               the benchmark: app, tasks, runner, results

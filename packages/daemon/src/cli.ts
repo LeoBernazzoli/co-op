@@ -188,16 +188,19 @@ async function board(): Promise<BoardReport> {
 }
 
 function connection(r: BoardReport): string {
-  if (!r.server) return 'no relay configured (set COOP_SERVER or the plugin option, or commit a .coop.json)';
   if (r.connected) return `connected to ${r.server}`;
-  if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
   const [agent, set] = process.env.CODEX_THREAD_ID ? ['Codex', 'team_token in ~/.coop/config.json'] : ['Claude Code', 'it with /plugin configure coop@coop'];
-  if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, then start a new ${agent} session)`;
-  const fix = /no team token/.test(r.relayProblem)
-    ? `; set ${set}, then start a new ${agent} session`
-    : /token/.test(r.relayProblem)
-      ? `; fix the team token, then start a new ${agent} session`
-      : '';
+  const then = `then start a new ${agent} session`;
+  if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
+  if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
+  if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
+  const fix = /^no invite or team token/.test(r.relayProblem)
+    ? `; set ${set}, ${then}`
+    : /wrong team token/.test(r.relayProblem)
+      ? `; ask whoever runs the relay for the team token, set ${set}, ${then}`
+      : /your invite (was removed|does not open)|know your invite/.test(r.relayProblem)
+        ? `; ask whoever runs the relay for a new invite${/open/.test(r.relayProblem) ? ' with this repository in it' : ''}, set ${set}, ${then}`
+        : '';
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
 

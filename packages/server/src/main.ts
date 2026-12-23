@@ -1,27 +1,32 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { DEFAULT_PORT } from '@coop/protocol';
 import { openDatabase, People } from './access.ts';
 import { isLoopback, startServer, type TlsFiles } from './server.ts';
+import { addressOf, install, installedSettings, uninstall } from './service.ts';
 
 const HELP = `coop-server: relay for co-op, the shared board between coding agents.
 
 Usage: coop-server [options]                            start the relay
-       coop-server invite <name> --repo <url> [--repo <url> ...] --address <ws(s)://host:port>
+       coop-server install [options]                    make it a service of this user, which starts again by itself,
+                                                        and print its address. Again: a newer version, or other options
+       coop-server uninstall                            undo that; the database stays
+       coop-server invite <name> --repo <url> [--repo <url> ...] [--address <ws(s)://host:port>]
                                                         let a person in, on those repositories only: prints one
                                                         line, a secret to hand to them
        coop-server people                               who has an access
        coop-server remove <name>                        take it back: they are disconnected within seconds
 
-The last three work on the relay's database (--db), while it runs or not. --address is where teammates reach
-the relay (env: COOP_ADDRESS). A relay started with a team token does not use these accesses.
+invite, people and remove work on the relay's database (--db), while it runs or not. --address is where teammates reach
+the relay (env: COOP_ADDRESS); after install it is known. A relay started with a team token does not use these accesses.
 
   --port <n>               Port to listen on (default ${DEFAULT_PORT}, 0 = any free port). Env: COOP_PORT
-  --host <addr>            Interface to bind (default 127.0.0.1). Use 0.0.0.0 for a team. Env: COOP_HOST
+  --host <addr>            Interface to bind (default 127.0.0.1; install: 0.0.0.0). Use 0.0.0.0 for a team. Env: COOP_HOST
   --token <secret>         One team token for everyone, instead of an access per person: names are then not checked.
                            Env: COOP_TOKEN
+  --invited-only           Start also while nobody is invited, and let nobody in until someone is
   --db <file>              SQLite file (default ~/.coop/server.db). Env: COOP_DB
   --tls-cert <file>        Certificate chain, PEM: speak wss:// instead of ws://. Env: COOP_TLS_CERT
   --tls-key <file>         Its private key, PEM. Env: COOP_TLS_KEY
@@ -70,7 +75,8 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
         `${made.name} can now use the relay on ${dbPath}, on:\n${made.repos.map((repo) => `  ${repo}\n`).join('')}` +
           `This must be what \`coop status\` shows there after "board:".\n\n` +
           `The next line is a SECRET: whoever has it is ${made.name}. Hand it over privately, never in a prompt or a repository;\n` +
-          `it is not shown again. In the plugin, server_url is the part before the #, and team_token the whole line.\n`,
+          `it is not shown again. In Claude Code: /plugin configure coop@coop, the whole line as the invite, the address left empty.\n` +
+          `In Codex: the whole line as team_token in ~/.coop/config.json.\n`,
       );
       console.log(`${address}#${made.secret}`);
     } else if (command === 'people') {
@@ -99,6 +105,7 @@ async function main(): Promise<void> {
       'tls-cert': { type: 'string' },
       'tls-key': { type: 'string' },
       'offline-ttl-hours': { type: 'string' },
+      'invited-only': { type: 'boolean' },
       help: { type: 'boolean' },
     },
   });
@@ -107,28 +114,53 @@ async function main(): Promise<void> {
     return;
   }
 
-  const dbPath = values.db ?? process.env.COOP_DB ?? join(homedir(), '.coop', 'server.db');
   const [command, ...names] = positionals;
-  if (command !== undefined) return manage(command, names, dbPath, values.repo ?? [], values.address ?? process.env.COOP_ADDRESS ?? '');
-  if (values.repo || values.address) throw new Error('--repo and --address go with invite: see --help');
+  // The commands are about the installed relay, when there is one: what it was installed with stands until said otherwise.
+  const kept = command === undefined ? {} : installedSettings();
+  const dbPath = values.db ?? (process.env.COOP_DB || kept.db || join(homedir(), '.coop', 'server.db'));
+  const address = values.address ?? (process.env.COOP_ADDRESS || undefined);
+  const installing = command === 'install';
+  if (values.repo && command !== 'invite') throw new Error('--repo goes with invite: see --help');
+  if (values.address && command !== 'invite' && !installing) throw new Error('--address goes with invite and install: see --help');
+  if ((installing || command === 'uninstall') && names.length > 0) throw new Error(`${command} takes options only: see --help`);
+  if (command === 'uninstall') return uninstall(dbPath);
+  if (command !== undefined && !installing) return manage(command, names, dbPath, values.repo ?? [], address ?? addressOf(kept) ?? '');
 
-  const port = Number(values.port ?? process.env.COOP_PORT ?? DEFAULT_PORT);
-  const host = values.host ?? process.env.COOP_HOST ?? '127.0.0.1';
+  const port = Number(values.port ?? (process.env.COOP_PORT || kept.port || DEFAULT_PORT));
+  const host = values.host ?? (process.env.COOP_HOST || kept.host || (installing ? '0.0.0.0' : '127.0.0.1'));
   const token = values.token ?? process.env.COOP_TOKEN ?? '';
-  const ttlHours = Number(values['offline-ttl-hours'] ?? 12);
-  const certPath = values['tls-cert'] ?? process.env.COOP_TLS_CERT ?? '';
-  const keyPath = values['tls-key'] ?? process.env.COOP_TLS_KEY ?? '';
+  const ttlHours = Number(values['offline-ttl-hours'] ?? kept['offline-ttl-hours'] ?? 12);
+  const certPath = values['tls-cert'] ?? (process.env.COOP_TLS_CERT || kept['tls-cert'] || '');
+  const keyPath = values['tls-key'] ?? (process.env.COOP_TLS_KEY || kept['tls-key'] || '');
 
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`bad --port: ${values.port}`);
   if (!Number.isFinite(ttlHours) || ttlHours <= 0) throw new Error('bad --offline-ttl-hours');
   if (Boolean(certPath) !== Boolean(keyPath)) throw new Error('--tls-cert and --tls-key go together: pass both, or neither');
   const tls = certPath ? readTls(certPath, keyPath) : undefined;
+  if (token && (installing || values['invited-only'])) {
+    throw new Error(`${installing ? 'install' : '--invited-only'} is for a relay where people are invited: unset COOP_TOKEN, and leave --token out`);
+  }
+  if (installing) {
+    if (port === 0) throw new Error('install needs a --port that stays the same');
+    const known = address ?? kept.address;
+    const absolute = (path: string) => (path ? resolve(path) : '');
+    return install({
+      host,
+      port: String(port),
+      db: resolve(dbPath),
+      'tls-cert': absolute(certPath),
+      'tls-key': absolute(keyPath),
+      'offline-ttl-hours': String(ttlHours),
+      ...(known ? { address: relayAddress(known) } : {}),
+    });
+  }
 
   const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
   const server = await startServer({
     port,
     host,
     token,
+    invitedOnly: values['invited-only'],
     dbPath,
     offlineTtlMs: ttlHours * 3_600_000,
     tls,

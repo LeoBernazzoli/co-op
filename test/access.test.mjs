@@ -250,7 +250,7 @@ test('the database of an older relay is upgraded with what it holds', async (t) 
   assert.deepEqual(zoe.first.peers.map((p) => [p.user, p.what]), [['maya', 'old work']]);
 });
 
-test('a real checkout gets in with the line as its team token, and coop status says what a person can do', async (t) => {
+test('a real checkout gets in with an address and a secret given apart, and coop status says what a person can do', async (t) => {
   const { command, invite, relay: start } = folder(t);
   const world = await makeWorld({ 'a.txt': 'a\n' }, ['alice', 'bob']);
   const devs = [];
@@ -261,14 +261,14 @@ test('a real checkout gets in with the line as its team token, and coop status s
   const line = await invite('Alice', join(world.dir, 'origin.git'));
   const wrong = await invite('bob', SHOP);
   const relay = await start();
-  const alice = developer('nickname', world.clones.alice, relay, line);
-  const bob = developer('bob', world.clones.bob, relay, wrong);
+  const alice = developer('nickname', world.clones.alice, relay, line.split('#')[1]);
+  const bob = developer('bob', world.clones.bob, relay, wrong.split('#')[1]);
   devs.push(alice, bob);
   for (const dev of devs) await dev.hook('SessionStart');
   const status = async (dev) => /^relay: +(.*)$/m.exec((await dev.coop('status')).stdout)?.[1] ?? '';
   const says = (dev, pattern) => waitFor(async () => pattern.test(await status(dev)), { what: `${pattern}` });
   await says(alice, /^connected/);
-  await says(bob, /your access does not open this repository/);
+  await says(bob, /your invite does not open this repository \(retrying; ask whoever runs the relay for a new invite with this repository in it, set it with \/plugin configure/);
   await command('remove', 'alice');
-  await says(alice, /a personal access that is unknown or was removed/);
+  await says(alice, /your invite was removed \(retrying; ask whoever runs the relay for a new invite, set it/);
 });

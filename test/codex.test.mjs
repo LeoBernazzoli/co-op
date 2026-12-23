@@ -198,7 +198,7 @@ test("the user's own settings file stands in for the plugin options, for the rel
   assert.match(own, /^code: +teammates may read/m);
   // Another relay is named: the file's token is not for it.
   write('ws://127.0.0.1:9');
-  const other = await waitFor(async () => ((text) => (/no team token/.test(text) ? text : null))(await status({ COOP_SERVER: relay.url })), { what: 'the token to be missing' });
+  const other = await waitFor(async () => ((text) => (/no invite or team token/.test(text) ? text : null))(await status({ COOP_SERVER: relay.url })), { what: 'the token to be missing' });
   assert.match(other, /set team_token in ~\/\.coop\/config\.json, then start a new Codex session/);
   assert.match(other, /^code: +not shared/m);
 });

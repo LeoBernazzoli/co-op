@@ -1309,6 +1309,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Why the relay link is down, when one is configured and the reason is known. */
   const relayProblem = (): string | null => {
     if (!config?.server || relay?.connected) return null;
+    if (config.serverProblem) return config.serverProblem;
     return relay ? relay.problem : joined && !key ? 'this repository has no origin and no commit yet' : null;
   };
 
@@ -1427,7 +1428,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     switch (input.hook_event_name) {
       case 'UserPromptSubmit': {
         if (typeof input.prompt === 'string' && !isSystemPrompt(input.prompt)) {
-          s.prompt = input.prompt.replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxWhatLength);
+          // An invite pasted into a prompt does not go on to the team.
+          s.prompt = input.prompt.replace(/#[\w-]{43}(?![\w-])/g, '#…').replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
           remember();
           publish();
@@ -3058,7 +3060,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     joining ??= (async () => {
       key = await repoKey(repo.root);
       joined = true;
-      if (!config.server || !key) return;
+      if (!config.server || config.serverProblem || !key) return;
       relay = new Relay(
         config.server,
         { t: 'hello', v: PROTOCOL_VERSION, room: roomFor(key), token: config.token, clientId, user: config.user },
@@ -3204,7 +3206,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   config = await resolveConfig(repo);
   settings = settingsDigest(config);
   await joinBoard();
-  if (!relay) log(config.server ? 'no origin remote and no commits: cannot join a room yet' : 'no relay configured: running local only');
+  if (!relay) log(config.serverProblem ? `not connecting to ${config.server}: ${config.serverProblem}` : config.server ? 'no origin remote and no commits: cannot join a room yet' : 'no relay configured: running local only');
 
   void rescan();
   setInterval(() => {

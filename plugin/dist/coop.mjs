@@ -621,8 +621,258 @@ async function diffBetween(root, before, after, path) {
 +++ b/${path}${diff2.stdout.slice(at)}`;
 }
 
+// packages/daemon/src/relay.ts
+import { isIP as isIP2 } from "node:net";
+import { connect } from "node:tls";
+var LIVENESS = { pingAfterMs: 2e4, pongWithinMs: 1e4, openWithinMs: 15e3 };
+var REFUSALS = {
+  auth: "wrong team token (it was started with one, and takes no invites)",
+  unknown: "it does not know your invite",
+  removed: "your invite was removed",
+  repository: "your invite does not open this repository",
+  version: "it speaks another protocol version (update the plugin, or the relay)",
+  room: "it did not accept the room id",
+  client: "this checkout was first used with another person's invite (to use it with yours: coop stop, delete .git/coop/client-id, start a new session)",
+  user: "it did not accept the user name"
+};
+var UNREACHABLE = "cannot reach it";
+var BAD_ADDRESS = "its address is not valid: it must start with ws:// or wss://";
+var NO_WEBSOCKET = "this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer";
+var SECRET_IN_ADDRESS = "a secret was pasted into its address, which is not kept secret: put the whole invite in the team token instead, and leave the address empty";
+var SECRET_IN_REPOSITORY = "the address in this repository's .coop.json holds a secret, which everyone with the repository can read: take it out, and ask whoever runs the relay to remove that person and invite them again";
+var isFinal = (problem) => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY].includes(problem);
+var UNTRUSTED = "its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment Claude Code starts with)";
+var TLS_PROBLEMS = {
+  DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
+  SELF_SIGNED_CERT_IN_CHAIN: UNTRUSTED,
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: UNTRUSTED,
+  UNABLE_TO_GET_ISSUER_CERT: UNTRUSTED,
+  UNABLE_TO_GET_ISSUER_CERT_LOCALLY: UNTRUSTED,
+  ERR_TLS_CERT_ALTNAME_INVALID: "its TLS certificate is for another host name",
+  CERT_HAS_EXPIRED: "its TLS certificate has expired",
+  CERT_NOT_YET_VALID: "its TLS certificate is not valid yet (is the clock right?)",
+  ERR_SSL_WRONG_VERSION_NUMBER: "it does not speak TLS: should the address start with ws:// instead of wss://?",
+  ERR_SSL_PACKET_LENGTH_TOO_LONG: "it does not speak TLS: should the address start with ws:// instead of wss://?"
+};
+var SPEAKS_TLS = "it speaks TLS: should the address start with wss:// instead of ws://?";
+var TLS_TEXTS = /* @__PURE__ */ new Set([...Object.values(TLS_PROBLEMS), SPEAKS_TLS]);
+function tlsProblem(url, timeoutMs = 5e3) {
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    return Promise.resolve(null);
+  }
+  const secure = target.protocol === "wss:";
+  if (!secure && target.protocol !== "ws:") return Promise.resolve(null);
+  const host = target.hostname.replace(/^\[|\]$/g, "");
+  const port = Number(target.port || (secure ? 443 : 80));
+  return new Promise((resolve5) => {
+    const socket = connect({
+      host,
+      port,
+      // A server name is sent for a host name only: TLS does not allow an IP address there.
+      servername: isIP2(host) ? void 0 : host,
+      ALPNProtocols: ["http/1.1"],
+      // Behind a ws:// address the question is only whether it speaks TLS at all.
+      rejectUnauthorized: secure
+    });
+    const done = (problem) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve5(problem);
+    };
+    const timer = setTimeout(() => done(null), timeoutMs);
+    socket.once("secureConnect", () => done(secure ? null : SPEAKS_TLS));
+    socket.once("error", (error) => done(secure ? TLS_PROBLEMS[error.code ?? ""] ?? null : null));
+  });
+}
+var Relay = class {
+  connected = false;
+  /** While not connected: why, when known ("it refused the connection: wrong team token"). */
+  problem = null;
+  url;
+  hello;
+  handlers;
+  socket = null;
+  attempts = 0;
+  timer = null;
+  stopped = false;
+  liveness;
+  watchdog = null;
+  constructor(url, hello, handlers, liveness = LIVENESS) {
+    this.url = url;
+    this.hello = hello;
+    this.handlers = handlers;
+    this.liveness = liveness;
+  }
+  start() {
+    this.open();
+  }
+  /** Returns false when the message could not be sent (not connected). */
+  send(message) {
+    if (!this.connected || this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(JSON.stringify(message));
+    return true;
+  }
+  stop() {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    if (this.watchdog) clearInterval(this.watchdog);
+    try {
+      this.socket?.close();
+    } catch {
+    }
+  }
+  open() {
+    if (this.stopped) return;
+    let socket;
+    try {
+      socket = new WebSocket(this.url);
+    } catch (error) {
+      this.problem = typeof WebSocket === "undefined" ? NO_WEBSOCKET : BAD_ADDRESS;
+      this.handlers.log(`relay: cannot open ${this.url}: ${String(error)}`);
+      return;
+    }
+    this.socket = socket;
+    let opened = false;
+    let refused = false;
+    let heard = Date.now();
+    let answers = false;
+    let asked = null;
+    const opening = setTimeout(() => {
+      if (opened || this.socket !== socket) return;
+      try {
+        socket.close();
+      } catch {
+        down();
+      }
+    }, this.liveness.openWithinMs);
+    opening.unref?.();
+    socket.addEventListener("open", () => {
+      clearTimeout(opening);
+      opened = true;
+      socket.send(JSON.stringify(this.hello));
+    });
+    socket.addEventListener("message", (event) => {
+      heard = Date.now();
+      asked = null;
+      let message;
+      try {
+        message = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      if (message.t === "pong") {
+        answers = true;
+        return;
+      }
+      if (message.t === "welcome") {
+        this.connected = true;
+        this.problem = null;
+        this.attempts = 0;
+        this.handlers.log(`relay: connected to ${this.url}`);
+        this.watch(socket, () => {
+          if (this.socket !== socket || !this.connected) return "gone";
+          const now = Date.now();
+          if (asked !== null && answers && now - asked >= this.liveness.pongWithinMs) return "dead";
+          if (asked === null && now - heard >= this.liveness.pingAfterMs) {
+            asked = now;
+            socket.send(JSON.stringify({ t: "ping" }));
+          }
+          return "alive";
+        });
+        asked = Date.now();
+        socket.send(JSON.stringify({ t: "ping" }));
+      } else if (message.t === "error") {
+        if (!this.connected) {
+          refused = true;
+          const token = this.hello.t === "hello" ? this.hello.token : "";
+          this.problem = message.code === "auth" && !token ? "no invite or team token is set" : `it refused the connection: ${REFUSALS[String(message.reason)] ?? REFUSALS[String(message.code)] ?? "for a reason of its own (in .git/coop/daemon.log)"}`;
+        }
+        this.handlers.log(`relay: refused (${message.code}): ${message.message}`);
+      }
+      this.handlers.onMessage(message);
+    });
+    const down = (silent = false) => {
+      clearTimeout(opening);
+      if (this.socket !== socket) return;
+      this.socket = null;
+      if (this.watchdog) clearInterval(this.watchdog);
+      this.watchdog = null;
+      const wasConnected = this.connected;
+      this.connected = false;
+      if (!refused) {
+        if (silent) this.problem = "it stopped answering: the network may have changed, or this machine slept";
+        else if (wasConnected) this.problem = "the connection was lost";
+        else if (opened) this.problem = "it closed the connection before letting this checkout in";
+        else {
+          if (!TLS_TEXTS.has(this.problem ?? "")) this.problem = UNREACHABLE;
+          setImmediate(() => void this.explainUnreachable());
+        }
+      }
+      if (wasConnected) {
+        this.handlers.log(silent ? "relay: no answer to a ping, dropping the link" : "relay: connection lost");
+        this.handlers.onDown();
+      }
+      this.retryLater();
+    };
+    this.dropSilent = () => {
+      down(true);
+      try {
+        socket.close();
+      } catch {
+      }
+    };
+    socket.addEventListener("close", () => down());
+    let closing = false;
+    socket.addEventListener("error", () => {
+      if (!closing) {
+        closing = true;
+        try {
+          socket.close();
+        } catch {
+        }
+      }
+      down();
+    });
+  }
+  /** Drops the current link as dead; set for each socket by open(). */
+  dropSilent = () => {
+  };
+  /** Checks the link every so often; `check` says whether it is alive, dead, or already gone. */
+  watch(socket, check) {
+    if (this.watchdog) clearInterval(this.watchdog);
+    const every = Math.max(50, Math.min(this.liveness.pingAfterMs, this.liveness.pongWithinMs) / 4);
+    this.watchdog = setInterval(() => {
+      const state = check();
+      if (state === "dead" && this.socket === socket) this.dropSilent();
+      else if (state === "gone" && this.watchdog) {
+        clearInterval(this.watchdog);
+        this.watchdog = null;
+      }
+    }, every);
+    this.watchdog.unref?.();
+  }
+  /** Replaces "cannot reach it" with the TLS problem behind it, when there is one. */
+  async explainUnreachable() {
+    const problem = await tlsProblem(this.url);
+    if (this.stopped || this.connected || !(this.problem === UNREACHABLE || TLS_TEXTS.has(this.problem ?? ""))) return;
+    if (problem && problem !== this.problem) this.handlers.log(`relay: ${problem}`);
+    this.problem = problem ?? UNREACHABLE;
+  }
+  retryLater() {
+    if (this.stopped || this.timer) return;
+    const delay = Math.min(3e4, 500 * 2 ** Math.min(this.attempts++, 6));
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.open();
+    }, delay);
+  }
+};
+
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+1d912ccefa" : "dev";
+var BUILD = true ? "1.3.0+f9693a38ab" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -639,24 +889,38 @@ function readJson(path) {
     return {};
   }
 }
+function inviteOf(token) {
+  const [, address, secret] = /^(.+)#([^#]*)$/s.exec(token ?? "") ?? [];
+  return address !== void 0 && secret !== void 0 && (address.includes("://") || /^[\w-]{43}$/.test(secret)) ? { address: address.trim(), secret: secret.trim() } : null;
+}
+function shownAddress(raw) {
+  const address = raw.split("#")[0].trim();
+  return !raw || /[.:/]/.test(address) ? address : "(not shown: it does not look like an address)";
+}
 function ownFile(server) {
   const file = readJson(join2(homedir(), ".coop", "config.json"));
   const own = (key2) => String(file[key2] ?? "").trim() || void 0;
-  return own("server_url") && (!server || server === own("server_url")) ? own : () => void 0;
+  const named = inviteOf(own("team_token"))?.address ?? own("server_url");
+  return named && (!server || server === named) ? own : () => void 0;
 }
 async function resolveConfig(repo) {
   const shared2 = readJson(join2(repo.root, ".coop.json"));
   const named = env("COOP_SERVER") ?? option("server_url");
-  const own = ownFile(named);
+  const given = env("COOP_TOKEN") ?? option("team_token");
+  const own = ownFile(inviteOf(given)?.address ?? named);
   const setting = (key2) => option(key2) ?? own(key2);
-  const server = named ?? own("server_url") ?? (typeof shared2.server === "string" ? shared2.server.trim() : "");
+  const token = given ?? own("team_token") ?? "";
+  const invite = inviteOf(token);
+  const personal = invite?.address ?? named ?? own("server_url");
+  const address = personal ?? (typeof shared2.server === "string" ? shared2.server.trim() : "");
   const user = sanitizeUser(env("COOP_USER") ?? setting("display_name") ?? await gitUserName(repo.root) ?? "") || sanitizeUser(userInfo().username) || "someone";
   const enabled = (value) => !["false", "0", "no", "off"].includes((value ?? "true").toLowerCase());
   const asked = (value) => ["true", "1", "yes", "on"].includes((value ?? "").toLowerCase());
   const share = env("COOP_SHARE_CODE") ?? setting("share_code");
   return {
-    server: server || null,
-    token: env("COOP_TOKEN") ?? setting("team_token") ?? "",
+    server: shownAddress(address) || null,
+    serverProblem: !address.includes("#") ? null : personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY,
+    token: invite?.secret ?? token,
     user,
     sharePrompt: enabled(env("COOP_SHARE_PROMPT") ?? option("share_prompt")),
     sharePlan: enabled(env("COOP_SHARE_PLAN") ?? option("share_plan")),
@@ -2451,252 +2715,6 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", above
 ${buildOnTopHint(user)}` : "");
 }
 
-// packages/daemon/src/relay.ts
-import { isIP as isIP2 } from "node:net";
-import { connect } from "node:tls";
-var LIVENESS = { pingAfterMs: 2e4, pongWithinMs: 1e4, openWithinMs: 15e3 };
-var REFUSALS = {
-  auth: "wrong team token, or a personal access that is unknown or was removed",
-  repository: "your access does not open this repository (ask whoever runs the relay for an invite that does)",
-  version: "it speaks another protocol version (update the plugin, or the relay)",
-  room: "it did not accept the room id",
-  client: "this checkout was first used with another person's access (to use it with yours: coop stop, delete .git/coop/client-id, start a new session)",
-  user: "it did not accept the user name"
-};
-var UNREACHABLE = "cannot reach it";
-var BAD_ADDRESS = "its address is not valid: it must start with ws:// or wss://";
-var NO_WEBSOCKET = "this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer";
-var isFinal = (problem) => problem === BAD_ADDRESS || problem === NO_WEBSOCKET;
-var UNTRUSTED = "its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment Claude Code starts with)";
-var TLS_PROBLEMS = {
-  DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
-  SELF_SIGNED_CERT_IN_CHAIN: UNTRUSTED,
-  UNABLE_TO_VERIFY_LEAF_SIGNATURE: UNTRUSTED,
-  UNABLE_TO_GET_ISSUER_CERT: UNTRUSTED,
-  UNABLE_TO_GET_ISSUER_CERT_LOCALLY: UNTRUSTED,
-  ERR_TLS_CERT_ALTNAME_INVALID: "its TLS certificate is for another host name",
-  CERT_HAS_EXPIRED: "its TLS certificate has expired",
-  CERT_NOT_YET_VALID: "its TLS certificate is not valid yet (is the clock right?)",
-  ERR_SSL_WRONG_VERSION_NUMBER: "it does not speak TLS: should the address start with ws:// instead of wss://?",
-  ERR_SSL_PACKET_LENGTH_TOO_LONG: "it does not speak TLS: should the address start with ws:// instead of wss://?"
-};
-var SPEAKS_TLS = "it speaks TLS: should the address start with wss:// instead of ws://?";
-var TLS_TEXTS = /* @__PURE__ */ new Set([...Object.values(TLS_PROBLEMS), SPEAKS_TLS]);
-function tlsProblem(url, timeoutMs = 5e3) {
-  let target;
-  try {
-    target = new URL(url);
-  } catch {
-    return Promise.resolve(null);
-  }
-  const secure = target.protocol === "wss:";
-  if (!secure && target.protocol !== "ws:") return Promise.resolve(null);
-  const host = target.hostname.replace(/^\[|\]$/g, "");
-  const port = Number(target.port || (secure ? 443 : 80));
-  return new Promise((resolve5) => {
-    const socket = connect({
-      host,
-      port,
-      // A server name is sent for a host name only: TLS does not allow an IP address there.
-      servername: isIP2(host) ? void 0 : host,
-      ALPNProtocols: ["http/1.1"],
-      // Behind a ws:// address the question is only whether it speaks TLS at all.
-      rejectUnauthorized: secure
-    });
-    const done = (problem) => {
-      clearTimeout(timer);
-      socket.destroy();
-      resolve5(problem);
-    };
-    const timer = setTimeout(() => done(null), timeoutMs);
-    socket.once("secureConnect", () => done(secure ? null : SPEAKS_TLS));
-    socket.once("error", (error) => done(secure ? TLS_PROBLEMS[error.code ?? ""] ?? null : null));
-  });
-}
-var Relay = class {
-  connected = false;
-  /** While not connected: why, when known ("it refused the connection: wrong team token"). */
-  problem = null;
-  url;
-  hello;
-  handlers;
-  socket = null;
-  attempts = 0;
-  timer = null;
-  stopped = false;
-  liveness;
-  watchdog = null;
-  constructor(url, hello, handlers, liveness = LIVENESS) {
-    this.url = url;
-    this.hello = hello;
-    this.handlers = handlers;
-    this.liveness = liveness;
-  }
-  start() {
-    this.open();
-  }
-  /** Returns false when the message could not be sent (not connected). */
-  send(message) {
-    if (!this.connected || this.socket?.readyState !== WebSocket.OPEN) return false;
-    this.socket.send(JSON.stringify(message));
-    return true;
-  }
-  stop() {
-    this.stopped = true;
-    if (this.timer) clearTimeout(this.timer);
-    if (this.watchdog) clearInterval(this.watchdog);
-    try {
-      this.socket?.close();
-    } catch {
-    }
-  }
-  open() {
-    if (this.stopped) return;
-    let socket;
-    try {
-      socket = new WebSocket(this.url);
-    } catch (error) {
-      this.problem = typeof WebSocket === "undefined" ? NO_WEBSOCKET : BAD_ADDRESS;
-      this.handlers.log(`relay: cannot open ${this.url}: ${String(error)}`);
-      return;
-    }
-    this.socket = socket;
-    let opened = false;
-    let refused = false;
-    let heard = Date.now();
-    let answers = false;
-    let asked = null;
-    const opening = setTimeout(() => {
-      if (opened || this.socket !== socket) return;
-      try {
-        socket.close();
-      } catch {
-        down();
-      }
-    }, this.liveness.openWithinMs);
-    opening.unref?.();
-    socket.addEventListener("open", () => {
-      clearTimeout(opening);
-      opened = true;
-      socket.send(JSON.stringify(this.hello));
-    });
-    socket.addEventListener("message", (event) => {
-      heard = Date.now();
-      asked = null;
-      let message;
-      try {
-        message = JSON.parse(String(event.data));
-      } catch {
-        return;
-      }
-      if (message.t === "pong") {
-        answers = true;
-        return;
-      }
-      if (message.t === "welcome") {
-        this.connected = true;
-        this.problem = null;
-        this.attempts = 0;
-        this.handlers.log(`relay: connected to ${this.url}`);
-        this.watch(socket, () => {
-          if (this.socket !== socket || !this.connected) return "gone";
-          const now = Date.now();
-          if (asked !== null && answers && now - asked >= this.liveness.pongWithinMs) return "dead";
-          if (asked === null && now - heard >= this.liveness.pingAfterMs) {
-            asked = now;
-            socket.send(JSON.stringify({ t: "ping" }));
-          }
-          return "alive";
-        });
-        asked = Date.now();
-        socket.send(JSON.stringify({ t: "ping" }));
-      } else if (message.t === "error") {
-        if (!this.connected) {
-          refused = true;
-          const token = this.hello.t === "hello" ? this.hello.token : "";
-          this.problem = message.code === "auth" && !token ? "no team token is set" : `it refused the connection: ${REFUSALS[String(message.code)] ?? "for a reason of its own (in .git/coop/daemon.log)"}`;
-        }
-        this.handlers.log(`relay: refused (${message.code}): ${message.message}`);
-      }
-      this.handlers.onMessage(message);
-    });
-    const down = (silent = false) => {
-      clearTimeout(opening);
-      if (this.socket !== socket) return;
-      this.socket = null;
-      if (this.watchdog) clearInterval(this.watchdog);
-      this.watchdog = null;
-      const wasConnected = this.connected;
-      this.connected = false;
-      if (!refused) {
-        if (silent) this.problem = "it stopped answering: the network may have changed, or this machine slept";
-        else if (wasConnected) this.problem = "the connection was lost";
-        else if (opened) this.problem = "it closed the connection before letting this checkout in";
-        else {
-          if (!TLS_TEXTS.has(this.problem ?? "")) this.problem = UNREACHABLE;
-          setImmediate(() => void this.explainUnreachable());
-        }
-      }
-      if (wasConnected) {
-        this.handlers.log(silent ? "relay: no answer to a ping, dropping the link" : "relay: connection lost");
-        this.handlers.onDown();
-      }
-      this.retryLater();
-    };
-    this.dropSilent = () => {
-      down(true);
-      try {
-        socket.close();
-      } catch {
-      }
-    };
-    socket.addEventListener("close", () => down());
-    let closing = false;
-    socket.addEventListener("error", () => {
-      if (!closing) {
-        closing = true;
-        try {
-          socket.close();
-        } catch {
-        }
-      }
-      down();
-    });
-  }
-  /** Drops the current link as dead; set for each socket by open(). */
-  dropSilent = () => {
-  };
-  /** Checks the link every so often; `check` says whether it is alive, dead, or already gone. */
-  watch(socket, check) {
-    if (this.watchdog) clearInterval(this.watchdog);
-    const every = Math.max(50, Math.min(this.liveness.pingAfterMs, this.liveness.pongWithinMs) / 4);
-    this.watchdog = setInterval(() => {
-      const state = check();
-      if (state === "dead" && this.socket === socket) this.dropSilent();
-      else if (state === "gone" && this.watchdog) {
-        clearInterval(this.watchdog);
-        this.watchdog = null;
-      }
-    }, every);
-    this.watchdog.unref?.();
-  }
-  /** Replaces "cannot reach it" with the TLS problem behind it, when there is one. */
-  async explainUnreachable() {
-    const problem = await tlsProblem(this.url);
-    if (this.stopped || this.connected || !(this.problem === UNREACHABLE || TLS_TEXTS.has(this.problem ?? ""))) return;
-    if (problem && problem !== this.problem) this.handlers.log(`relay: ${problem}`);
-    this.problem = problem ?? UNREACHABLE;
-  }
-  retryLater() {
-    if (this.stopped || this.timer) return;
-    const delay = Math.min(3e4, 500 * 2 ** Math.min(this.attempts++, 6));
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      this.open();
-    }, delay);
-  }
-};
-
 // packages/daemon/src/view.ts
 var MAX_VIEW_NODES = 140;
 var MAX_NEIGHBOURS = 6;
@@ -3466,6 +3484,7 @@ ${state2}`;
   };
   const relayProblem = () => {
     if (!config?.server || relay?.connected) return null;
+    if (config.serverProblem) return config.serverProblem;
     return relay ? relay.problem : joined && !key2 ? "this repository has no origin and no commit yet" : null;
   };
   const tellPerson = (s, output) => {
@@ -3554,7 +3573,7 @@ ${state2}`;
     switch (input.hook_event_name) {
       case "UserPromptSubmit": {
         if (typeof input.prompt === "string" && !isSystemPrompt(input.prompt)) {
-          s.prompt = input.prompt.replace(/\s+/g, " ").trim().slice(0, LIMITS.maxWhatLength);
+          s.prompt = input.prompt.replace(/#[\w-]{43}(?![\w-])/g, "#\u2026").replace(/\s+/g, " ").trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
           remember();
           publish();
@@ -4885,7 +4904,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     joining ??= (async () => {
       key2 = await repoKey(repo.root);
       joined = true;
-      if (!config.server || !key2) return;
+      if (!config.server || config.serverProblem || !key2) return;
       relay = new Relay(
         config.server,
         { t: "hello", v: PROTOCOL_VERSION, room: roomFor(key2), token: config.token, clientId, user: config.user },
@@ -5017,7 +5036,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   config = await resolveConfig(repo);
   settings = settingsDigest(config);
   await joinBoard();
-  if (!relay) log(config.server ? "no origin remote and no commits: cannot join a room yet" : "no relay configured: running local only");
+  if (!relay) log(config.serverProblem ? `not connecting to ${config.server}: ${config.serverProblem}` : config.server ? "no origin remote and no commits: cannot join a room yet" : "no relay configured: running local only");
   void rescan();
   setInterval(() => {
     void rescan();
@@ -5289,12 +5308,13 @@ async function board() {
   return request(await daemonHere(), "POST", "/rescan", void 0, 2e4);
 }
 function connection(r) {
-  if (!r.server) return "no relay configured (set COOP_SERVER or the plugin option, or commit a .coop.json)";
   if (r.connected) return `connected to ${r.server}`;
-  if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
   const [agent, set] = process.env.CODEX_THREAD_ID ? ["Codex", "team_token in ~/.coop/config.json"] : ["Claude Code", "it with /plugin configure coop@coop"];
-  if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, then start a new ${agent} session)`;
-  const fix = /no team token/.test(r.relayProblem) ? `; set ${set}, then start a new ${agent} session` : /token/.test(r.relayProblem) ? `; fix the team token, then start a new ${agent} session` : "";
+  const then = `then start a new ${agent} session`;
+  if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
+  if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
+  if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
+  const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite (was removed|does not open)|know your invite/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite${/open/.test(r.relayProblem) ? " with this repository in it" : ""}, set ${set}, ${then}` : "";
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
 function boardName(key2) {
