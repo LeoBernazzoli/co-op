@@ -44,12 +44,12 @@ import {
   commitWithFiles,
   commitsSince,
   commonBase,
-  currentBranch,
   diffBetween,
   fileAt,
   fileDiff,
   fileSteps,
   fileHunks,
+  findGit,
   gitResult,
   gitVersion,
   credentialShaped,
@@ -65,6 +65,7 @@ import {
   secretFile,
   signsCommits,
   treeDiff,
+  treeStatus,
   untrackedFiles,
   type FileHunks,
 } from './git.ts';
@@ -743,28 +744,39 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return scanNext;
   };
 
+  /** The last scan's answer from `git diff`, and what it holds for. */
+  let diffed: { key: string; files: string[]; hunks: Map<string, FileHunks> } | null = null;
+
   const scanOnce = async (): Promise<void> => {
     try {
-      const [branch, fork] = await Promise.all([currentBranch(repo.root), baseCommit(repo.root)]);
+      const asked = treeStatus(repo.root);
+      const [{ branch, head: at, untracked, state }, fork] = await Promise.all([asked, baseCommit(repo.root, asked.then((status) => status.head))]);
+      head = at;
       if (fork) await settleLanded(branch, fork);
       // What the branch builds on is not this checkout's change: it is measured from there.
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
       ownFork = fork;
-      let files = await changedFiles(repo.root, base);
+      // Nothing changed since the last scan, by git's own signs: neither did the differences.
+      const key = `${base}\n${state}`;
+      const known = diffed?.key === key ? diffed : null;
+      const tracked = known || !base ? [] : await changedFiles(repo.root, base);
+      let files = known?.files ?? [...new Set([...(tracked ?? []), ...untracked.sort()])];
       const cut = files.length > LIMITS.maxLights;
       if (cut) {
         if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first`);
         files = [...files.filter((path) => written.has(path)), ...files.filter((path) => !written.has(path))].slice(0, LIMITS.maxLights);
       }
       wasCut = cut;
-      const hunks = base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>();
+      const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>());
+      diffed = tracked && read && !cut ? { key, files, hunks: read } : null;
+      const hunks = new Map(read);
       const taken = stack.adopted(branch);
       if (taken.length > 0) {
         // A file of theirs that git does not track here yet: git would call it deleted, so it is compared by hand.
-        const untracked = new Set(await untrackedFiles(repo.root));
+        const loose = new Set(untracked);
         for (const item of taken) {
-          if (!untracked.has(item.path) || item.baseHash === GONE_HASH) continue;
+          if (!loose.has(item.path) || item.baseHash === GONE_HASH) continue;
           const disk = readOwn(item.path);
           if ('error' in disk || disk.text === null) continue;
           hunks.delete(item.path);
@@ -776,7 +788,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
       }
       const symbols = new Map<string, string[]>();
-      head = await headCommit(repo.root);
       if (code) {
         // A commit, a pull or a branch switch changes files that are not in the diff: look at everything again.
         if (head !== graphHead || Date.now() - graphSyncedAt > GRAPH_SYNC_MS) {
@@ -3015,6 +3026,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   writeFileSync(statePath(repo), JSON.stringify(state), { mode: 0o600 });
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === 'start' ? 'a session starting' : `a ${origin}`})`);
 
+  void findGit();
   recall();
   config = await resolveConfig(repo);
   settings = settingsDigest(config);

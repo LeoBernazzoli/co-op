@@ -1,18 +1,54 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException, type ExecFileOptions } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
+import { delimiter, join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
+
+/** The git that is run: the one on PATH, or the one behind Apple's launcher once `findGit` knows it. */
+let program = 'git';
+
+/**
+ * On a Mac /usr/bin/git is a launcher that looks for the real git at every call, about 12 ms each: the daemon
+ * asks it once. Any other git on PATH (Homebrew's, a wrapper) is left as it is.
+ */
+export async function findGit(): Promise<string> {
+  const first = (process.env.PATH ?? '').split(delimiter).find((dir) => existsSync(join(dir, 'git')));
+  if (process.platform !== 'darwin' || first !== '/usr/bin') return program;
+  const dir = await new Promise<string>((resolve) => execFile('git', ['--exec-path'], { timeout: 15_000 }, (error, stdout) => resolve(error ? '' : stdout.trim())));
+  if (dir && existsSync(join(dir, 'git'))) program = join(dir, 'git');
+  return program;
+}
+
+/** Every git co-op runs. `input` goes to its stdin. */
+export function runGit(args: string[], options: ExecFileOptions, done: (error: ExecFileException | null, stdout: string, stderr: string) => void, input = ''): void {
+  const used = program;
+  const child = execFile(used, args, { ...options, encoding: 'utf8', windowsHide: true }, (error, stdout, stderr) => {
+    // The real git was moved or removed, or is being replaced: back to the one on PATH, and look for it again.
+    const missing = error?.syscall?.startsWith('spawn') === true;
+    if (used !== 'git' && (missing || error?.signal === 'SIGKILL')) {
+      if (program === used) {
+        program = 'git';
+        void findGit();
+      }
+      if (missing) return runGit(args, options, done, input);
+    }
+    done(error, stdout, stderr);
+  });
+  // git may exit before it reads what is sent (a command that fails at once, or one that never reads
+  // stdin): the write then fails with EPIPE. Its exit code already says what happened; unhandled, the
+  // error would end the daemon. On Linux this happens even with nothing to send.
+  child.stdin?.on('error', () => {});
+  child.stdin?.end(input);
+}
 
 function git(root: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(
-      'git',
+    runGit(
       ['-C', root, '-c', 'core.quotePath=false', ...args],
       {
         maxBuffer: 32 * 1024 * 1024,
         timeout: 15_000,
-        // The daemon has no console on Windows: without this every git call would open a window of its own.
-        windowsHide: true,
         // This runs in the background while the developer and the agent use git:
         // never take the index lock out from under them.
         env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
@@ -35,17 +71,12 @@ export interface GitResult {
  */
 export function gitResult(root: string, args: string[], options: { input?: string; env?: Record<string, string>; timeoutMs?: number } = {}): Promise<GitResult> {
   return new Promise((resolve) => {
-    const child = execFile(
-      'git',
+    runGit(
       ['-C', root, '-c', 'core.quotePath=false', ...args],
-      { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 30_000, windowsHide: true, env: { ...process.env, ...options.env } },
+      { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 30_000, env: { ...process.env, ...options.env } },
       (error, stdout, stderr) => resolve({ code: error ? (typeof error.code === 'number' ? error.code : -1) : 0, stdout, stderr }),
+      options.input,
     );
-    // git may exit before it reads what is sent (a command that fails at once, or one that never reads
-    // stdin): the write then fails with EPIPE. Its exit code already says what happened; unhandled, the
-    // error would end the daemon. On Linux this happens even with nothing to send.
-    child.stdin?.on('error', () => {});
-    child.stdin?.end(options.input ?? '');
   });
 }
 
@@ -54,11 +85,36 @@ const tryGit = (root: string, args: string[]): Promise<string | null> => git(roo
 
 const splitNul = (out: string | null): string[] => (out ? out.split('\0').filter(Boolean) : []);
 
-export async function currentBranch(root: string): Promise<string> {
-  const name = (await tryGit(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']))?.trim();
-  if (name) return name;
-  const sha = (await tryGit(root, ['rev-parse', '--short', 'HEAD']))?.trim();
-  return sha ? `detached@${sha}` : 'no-commits';
+/** The working tree as one `git status` sees it. */
+export interface TreeStatus {
+  branch: string;
+  head: string | null;
+  /** Files git does not track yet (ignored files excluded). */
+  untracked: string[];
+  /** While this stays the same, `git diff` against one commit does too. */
+  state: string;
+}
+
+export async function treeStatus(root: string): Promise<TreeStatus> {
+  const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
+  const untracked: string[] = [];
+  const tracked: string[] = [];
+  let head: string | null = null;
+  let branch = '';
+  for (const line of splitNul(out)) {
+    if (line.startsWith('? ')) untracked.push(line.slice(2));
+    else if (line.startsWith('# branch.oid ')) head = line.slice(13) === '(initial)' ? null : line.slice(13);
+    else if (line.startsWith('# branch.head ')) branch = line.slice(14);
+    // The path is the last field, after 8 others, or 10 where a merge left conflicts.
+    else if (/^[1u] /.test(line)) tracked.push(line.split(' ').slice(line[0] === '1' ? 8 : 10).join(' '));
+  }
+  if (branch === '(detached)') branch = head ? `detached@${(await tryGit(root, ['rev-parse', '--short', head]))?.trim() || head.slice(0, 7)}` : 'no-commits';
+  // status says that a file differs from the index, not what is in it: its size and times do, as they do for git.
+  const stamps = tracked.map((path) => {
+    const stat = statSync(join(root, path), { throwIfNoEntry: false });
+    return stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : '';
+  });
+  return { branch, head, untracked, state: [out, ...stamps].join('\n') };
 }
 
 export async function gitUserName(root: string): Promise<string | null> {
@@ -157,10 +213,13 @@ let lastTrunk: { key: string; trunk: Trunk } | null = null;
  * from main and merged into develop to be tried there is not on that history, so it still counts against main.
  * Null when there is no commit at all.
  */
-async function trunkOf(root: string): Promise<Trunk | null> {
-  const head = await headCommit(root);
+async function trunkOf(root: string, knownHead?: Promise<string | null>): Promise<Trunk | null> {
+  const [head, refs] = await Promise.all([
+    knownHead ?? headCommit(root),
+    tryGit(root, ['for-each-ref', '--format=%(refname) %(objectname) %(symref)', 'refs/remotes/origin/HEAD', ...MAIN_REFS, ...DEVELOP_REFS]),
+  ]);
   if (!head) return null;
-  const listed = (await tryGit(root, ['for-each-ref', '--format=%(refname) %(objectname) %(symref)', 'refs/remotes/origin/HEAD', ...MAIN_REFS, ...DEVELOP_REFS])) ?? '';
+  const listed = refs ?? '';
   const key = `${head}\n${listed}`;
   if (lastTrunk?.key === key) return lastTrunk.trunk;
   const tips = new Map<string, string>();
@@ -206,16 +265,16 @@ async function trunkOf(root: string): Promise<Trunk | null> {
   return trunk;
 }
 
-/** The commit this checkout's work is measured against: where it forked from `mainRef`. Null when there is no commit at all. */
-export const baseCommit = async (root: string): Promise<string | null> => (await trunkOf(root))?.base ?? null;
+/** The commit this checkout's work is measured against: where it forked from `mainRef`. Null when there is no commit at all. `head`: HEAD, when it is being asked for already. */
+export const baseCommit = async (root: string, head?: Promise<string | null>): Promise<string | null> => (await trunkOf(root, head))?.base ?? null;
 
 /** The main branch, or the develop this checkout forked from, as last seen on the remote; else the local one. */
 export const mainRef = async (root: string): Promise<string | null> => (await trunkOf(root))?.ref ?? null;
 
-/** Every path that differs from `base` in the working tree: committed, staged or unstaged first, then untracked. */
-export async function changedFiles(root: string, base: string | null): Promise<string[]> {
-  const tracked = base ? splitNul(await tryGit(root, ['diff', '--name-only', '--no-renames', '-z', base, '--'])) : [];
-  return [...new Set([...tracked.sort(), ...(await untrackedFiles(root)).sort()])];
+/** Every tracked path that differs from `base` in the working tree, committed or not; null when git cannot tell. */
+export async function changedFiles(root: string, base: string): Promise<string[] | null> {
+  const out = await tryGit(root, ['diff', '--name-only', '--no-renames', '-z', base, '--']);
+  return out === null ? null : splitNul(out).sort();
 }
 
 /** Whether a merge, rebase or cherry-pick left conflicts in `path` that are not resolved yet, by git's index. */
@@ -466,7 +525,7 @@ export async function headCommit(root: string): Promise<string | null> {
   return (await tryGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD']))?.trim() || null;
 }
 
-export async function fileHunks(root: string, base: string, files: string[]): Promise<Map<string, FileHunks>> {
+export async function fileHunks(root: string, base: string, files: string[]): Promise<Map<string, FileHunks> | null> {
   if (files.length === 0) return new Map();
   const diff = await tryGit(root, [
     'diff',
@@ -481,7 +540,7 @@ export async function fileHunks(root: string, base: string, files: string[]): Pr
     '--',
     ...files.slice(0, MAX_FILES_FOR_AREAS),
   ]);
-  return diff ? parseHunks(diff, LIMITS.maxAreas, LIMITS.maxAreaLength) : new Map();
+  return diff === null ? null : parseHunks(diff, LIMITS.maxAreas, LIMITS.maxAreaLength);
 }
 
 /** How many commits on this branch touched `path` after `commit`; null when that commit is not known here. */
