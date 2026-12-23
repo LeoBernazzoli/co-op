@@ -872,7 +872,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+27f439f5c7" : "dev";
+var BUILD = true ? "1.4.0+2b768027a4" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5308,6 +5308,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
 
 // packages/daemon/src/translate.ts
 import { readFileSync as readFileSync7 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
 import { resolve as resolve3 } from "node:path";
 function parsePatch(patch) {
   let lines = patch.trim().split(/\r?\n/);
@@ -5483,6 +5484,20 @@ function fromCopilot(input) {
     return from;
   }
 }
+function fromOpenCode(input) {
+  if (input.agent !== "opencode") return input;
+  const from = { ...input, agent: "copilot" };
+  const call = input.tool_input ?? {};
+  const as = (tool, toolInput) => ({ ...from, tool_name: tool, tool_input: toolInput });
+  if (input.tool_name === "patch") return as("apply_patch", { command: call.patchText });
+  if (input.tool_name === "todowrite" && Array.isArray(call.todos)) return as("TodoWrite", { todos: call.todos.filter((todo) => todo?.status !== "cancelled") });
+  if (typeof call.path !== "string") return from;
+  const file = { file_path: resolve3(String(input.cwd ?? ""), call.path.replace(/^~(?=[/\\])/, homedir2())) };
+  if (input.tool_name === "read") return as("Read", file);
+  if (input.tool_name === "write") return as("Write", { ...file, content: call.content });
+  if (input.tool_name === "edit") return as("Edit", { ...file, old_string: call.oldString, new_string: call.newString, replace_all: call.replaceAll });
+  return from;
+}
 var toCopilot = ({ hookSpecificOutput, ...rest }) => {
   const { hookEventName: _, ...said } = hookSpecificOutput ?? {};
   return { ...rest, ...said };
@@ -5550,7 +5565,7 @@ This checkout:
   coop version
 
 Used by the plugin (not by hand):
-  coop hook                         Hook handler for Claude Code, Codex, Cursor and Copilot: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot and OpenCode: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 var HOOK_DAEMON_START_MS = 2500;
@@ -5582,7 +5597,7 @@ async function hook(eventFromArgv) {
   try {
     const sent = JSON.parse(await readStdin());
     sent.hook_event_name ??= eventFromArgv;
-    const input = fromCursor(fromCopilot(sent));
+    const input = fromCursor(fromCopilot(fromOpenCode(sent)));
     if (!input) return;
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
@@ -5629,7 +5644,7 @@ async function board() {
 }
 function connection(r) {
   if (r.connected) return `connected to ${r.server}`;
-  const agent = process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : "Claude Code";
+  const agent = process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : process.env.OPENCODE ? "OpenCode" : "Claude Code";
   const set = agent === "Claude Code" ? "it with /plugin configure coop@coop" : "team_token in ~/.coop/config.json";
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;

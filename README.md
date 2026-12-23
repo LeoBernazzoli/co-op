@@ -2,7 +2,7 @@
 
 **Your Claude Code, meet your teammate's Claude Code.**
 
-When two people on a team each ask their coding agent for a feature, the two agents work blind. Each one changes files without knowing the other is changing them too, and the clash shows up only when you merge. co-op is a Claude Code plugin that lets the agents see each other while they work, so their two branches merge cleanly. Teammates who use [OpenAI Codex](docs/guide.md#codex), [Cursor](docs/guide.md#cursor) or [GitHub Copilot](docs/guide.md#copilot) are on the same board. (These three are new: tested against the hooks each one documents, not yet in a live session.)
+When two people on a team each ask their coding agent for a feature, the two agents work blind. Each one changes files without knowing the other is changing them too, and the clash shows up only when you merge. co-op is a Claude Code plugin that lets the agents see each other while they work, so their two branches merge cleanly. Teammates who use [OpenAI Codex](docs/guide.md#codex), [Cursor](docs/guide.md#cursor), [GitHub Copilot](docs/guide.md#copilot) or [OpenCode](docs/guide.md#opencode) are on the same board. (These four are new: tested against the hooks each one has, not yet in a live session.)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -135,6 +135,20 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 
 What each step is for, and what works in Codex and what does not: [the guide](docs/guide.md#codex).
 
+**You use OpenCode?** Paste this into OpenCode 2.6 or newer, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer, git 2.40 or newer and OpenCode 2.6 or newer are installed.
+2. Run `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.config/opencode/plugins/coop`.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to run `opencode service restart`, to start a new session here, and to ask you for `coop status`: it should say "relay: connected".
+```
+
+What works in OpenCode and what does not: [the guide](docs/guide.md#opencode).
+
 **You use Cursor or Copilot?** The guide has the prompt to paste for each, and what works there and what does not: [Cursor](docs/guide.md#cursor), [Copilot](docs/guide.md#copilot).
 
 The rest of this section is about Claude Code.
@@ -187,7 +201,7 @@ claude plugin marketplace update coop
 claude plugin update coop@coop
 ```
 
-In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. Cursor and Copilot: [the guide](docs/guide.md#cursor).
+In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. Cursor and Copilot: [the guide](docs/guide.md#cursor). In OpenCode: `git -C ~/.config/opencode/plugins/coop pull`, then a new session.
 
 The relay: `cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install`. A relay with one team token, from before 1.4, goes on working: stop it and start it again as you did the first time, or [invite everyone](docs/guide.md#install) and drop the token. The [release notes](https://github.com/LeoBernazzoli/co-op/releases) say when that is needed.
 
@@ -198,7 +212,7 @@ claude plugin uninstall coop@coop
 claude plugin marketplace remove coop
 ```
 
-In Codex: `codex plugin remove coop@coop && codex plugin marketplace remove coop`, then delete the `coop` script, `~/.coop/config.json` and `.codex/rules/coop.rules`.
+In Codex: `codex plugin remove coop@coop && codex plugin marketplace remove coop`, then delete the `coop` script, `~/.coop/config.json` and `.codex/rules/coop.rules`. In OpenCode: delete `~/.config/opencode/plugins/coop` and `~/.coop/config.json`.
 
 What is left: `"Bash(coop:*)"` in `.claude/settings.json`, and co-op's own files in `.git/coop/`, which you can delete once your branches are merged. A background process that is still running stops by itself after 30 minutes. On the relay's machine, run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`.
 

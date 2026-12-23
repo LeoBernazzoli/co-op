@@ -1,8 +1,9 @@
 /**
  * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's.
- * Codex's `apply_patch`, one call that changes several files, and Cursor's and Copilot's inputs and answers.
+ * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot and OpenCode.
  */
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import type { HookInput, HookOutput } from './daemon.ts';
 
@@ -232,6 +233,26 @@ export function fromCopilot(input: HookInput): HookInput {
     // No such file: the call fails.
     return from;
   }
+}
+
+/**
+ * What plugin/opencode.js sends: OpenCode's own tool names and arguments (2.6.7, packages/core/src/tool/plugin).
+ * Its agent can be told what Copilot's can, so from here on it is answered as Copilot is.
+ */
+export function fromOpenCode(input: HookInput): HookInput {
+  if ((input.agent as string | undefined) !== 'opencode') return input;
+  const from: HookInput = { ...input, agent: 'copilot' };
+  const call = (input.tool_input ?? {}) as Record<string, unknown>;
+  const as = (tool: string, toolInput: HookInput['tool_input']): HookInput => ({ ...from, tool_name: tool, tool_input: toolInput });
+  if (input.tool_name === 'patch') return as('apply_patch', { command: call.patchText });
+  // A task that was cancelled is not one still to do.
+  if (input.tool_name === 'todowrite' && Array.isArray(call.todos)) return as('TodoWrite', { todos: call.todos.filter((todo) => todo?.status !== 'cancelled') });
+  if (typeof call.path !== 'string') return from;
+  const file = { file_path: resolve(String(input.cwd ?? ''), call.path.replace(/^~(?=[/\\])/, homedir())) };
+  if (input.tool_name === 'read') return as('Read', file);
+  if (input.tool_name === 'write') return as('Write', { ...file, content: call.content });
+  if (input.tool_name === 'edit') return as('Edit', { ...file, old_string: call.oldString, new_string: call.newString, replace_all: call.replaceAll });
+  return from;
 }
 
 /** What the daemon answers, in the fields Copilot documents. */
