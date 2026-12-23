@@ -4050,6 +4050,33 @@ function declaredFields(root) {
   }
   return shapes;
 }
+function repeated(root) {
+  const count = /* @__PURE__ */ new Map();
+  const add2 = (space, name2) => {
+    if (name2) count.set(`${space} ${name2}`, (count.get(`${space} ${name2}`) ?? 0) + 1);
+  };
+  const specifiers = (node, type, space) => {
+    for (const item of node.descendantsOfType(type)) add2(space, (item?.childForFieldName("alias") ?? item?.childForFieldName("name"))?.text);
+  };
+  for (const statement of root.namedChildren) {
+    const node = statement?.type === "export_statement" ? statement.childForFieldName("declaration") ?? statement : statement;
+    const name2 = node?.childForFieldName("name")?.text;
+    if (node?.type === "import_statement") {
+      specifiers(node, "import_specifier", "import");
+      add2("import", node.namedChildren.find((child) => child?.type === "import_clause")?.namedChildren.find((child) => child?.type === "identifier")?.text);
+    } else if (node?.type === "export_statement") specifiers(node, "export_specifier", "export");
+    else if (/^(generator_)?function_declaration$/.test(node?.type ?? "")) add2("value", name2);
+    else if (node?.type === "lexical_declaration") {
+      for (const item of node.namedChildren) if (item?.childForFieldName("name")?.type === "identifier") add2("value", item.childForFieldName("name")?.text);
+    } else if (/^(abstract_)?class_declaration$/.test(node?.type ?? "")) add2("value", name2), add2("type", name2);
+    else if (node?.type === "type_alias_declaration") add2("type", name2);
+    const body2 = /^(interface|type_alias)_declaration$/.test(node?.type ?? "") ? node?.childForFieldName("body") ?? node?.childForFieldName("value") : null;
+    if (body2 && /^(interface_body|object_type)$/.test(body2.type)) {
+      for (const member of body2.namedChildren) if (member?.type === "property_signature") add2(`${body2.id}`, `${name2}.${member.childForFieldName("name")?.text}`);
+    }
+  }
+  return [...new Set([...count].filter(([, times]) => times > 1).map(([key]) => key.slice(key.indexOf(" ") + 1)))];
+}
 function requiredFields(body2) {
   if (!body2) return null;
   const fields = /* @__PURE__ */ new Set();
@@ -4742,9 +4769,16 @@ function extractGo(root, check) {
       }
     }
   }
-  if (check === "exports") info2.namedExports = new Map(info2.symbols.map((symbol) => [symbol.name, null]));
+  if (check === "exports") {
+    info2.namedExports = new Map(info2.symbols.map((symbol) => [symbol.name, null]));
+    const names = [...info2.symbols.map((symbol) => symbol.name).filter((name2) => name2 !== "init"), ...info2.imports.filter((item) => item.local !== "_").map((item) => `${item.local} "${item.from}"`.trimStart())];
+    const seen = /* @__PURE__ */ new Set();
+    info2.repeated = [...new Set(names.filter((name2) => seen.has(name2) || !seen.add(name2)))];
+  }
   const head = root.namedChildren.findIndex((child) => child?.type === "package_clause");
-  if (info2.uses && root.namedChildren.slice(0, Math.max(0, head)).some((child) => /^\/\/\s*(go:build|\+build)\b.*(\bignore\b|!go1\.)/.test(child?.text ?? ""))) info2.uses = [];
+  const build = root.namedChildren.slice(0, Math.max(0, head)).map((child) => child?.text ?? "").filter((text) => /^\/\/\s*(go:build|\+build)\b/.test(text));
+  if (build.length) info2.build = build.join("\n");
+  if (info2.uses && build.some((line) => /\bignore\b|!go1\./.test(line))) info2.uses = [];
   return info2;
 }
 
@@ -5919,6 +5953,7 @@ function extract(root, check) {
       if (signature) info2.signatures.set(name2, signature);
     }
     for (const item of info2.reexports) info2.namedExports.set(item.exported, null);
+    info2.repeated = repeated(root);
   }
   return info2;
 }

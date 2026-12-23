@@ -31,6 +31,34 @@ export function declaredFields(root: Node): Map<string, Set<string> | null> {
   return shapes;
 }
 
+/** What is there twice and may be only once. Not so: overloads, interfaces, namespaces and enums, which merge, and a type and a value of one name. */
+export function repeated(root: Node): string[] {
+  const count = new Map<string, number>();
+  const add = (space: string, name: string | undefined): void => {
+    if (name) count.set(`${space} ${name}`, (count.get(`${space} ${name}`) ?? 0) + 1);
+  };
+  const specifiers = (node: Node, type: string, space: string): void => {
+    for (const item of node.descendantsOfType(type)) add(space, (item?.childForFieldName('alias') ?? item?.childForFieldName('name'))?.text);
+  };
+  for (const statement of root.namedChildren) {
+    const node = statement?.type === 'export_statement' ? (statement.childForFieldName('declaration') ?? statement) : statement;
+    const name = node?.childForFieldName('name')?.text;
+    if (node?.type === 'import_statement') {
+      specifiers(node, 'import_specifier', 'import');
+      add('import', node.namedChildren.find((child) => child?.type === 'import_clause')?.namedChildren.find((child) => child?.type === 'identifier')?.text);
+    } else if (node?.type === 'export_statement') specifiers(node, 'export_specifier', 'export');
+    else if (/^(generator_)?function_declaration$/.test(node?.type ?? '')) add('value', name);
+    else if (node?.type === 'lexical_declaration') {
+      for (const item of node.namedChildren) if (item?.childForFieldName('name')?.type === 'identifier') add('value', item.childForFieldName('name')?.text);
+    } else if (/^(abstract_)?class_declaration$/.test(node?.type ?? '')) add('value', name), add('type', name);
+    else if (node?.type === 'type_alias_declaration') add('type', name);
+    const body = /^(interface|type_alias)_declaration$/.test(node?.type ?? '') ? (node?.childForFieldName('body') ?? node?.childForFieldName('value')) : null;
+    // By its place too: two interfaces of one name may both have the field.
+    if (body && /^(interface_body|object_type)$/.test(body.type)) for (const member of body.namedChildren) if (member?.type === 'property_signature') add(`${body.id}`, `${name}.${member.childForFieldName('name')?.text}`);
+  }
+  return [...new Set([...count].filter(([, times]) => times > 1).map(([key]) => key.slice(key.indexOf(' ') + 1)))];
+}
+
 /** The fields without `?` of an object type; null when it has anything but plain properties. */
 function requiredFields(body: Node | undefined): Set<string> | null {
   if (!body) return null;

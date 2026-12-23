@@ -140,6 +140,10 @@ export interface FileInfo {
   modules?: { from: string; names: string[] }[];
   /** Only for an export check. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field. */
   namedExports?: Map<string, Set<string> | null>;
+  /** TypeScript, Go, only for an export check: what the file declares, imports or exports twice, where the language takes it once. */
+  repeated?: string[];
+  /** Go: its `//go:build` lines, when it has any. */
+  build?: string;
   /** Only for an export check. The exported functions whose signature could be read. */
   signatures?: Map<string, Signature>;
   /** Java, C#, Rust, only for an export check: each function with every form of it there is. */

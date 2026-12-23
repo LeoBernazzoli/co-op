@@ -1,5 +1,5 @@
-// #135: what the scripted runs of bench/tasks/five-people-ts and five-people-go found that co-op does not do yet,
-// each reduced to the few files it takes.
+// #135, #202: merges that git makes cleanly and that do not build, found by the scripted runs of bench/tasks/five-people-ts
+// and five-people-go, each reduced to the few files it takes.
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -61,7 +61,7 @@ const GO = {
 };
 const CENTS = '\nfunc cents(n int) int {\n\treturn n / 100\n}\n';
 
-test('Go: two people declare the same function in two files of one package, which merges and does not build', { todo: 'nothing compares the names that two branches add' }, async () => {
+test('Go: two people declare the same function in two files of one package, which merges and does not build', async () => {
   await team(GO, ['ann', 'bob'], async ([ann, bob]) => {
     await wrote(ann, { 'cli/cli.go': GO['cli/cli.go'] + CENTS }, [bob]);
     assert.match(await writes(bob, 'cli/stock.go', GO['cli/stock.go'] + CENTS), /`cents`/);
@@ -71,7 +71,7 @@ test('Go: two people declare the same function in two files of one package, whic
 const DATES = 'export function today(): string {\n  return new Date().toISOString();\n}\n\nexport function tomorrow(): string {\n  return today();\n}\n\nexport function later(): string {\n  return tomorrow();\n}\n';
 const DAYS = 'export function daysBetween(a: string, b: string): number {\n  return Date.parse(b) - Date.parse(a);\n}\n';
 
-test('TypeScript: two people add the same function at two places of one file, which merges and does not build', { todo: 'the trial merge is only tried for conflicts' }, async () => {
+test('TypeScript: two people add the same function at two places of one file, which merges and does not build', async () => {
   await team({ 'src/dates.ts': DATES }, ['ann', 'bob'], async ([ann, bob]) => {
     await wrote(ann, { 'src/dates.ts': `${DAYS}\n${DATES}` }, [bob]);
     assert.match(await writes(bob, 'src/dates.ts', `${DATES}\n${DAYS}`), /daysBetween.*(twice|also|already|both)/s);
@@ -115,5 +115,54 @@ test('Go: coop restack after renaming a package says that main has a new call by
     const { code, stdout, stderr } = await ann.coop('restack');
     assert.match(stdout, /merged origin\/main/, `${code} ${stderr}`);
     assert.match(stdout, /cli\/stock\.go[^\n]*report/);
+  });
+});
+
+/** What co-op says of a name added twice, or of an import that is gone; the rest is of no interest here. */
+const twice = (text) => text.split('\n').filter((line) => /declared twice/.test(line)).join('\n');
+
+test('Go: what a package may declare more than once is not told, and what moved is not either', async () => {
+  const files = {
+    ...GO,
+    'cli/money.go': `package cli\n${CENTS}`,
+    'cmd/a/a.go': 'package main\n\nfunc main() {}\n',
+  };
+  await team(files, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(ann, {
+      'cli/cli.go': `${GO['cli/cli.go']}\nfunc init() {}\n\nvar _ = Run()\n\ntype a struct{}\n\nfunc (a) name() {}\n\nfunc root() {}\n\ntype T struct{ A int }\n`,
+      'cli/open_linux.go': 'package cli\n\nfunc open() {}\n',
+      'cli/tagged.go': '//go:build extra\n\npackage cli\n\nfunc extra() {}\n',
+      'cli/ann_test.go': 'package cli_test\n\nfunc helper() {}\n',
+      'cmd/a/more.go': 'package main\n\nfunc main() {}\n\nfunc run() {}\n',
+      // `cents` goes from money.go to coins.go.
+      'cli/money.go': 'package cli\n',
+      'cli/coins.go': `package cli\n${CENTS}`,
+      'cli/testdata/x.go': 'package cli\n\nfunc fixture() {}\n',
+    }, [bob]);
+    const quiet = {
+      'cli/stock.go': `${GO['cli/stock.go']}\nfunc init() {}\n\nvar _ = Low()\n\ntype b struct{}\n\nfunc (b) name() {}\n`,
+      'cli/open_windows.go': 'package cli\n\nfunc open() {}\n',
+      'cli/plain.go': '//go:build !extra\n\npackage cli\n\nfunc extra() {}\n',
+      'cli/bob_test.go': 'package cli\n\nfunc helper() {}\n',
+      'cmd/a/other.go': 'package main\n\nfunc main() {}\n\nfunc run() {}\n',
+      'cli/money.go': `${files['cli/money.go']}\nfunc euros() {}\n`,
+      'cli/testdata/y.go': 'package cli\n\nfunc fixture() {}\n',
+    };
+    for (const [path, text] of Object.entries(quiet)) assert.equal(twice(await writes(bob, path, text)), '', path);
+    const told = await writes(bob, 'cli/ways.go', 'package cli\n\nfunc root() {}\n\nfunc mine() {}\n\ntype T struct{ A int }\n');
+    assert.match(told, /cli\/ways\.go adds `root`, `T`, and ann's unmerged cli\/cli\.go adds them too, in the same package/);
+    assert.equal(twice(await writes(bob, 'cli/ways.go', 'package cli\n\nfunc root() {}\n')), '', 'said once');
+  });
+});
+
+test('TypeScript: overloads, declarations that merge, and a type and a value of one name are not told; an import written twice is', async () => {
+  await team({ 'src/dates.ts': DATES }, ['ann', 'bob'], async ([ann, bob]) => {
+    const both = (n) => `export interface Range { from: string }\nexport namespace Zone { export const z${n} = 1; }\nexport enum Unit { U${n} = ${n} }\n`;
+    await wrote(ann, { 'src/dates.ts': `import { format } from 'node:util';\nexport function at(a: string): string;\nexport type Day = string;\n${both(1)}\n${DATES}` }, [bob]);
+    const quiet = `${DATES}\n${both(2)}export function at(a: number): string;\nexport function at(a: unknown): string {\n  return String(a);\n}\nexport const Day = 1;\n`;
+    assert.equal(twice(await writes(bob, 'src/dates.ts', quiet)), '');
+    const told = await writes(bob, 'src/dates.ts', `${DATES}\nimport { format } from 'node:util';\n`);
+    assert.match(told, /adds `format`, and ann's unmerged version of it adds it too, at another place/);
+    assert.doesNotMatch(told, /as written, merges with their version/);
   });
 });

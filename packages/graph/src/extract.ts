@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Language, Parser, type Node } from 'web-tree-sitter';
-import { declaredFields, importedFields, importedPythonFields, pythonFields, pythonSignature, signatures } from './fields.ts';
+import { declaredFields, importedFields, importedPythonFields, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
 import { extractGo } from './go.ts';
 import type { FileInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
@@ -378,6 +378,7 @@ function extract(root: Node, check?: 'imports' | 'exports'): FileInfo {
       if (signature) info.signatures.set(name, signature);
     }
     for (const item of info.reexports) info.namedExports.set(item.exported, null);
+    info.repeated = repeated(root);
   }
   return info;
 }

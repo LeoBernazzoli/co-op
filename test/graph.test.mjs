@@ -946,3 +946,11 @@ test('Rust: what a file uses, and what it gives; silent where the text does not 
   assert.deepEqual(api.open, ['A'], 'a derive that may add to it');
   for (const text of ['cfg_rt! { fn a() {} }', 'pub use x::*;']) assert(extract('a.rs', text, 'exports').namedExports.has('*'), text);
 });
+
+test('what a file has twice (#202)', () => {
+  const twice = (path, text) => extract(path, text, 'exports').repeated;
+  const ts = (text) => twice('a.ts', text);
+  assert.deepEqual(ts("import { a } from './a';\nimport a from './b';\nexport function f() {}\nconst f = 1;\nclass C {}\ntype C = 1;\nexport { x };\nexport { y as x } from './y';\ninterface I { p: 1; q: 2; p: 3 }\n"), ['a', 'f', 'C', 'x', 'I.p']);
+  assert.deepEqual(ts('function f(a: 1): 1;\nfunction f(a: 2): 2;\nfunction f(a: unknown) { return a; }\ninterface I { p: 1 }\ninterface I { p: 1 }\nclass I {}\nnamespace f {}\nenum E { A }\nenum E { B }\ntype T = 1;\nconst T = 1;\nvar v = 1;\nvar v = 2;\ndeclare function g(): 1;\ndeclare function g(a: 1): 2;\n'), []);
+  assert.deepEqual(twice('a.go', 'package a\n\nimport "fmt"\nimport "fmt"\nimport _ "x"\nimport _ "x"\n\ntype T struct { A int; A string }\n\nfunc (T) M() {}\nfunc (*T) M() {}\nfunc init() {}\nfunc init() {}\nvar _ = 1\nvar _ = 2\nfunc f() {}\nconst f = 1\n'), ['T.A', 'T.M', 'f', '"fmt"']);
+});

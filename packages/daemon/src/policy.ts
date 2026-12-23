@@ -178,6 +178,8 @@ export interface EditForecast {
   deletes?: boolean;
   /** With `gone`: the file of the same name they have elsewhere, when there is exactly one. */
   movedTo?: string | null;
+  /** What the merged file would have twice, though the merge is clean (#202). */
+  twice?: string[];
 }
 
 const MAX_CODE_LINES = 14;
@@ -392,7 +394,7 @@ export function gateEdit(
   const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : '';
   // "Merges" is a measured zero. An edit that adds no conflict to a file that already has some is let through, not called clean.
   // Nor is it said of a teammate whose version was not tried.
-  const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || forecast(hit)?.after === 0) ? ' A trial merge says this edit, as written, merges with their version.' : '';
+  const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ' A trial merge says this edit, as written, merges with their version.' : '';
   const left = tried.some((f) => f.after > 0) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : '';
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy does not include their work; keep this edit narrow to ease the merge.' : '';
   const told = closest(quiet, forecasts);
@@ -418,6 +420,36 @@ export interface NearHit {
 }
 
 const MAX_NEAR_LINES = 3;
+
+/** Names that the file at `path` here and a teammate's unmerged `source` (the same file, or one of its package) both add. */
+export interface Clash {
+  path: string;
+  source: string;
+  peer: Presence;
+  names: string[];
+  adoptable: boolean;
+}
+
+/** Said once per name and teammate: at the edit, while the name is easy to change (#202). */
+export function noteClashes(session: SessionState, clashes: Clash[]): string | undefined {
+  const lines: string[] = [];
+  for (const { path, source, peer, names, adoptable } of clashes) {
+    const fresh = names.filter((name) => !session.seen.has(`twice|${peer.clientId}|${source}#${name}`));
+    if (!fresh.length) continue;
+    for (const name of fresh) session.seen.add(`twice|${peer.clientId}|${source}#${name}`);
+    const [it, user] = [fresh.length === 1 ? 'it' : 'them', peer.user];
+    lines.push(
+      `coop: ${path} adds ${nameList(fresh)}, and ${user}'s unmerged ${source === path ? 'version of it adds' : `${source} adds`} ${it} too${source === path ? ', at another place' : ', in the same package'}. ` +
+        `git will merge the two without a conflict, with ${it} declared twice, and the result will not build. See theirs: ${seeName(source, fresh[0] as string, user)}. ` +
+        `Give yours another name now` +
+        (adoptable ? `, or, if theirs does what you need, leave yours out and build on theirs: \`${adoptAll(user)}\`.` : `, or settle with ${user} who leaves it out (coop msg send ${shellName(user)} "...").`) +
+        (source === path ? ' An import goes on the same line as theirs instead.' : ''),
+    );
+  }
+  return lines.join('\n') || undefined;
+}
+
+const seeName = (source: string, name: string, user: string): string => `coop show ${shellPath(/^[\w$.]+$/.test(name) ? `${source}#${name}` : source)} --from ${shellName(user)}`;
 
 export interface BrokenImport {
   consumer: string;

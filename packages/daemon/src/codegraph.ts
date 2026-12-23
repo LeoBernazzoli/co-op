@@ -221,6 +221,15 @@ const spaceIn = (path: string, text: string): string | null =>
 
 const lacks = (heir: Heir, label: string): boolean => !heir.members.includes(shapeOf(label));
 
+/** Without the members of a type that is one of them. */
+const alone = (names: string[]): string[] => names.filter((name) => name === rootSymbol(name) || !names.includes(rootSymbol(name)));
+
+/** Go builds nothing in these. */
+const OUTSIDE_GO = /(^|\/)(testdata\/|[._])/;
+/** `_windows`, `_linux_amd64`: the end of a file's name that says what it is built for. */
+const goPlatform = (path: string): string =>
+  /((_(aix|android|darwin|dragonfly|freebsd|illumos|ios|js|linux|netbsd|openbsd|plan9|solaris|wasip1|windows))?(_(386|amd64|arm|arm64|loong64|mips|mipsle|mips64|mips64le|ppc64|ppc64le|riscv64|s390x|wasm))?)(_test)?\.go$/.exec(path)?.[1] ?? '';
+
 export class LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   private known: string[] = [];
@@ -467,7 +476,7 @@ export class LocalGraph {
     const result = new Map<string, ImportInfo[]>();
     const info = this.inspect(path, text, 'imports');
     // Go builds nothing in these: what is in them may be wrong on purpose.
-    if (!info?.uses?.length || /(^|\/)(testdata\/|[._])/.test(path)) return result;
+    if (!info?.uses?.length || OUTSIDE_GO.test(path)) return result;
     const here = packageFolder(path);
     const declared = new Set(info.symbols.map((symbol) => symbol.name));
     const folders = new Map<string, string | null>([['', here]]);
@@ -696,6 +705,38 @@ export class LocalGraph {
     const bare = uses.some((item) => item.calls?.includes(0));
     if (maker) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === '?' || (bare && base === 'System.Nullable')));
     return !owners.some((one) => inherits(one, owner));
+  }
+
+  /** What `merged` has twice and neither of the `sides` it was made from (#202). */
+  doubled(path: string, merged: string, sides: string[]): string[] {
+    const twice = this.inspect(path, merged, 'exports')?.repeated ?? [];
+    return alone(twice.filter((name) => !sides.some((side) => this.inspect(path, side, 'exports')?.repeated?.includes(name))));
+  }
+
+  /** Go: what this file declares at the top level of its package and no file of the package does here. */
+  adds(path: string, text: string): string[] {
+    const others = this.graph.filesOf(packageFolder(path)).filter((file) => file !== path);
+    return this.declares(path, text).filter((name) => !others.some((file) => this.graph.symbol(nodeId(file, name))));
+  }
+
+  /** Go: the names a file declares that its package can have once. */
+  declares(path: string, text: string): string[] {
+    const info = OUTSIDE_GO.test(path) ? null : this.inspect(path, text, 'imports');
+    return !info || info.broken ? [] : info.symbols.map((symbol) => symbol.name).filter((name) => name !== 'init');
+  }
+
+  /**
+   * Go: the part of `names`, which `text` adds, that another file of the package declares too, as `theirs` now and not in `base`:
+   * a name that was there is one that moved. Only of two files that every build with the one has the other in.
+   */
+  sameInPackage(path: string, text: string, names: string[], source: string, theirs: string, base: string | null): string[] {
+    const [mine, other] = [this.inspect(path, text, 'imports'), this.inspect(source, theirs, 'imports')];
+    if (OUTSIDE_GO.test(source) || !mine || !other || other.broken || mine.package !== other.package || mine.build !== other.build || goPlatform(path) !== goPlatform(source)) return [];
+    const had = base === null ? null : this.inspect(source, base, 'imports');
+    const has = (info: FileInfo | null, name: string) => info?.symbols.some((symbol) => symbol.name === name) === true;
+    // Each file of such a folder is a program of its own.
+    if (mine.package === 'main' && has(mine, 'main') && has(other, 'main')) return [];
+    return alone(names.filter((name) => has(other, name) && !has(had, name)));
   }
 
   /** The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93). */

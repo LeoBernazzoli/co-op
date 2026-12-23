@@ -366,9 +366,16 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       }
     }
   }
-  if (check === 'exports') info.namedExports = new Map(info.symbols.map((symbol) => [symbol.name, null]));
+  if (check === 'exports') {
+    info.namedExports = new Map(info.symbols.map((symbol) => [symbol.name, null]));
+    const names = [...info.symbols.map((symbol) => symbol.name).filter((name) => name !== 'init'), ...info.imports.filter((item) => item.local !== '_').map((item) => `${item.local} "${item.from}"`.trimStart())];
+    const seen = new Set<string>();
+    info.repeated = [...new Set(names.filter((name) => seen.has(name) || !seen.add(name)))];
+  }
   // `//go:build ignore`, `!go1.12`: no build has this file any more, so nothing breaks it.
   const head = root.namedChildren.findIndex((child) => child?.type === 'package_clause');
-  if (info.uses && root.namedChildren.slice(0, Math.max(0, head)).some((child) => /^\/\/\s*(go:build|\+build)\b.*(\bignore\b|!go1\.)/.test(child?.text ?? ''))) info.uses = [];
+  const build = root.namedChildren.slice(0, Math.max(0, head)).map((child) => child?.text ?? '').filter((text) => /^\/\/\s*(go:build|\+build)\b/.test(text));
+  if (build.length) info.build = build.join('\n');
+  if (info.uses && build.some((line) => /\bignore\b|!go1\./.test(line))) info.uses = [];
   return info;
 }
