@@ -932,6 +932,24 @@ export function noteMoreFiles(user: string, { conflicts, merged, untried, taken 
   return `coop: about ${user}: ${parts.join('; ')}.${conflicts || untried ? ` See: coop merge-check --from ${shellName(user)}` : ''}`;
 }
 
+const MAX_MOVED_NAMED = 20;
+
+/** Said of several files a teammate changed after they were taken: one command for those that still merge, as `coop adopt` takes nothing when one does not. */
+export function noteMoved(user: string, from: string, files: { path: string; merges: boolean }[]): string {
+  const [fit, clash] = [files.filter((file) => file.merges), files.filter((file) => !file.merges)].map((some) => some.map((file) => file.path).sort());
+  const names = (paths: string[], as: (path: string) => string, between: string) => paths.slice(0, MAX_MOVED_NAMED).map(as).join(between);
+  const more = (paths: string[]) => (paths.length > MAX_MOVED_NAMED ? ` (and ${paths.length - MAX_MOVED_NAMED} more: coop stack)` : '');
+  return (
+    `coop: ${user} changed ${files.length} files after you built on them.` +
+    (fit?.length
+      ? ` ${clash?.length ? `${fit.length} still merge${fit.length === 1 ? 's' : ''}` : 'They still merge'} with yours. To build on their latest version, merged with what you changed since: coop adopt ${names(fit, shellPath, ' ')} --from ${shellName(from)}${more(fit)}`
+      : '') +
+    (clash?.length
+      ? `${fit?.length ? '. ' : ' '}No longer merging with yours: ${names(clash, safeName, ', ')}${more(clash)}. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from ${shellName(from)}`
+      : '')
+  );
+}
+
 /**
  * Said when a file starts to conflict with someone's version, when it conflicts
  * in more places than before, and when it stops: `before` is the count the

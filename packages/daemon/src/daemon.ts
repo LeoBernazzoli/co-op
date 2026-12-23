@@ -103,6 +103,7 @@ import {
   noteClashes,
   noteImports,
   noteMoreFiles,
+  noteMoved,
   noteNear,
   notePlan,
   noteRead,
@@ -542,6 +543,8 @@ interface Notice {
   at: number;
   /** Worth keeping an agent from finishing for: news it would otherwise end its work without. */
   hold: boolean;
+  /** Their newer version of a file taken from them: see `noteMoved`. */
+  moved?: { peerId: string; path: string; merges: boolean };
 }
 
 /**
@@ -1120,10 +1123,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- relay ---------------------------------------------------------------------------------
 
-  const addNotice = (id: string, text: string, hold = false) => {
+  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved'> = {}) => {
     if (noticeIds.has(id)) return;
     noticeIds.add(id);
-    notices.push({ id, text, at: Date.now(), hold });
+    notices.push({ id, text, at: Date.now(), hold, ...more });
   };
 
   /** What was queued about a file taken from a teammate is not so any more. Said again if it is once more. */
@@ -1614,8 +1617,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       triedAt.delete(key);
       return false;
     });
-    const fresh = notices.filter((n) => !s.seen.has(`notice|${n.id}`) && isCurrent(n) && isBuiltOn(n));
-    for (const n of fresh) s.seen.add(`notice|${n.id}`);
+    const unheard = notices.filter((n) => !s.seen.has(`notice|${n.id}`) && isCurrent(n) && isBuiltOn(n));
+    for (const n of unheard) s.seen.add(`notice|${n.id}`);
+    // Several files of one teammate's that moved on after they were taken are one piece of news.
+    const fresh = unheard.flatMap((n): (Notice & { files?: number })[] => {
+      const all = unheard.flatMap(({ moved }) => (moved && moved.peerId === n.moved?.peerId ? moved : []));
+      if (all.length < 2) return [n];
+      if (n.moved !== all[0]) return [];
+      const peer = peers.get(n.moved?.peerId ?? '') ?? { user: 'a teammate' };
+      return [{ ...n, id: `taken|${n.moved?.peerId}`, text: noteMoved(peer.user, fromName(peer), all), files: all.length }];
+    });
     const planners = [...new Set(fresh.filter((n) => n.id.startsWith('intent|')).map((n) => n.id.split('|')[1]))];
     const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
     // A formatter run over hundreds of files is news of each of them.
@@ -1633,7 +1644,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         conflicts: theirs.filter((n) => n.id.startsWith('trial|') && n.hold).length,
         merged: theirs.filter((n) => n.id.startsWith('trial|') && !n.hold).length,
         untried: theirs.filter((n) => n.id.startsWith('untried|')).length,
-        taken: theirs.filter((n) => n.id.startsWith('taken|')).length,
+        taken: theirs.filter((n) => n.id.startsWith('taken|')).reduce((sum, n) => sum + (n.files ?? 1), 0),
       }));
     }
     if (untold.size) lines.push(`coop: ${untold.size} more teammate${untold.size === 1 ? ' plans' : 's plan'} to change files where you have unmerged changes: coop who`);
@@ -3135,10 +3146,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!peer?.online || !item) return;
     const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
     const prefix = `taken|${peerId}|${path}|`;
-    const say = (id: string, text: string) => {
+    const say = (id: string, text: string, moved?: Notice['moved']) => {
       if (noticeIds.has(prefix + id)) return;
       notices = notices.filter((n) => !n.id.startsWith(prefix));
-      addNotice(prefix + id, text);
+      addNotice(prefix + id, text, false, moved && { moved });
     };
     if (!light) {
       // In the middle of a rebase: what they changed is not all there.
@@ -3175,6 +3186,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     say(
       hash,
       `coop: ${peer.user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))}`,
+      trial ? { peerId, path, merges: conflictCount(trial) === 0 } : undefined,
     );
   };
 
