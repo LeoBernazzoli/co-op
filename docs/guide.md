@@ -240,7 +240,7 @@ What does not:
 - Its plan and task list do not reach the board; the current prompt does.
 - In a workspace with several folders, a prompt and the end of a turn count for the first one; an edit counts for the repository of its file.
 - Cloud agents, and the separate terminal program `grok`, are not covered.
-- On Windows the `coop` file above needs Git Bash. `cursor-agent` there has been reported to run Claude Code's hooks through the wrong shell, which makes them fail; the local plugin's commands are written to work in either shell. None of this is tried on Windows.
+- On Windows the `coop` file above needs Git Bash. `cursor-agent` there has been reported to run Claude Code's hooks through the wrong shell, which makes them fail; the local plugin's commands are written to work in either shell. The hooks were run on Windows through PowerShell 7, without Cursor; through Windows PowerShell 5 the first one of a checkout can take until its timeout ([#162](https://github.com/LeoBernazzoli/co-op/issues/162)).
 
 This follows Cursor's documentation as of December 2026, which now calls it Grok Build, and hook calls its users published; the test suite replays inputs of that shape through the plugin's own hook files. It is not tried in Cursor itself yet.
 
@@ -282,7 +282,7 @@ What does not:
 - Its task list does not reach the board; the current prompt does.
 - A file changed by a shell command is seen after the fact, as in Claude Code.
 - VS Code's older Local agent uses other tools, and co-op does not follow its edits before they are made. The Copilot agent that works on GitHub's servers cannot reach a relay on your network, and is not covered.
-- On Windows the `coop` file above needs Git Bash, and none of this is tried there.
+- On Windows the `coop` file above needs Git Bash. The hooks were run there through PowerShell 7, without Copilot.
 
 This is checked against the program of Copilot CLI 1.0.129, which was read and not run, and GitHub's hooks reference; the test suite replays inputs of that shape. A session is not tried yet.
 

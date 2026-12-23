@@ -25,7 +25,7 @@ let copilot;
 async function copilotHook(event, fields = {}, env = {}) {
   const input = { hook_event_name: event, session_id: 'copilot-session', timestamp: '2026-12-23T10:00:00.000Z', cwd: copilot.clone, ...fields };
   const command = hooks[event][0].hooks[0].command.replace('${CLAUDE_PLUGIN_ROOT}', PLUGIN);
-  const shell = process.platform === 'win32' ? ['powershell', '-NoProfile', '-Command'] : ['sh', '-c'];
+  const shell = process.platform === 'win32' ? ['pwsh', '-NoProfile', '-Command'] : ['sh', '-c'];
   const result = await run(shell[0], [...shell.slice(1), command], {
     cwd: copilot.clone,
     env: { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: 'copilot', COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '3500', COPILOT_CLI: '1', COPILOT_PLUGIN_ROOT: PLUGIN, CLAUDE_PLUGIN_ROOT: PLUGIN, ...env },
