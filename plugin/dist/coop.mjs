@@ -442,16 +442,12 @@ function boardFor(origin, json) {
   }
 }
 async function findProject(root) {
-  const remotes = (await tryGit(root, ["remote"]) ?? "").split("\n").filter((name) => name && name !== "origin");
-  const origin = remotes.length ? await remoteKey(root, "origin") : null;
-  if (!origin) return null;
-  for (const remote of remotes) {
-    let json = null;
-    for (const branch of ["HEAD", "main", "master"]) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, ".coop.json");
-    const board2 = boardFor(origin, json);
-    if (board2 && board2 !== origin && board2 === await remoteKey(root, remote)) return { key: board2, remote };
-  }
-  return null;
+  const remote = "upstream";
+  const [origin, key2] = await Promise.all([remoteKey(root, "origin"), remoteKey(root, remote)]);
+  if (!origin || !key2 || key2 === origin) return null;
+  let json = null;
+  for (const branch of ["HEAD", "main", "master"]) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, ".coop.json");
+  return boardFor(origin, json) === key2 ? { key: key2, remote } : null;
 }
 var projects = /* @__PURE__ */ new Map();
 function projectOf(root) {
@@ -1087,7 +1083,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+6b3d41ea82" : "dev";
+var BUILD = true ? "1.4.0+2031d952e8" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();

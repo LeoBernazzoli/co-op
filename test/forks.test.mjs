@@ -122,6 +122,21 @@ test('a listed fork without the project as a remote is told what to add', async 
   await late.stop();
 });
 
+test('a contributor whose fork lists the project as its own fork moves nobody who adds it as a remote', async () => {
+  const { pat } = devs;
+  const visitor = await fork('visitor');
+  writeFileSync(join(visitor, '.coop.json'), JSON.stringify({ board: address('visitor'), forks: [project] }));
+  await git(visitor, 'add', '-A');
+  await git(visitor, 'commit', '--quiet', '-m', 'mine');
+  await git(visitor, 'push', '--quiet', 'origin', 'HEAD:main');
+  await git(pat.clone, 'remote', 'add', 'visitor', address('visitor'));
+  await git(pat.clone, 'fetch', '--quiet', 'visitor');
+  await pat.hook('SessionStart', { session: 'visited' });
+  await connected(pat);
+  assert.equal(await line(pat, 'board'), join(world.dir, 'origin'));
+  assert.equal(await line(pat, 'fork'), '');
+});
+
 test('stop, adopt, landing on the project and restack between two forks, one of them on a main the other has not fetched', async () => {
   const { maya, zoe } = devs;
   await land((seed) => writeFileSync(join(seed, 'other.txt'), 'y\n'));
