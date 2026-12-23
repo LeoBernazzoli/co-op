@@ -12,7 +12,7 @@ import { request as httpRequest } from "node:http";
 import { createHash as createHash2 } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { join } from "node:path";
+import { join as join2 } from "node:path";
 
 // packages/protocol/src/index.ts
 var PROTOCOL_VERSION = 1;
@@ -33,7 +33,8 @@ var LIMITS = {
   /** The most text of the versions below a file that go with it (`under`). */
   maxUnderBytes: 400 * 1024,
   /** Reading a teammate's unmerged code is on request: a checkout may ask this many times per rolling hour. */
-  maxCodeRequestsPerHour: 600,
+  /** Everyone else in a team of five, changing a file this checkout changes too every five seconds. */
+  maxCodeRequestsPerHour: 3e3,
   /** The most files of a teammate's unmerged work one checkout builds on at a time. */
   maxAdopted: 40,
   /** The most teammates one branch builds on at a time. All of them travel: a ring must not hide in one left out. */
@@ -174,17 +175,56 @@ function sanitizeCodeReply(raw) {
 // packages/daemon/src/git.ts
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync, statSync } from "node:fs";
 import { isIP } from "node:net";
+import { delimiter, join } from "node:path";
+var program = "git";
+async function findGit() {
+  const first = (process.env.PATH ?? "").split(delimiter).find((dir2) => existsSync(join(dir2, "git")));
+  if (process.platform !== "darwin" || first !== "/usr/bin") return program;
+  const dir = await new Promise((resolve5) => execFile("git", ["--exec-path"], { timeout: 15e3 }, (error, stdout) => resolve5(error ? "" : stdout.trim())));
+  if (dir && existsSync(join(dir, "git"))) program = join(dir, "git");
+  return program;
+}
+var MAX_GIT_AT_ONCE = 8;
+var running = 0;
+var waiting = [];
+function runGit(args, options, done, input = "") {
+  const start = () => {
+    running++;
+    startGit(args, options, (...result) => {
+      running--;
+      waiting.shift()?.();
+      done(...result);
+    }, input);
+  };
+  if (running < MAX_GIT_AT_ONCE) start();
+  else waiting.push(start);
+}
+function startGit(args, options, done, input = "") {
+  const used = program;
+  const child = execFile(used, args, { ...options, encoding: "utf8", windowsHide: true }, (error, stdout, stderr) => {
+    const missing = error?.syscall?.startsWith("spawn") === true;
+    if (used !== "git" && (missing || error?.signal === "SIGKILL")) {
+      if (program === used) {
+        program = "git";
+        void findGit();
+      }
+      if (missing) return startGit(args, options, done, input);
+    }
+    done(error, stdout, stderr);
+  });
+  child.stdin?.on("error", () => {
+  });
+  child.stdin?.end(input);
+}
 function git(root, args) {
   return new Promise((resolve5, reject) => {
-    execFile(
-      "git",
+    runGit(
       ["-C", root, "-c", "core.quotePath=false", ...args],
       {
         maxBuffer: 32 * 1024 * 1024,
         timeout: 15e3,
-        // The daemon has no console on Windows: without this every git call would open a window of its own.
-        windowsHide: true,
         // This runs in the background while the developer and the agent use git:
         // never take the index lock out from under them.
         env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }
@@ -195,24 +235,34 @@ function git(root, args) {
 }
 function gitResult(root, args, options = {}) {
   return new Promise((resolve5) => {
-    const child = execFile(
-      "git",
+    runGit(
       ["-C", root, "-c", "core.quotePath=false", ...args],
-      { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 3e4, windowsHide: true, env: { ...process.env, ...options.env } },
-      (error, stdout, stderr) => resolve5({ code: error ? typeof error.code === "number" ? error.code : -1 : 0, stdout, stderr })
+      { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 3e4, env: { ...process.env, ...options.env } },
+      (error, stdout, stderr) => resolve5({ code: error ? typeof error.code === "number" ? error.code : -1 : 0, stdout, stderr }),
+      options.input
     );
-    child.stdin?.on("error", () => {
-    });
-    child.stdin?.end(options.input ?? "");
   });
 }
 var tryGit = (root, args) => git(root, args).then((out) => out, () => null);
 var splitNul = (out) => out ? out.split("\0").filter(Boolean) : [];
-async function currentBranch(root) {
-  const name = (await tryGit(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]))?.trim();
-  if (name) return name;
-  const sha = (await tryGit(root, ["rev-parse", "--short", "HEAD"]))?.trim();
-  return sha ? `detached@${sha}` : "no-commits";
+async function treeStatus(root) {
+  const out = await git(root, ["-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
+  const untracked = [];
+  const tracked = [];
+  let head = null;
+  let branch = "";
+  for (const line of splitNul(out)) {
+    if (line.startsWith("? ")) untracked.push(line.slice(2));
+    else if (line.startsWith("# branch.oid ")) head = line.slice(13) === "(initial)" ? null : line.slice(13);
+    else if (line.startsWith("# branch.head ")) branch = line.slice(14);
+    else if (/^[1u] /.test(line)) tracked.push(line.split(" ").slice(line[0] === "1" ? 8 : 10).join(" "));
+  }
+  if (branch === "(detached)") branch = head ? `detached@${(await tryGit(root, ["rev-parse", "--short", head]))?.trim() || head.slice(0, 7)}` : "no-commits";
+  const stamps = tracked.map((path) => {
+    const stat = statSync(join(root, path), { throwIfNoEntry: false });
+    return stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : "";
+  });
+  return { branch, head, untracked, state: [out, ...stamps].join("\n") };
 }
 async function gitUserName(root) {
   return (await tryGit(root, ["config", "--get", "user.name"]))?.trim() || null;
@@ -275,10 +325,13 @@ function roomFor(key2) {
 var MAIN_REFS = ["refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"];
 var DEVELOP_REFS = ["refs/remotes/origin/develop", "refs/remotes/origin/dev", "refs/heads/develop", "refs/heads/dev"];
 var lastTrunk = null;
-async function trunkOf(root) {
-  const head = await headCommit(root);
+async function trunkOf(root, knownHead) {
+  const [head, refs] = await Promise.all([
+    knownHead ?? headCommit(root),
+    tryGit(root, ["for-each-ref", "--format=%(refname) %(objectname) %(symref)", "refs/remotes/origin/HEAD", ...MAIN_REFS, ...DEVELOP_REFS])
+  ]);
   if (!head) return null;
-  const listed = await tryGit(root, ["for-each-ref", "--format=%(refname) %(objectname) %(symref)", "refs/remotes/origin/HEAD", ...MAIN_REFS, ...DEVELOP_REFS]) ?? "";
+  const listed = refs ?? "";
   const key2 = `${head}
 ${listed}`;
   if (lastTrunk?.key === key2) return lastTrunk.trunk;
@@ -319,11 +372,11 @@ ${listed}`;
   lastTrunk = { key: key2, trunk };
   return trunk;
 }
-var baseCommit = async (root) => (await trunkOf(root))?.base ?? null;
+var baseCommit = async (root, head) => (await trunkOf(root, head))?.base ?? null;
 var mainRef = async (root) => (await trunkOf(root))?.ref ?? null;
 async function changedFiles(root, base) {
-  const tracked = base ? splitNul(await tryGit(root, ["diff", "--name-only", "--no-renames", "-z", base, "--"])) : [];
-  return [.../* @__PURE__ */ new Set([...tracked.sort(), ...(await untrackedFiles(root)).sort()])];
+  const out = await tryGit(root, ["diff", "--name-only", "--no-renames", "-z", base, "--"]);
+  return out === null ? null : splitNul(out).sort();
 }
 async function isUnmerged(root, path) {
   return Boolean(await tryGit(root, ["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", path]));
@@ -491,7 +544,7 @@ async function fileHunks(root, base, files) {
     "--",
     ...files.slice(0, MAX_FILES_FOR_AREAS)
   ]);
-  return diff2 ? parseHunks(diff2, LIMITS.maxAreas, LIMITS.maxAreaLength) : /* @__PURE__ */ new Map();
+  return diff2 === null ? null : parseHunks(diff2, LIMITS.maxAreas, LIMITS.maxAreaLength);
 }
 async function commitsSince(root, commit, path) {
   const count2 = (await tryGit(root, ["rev-list", "--count", `${commit}..HEAD`, "--", path]))?.trim();
@@ -564,7 +617,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+48059683a9" : "dev";
+var BUILD = true ? "1.3.0+fcf40e4781" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -582,12 +635,12 @@ function readJson(path) {
   }
 }
 function ownFile(server) {
-  const file = readJson(join(homedir(), ".coop", "config.json"));
+  const file = readJson(join2(homedir(), ".coop", "config.json"));
   const own = (key2) => String(file[key2] ?? "").trim() || void 0;
   return own("server_url") && (!server || server === own("server_url")) ? own : () => void 0;
 }
 async function resolveConfig(repo) {
-  const shared2 = readJson(join(repo.root, ".coop.json"));
+  const shared2 = readJson(join2(repo.root, ".coop.json"));
   const named = env("COOP_SERVER") ?? option("server_url");
   const own = ownFile(named);
   const setting = (key2) => option(key2) ?? own(key2);
@@ -614,15 +667,15 @@ function settingsDigest(config) {
 }
 
 // packages/daemon/src/repo.ts
-import { readFileSync as readFileSync2, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join as join2, relative, resolve, sep } from "node:path";
+import { readFileSync as readFileSync2, realpathSync, statSync as statSync2 } from "node:fs";
+import { basename, dirname, isAbsolute, join as join3, relative, resolve, sep } from "node:path";
 function realPath(path) {
   const absolute = resolve(path);
   const missing = [];
   let current = absolute;
   for (; ; ) {
     try {
-      return join2(realpathSync(current), ...missing.reverse());
+      return join3(realpathSync(current), ...missing.reverse());
     } catch {
       const parent = dirname(current);
       if (parent === current) return absolute;
@@ -634,9 +687,9 @@ function realPath(path) {
 function findRepo(start) {
   let dir = realPath(start);
   for (; ; ) {
-    const dotGit = join2(dir, ".git");
+    const dotGit = join3(dir, ".git");
     try {
-      const stat = statSync(dotGit);
+      const stat = statSync2(dotGit);
       if (stat.isDirectory()) return { root: dir, gitDir: dotGit };
       if (stat.isFile()) {
         const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync2(dotGit, "utf8"));
@@ -657,12 +710,12 @@ function repoRelative(repo, file) {
   return posix4;
 }
 var placeOf = (repo) => realpathSync.native(repo.root);
-var stateDir = (repo) => join2(repo.gitDir, "coop");
-var statePath = (repo) => join2(stateDir(repo), "daemon.json");
-var lockPath = (repo) => join2(stateDir(repo), "daemon.lock");
-var logPath = (repo) => join2(stateDir(repo), "daemon.log");
-var clientIdPath = (repo) => join2(stateDir(repo), "client-id");
-var clientPlacePath = (repo) => join2(stateDir(repo), "client-place");
+var stateDir = (repo) => join3(repo.gitDir, "coop");
+var statePath = (repo) => join3(stateDir(repo), "daemon.json");
+var lockPath = (repo) => join3(stateDir(repo), "daemon.lock");
+var logPath = (repo) => join3(stateDir(repo), "daemon.log");
+var clientIdPath = (repo) => join3(stateDir(repo), "client-id");
+var clientPlacePath = (repo) => join3(stateDir(repo), "client-place");
 
 // packages/daemon/src/client.ts
 function readState(repo) {
@@ -743,17 +796,17 @@ function spawnDaemon(repo, script, origin) {
 var MAX_RESPAWNS = 2;
 async function ensureDaemon(repo, options) {
   const starting = options.settings !== void 0;
-  let running = await ping(repo, 300);
-  for (let wait = 0; starting && running?.build === BUILD && !running.settings && wait < 25; wait++) {
+  let running2 = await ping(repo, 300);
+  for (let wait = 0; starting && running2?.build === BUILD && !running2.settings && wait < 25; wait++) {
     await sleep(40);
-    running = await ping(repo, 200);
+    running2 = await ping(repo, 200);
   }
   const fits = (found) => (starting ? found.build === BUILD && found.settings === options.settings : serves(found.build)) && (options.origin === "command" || found.origin !== "command");
-  if (running && fits(running)) return running.state;
-  if (!options.start) return running?.state ?? null;
+  if (running2 && fits(running2)) return running2.state;
+  if (!options.start) return running2?.state ?? null;
   const script = process.argv[1];
   if (!script) return null;
-  if (running) await request(running.state, "POST", "/stop", void 0, 300).catch(() => null);
+  if (running2) await request(running2.state, "POST", "/stop", void 0, 300).catch(() => null);
   spawnDaemon(repo, script, options.origin);
   let respawns = 0;
   let spawnedAt = Date.now();
@@ -761,7 +814,7 @@ async function ensureDaemon(repo, options) {
   while (Date.now() < deadline) {
     await sleep(40);
     let found = await ping(repo, 200);
-    if (found && found.state.pid === running?.state.pid) found = null;
+    if (found && found.state.pid === running2?.state.pid) found = null;
     if (found && fits(found)) return found.state;
     if (!starting) continue;
     if (found?.origin === "start" && found.build === BUILD && found.settings) return found.state;
@@ -805,9 +858,9 @@ function symbolsAt(info, ranges, limit = 24) {
 
 // packages/daemon/src/daemon.ts
 import { createHash as createHash5, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync6, statSync as statSync3, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { appendFileSync, existsSync as existsSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync6, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { createServer } from "node:http";
-import { basename as basename2, join as join7 } from "node:path";
+import { basename as basename2, join as join8 } from "node:path";
 
 // packages/graph/src/resolve.ts
 import { posix } from "node:path";
@@ -856,14 +909,13 @@ function resolveAmong(from, specifier, candidates, aliases) {
 
 // packages/daemon/src/codegraph.ts
 import { createHash as createHash3 } from "node:crypto";
-import { readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
-import { join as join4, posix as posix2 } from "node:path";
+import { readFileSync as readFileSync4, statSync as statSync3 } from "node:fs";
+import { join as join5, posix as posix2 } from "node:path";
 
 // packages/daemon/src/merge.ts
-import { execFile as execFile2 } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 var MARKER = 15;
 var OURS = `${"<".repeat(MARKER)} `;
 var SPLIT = "=".repeat(MARKER);
@@ -926,11 +978,11 @@ async function mergeFile(mine, base, theirs, flags = []) {
   return { conflicts, merged: same.back(merged) };
 }
 function mergeTexts(mine, base, theirs, flags = []) {
-  const dir = mkdtempSync(join3(tmpdir(), "coop-merge-"));
-  const files = ["mine", "base", "theirs"].map((name) => join3(dir, name));
+  const dir = mkdtempSync(join4(tmpdir(), "coop-merge-"));
+  const files = ["mine", "base", "theirs"].map((name) => join4(dir, name));
   [mine, base, theirs].forEach((text2, i) => writeFileSync(files[i], text2, { mode: 384 }));
   return new Promise((resolve5, reject) => {
-    execFile2("git", ["merge-file", "-p", ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+    runGit(["merge-file", "-p", ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
       rmSync(dir, { recursive: true, force: true });
       const status3 = error ? typeof error.code === "number" ? error.code : -1 : 0;
       if (status3 < 0 || status3 > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
@@ -1017,7 +1069,7 @@ function parseLooseJson(text2) {
   return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
 }
 function readOptions(root, file, depth = 0) {
-  const config = parseLooseJson(readFileSync4(join4(root, file), "utf8"));
+  const config = parseLooseJson(readFileSync4(join5(root, file), "utf8"));
   const dir = posix2.dirname(file);
   const merged = {};
   for (const parent of [config.extends].flat()) {
@@ -1156,7 +1208,7 @@ var LocalGraph = class _LocalGraph {
     return found;
   }
   mayExport(path, name) {
-    const exports = this.inspect(path, readFileSync4(join4(this.repo.root, path), "utf8"), "exports")?.namedExports;
+    const exports = this.inspect(path, readFileSync4(join5(this.repo.root, path), "utf8"), "exports")?.namedExports;
     return !exports || exports.has(name) || exports.has("*");
   }
   /** Only report names present here and absent there. A star re-export could still supply a name. */
@@ -1235,7 +1287,7 @@ var LocalGraph = class _LocalGraph {
   refresh(path) {
     let signature;
     try {
-      const stat = statSync2(join4(this.repo.root, path));
+      const stat = statSync3(join5(this.repo.root, path));
       if (!stat.isFile() || stat.size > MAX_SOURCE_BYTES) throw new Error("not a source file");
       signature = `${stat.mtimeMs}:${stat.size}`;
     } catch {
@@ -1247,7 +1299,7 @@ var LocalGraph = class _LocalGraph {
     this.stats.set(path, signature);
     let info = null;
     try {
-      info = this.extract(path, readFileSync4(join4(this.repo.root, path), "utf8"));
+      info = this.extract(path, readFileSync4(join5(this.repo.root, path), "utf8"));
     } catch (error) {
       this.log(`could not parse ${path}: ${String(error)}`);
     }
@@ -1307,7 +1359,7 @@ var LocalGraph = class _LocalGraph {
     if (edits.length === 0 && known.length === 0) return null;
     let text2;
     try {
-      text2 = readFileSync4(join4(this.repo.root, path), "utf8");
+      text2 = readFileSync4(join5(this.repo.root, path), "utf8");
     } catch {
       return null;
     }
@@ -1373,11 +1425,11 @@ var LocalGraph = class _LocalGraph {
 // packages/daemon/src/stack.ts
 import { createHash as createHash4 } from "node:crypto";
 import { mkdirSync as mkdirSync3, readFileSync as readFileSync5, readdirSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join6, posix as posix3 } from "node:path";
+import { join as join7, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
 import { accessSync, chmodSync, constants, linkSync, lstatSync, mkdirSync as mkdirSync2, mkdtempSync as mkdtempSync2, renameSync, rmdirSync, rmSync as rmSync2, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname as dirname2, join as join5, relative as relative2 } from "node:path";
+import { dirname as dirname2, join as join6, relative as relative2 } from "node:path";
 function writeBatch(root, files, log) {
   const cleanup = [];
   const ensureDirectory = (dir, mode) => {
@@ -1399,9 +1451,9 @@ function writeBatch(root, files, log) {
       if (!(original.mode & 146)) throw new Error("read-only file");
       accessSync(file, constants.W_OK);
     }
-    const dir = mkdtempSync2(join5(parent, ".coop-"));
-    const next = join5(dir, "next");
-    const backup = join5(dir, "original");
+    const dir = mkdtempSync2(join6(parent, ".coop-"));
+    const next = join6(dir, "next");
+    const backup = join6(dir, "original");
     let installed = false;
     cleanup.push((rollback) => {
       if (rollback && installed) {
@@ -1471,8 +1523,8 @@ var Stack = class {
   constructor(repo, log) {
     this.repo = repo;
     this.log = log;
-    this.file = join6(stateDir(repo), "stack.json");
-    this.snapshots = join6(stateDir(repo), "snapshots");
+    this.file = join7(stateDir(repo), "stack.json");
+    this.snapshots = join7(stateDir(repo), "snapshots");
     this.load();
   }
   load() {
@@ -1538,7 +1590,7 @@ var Stack = class {
         for (const item of entry.served) used.add(item.hash);
         for (const item of [...entry.adopted, ...entry.served]) for (const hash of item.under) used.add(hash);
       }
-      for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync2(join6(this.snapshots, name));
+      for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync2(join7(this.snapshots, name));
     } catch (error) {
       this.log(`could not remove old snapshots: ${String(error)}`);
     }
@@ -1558,7 +1610,7 @@ var Stack = class {
   // ---- the texts ------------------------------------------------------------------------------
   /** Where a snapshot is kept on disk: a plain file, readable by this user only. */
   snapshotPath(hash) {
-    return join6(this.snapshots, isSnapshotHash(hash) ? hash : "none");
+    return join7(this.snapshots, isSnapshotHash(hash) ? hash : "none");
   }
   /** The exact text a hash names; null when this checkout does not hold it. */
   snapshot(hash) {
@@ -1598,8 +1650,8 @@ var Stack = class {
     const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
     const changes = [];
     for (const { path, text: text2, remove } of files) {
-      if (remove) changes.push({ file: join6(this.repo.root, path), text: null });
-      else if (text2 !== null) changes.push({ file: join6(this.repo.root, path), text: text2 });
+      if (remove) changes.push({ file: join7(this.repo.root, path), text: null });
+      else if (text2 !== null) changes.push({ file: join7(this.repo.root, path), text: text2 });
     }
     const paths = new Set(files.map((file) => file.path));
     const at = Date.now();
@@ -1709,7 +1761,7 @@ var Stack = class {
       if (text2 !== null) files.set(item.path, asFile(text2));
       else this.log(`the version of ${item.path} taken from ${item.user} is gone from this checkout: it counts as your own change now`);
     }
-    const commit = await commitWithFiles(this.repo.root, fork, files, `coop: what ${branch} is built on (main, with ${files.size} file(s) of a teammate's unmerged work)`, join6(stateDir(this.repo), "base.index"));
+    const commit = await commitWithFiles(this.repo.root, fork, files, `coop: what ${branch} is built on (main, with ${files.size} file(s) of a teammate's unmerged work)`, join7(stateDir(this.repo), "base.index"));
     if (!commit) {
       this.log(`could not write the base of ${branch}: its changes are measured against main`);
       return fork;
@@ -2682,7 +2734,9 @@ var MAX_IMPORT_SOURCES = 3;
 var GAVE_RECENTLY_MS = 6e4;
 var ADOPTED_CHECK_DEBOUNCE_MS = 600;
 var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md)(\/|$)/i;
-var MAX_THEIR_VERSIONS = 40;
+var MAX_THEIR_VERSIONS = 200;
+var MAX_FILE_STEPS = 40;
+var LIMIT_SAID_MS = 60 * 6e4;
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 function acquireLock(repo) {
   const path = lockPath(repo);
@@ -2691,7 +2745,7 @@ function acquireLock(repo) {
     return true;
   } catch {
     try {
-      if (Date.now() - statSync3(path).mtimeMs < LOCK_GRACE_MS) return false;
+      if (Date.now() - statSync4(path).mtimeMs < LOCK_GRACE_MS) return false;
     } catch {
     }
     writeFileSync4(path, String(process.pid));
@@ -2746,7 +2800,7 @@ async function runDaemon(repo, origin) {
     }
   };
   try {
-    if (statSync3(logPath(repo)).size > MAX_LOG_BYTES) writeFileSync4(logPath(repo), "");
+    if (statSync4(logPath(repo)).size > MAX_LOG_BYTES) writeFileSync4(logPath(repo), "");
   } catch {
   }
   const secret = randomBytes(24).toString("hex");
@@ -2776,7 +2830,8 @@ async function runDaemon(repo, origin) {
   const triedAt = /* @__PURE__ */ new Map();
   const trialTimers = /* @__PURE__ */ new Map();
   const ownTouched = /* @__PURE__ */ new Map();
-  let trialQueue = Promise.resolve();
+  const trialQueues = /* @__PURE__ */ new Map();
+  let limitSaidAt = 0;
   let trialSeq = 0;
   let head = null;
   let config = null;
@@ -2808,7 +2863,7 @@ async function runDaemon(repo, origin) {
   let lastPlanPublished = "";
   let lastActivity = Date.now();
   const serverNow = () => Date.now() + clockOffset;
-  const memoryPath = join7(stateDir(repo), "memory.json");
+  const memoryPath = join8(stateDir(repo), "memory.json");
   const remember = () => {
     try {
       const saved = {
@@ -2823,7 +2878,7 @@ async function runDaemon(repo, origin) {
   };
   const recall = () => {
     try {
-      if (Date.now() - statSync3(memoryPath).mtimeMs > REMEMBER_MS) return;
+      if (Date.now() - statSync4(memoryPath).mtimeMs > REMEMBER_MS) return;
       const saved = JSON.parse(readFileSync6(memoryPath, "utf8"));
       if (saved.root !== void 0 && saved.root !== place) return;
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
@@ -2902,38 +2957,46 @@ async function runDaemon(repo, origin) {
     });
     return scanNext;
   };
+  let diffed = null;
   const scanOnce = async () => {
     try {
-      const [branch, fork] = await Promise.all([currentBranch(repo.root), baseCommit(repo.root)]);
+      const asked = treeStatus(repo.root);
+      const [{ branch, head: at, untracked, state: state2 }, fork] = await Promise.all([asked, baseCommit(repo.root, asked.then((status3) => status3.head))]);
+      head = at;
       if (fork) await settleLanded(branch, fork);
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
       ownFork = fork;
-      let files = await changedFiles(repo.root, base);
+      const key3 = `${base}
+${state2}`;
+      const known = diffed?.key === key3 ? diffed : null;
+      const tracked = known || !base ? [] : await changedFiles(repo.root, base);
+      let files = known?.files ?? [.../* @__PURE__ */ new Set([...tracked ?? [], ...untracked.sort()])];
       const cut = files.length > LIMITS.maxLights;
       if (cut) {
         if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first`);
         files = [...files.filter((path) => written.has(path)), ...files.filter((path) => !written.has(path))].slice(0, LIMITS.maxLights);
       }
       wasCut = cut;
-      const hunks = base ? await fileHunks(repo.root, base, files) : /* @__PURE__ */ new Map();
+      const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : /* @__PURE__ */ new Map());
+      diffed = tracked && read && !cut ? { key: key3, files, hunks: read } : null;
+      const hunks = new Map(read);
       const taken = stack.adopted(branch);
       if (taken.length > 0) {
-        const untracked = new Set(await untrackedFiles(repo.root));
+        const loose = new Set(untracked);
         for (const item of taken) {
-          if (!untracked.has(item.path) || item.baseHash === GONE_HASH) continue;
+          if (!loose.has(item.path) || item.baseHash === GONE_HASH) continue;
           const disk = readOwn(item.path);
           if ("error" in disk || disk.text === null) continue;
           hunks.delete(item.path);
           if (snapshotHash(disk.text) === item.baseHash) files = files.filter((path) => path !== item.path);
           else {
-            const changed = await hunksBetween(repo.root, stack.snapshotPath(item.baseHash), join7(repo.root, item.path));
+            const changed = await hunksBetween(repo.root, stack.snapshotPath(item.baseHash), join8(repo.root, item.path));
             if (changed) hunks.set(item.path, changed);
           }
         }
       }
       const symbols = /* @__PURE__ */ new Map();
-      head = await headCommit(repo.root);
       if (code) {
         if (head !== graphHead || Date.now() - graphSyncedAt > GRAPH_SYNC_MS) {
           graphHead = head;
@@ -2949,7 +3012,7 @@ async function runDaemon(repo, origin) {
       const lights = files.map((path) => {
         let modified;
         try {
-          modified = statSync3(join7(repo.root, path)).mtimeMs;
+          modified = statSync4(join8(repo.root, path)).mtimeMs;
           deletedAt.delete(path);
         } catch {
           modified = deletedAt.get(path) ?? now;
@@ -3127,8 +3190,8 @@ async function runDaemon(repo, origin) {
       }
       case "code-reply": {
         const answer = sanitizeCodeReply(message);
-        const waiting = answer ? awaitingCode.get(answer.id) : void 0;
-        if (answer && waiting && waiting.from === message.from) waiting.done(answer);
+        const waiting2 = answer ? awaitingCode.get(answer.id) : void 0;
+        if (answer && waiting2 && waiting2.from === message.from) waiting2.done(answer);
         break;
       }
       case "welcome":
@@ -3488,7 +3551,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         let planNote;
         if (EDIT_TOOLS.has(tool) && typeof file === "string" && isPlanFile(file)) {
           try {
-            if (statSync3(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(sessionId, readFileSync6(file, "utf8"));
+            if (statSync4(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(sessionId, readFileSync6(file, "utf8"));
           } catch (error) {
             log(`could not read plan file: ${String(error)}`);
           }
@@ -3518,7 +3581,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const sleep2 = (ms) => new Promise((resolve5) => setTimeout(resolve5, ms));
   const digest = (text2) => createHash5("sha1").update(text2).digest("base64url");
   const readOwn = (path) => {
-    const full = join7(repo.root, path);
+    const full = join8(repo.root, path);
     try {
       const stat = lstatSync2(full);
       if (!stat.isFile()) return { error: "not a regular file" };
@@ -3580,7 +3643,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const taken = status3 === "added" ? stack.adopted(own.branch).find((item) => item.path === request2.path) : void 0;
     const snapshot = taken ? stack.snapshot(taken.baseHash) : null;
     if (request2.want === "diff" && (status3 === "modified" || taken && snapshot && snapshot !== GONE)) {
-      const diff2 = taken ? await diffBetween(repo.root, stack.snapshotPath(taken.baseHash), join7(repo.root, request2.path), request2.path) : await fileDiff(repo.root, ownBase ?? base, request2.path) ?? "";
+      const diff2 = taken ? await diffBetween(repo.root, stack.snapshotPath(taken.baseHash), join8(repo.root, request2.path), request2.path) : await fileDiff(repo.root, ownBase ?? base, request2.path) ?? "";
       const cut = Buffer.byteLength(diff2) > LIMITS.maxCodeBytes;
       return send({ ok: true, status: "modified", base, text: cut ? diff2.slice(0, LIMITS.maxCodeBytes / 4) : diff2, truncated: cut });
     }
@@ -3622,6 +3685,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (asked) return asked;
     const asking = askCode(peer, light.path, "", "text").then((answer) => {
       fetching.delete(flight);
+      if (!answer.ok && answer.error.startsWith("limit reached") && Date.now() - limitSaidAt > LIMIT_SAID_MS) {
+        limitSaidAt = Date.now();
+        log(`the relay refused a request for ${peer.user}'s ${light.path}: ${answer.error}`);
+        addNotice(`limit|${limitSaidAt}`, "coop: the relay's hourly limit on requests for teammates' code is reached. Until it frees up, some edits here are not tried against teammates' latest versions, so a conflict with them may go unsaid. `coop who` still shows who is changing what.");
+      }
       if (!unanswered.has(answer)) {
         theirVersions.delete(key3);
         if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value);
@@ -3658,19 +3726,23 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const toLf = (text2) => text2?.replace(/\r\n/g, "\n") ?? null;
   const sameText = (base, theirs) => toLf(base) === (theirs.status === "deleted" ? null : toLf(theirs.text));
-  const sharedBase = async (path, theirs, peer) => {
+  const startOf = (path) => {
+    let asked;
+    return () => asked ??= baseCommit(repo.root).then(async (ours) => ({ ours, text: ours ? await fileAt(repo.root, ours, path) : null }));
+  };
+  const sharedBase = async (path, theirs, peer, startHere = startOf(path)) => {
     const snapshot = sharedSnapshot(path, peer);
     if (snapshot !== void 0) return snapshot;
-    const ours = await baseCommit(repo.root);
+    const { ours, text: atOurs } = await startHere();
     if (!ours) return null;
-    if (!theirs.base || ours === theirs.base) return fileAt(repo.root, ours, path);
+    if (!theirs.base || ours === theirs.base) return atOurs;
     const from = await commonBase(repo.root, ours, theirs.base) ?? ours;
     const start = await fileAt(repo.root, from, path);
     const to = from === ours ? await headCommit(repo.root) ?? ours : ours;
     const range = `${from}..${to}|${path}`;
     let steps = fileStepsOf.get(range);
     if (!steps) {
-      if (fileStepsOf.size >= MAX_THEIR_VERSIONS) fileStepsOf.delete(fileStepsOf.keys().next().value);
+      if (fileStepsOf.size >= MAX_FILE_STEPS) fileStepsOf.delete(fileStepsOf.keys().next().value);
       fileStepsOf.set(range, steps = fileSteps(repo.root, from, to, path));
     }
     const text2 = theirs.status === "deleted" ? null : toLf(theirs.text);
@@ -3688,24 +3760,24 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return base;
   };
   const landedHere = async (path) => {
-    const found = [];
-    for (const { peer, light } of sharingOn(path)) {
+    const start = startOf(path);
+    const here = async ({ peer, light }) => {
       const kept = theirVersions.get(`${peer.clientId}|${path}`);
-      if (kept?.touchedAt !== light.touchedAt || !kept.reply.ok || kept.reply.base === ownFork || sharedSnapshot(path, peer) !== void 0) continue;
+      if (kept?.touchedAt !== light.touchedAt || !kept.reply.ok || kept.reply.base === ownFork || sharedSnapshot(path, peer) !== void 0) return [];
       const on = `${ownFork}|${head}`;
       let known = landedOn.get(kept.reply);
-      if (known?.on !== on) landedOn.set(kept.reply, known = { on, here: sameText(await sharedBase(path, kept.reply, peer), kept.reply) });
-      if (known.here) found.push(peer.clientId);
-    }
-    return found;
+      if (known?.on !== on) landedOn.set(kept.reply, known = { on, here: sameText(await sharedBase(path, kept.reply, peer, start), kept.reply) });
+      return known.here ? [peer.clientId] : [];
+    };
+    return (await Promise.all(sharingOn(path).map(here))).flat();
   };
   const noteLanded = (paths, deadline, note) => {
     const look = async () => {
-      for (const path of paths) for (const id of await landedHere(path)) note(id, path);
+      await Promise.all([...paths].map(async (path) => (await landedHere(path)).forEach((id) => note(id, path))));
     };
     return Promise.race([look().catch((error) => log(`could not tell what of teammates' work is on main: ${String(error)}`)), deadline]);
   };
-  const tryMerge = async (path, mine, theirs, peer) => trialMerge(mine, await sharedBase(path, theirs, peer), theirs.status === "deleted" ? null : theirs.text);
+  const tryMerge = async (path, mine, theirs, peer, start = startOf(path)) => trialMerge(mine, await sharedBase(path, theirs, peer, start), theirs.status === "deleted" ? null : theirs.text);
   const conflictCount = (trial) => trial.whole ? 1 : trial.conflicts.length;
   const located = (path, conflicts) => {
     code?.refresh(path);
@@ -3713,16 +3785,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return conflicts.map((conflict) => ({ ...conflict, symbols: info && conflict.lines ? symbolsAt(info, [conflict.lines], 4) : [] }));
   };
   const runTrials = async (path, afterOwnEdit = false) => {
-    for (const { peer, light } of sharingOn(path)) {
+    const mine = readOwn(path);
+    if ("error" in mine) return;
+    const start = startOf(path);
+    const tryOne = async ({ peer, light }) => {
       const key3 = `${peer.clientId}|${path}`;
-      const mine = readOwn(path);
-      if ("error" in mine) continue;
       const theirs = await theirVersion(peer, light);
-      if (!theirs.ok) continue;
+      if (!theirs.ok) return;
       const shared2 = sharedSnapshot(path, peer);
       const state2 = `${digest(mine.text ?? "\0")}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${ownFork}`;
-      if (triedAt.get(key3) === state2) continue;
-      const trial = await tryMerge(path, mine.text, theirs, peer);
+      if (triedAt.get(key3) === state2) return;
+      const trial = await tryMerge(path, mine.text, theirs, peer, start);
       triedAt.set(key3, state2);
       const report = {
         path,
@@ -3749,11 +3822,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
         notices = notices.filter((n) => !n.id.startsWith(prefix));
         addNotice(`${prefix}${++trialSeq}`, note, count2 > 0);
       }
-    }
+    };
+    await Promise.all(sharingOn(path).map((one) => tryOne(one).catch((error) => log(`trial merge of ${path} with ${one.peer.user} failed: ${String(error)}`))));
   };
   const trialsFor = (path, afterOwnEdit = false) => {
-    const run = trialQueue.then(() => runTrials(path, afterOwnEdit)).catch((error) => log(`trial merge of ${path} failed: ${String(error)}`));
-    trialQueue = run;
+    const run = (trialQueues.get(path) ?? Promise.resolve()).then(() => runTrials(path, afterOwnEdit)).catch((error) => log(`trial merge of ${path} failed: ${String(error)}`)).finally(() => {
+      if (trialQueues.get(path) === run) trialQueues.delete(path);
+    });
+    trialQueues.set(path, run);
     return run;
   };
   const queueTrial = (path) => {
@@ -3924,16 +4000,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if ("error" in mine) return forecasts;
     const next = afterEdit(tool, input, mine.text);
     if (next === void 0 || Buffer.byteLength(next ?? "") > LIMITS.maxCodeBytes) return forecasts;
+    const start = startOf(path);
     await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
         if (!theirs.ok) return;
-        const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer), tryMerge(path, next, theirs, peer)]);
+        const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer, start), tryMerge(path, next, theirs, peer, start)]);
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join("\n")));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join("\n")));
         let rewrite;
         if (!after.whole && after.conflicts.length > before.conflicts.length && theirs.status !== "deleted") {
-          const base = await sharedBase(path, theirs, peer);
+          const base = await sharedBase(path, theirs, peer, start);
           rewrite = base === null || next === null ? "mine" : await collision(next, base, theirs.text).catch(() => void 0);
         }
         forecasts.set(peer.clientId, {
@@ -3993,18 +4070,18 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const paths = own.lights.filter((light) => light.kind === "edit" && (!wanted || light.path === wanted)).map((light) => light.path);
     const files = [];
     for (const path of paths) {
-      for (const { peer, light } of sharingOn(path, Infinity)) {
-        if (from && peer.user.toLowerCase() !== from.toLowerCase()) continue;
-        if (files.length >= MAX_GRAPH_LIST) break;
+      const start = startOf(path);
+      const check = async ({ peer, light }) => {
         const mine = readOwn(path);
         const theirs = "error" in mine ? null : await theirVersion(peer, light);
         if ("error" in mine || !theirs?.ok) {
-          files.push({ path, user: peer.user, error: "error" in mine ? `your ${path} is ${mine.error}` : theirs?.error ?? "no answer", conflicts: [] });
-          continue;
+          return { path, user: peer.user, error: "error" in mine ? `your ${path} is ${mine.error}` : theirs?.error ?? "no answer", conflicts: [] };
         }
-        const trial = await tryMerge(path, mine.text, theirs, peer);
-        files.push({ path, user: peer.user, ...trial.whole ? { whole: trial.whole } : {}, conflicts: located(path, trial.conflicts) });
-      }
+        const trial = await tryMerge(path, mine.text, theirs, peer, start);
+        return { path, user: peer.user, ...trial.whole ? { whole: trial.whole } : {}, conflicts: located(path, trial.conflicts) };
+      };
+      const asked = sharingOn(path, Infinity).filter(({ peer }) => !from || peer.user.toLowerCase() === from.toLowerCase());
+      files.push(...await Promise.all(asked.slice(0, MAX_GRAPH_LIST - files.length).map(check)));
     }
     if (files.length > 0) return { files };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : "you have no unmerged changes", files };
@@ -4018,9 +4095,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!path || path.startsWith("/") || path.includes("\\") || path.split("/").some((part) => part === "" || part === "." || part === "..")) return "is not a path inside this repository";
     if (NEVER_ADOPTED.test(path)) return "is a hidden file or one an agent reads as instructions: coop never writes those from another machine";
     if (secretFile(path)) return "looks like it holds secrets: coop never writes it";
-    if (repoRelative(repo, join7(repo.root, path)) !== path) return "leads out of this repository through a link";
+    if (repoRelative(repo, join8(repo.root, path)) !== path) return "leads out of this repository through a link";
     try {
-      if (!lstatSync2(join7(repo.root, path)).isFile()) return "is not a regular file here";
+      if (!lstatSync2(join8(repo.root, path)).isFile()) return "is not a regular file here";
     } catch {
     }
     return null;
@@ -4320,7 +4397,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const item = theirs.get(path);
       const disk = readOwn(path);
       if (!item || "error" in disk || disk.text === null || snapshotHash(disk.text) === item.baseHash) continue;
-      const changed = await diffBetween(repo.root, stack.snapshotPath(item.baseHash), join7(repo.root, path), path);
+      const changed = await diffBetween(repo.root, stack.snapshotPath(item.baseHash), join8(repo.root, path), path);
       if (changed) parts.push(stat ? ` ${path} (a new file of ${item.user}'s, changed here)
 ` : changed);
     }
@@ -4369,7 +4446,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     for (const own2 of [false, true]) {
       const [users, sources, side] = own2 ? [mine, brought, head2] : [brought, mine, theirs];
       const before = /* @__PURE__ */ new Map();
-      const gone = new Set([...sources].filter((path) => !existsSync(join7(repo.root, path))));
+      const gone = new Set([...sources].filter((path) => !existsSync2(join8(repo.root, path))));
       for (const path of [...users].slice(0, MAX_MERGED_READ)) {
         const file = readOwn(path);
         if ("error" in file || file.text === null) continue;
@@ -4452,7 +4529,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (landed.length === 0) {
       return result({ status: "waiting", files, error: `none of the work this branch shares with ${[...new Set(known.map((item) => item.user))].join(", ")} is on ${name} yet` });
     }
-    const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join7(stateDir(repo), "restack.index"));
+    const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join8(stateDir(repo), "restack.index"));
     if (!base) return refuse("could not write the merge base (see the daemon log)", { onto: name, files });
     const merged = await gitResult(repo.root, ["merge-tree", "--write-tree", `--merge-base=${base}`, head2, theirs], { timeoutMs: 6e4 });
     const tree = merged.stdout.split("\n")[0]?.trim() ?? "";
@@ -4484,7 +4561,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     if (commit.code !== 0) return refuse(`could not write the merge commit: ${commit.stderr.trim().split("\n")[0] ?? ""}`, { onto: name, files });
     const moved = await gitResult(repo.root, ["merge", "--ff-only", "--quiet", commit.stdout.trim()], { timeoutMs: 6e4 });
     if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().split("\n")[0] ?? ""}`, { onto: name, files });
-    const waiting = [];
+    const waiting2 = [];
     for (const item of taken) {
       const versions = stack.versions(item.under, item.baseHash);
       const count2 = lower.get(item.path);
@@ -4499,9 +4576,9 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
           if (!merged2.conflicts) moved2.push(merged2.merged);
         }
       }
-      if (moved2.length === versions.length - count2) waiting.push({ path: item.path, text: moved2.pop(), under: moved2 });
+      if (moved2.length === versions.length - count2) waiting2.push({ path: item.path, text: moved2.pop(), under: moved2 });
     }
-    if (waiting.length) stack.refork(branch, theirs, waiting);
+    if (waiting2.length) stack.refork(branch, theirs, waiting2);
     stack.settle(branch, landed);
     log(`stack: ${branch} restacked on ${name} (${commit.stdout.trim().slice(0, 10)}), ${bases.size} shared file(s)`);
     lastPublished = "";
@@ -4621,7 +4698,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   let viewPage = null;
   const readViewPage = () => {
     const file = new URL("./view.html", import.meta.url);
-    const mtime = statSync3(file).mtimeMs;
+    const mtime = statSync4(file).mtimeMs;
     if (viewPage?.mtime !== mtime) viewPage = { html: readFileSync6(file, "utf8"), mtime };
     return viewPage.html;
   };
@@ -4763,6 +4840,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   const state = { pid: process.pid, port: http.address().port, secret, build: BUILD, root: place };
   writeFileSync4(statePath(repo), JSON.stringify(state), { mode: 384 });
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === "start" ? "a session starting" : `a ${origin}`})`);
+  void findGit();
   recall();
   config = await resolveConfig(repo);
   settings = settingsDigest(config);
@@ -5474,12 +5552,12 @@ async function restack(args) {
     return `  ${file.path}  ${whose}: ${file.landed ? `on ${r.onto}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
   });
   if (r.ok) {
-    const waiting = r.files.filter((file) => !file.landed).length;
+    const waiting2 = r.files.filter((file) => !file.landed).length;
     console.log(
       [
         `coop: merged ${r.onto} into your branch (${(r.commit ?? "").slice(0, 10)}), on top of the versions that were shared:`,
         ...shared2,
-        `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` + (waiting ? ` ${count(waiting, "file")} still wait${waiting === 1 ? "s" : ""} for the other branch.` : ""),
+        `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` + (waiting2 ? ` ${count(waiting2, "file")} still wait${waiting2 === 1 ? "s" : ""} for the other branch.` : ""),
         ...r.carried.length ? [
           `${r.carried.join(", ")}: changed by ${[...new Set(r.files.filter((file) => r.carried.includes(file.path)).map((file) => file.user))].join(", ")}, deleted or moved on your branch. The merge keeps your deletion, so their changes there are in the result only if they were carried over by hand into your files. What they changed: git diff ${(r.fork ?? "").slice(0, 12)} ${r.onto} -- ${r.carried.map(shellPath).join(" ")}. Check that it is all in your files, and tell your user which files these are and where their changes went.`
         ] : [],

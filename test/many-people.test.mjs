@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { repoKey, roomFor } from '../packages/daemon/src/git.ts';
 import { gateEdit, gatePlan, hitsOn, newSessionState, noteRead } from '../packages/daemon/src/policy.ts';
 import { Relay } from '../packages/daemon/src/relay.ts';
-import { PROTOCOL_VERSION } from '../packages/protocol/src/index.ts';
+import { LIMITS, PROTOCOL_VERSION } from '../packages/protocol/src/index.ts';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const NOW = 10_000_000;
@@ -34,15 +34,17 @@ async function setup(t, files) {
   const room = roomFor(await repoKey(alice.clone));
   const base = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
   await alice.hook('SessionStart');
-  const teammate = (user, texts) => {
+  /** `answer`: what their checkout replies to a request for code instead of its version, null for never. */
+  const teammate = (user, texts, { delay = 0, answer } = {}) => {
     const lights = Object.keys(texts).map((path) => ({ nodeId: path, path, kind: 'edit', areas: [], touchedAt: Date.now() - 60 * 60_000 }));
     const link = new Relay(relay.url, { t: 'hello', v: PROTOCOL_VERSION, room, token: TOKEN, clientId: `client-${user}`, user }, {
       log: () => {},
       onDown: () => {},
       onMessage: (message) => {
         if (message.t === 'welcome') link.send({ t: 'presence', branch: `feat/${user}`, what: '', code: true, version: 1, lights });
-        if (message.t === 'code-request') {
-          link.send({ t: 'code-reply', to: message.from, id: message.id, ok: true, error: '', path: message.path, symbol: '', status: files[message.path] ? 'modified' : 'added', base, text: texts[message.path], lines: null, truncated: false });
+        if (message.t === 'code-request' && answer !== null) {
+          const reply = { t: 'code-reply', to: message.from, id: message.id, ok: true, error: '', path: message.path, symbol: '', status: files[message.path] ? 'modified' : 'added', base, text: texts[message.path], lines: null, truncated: false, ...answer };
+          setTimeout(() => link.send(reply), delay);
         }
       },
     });
@@ -50,7 +52,7 @@ async function setup(t, files) {
     links.push(link);
     return waitFor(async () => (await alice.who()).peers.some((peer) => peer.user === user && peer.lights.length), { what: `${user} on the board` });
   };
-  return { alice, teammate };
+  return { alice, teammate, relay, room };
 }
 
 test('what an agent is told about a file does not grow with the people on it, and a team of five is named in full', () => {
@@ -111,4 +113,46 @@ test('five people on one file: the edit is tried against all four others, and me
   assert.match(stdout, /bob's unmerged version: merges cleanly/);
   assert.match(stdout, /frank's unmerged version: 1 conflict/);
   assert.match((await alice.coop('merge-check', '--from', 'frank')).stdout, /1 conflict/);
+});
+
+test('after an edit, slow teammates are tried in the time of one, and one who does not answer hides nobody', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  const theirs = (user) => ({ [FILE]: START.replace('  row10,', `  ${user},`) });
+  // First on the board, so first to be asked.
+  await teammate('mute', theirs('mute'), { answer: null });
+  for (const user of ['bob', 'carol', 'dave']) await teammate(user, theirs(user), { delay: 450 });
+  writeFileSync(join(alice.clone, FILE), START.replace('  row10,', '  mine,'));
+  // The hook waits 1.2 seconds: one after another, not even the second answer would be in.
+  const said = JSON.stringify((await alice.hook('PostToolUse', { tool: 'Edit', file: FILE })).json);
+  for (const user of ['bob', 'carol', 'dave']) assert.match(said, new RegExp(`${user}\\b`));
+});
+
+test('when the relay refuses more code requests, the agent is told once that edits are not tried', async (t) => {
+  const { alice, teammate, relay, room } = await setup(t, { [FILE]: START });
+  // The relay's own words, once a checkout has asked for as much as it may.
+  const refused = await new Promise((resolve) => {
+    let answers = 0;
+    const link = new Relay(relay.url, { t: 'hello', v: PROTOCOL_VERSION, room, token: TOKEN, clientId: 'client-greedy', user: 'greedy' }, {
+      log: () => {},
+      onDown: () => {},
+      onMessage: (message) => {
+        const ask = () => link.send({ t: 'code-request', to: 'client-nobody', id: `request-${answers}`, path: FILE, symbol: '', want: 'text' });
+        if (message.t === 'welcome') ask();
+        if (message.t !== 'code-reply') return;
+        answers++;
+        if (/not connected/.test(message.error)) return ask();
+        link.stop();
+        resolve({ answers, error: message.error });
+      },
+    });
+    link.start();
+  });
+  assert.equal(refused.answers, LIMITS.maxCodeRequestsPerHour + 1);
+
+  const answer = { ok: false, error: refused.error, text: '' };
+  await teammate('bob', { [FILE]: START }, { answer });
+  await teammate('carol', { [FILE]: START }, { answer });
+  writeFileSync(join(alice.clone, FILE), START.replace('  row10,', '  mine,'));
+  const told = JSON.stringify([(await alice.hook('PostToolUse', { tool: 'Edit', file: FILE })).json, (await alice.hook('PreToolUse', { tool: 'Read', file: FILE })).json]);
+  assert.equal(told.split('hourly limit').length, 2, told);
 });

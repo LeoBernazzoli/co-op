@@ -23,7 +23,8 @@ export const LIMITS = {
   /** The most text of the versions below a file that go with it (`under`). */
   maxUnderBytes: 400 * 1024,
   /** Reading a teammate's unmerged code is on request: a checkout may ask this many times per rolling hour. */
-  maxCodeRequestsPerHour: 600,
+  /** Everyone else in a team of five, changing a file this checkout changes too every five seconds. */
+  maxCodeRequestsPerHour: 3000,
   /** The most files of a teammate's unmerged work one checkout builds on at a time. */
   maxAdopted: 40,
   /** The most teammates one branch builds on at a time. All of them travel: a ring must not hide in one left out. */

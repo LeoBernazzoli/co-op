@@ -3,10 +3,10 @@
  * unmerged version of it merge, and if not, where? It is what git itself would
  * say at merge time, asked now, while both sides can still move.
  */
-import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runGit } from './git.ts';
 
 export interface TrialConflict {
   /** The lines of this checkout's file the conflict covers; null when they could not be placed. */
@@ -114,7 +114,7 @@ function mergeTexts(mine: string, base: string, theirs: string, flags: string[] 
   const files = ['mine', 'base', 'theirs'].map((name) => join(dir, name));
   [mine, base, theirs].forEach((text, i) => writeFileSync(files[i] as string, text, { mode: 0o600 }));
   return new Promise((resolve, reject) => {
-    execFile('git', ['merge-file', '-p', ...flags, `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+    runGit(['merge-file', '-p', ...flags, `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
       rmSync(dir, { recursive: true, force: true });
       // The exit status is the number of conflicts; anything else (a binary file, no git) is a failure.
       const status = error ? (typeof error.code === 'number' ? error.code : -1) : 0;
