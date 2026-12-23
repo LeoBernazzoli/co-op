@@ -728,7 +728,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let graphSyncedAt = 0;
   let planVersion = 0;
   let lastPlanPublished = '';
-  let lastActivity = Date.now();
+  /** Minutes this process ran since the last request of an agent or a command. Counted, not read from the clock: a sleep of the computer is not idleness. */
+  let idleMinutes = 0;
 
   const serverNow = () => Date.now() + clockOffset;
 
@@ -3760,7 +3761,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       res.writeHead(403).end();
       return;
     }
-    lastActivity = Date.now();
+    // An open page asks for ever, also when nobody works here any more.
+    if (key === secret) idleMinutes = 0;
     void (async () => {
       try {
         if (route === 'GET /ping') reply(res, { ok: true, build: BUILD, settings, origin });
@@ -3870,6 +3872,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const owner = readState(repo);
     // Taken over by another daemon, or no longer to be found: the checkout was moved or deleted.
     if (owner?.pid !== process.pid) shutdown(true);
-    else if (Date.now() - lastActivity > IDLE_EXIT_MS) shutdown();
+    else if (++idleMinutes > IDLE_EXIT_MS / 60_000) shutdown();
   }, 60_000);
 }
