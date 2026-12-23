@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { WebSocket as WebSocketClient } from 'ws';
 import { roomFor } from '../packages/daemon/src/git.ts';
 import { SERVER, developer, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
@@ -274,4 +275,133 @@ test('a real checkout gets in with an address and a secret given apart, and coop
   await says(bob, /your invite does not open this repository \(retrying; ask whoever runs the relay for a new invite with \S+origin in it, set it with \/plugin configure/);
   await command('remove', 'alice');
   await says(alice, /your invite was removed \(retrying; ask whoever runs the relay for a new invite, set it/);
+});
+
+/** The relay still lets people in: it is the same process, and it answers. */
+const stillUp = async (relay) => {
+  assert.equal(relay.child.exitCode, null, relay.output());
+  assert.equal(await (await fetch(relay.url.replace('ws', 'http') + '/health')).text(), 'ok');
+};
+
+test('a message with fields of the wrong type ends its own connection at most', async (t) => {
+  const { invite, relay: start } = folder(t);
+  const maya = await invite('maya', SHOP);
+  const odd = { toString: 1, valueOf: 1 };
+  const deep = `${'['.repeat(100_000)}${']'.repeat(100_000)}`;
+  const hello = { t: 'hello', v: 1, room: roomFor(SHOP), token: maya, clientId: 'client-odd-01', user: 'x' };
+  for (const teamToken of ['', 'team']) {
+    const relay = await start(teamToken);
+    const token = teamToken || maya;
+    for (const raw of [{ ...hello, token: odd }, { ...hello, token, room: odd }, { ...hello, token, clientId: odd }, { ...hello, token, user: odd, room: 1 }, { t: odd }, [], 1].map((m) => JSON.stringify(m)).concat(`{"t":"hello","v":1,"token":${deep}}`)) {
+      const socket = new WebSocket(relay.url);
+      const closed = new Promise((resolve) => socket.addEventListener('close', resolve));
+      socket.addEventListener('open', () => socket.send(raw));
+      await closed;
+      await stillUp(relay);
+    }
+    const code = { id: 'request-0001', path: 'a.ts' };
+    for (const message of [
+      { t: 'overlap', path: 'a.ts', peerClientId: odd },
+      { t: 'code-request', to: odd, ...code },
+      { t: 'code-reply', to: odd, ...code },
+      { t: 'code-reply', to: 'client-000001', ...code, under: [odd] },
+    ]) {
+      const client = await join1x(t, relay, { token });
+      client.send(message);
+      assert.equal((await client.next('error')).code, 'message', message.t);
+      await stillUp(relay);
+    }
+    const client = await join1x(t, relay, { token });
+    for (const message of [presence({ lights: [odd, 1, null, { path: odd, symbols: [odd] }], branch: odd, builtOn: odd, taking: odd }), { t: 'plan', title: odd, tasks: [odd], nodes: [odd] }, { t: 'note', id: odd, to: odd }, { t: 'decide', id: odd }, { t: 'undecide', id: odd }, { t: 'ack', ids: [odd] }]) client.send(message);
+    await client.settled();
+    await relay.stop();
+  }
+});
+
+test('a version that is no safe integer is not stored, and a database that holds one is usable again', async (t) => {
+  const { db, invite, relay: start } = folder(t);
+  const [maya, zoe] = [await invite('maya', SHOP), await invite('zoe', SHOP)];
+  const plan = { t: 'plan', title: 'p', text: '', tasks: [], nodes: [], version: 2 ** 60 };
+  let relay = await start();
+  const z = await join1x(t, relay, { token: zoe });
+  for (const version of [2 ** 60, -(2 ** 63), 1e300, 1.5]) {
+    const a = await join1x(t, relay, { token: maya, clientId: 'client-big-01' });
+    a.send(presence({ version, what: `v${version}` }));
+    a.send(plan);
+    assert.equal((await z.next('presence', (x) => x.peer.what === `v${version}`)).peer.version, 0);
+    await a.settled();
+  }
+  await relay.stop();
+
+  const old = new DatabaseSync(db);
+  old.exec('UPDATE presence SET version = 1152921504606846976; UPDATE plan SET version = -9223372036854775807 - 1');
+  old.close();
+  relay = await start();
+  const back = await join1x(t, relay, { token: zoe });
+  assert.deepEqual([back.first.peers[0].version, back.first.plans[0].version], [0, 0]);
+  assert.equal((await join1x(t, relay, { token: maya, clientId: 'client-big-01' })).first.t, 'welcome');
+});
+
+test('a failure in the database ends neither the relay nor its timers', async (t) => {
+  const { db, invite, relay: start } = folder(t);
+  const relay = await start();
+  const a = await join1x(t, relay, { token: await invite('maya', SHOP) });
+  const broken = new DatabaseSync(db);
+  broken.exec('ALTER TABLE presence RENAME TO elsewhere; ALTER TABLE access RENAME TO people');
+  a.send(presence());
+  await waitFor(() => /a message was not handled.*no such table/.test(relay.output()) && /leaving the board failed/.test(relay.output()) && /removed people failed/.test(relay.output()), { what: 'the failures in the log' });
+  await stillUp(relay);
+  broken.exec('ALTER TABLE elsewhere RENAME TO presence; ALTER TABLE people RENAME TO access');
+  broken.close();
+  assert.equal((await join1x(t, relay, { token: await invite('zoe', SHOP) })).first.t, 'welcome');
+});
+
+test('a web page does not get in, whatever relay it finds', async (t) => {
+  const { relay: start } = folder(t);
+  const relay = await start();
+  for (const origin of ['https://example.com', `http://127.0.0.1:${relay.port}`, 'null']) {
+    const page = new WebSocketClient(relay.url, { headers: { origin } });
+    const [, response] = await new Promise((resolve, reject) => page.once('unexpected-response', (...answer) => resolve(answer)).once('open', () => reject(new Error(`${origin} got in`))));
+    assert.equal(response.statusCode, 403);
+    page.on('error', () => {}).terminate();
+  }
+  // Node's own WebSocket, which every checkout uses, names no page.
+  assert.equal((await join1x(t, relay, { token: '' })).first.t, 'welcome');
+});
+
+test('one person cannot fill a board, and the others go on', async (t) => {
+  const { db, invite, relay: start } = folder(t);
+  const [maya, zoe] = [await invite('maya', SHOP), await invite('zoe', SHOP)];
+  const relay = await start();
+  const symbols = Array.from({ length: 24 }, () => 's'.repeat(120));
+  const lights = Array.from({ length: 300 }, (_, i) => ({ path: `src/${i}.ts`, kind: 'edit', symbols }));
+  const z = await join1x(t, relay, { token: zoe });
+  let refused;
+  for (let i = 0; i < 15 && !refused; i++) {
+    const client = await join1x(t, relay, { token: maya });
+    refused = client.got.find((m) => m.t === 'error');
+    if (refused) break;
+    client.send(presence({ lights }));
+    await client.settled();
+  }
+  assert.equal(refused?.code, 'checkouts');
+  assert.match(refused.message, /coop stop.*12 hours/);
+  z.send(presence({ lights, what: 'mine' }));
+  await z.settled();
+  const other = await join1x(t, relay, { token: zoe });
+  assert.ok(JSON.stringify(other.first).length < 12 * 1024 * 1024);
+
+  // By number, however small, and with those that have left the board gone there is room again.
+  const store = new DatabaseSync(db);
+  store.exec("DELETE FROM presence WHERE user = 'maya'");
+  const row = store.prepare("INSERT INTO presence (room, client_id, user, branch, what, lights, version, online, updated_at) VALUES (?, ?, 'maya', '', '', '[]', 0, 0, 0)");
+  store.exec('BEGIN');
+  for (let i = 0; i < 499; i++) row.run(roomFor(SHOP), `client-many-${i}`);
+  store.exec('COMMIT');
+  const last = await join1x(t, relay, { token: maya, clientId: 'client-many-last' });
+  assert.equal(last.first.t, 'welcome');
+  assert.equal((await join1x(t, relay, { token: maya })).first.code, 'checkouts');
+  store.exec("DELETE FROM presence WHERE client_id = 'client-many-0'");
+  store.close();
+  assert.equal((await join1x(t, relay, { token: maya })).first.t, 'welcome');
 });

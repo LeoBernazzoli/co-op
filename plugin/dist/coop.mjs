@@ -89,7 +89,7 @@ function sanitizePresenceUpdate(raw) {
     ...r.code === true ? { code: true } : {},
     ...builtOn ? { builtOn } : {},
     ...taking ? { taking } : {},
-    version: typeof r.version === "number" && Number.isFinite(r.version) ? r.version : 0
+    version: Number.isSafeInteger(r.version) ? r.version : 0
   };
 }
 var isSnapshotHash = (value) => typeof value === "string" && /^[0-9a-f]{16,64}$/.test(value);
@@ -129,7 +129,7 @@ function sanitizePlanUpdate(raw) {
     text: document(r.text, LIMITS.maxPlanText),
     tasks,
     nodes: (Array.isArray(r.nodes) ? r.nodes : []).slice(0, LIMITS.maxPlanNodes).map((n) => text(n, LIMITS.maxPathLength)).filter(Boolean),
-    version: typeof r.version === "number" && Number.isFinite(r.version) ? r.version : 0
+    version: Number.isSafeInteger(r.version) ? r.version : 0
   };
 }
 function sanitizeDecisionFields(raw) {
@@ -934,7 +934,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+606fa8684c" : "dev";
+var BUILD = true ? "1.4.0+daf0dba30f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();

@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createServer as createTlsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
-import { WebSocketServer, type WebSocket } from 'ws';
+import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import {
   LIMITS,
   PROTOCOL_VERSION,
@@ -72,6 +72,12 @@ const NEWCOMER_NOTES_MS = 24 * HOUR_MS;
 const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
 /** Lights and plans taken from one connection a second. A checkout sends at most about five. */
 const MAX_BOARD_PER_SECOND = 10;
+/**
+ * What one person can have on one board, connected or not yet expired. Far above real use: forty agents that each
+ * take a new worktree every hour stay under the first, sixty checkouts that each changed 500 files under the second.
+ */
+const MAX_CHECKOUTS_PER_PERSON = 500;
+const MAX_BYTES_PER_PERSON = 8 * 1024 * 1024;
 
 type Row = Record<string, unknown>;
 
@@ -198,6 +204,9 @@ class Store {
       CREATE INDEX IF NOT EXISTS decision_room ON decision (room, at);
       -- Nobody is connected when the process starts.
       UPDATE presence SET online = 0;
+      -- Older relays stored numbers that node:sqlite does not read back.
+      UPDATE presence SET version = 0 WHERE version NOT BETWEEN ${Number.MIN_SAFE_INTEGER} AND ${Number.MAX_SAFE_INTEGER};
+      UPDATE plan SET version = 0 WHERE version NOT BETWEEN ${Number.MIN_SAFE_INTEGER} AND ${Number.MAX_SAFE_INTEGER};
     `);
     // Added after the first databases were created.
     if (!this.db.prepare('PRAGMA table_info(presence)').all().some((column) => column.name === 'code')) {
@@ -228,6 +237,18 @@ class Store {
            built_on = excluded.built_on`,
       )
       .run(room, p.clientId, p.user, p.branch, p.what, JSON.stringify(p.lights), p.version, p.online ? 1 : 0, p.updatedAt, p.code ? 1 : 0, p.builtOn || p.taking ? JSON.stringify({ ...p.builtOn, taking: p.taking }) : '');
+  }
+
+  /** Whether the person's other checkouts already are all that one person can have on this board. */
+  isFull(room: string, user: string, clientId: string): boolean {
+    const others = this.db
+      .prepare(
+        `SELECT count(*) AS checkouts, total(octet_length(p.lights) + octet_length(p.built_on)
+           + ifnull(octet_length(l.text) + octet_length(l.tasks) + octet_length(l.nodes), 0)) AS bytes
+         FROM presence p LEFT JOIN plan l USING (room, client_id) WHERE p.room = ? AND p.user = ? AND p.client_id != ?`,
+      )
+      .get(room, user, clientId) as { checkouts: number; bytes: number };
+    return others.checkouts >= MAX_CHECKOUTS_PER_PERSON || others.bytes > MAX_BYTES_PER_PERSON;
   }
 
   /** Drop offline checkouts not seen since `cutoff`, with their plans. Returns what was dropped. */
@@ -409,7 +430,23 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     broadcast(room, { t: 'presence', peer }, peer.clientId, { t: 'presence', peer: { ...peer, lights }, without: [...before.keys()] });
   };
 
-  const wss = new WebSocketServer({ server: http, maxPayload: LIMITS.maxMessageBytes });
+  /** One failure, such as a full disk, must not end the relay for everyone. */
+  const guarded = (what: string, run: () => void) => () => {
+    try {
+      run();
+    } catch (error) {
+      log(`${what} failed: ${String(error)}`);
+    }
+  };
+
+  const wss = new WebSocketServer({
+    server: http,
+    maxPayload: LIMITS.maxMessageBytes,
+    // Browsers name the page that connects, and no co-op client is a page.
+    verifyClient: ({ req }, done) => done(req.headers.origin === undefined, 403, 'coop-server takes no connections from web pages'),
+  });
+  // The HTTP server's errors come here too: one that nobody listens to ends the process.
+  wss.on('error', (error) => log(`server error: ${error.message}`));
 
   wss.on('connection', (ws) => {
     let member: Member | null = null;
@@ -435,6 +472,16 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       ws.close(4000, code);
     };
 
+    const full = (me: Pick<Member, 'room' | 'clientId' | 'user'>): boolean => {
+      if (!store.isFull(me.room, me.user, me.clientId)) return false;
+      fail(
+        'checkouts',
+        `you have as much on this board as one person can (${MAX_CHECKOUTS_PER_PERSON} checkouts, ${MAX_BYTES_PER_PERSON / 1024 / 1024} MB). ` +
+          `Run coop stop in the checkouts you do not use: each leaves the board ${options.offlineTtlMs / HOUR_MS} hours after it disconnects`,
+      );
+      return true;
+    };
+
     const onHello = (msg: Extract<ClientMessage, { t: 'hello' }>) => {
       if (msg.v !== PROTOCOL_VERSION) return fail('version', `server speaks protocol ${PROTOCOL_VERSION}`);
       if (options.token && !sameSecret(String(msg.token ?? ''), options.token)) return fail('auth', 'wrong team token');
@@ -446,6 +493,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       if (typeof msg.room !== 'string' || !/^[a-f0-9]{16,64}$/.test(msg.room)) return fail('room', 'bad room id');
       if (typeof msg.clientId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(msg.clientId)) return fail('client', 'bad client id');
       if (!user) return fail('user', 'missing user name');
+      if (full({ room: msg.room, clientId: msg.clientId, user })) return;
       if (person && !people.claim(msg.clientId, person.key)) return fail('client', "this checkout's id was first used with another person's access");
       if (access) people.seen(access);
       clearTimeout(helloTimer);
@@ -536,7 +584,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       send(ws, { t: 'decided', id: decision.id });
     };
 
-    ws.on('message', (data, isBinary) => {
+    const onMessage = (data: RawData, isBinary: boolean) => {
       // Refused, replaced or removed: nothing it still sends counts while the connection closes.
       if (isBinary || ws.readyState !== ws.OPEN) return;
       // Its answer to a ping can wait behind what it sends.
@@ -559,7 +607,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         case 'presence': {
           slowDown();
           const update = sanitizePresenceUpdate(msg);
-          if (!update) return;
+          if (!update || full(member)) return;
           // Whose work it is built on is named by the relay too, not by whoever says so.
           const named = (on: BuiltOn): BuiltOn => ({ ...on, user: people.ownerOf(on.clientId) ?? 'someone', ...(on.also ? { also: on.also.map(named) } : {}) });
           if (member.access && update.builtOn) update.builtOn = named(update.builtOn);
@@ -576,7 +624,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         case 'plan': {
           slowDown();
           const update = sanitizePlanUpdate(msg);
-          if (!update) return;
+          if (!update || full(member)) return;
           const plan: PeerPlan = { ...update, clientId: member.clientId, user: member.user, updatedAt: Date.now() };
           const sameText = plan.text !== '' && plan.text === store.planText(member.room, member.clientId);
           store.upsertPlan(member.room, plan);
@@ -632,9 +680,17 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
           }
           break;
       }
+    };
+    ws.on('message', (data, isBinary) => {
+      try {
+        onMessage(data, isBinary);
+      } catch (error) {
+        log(`a message was not handled: ${String(error)}`);
+        fail('message', 'this message could not be handled');
+      }
     });
 
-    ws.on('close', () => {
+    ws.on('close', guarded('leaving the board', () => {
       clearTimeout(helloTimer);
       if (!member) return;
       const sockets = rooms.get(member.room);
@@ -648,12 +704,12 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         tellPresence(member.room, offline, previous);
       }
       log(`leave ${member.user} room=${member.room.slice(0, 8)}`);
-    });
+    }));
 
     ws.on('error', () => ws.terminate());
   });
 
-  const liveness = setInterval(() => {
+  const liveness = setInterval(guarded('the liveness check', () => {
     for (const ws of wss.clients) {
       if (!alive.has(ws)) {
         ws.terminate();
@@ -664,10 +720,14 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     }
     const connected = new Set([...rooms.values()].flatMap((peers) => [...peers.values()].map((peer) => peer.access)));
     for (const access of connected) if (access) people.seen(access);
-  }, LIVENESS_MS);
+  }), LIVENESS_MS);
 
-  const removed = setInterval(() => {
-    if (options.token || !people.changed() || !closed()) return;
+  // Kept until a check ends well: one that failed is made again, or a removed person would stay connected.
+  let unchecked = false;
+  const removed = setInterval(guarded('the check for removed people', () => {
+    if (options.token) return;
+    unchecked = people.changed() || unchecked;
+    if (!unchecked || !closed()) return;
     for (const [room, peers] of rooms) {
       for (const { ws, access } of peers.values()) {
         const refused = refusal(access ? people.find(access) : null, room);
@@ -678,9 +738,10 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         setTimeout(() => ws.terminate(), 1_000).unref();
       }
     }
-  }, REMOVED_MS);
+    unchecked = false;
+  }), REMOVED_MS);
 
-  const sweep = setInterval(() => {
+  const sweep = setInterval(guarded('the sweep', () => {
     const now = Date.now();
     for (const { room, clientId } of store.expirePresence(now - options.offlineTtlMs)) {
       broadcast(room, { t: 'gone', clientId });
@@ -688,7 +749,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     store.expireNotes(now - LIMITS.noteTtlMs);
     for (const { room, id } of store.expireDecisions(now - LIMITS.decisionTtlMs)) broadcast(room, { t: 'undecided', id });
     for (const times of [noteTimes, decisionTimes, codeTimes]) for (const [key, at] of times) if (at.every((t) => now - t >= HOUR_MS)) times.delete(key);
-  }, SWEEP_MS);
+  }), SWEEP_MS);
 
   await new Promise<void>((resolve, reject) => {
     http.once('error', reject);
