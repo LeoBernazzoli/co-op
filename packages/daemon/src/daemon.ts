@@ -36,7 +36,7 @@ import {
 import { ping, readState, type Origin } from './client.ts';
 import { BUILD, resolveConfig, settingsDigest, type Config } from './config.ts';
 import { TOP_LEVEL, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap, type ImportInfo } from '@coop/graph/model';
-import { byNamespace, movesFreely, packageFolder, resolveAmong } from '@coop/graph/resolve';
+import { byNamespace, movesFreely, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LocalGraph, loadAliases } from './codegraph.ts';
 import {
   baseCommit,
@@ -2154,7 +2154,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const folders = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
     const anywhere = !source.endsWith('.go');
     const asked = (peer?.lights ?? []).filter((light) => {
-      if (light.kind !== 'edit' || extname(light.path) !== extname(source) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
+      if (light.kind !== 'edit' || (extname(light.path) !== extname(source) && !rewrites(light.path, source)) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
       return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || (anywhere && lasts.has(lastOf(name))) || (hidden && !name.includes('.') && !graph.code.has(light.path)));
     });
     const unknown = { missing: [], gained: new Map<string, string[]>() };

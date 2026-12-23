@@ -11,7 +11,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Aliases, CodeGraph, Extractor, FileInfo, GoModule, ImportInfo } from '@coop/graph';
 import { TOP_LEVEL, nodeId, outermost, rootSymbol, symbolsAt } from '@coop/graph/model';
-import { byNamespace, packageFolder } from '@coop/graph/resolve';
+import { byNamespace, packageFolder, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
 import { lineEnds } from './merge.ts';
@@ -208,7 +208,13 @@ const ENUMERABLE = /(Enumerable|Queryable|Collection|List|Set|Dictionary|Lookup|
 const inSpaces = (info: FileInfo | null, name: string, spaces: string[] | undefined): boolean =>
   !spaces || info?.symbols.some((symbol) => symbol.name === rootSymbol(name) && spaces.includes(symbol.namespace ?? '')) === true;
 
+/** The namespace a Kotlin, Scala, Groovy or Razor file says it is in. shortcut: null, for any, where a Razor file leaves it to its folder and project; work it out if a class that is gone goes unsaid. */
+const spaceIn = (path: string, text: string): string | null =>
+  path.endsWith('.razor') ? (/^\uFEFF?@namespace[ \t]+([\w.]+)/m.exec(text)?.[1] ?? null) : [...text.matchAll(/^\uFEFF?package[ \t]+([^\s;{]+)/gm)].map((match) => match[1]).join('.').replaceAll('`', '');
+
 export class LocalGraph {
+  /** Every file git lists, those the graph does not read too. */
+  private known: string[] = [];
   private stats = new Map<string, string>();
   private queue: string[] = [];
   private pumping = false;
@@ -451,7 +457,19 @@ export class LocalGraph {
         const read = all.flatMap(({ file, one }) => one.map((each) => ({ file, one: each as FileInfo })));
         return asks ? names : names.filter((name) => this.rustSettled(name, path, source, uses, read));
       }
-      if (types) return names.filter((name) => this.typeSettled(name, path, info, source, uses.filter((item) => item.imported === name), [...theirs.keys()], versionsOf, asks));
+      if (types) {
+        // The file is gone, but may have been written again in a language that is not read (#169).
+        const again = asks || versionsOf(source).length ? [] : [...new Set([...this.known, ...changed, ...theirs.keys()])].filter((file) => rewrites(file, source)).flatMap((file) => {
+          const other = theirs.get(file);
+          const here = (other === undefined || changed.has(file)) && existsSync(join(this.repo.root, file)) ? readFileSync(join(this.repo.root, file), 'utf8') : null;
+          return [other, here].filter((one) => typeof one === 'string').map((one) => spaceIn(file, one));
+        });
+        return names.filter((name) => {
+          const items = uses.filter((item) => item.imported === name);
+          if (again.some((space) => space === null || items.some((item) => item.spaces?.includes(space)))) return false;
+          return this.typeSettled(name, path, info, source, items, [...theirs.keys()], versionsOf, asks);
+        });
+      }
       const dir = join(this.repo.root, folder);
       const there = existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.go')).map((file) => posix.join(folder, file)) : [];
       const files = [...new Set([...there, ...[...theirs.keys()].filter((file) => packageFolder(file) === folder)])].filter((file) => file !== path);
@@ -606,6 +624,7 @@ export class LocalGraph {
   /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
   async sync(): Promise<void> {
     const known = await knownFiles(this.repo.root);
+    this.known = known;
     const sources = known.filter(this.supported);
     const files = sources.slice(0, MAX_FILES);
     try {

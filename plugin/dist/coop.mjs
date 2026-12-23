@@ -934,7 +934,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+b519bcc0f9" : "dev";
+var BUILD = true ? "1.4.0+424764cc1c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1202,6 +1202,8 @@ import { basename as basename2, extname, join as join9 } from "node:path";
 import { posix } from "node:path";
 var byNamespace = (path) => /\.(java|cs)$/.test(path);
 var movesFreely = (path) => path.endsWith(".go") || byNamespace(path);
+var SAME_PLATFORM = { ".java": /\.(kt|scala|groovy)$/, ".cs": /\.razor$/ };
+var rewrites = (path, source) => SAME_PLATFORM[posix.extname(source)]?.test(path) === true && posix.basename(path).split(".")[0] === posix.basename(source).split(".")[0];
 var packageFolder = (path) => posix.join(posix.dirname(path), "/");
 function goPackage(from, specifier, modules = []) {
   const moduleOf = (path) => modules.find(({ dir }) => dir === "." || path.startsWith(`${dir}/`));
@@ -1559,7 +1561,10 @@ var GIVEN = {
 };
 var ENUMERABLE = /(Enumerable|Queryable|Collection|List|Set|Dictionary|Lookup|Grouping)$/;
 var inSpaces = (info, name, spaces) => !spaces || info?.symbols.some((symbol) => symbol.name === rootSymbol(name) && spaces.includes(symbol.namespace ?? "")) === true;
+var spaceIn = (path, text2) => path.endsWith(".razor") ? /^\uFEFF?@namespace[ \t]+([\w.]+)/m.exec(text2)?.[1] ?? null : [...text2.matchAll(/^\uFEFF?package[ \t]+([^\s;{]+)/gm)].map((match) => match[1]).join(".").replaceAll("`", "");
 var LocalGraph = class _LocalGraph {
+  /** Every file git lists, those the graph does not read too. */
+  known = [];
   stats = /* @__PURE__ */ new Map();
   queue = [];
   pumping = false;
@@ -1777,7 +1782,18 @@ var LocalGraph = class _LocalGraph {
         const read = all.flatMap(({ file, one }) => one.map((each) => ({ file, one: each })));
         return asks ? names : names.filter((name) => this.rustSettled(name, path, source, uses, read));
       }
-      if (types) return names.filter((name) => this.typeSettled(name, path, info, source, uses.filter((item) => item.imported === name), [...theirs.keys()], versionsOf, asks));
+      if (types) {
+        const again = asks || versionsOf(source).length ? [] : [.../* @__PURE__ */ new Set([...this.known, ...changed, ...theirs.keys()])].filter((file) => rewrites(file, source)).flatMap((file) => {
+          const other = theirs.get(file);
+          const here = (other === void 0 || changed.has(file)) && existsSync2(join5(this.repo.root, file)) ? readFileSync5(join5(this.repo.root, file), "utf8") : null;
+          return [other, here].filter((one) => typeof one === "string").map((one) => spaceIn(file, one));
+        });
+        return names.filter((name) => {
+          const items = uses.filter((item) => item.imported === name);
+          if (again.some((space) => space === null || items.some((item) => item.spaces?.includes(space)))) return false;
+          return this.typeSettled(name, path, info, source, items, [...theirs.keys()], versionsOf, asks);
+        });
+      }
       const dir = join5(this.repo.root, folder);
       const there = existsSync2(dir) ? readdirSync(dir).filter((file) => file.endsWith(".go")).map((file) => posix2.join(folder, file)) : [];
       const files = [.../* @__PURE__ */ new Set([...there, ...[...theirs.keys()].filter((file) => packageFolder(file) === folder)])].filter((file) => file !== path);
@@ -1916,6 +1932,7 @@ var LocalGraph = class _LocalGraph {
   /** Look at the whole repository again: new and removed files, and anything changed behind our back. */
   async sync() {
     const known = await knownFiles(this.repo.root);
+    this.known = known;
     const sources = known.filter(this.supported);
     const files = sources.slice(0, MAX_FILES);
     try {
@@ -4574,7 +4591,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const folders = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
     const anywhere = !source.endsWith(".go");
     const asked = (peer?.lights ?? []).filter((light) => {
-      if (light.kind !== "edit" || extname(light.path) !== extname(source) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
+      if (light.kind !== "edit" || extname(light.path) !== extname(source) && !rewrites(light.path, source) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
       return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || anywhere && lasts.has(lastOf(name)) || hidden && !name.includes(".") && !graph2.code.has(light.path));
     });
     const unknown = { missing: [], gained: /* @__PURE__ */ new Map() };

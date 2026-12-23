@@ -525,3 +525,46 @@ for (const [language, { files, his, fits: [path, text], gone: [still, lost, said
     assert.match(await propose(path, text.replace(still, lost)), said);
   });
 }
+
+/** Per language: a type, the same one in another language of its platform, in the folder that language has, one of that name elsewhere, and a file that uses the first. */
+const CONVERTED = {
+  Java: {
+    was: { 'src/main/java/shed/stock/Level.java': 'package shed.stock;\n\npublic class Level {\n  public int free() { return 1; }\n}\n' },
+    now: { 'src/main/kotlin/shed/stock/Level.kt': '@file:JvmName("Levels")\npackage shed.stock\n\nclass Level {\n  fun free() = 1\n}\n' },
+    other: { 'far/src/main/kotlin/shed/far/Level.kt': 'package shed.far\n\nclass Level\n' },
+    uses: { 'src/main/java/shed/desk/Desk.java': 'package shed.desk;\n\nimport shed.stock.Level;\n\nclass Desk { int f(Level level) { return level.free(); } }\n' },
+  },
+  'C#': {
+    was: { 'Stock/Level.cs': 'namespace Shed.Stock;\n\npublic class Level\n{\n    public int Free() => 1;\n}\n' },
+    now: { 'Pages/Level.razor': '@namespace Shed.Stock\n\n<p>1</p>\n\n@code {\n    public int Free() => 1;\n}\n' },
+    other: { 'Far/Level.razor': '@namespace Shed.Far\n\n<p>1</p>\n' },
+    uses: { 'Desk/Desk.cs': 'using Shed.Stock;\nnamespace Shed.Desk;\n\nclass Desk { int F(Level level) => level.Free(); }\n' },
+  },
+};
+
+for (const [language, { was, now, other, uses }] of Object.entries(CONVERTED)) {
+  const gone = Object.fromEntries(Object.keys(was).map((path) => [path, null]));
+  const [[path, text]] = Object.entries(uses);
+
+  test(`${language}: a type a teammate wrote again in another language of the platform is not gone, one only deleted is (#169)`, async (t) => {
+    const { alice, bob, put, sees, propose } = await goSetup(t, {}, { ...was, ...other });
+    await put(bob, { ...gone, ...now });
+    await sees(alice, { ...gone, ...now });
+    assert.equal(await propose(path, text), '');
+    await put(alice, uses);
+    assert.equal((await alice.hook('Stop')).json, null);
+    await put(bob, Object.fromEntries(Object.keys(now).map((path) => [path, null])));
+    await waitFor(async () => (await alice.who()).peers.every((p) => p.lights.length === 1));
+    assert.match(await propose(path, `${text}\n`), /`Level`/);
+  });
+
+  test(`${language}: a type written again here in another language of the platform is not gone for a teammate (#169)`, async (t) => {
+    const { alice, bob, put, sees } = await goSetup(t, {}, { ...was, ...other });
+    await put(bob, uses, 90);
+    await sees(alice, uses, 80);
+    await put(alice, { ...gone, ...now });
+    assert.equal((await alice.hook('Stop')).json, null);
+    await put(alice, Object.fromEntries(Object.keys(now).map((path) => [path, null])));
+    assert.match((await alice.hook('Stop')).json?.reason ?? '', /uses `Level`/);
+  });
+}

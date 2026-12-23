@@ -29,6 +29,12 @@ export const byNamespace = (path: string): boolean => /\.(java|cs)$/.test(path);
 /** What a file no longer has may be in another one, with nothing to change where it is used. */
 export const movesFreely = (path: string): boolean => path.endsWith('.go') || byNamespace(path);
 
+/** Languages the graph does not read whose types Java and C# use as their own. */
+const SAME_PLATFORM: Record<string, RegExp> = { '.java': /\.(kt|scala|groovy)$/, '.cs': /\.razor$/ };
+/** Whether `path` may be the Java or C# file `source` written again in such a language, in any folder. `Level.razor.cs` is a part of `Level.razor`. */
+export const rewrites = (path: string, source: string): boolean =>
+  SAME_PLATFORM[posix.extname(source)]?.test(path) === true && posix.basename(path).split('.')[0] === posix.basename(source).split('.')[0];
+
 /** The folder of a file, as the graph writes the package that a folder is: `internal/stock/`, `./` for the root. */
 export const packageFolder = (path: string): string => posix.join(posix.dirname(path), '/');
 
