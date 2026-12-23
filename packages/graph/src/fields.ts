@@ -59,6 +59,21 @@ export function repeated(root: Node): string[] {
   return [...new Set([...count].filter(([, times]) => times > 1).map(([key]) => key.slice(key.indexOf(' ') + 1)))];
 }
 
+/** The names a file uses and binds in none of its scopes, its imports aside. One that is bound anywhere is left out, wherever it is used. */
+export function freeNames(root: Node): string[] {
+  const used = new Set<string>();
+  const bound = new Set<string>();
+  for (const node of root.descendantsOfType(['identifier', 'type_identifier', 'shorthand_property_identifier', 'shorthand_property_identifier_pattern'])) {
+    const parent = node?.parent;
+    // `React.ReactNode` is a type of a global when React is not imported.
+    if (!node || !parent || /^(import_specifier|import_clause|namespace_import|nested_type_identifier)$/.test(parent.type)) continue;
+    const is = (field: string) => parent.childForFieldName(field)?.id === node.id;
+    const binds = node.type.endsWith('_pattern') || /_pattern$|^infer_type$/.test(parent.type) || is('pattern') || is('parameter') || (is('name') && !parent.type.startsWith('jsx_')) || (parent.type === 'for_in_statement' && is('left'));
+    (binds ? bound : used).add(node.text);
+  }
+  return [...used].filter((name) => !bound.has(name));
+}
+
 /** The fields without `?` of an object type; null when it has anything but plain properties. */
 function requiredFields(body: Node | undefined): Set<string> | null {
   if (!body) return null;

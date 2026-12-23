@@ -493,9 +493,10 @@ export interface RestackResult {
   fork?: string;
   /**
    * What git cannot see in the merge it made (#87): a file one side brought uses names the other side's `source`
-   * removed or, with `of`, that function without the props or parameters it now requires. Nothing in `missing`: `source` itself is gone (#93). `own`: the file is this branch's.
+   * removed or, with `of`, that function without the props or parameters it now requires. Nothing in `missing`: `source` itself is gone (#93). `why`: `missing` is in `path` and
+   * in `source` (which may be the same file), or is what `path` uses and imports no more (#202). `own`: the file is this branch's.
    */
-  misfits: { path: string; own: boolean; source: string; missing: string[]; of?: string }[];
+  misfits: { path: string; own: boolean; source: string; missing: string[]; of?: string; why?: 'twice' | 'unimported' }[];
 }
 
 interface LocalSession extends SessionState {
@@ -3297,6 +3298,28 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (missing.length) misfits.push({ path, own, source, missing });
           for (const [of, parts] of gained) misfits.push({ path, own, source, missing: parts, of });
         }
+      }
+    }
+    // What both sides changed, or added next to each other, each right by itself (#202).
+    const goFiles = [...brought].filter((path) => path.endsWith('.go')).slice(0, MAX_MERGED_READ);
+    for (const path of [...mine].slice(0, MAX_MERGED_READ)) {
+      const file = readOwn(path);
+      if ('error' in file || file.text === null) continue;
+      const text = file.text;
+      if (brought.has(path)) {
+        const sides = (await Promise.all([fileAt(repo.root, head, path), fileAt(repo.root, theirs, path)])).map((side) => side ?? '');
+        const [twice, unimported] = [graph.doubled(path, text, sides), graph.unimported(path, text, sides)];
+        if (twice.length) misfits.push({ path, own: true, source: path, missing: twice, why: 'twice' });
+        if (unimported.length) misfits.push({ path, own: true, source: path, missing: unimported, why: 'unimported' });
+      }
+      if (!path.endsWith('.go')) continue;
+      const had = new Set(graph.declares(path, (await fileAt(repo.root, theirs, path)) ?? ''));
+      const names = graph.declares(path, text).filter((name) => !had.has(name));
+      for (const source of names.length ? goFiles : []) {
+        const other = source === path || packageFolder(source) !== packageFolder(path) ? null : readOwn(source);
+        if (!other || 'error' in other || other.text === null) continue;
+        const twice = graph.sameInPackage(path, text, names, source, other.text, await fileAt(repo.root, head, source));
+        if (twice.length) misfits.push({ path, own: true, source, missing: twice, why: 'twice' });
       }
     }
     return misfits;

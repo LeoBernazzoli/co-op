@@ -112,6 +112,9 @@ export interface ReExportInfo {
   from: string;
 }
 
+/** What a file is read for besides the graph: `names` is TypeScript's only. */
+export type Check = 'imports' | 'exports' | 'names';
+
 export interface FileInfo {
   symbols: SymbolInfo[];
   imports: ImportInfo[];
@@ -142,6 +145,8 @@ export interface FileInfo {
   namedExports?: Map<string, Set<string> | null>;
   /** TypeScript, Go, only for an export check: what the file declares, imports or exports twice, where the language takes it once. */
   repeated?: string[];
+  /** TypeScript, only for a `names` check: the names it uses and binds nowhere, its imports aside. */
+  free?: string[];
   /** Go: its `//go:build` lines, when it has any. */
   build?: string;
   /** Only for an export check. The exported functions whose signature could be read. */

@@ -12,9 +12,9 @@ import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Language, Parser, type Node } from 'web-tree-sitter';
-import { declaredFields, importedFields, importedPythonFields, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
+import { declaredFields, freeNames, importedFields, importedPythonFields, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
 import { extractGo } from './go.ts';
-import type { FileInfo, Signature, SymbolKind } from './model.ts';
+import type { Check, FileInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
 import { extractRust } from './rust.ts';
 import { extractTypes } from './types.ts';
@@ -54,7 +54,7 @@ const grammarOf = (path: string): Grammar | undefined => GRAMMARS[extname(path).
 export const isSupported = (path: string): boolean => grammarOf(path) !== undefined && !/(^|\/)vendor\/.*\.go$/i.test(path);
 
 /** Parses a file's text; null when the language is not supported or the text cannot be parsed. */
-export type Extractor = (path: string, source: string, check?: 'imports' | 'exports') => FileInfo | null;
+export type Extractor = (path: string, source: string, check?: Check) => FileInfo | null;
 
 /** The .wasm files sit next to the bundle when installed, and in node_modules when run from source. */
 function wasm(file: string, pkg: string): string {
@@ -90,6 +90,7 @@ export function loadExtractor(): Promise<Extractor> {
       try {
         // A half-written declaration is not evidence that an export is gone.
         if (check && tree.rootNode.hasError) return null;
+        if (check === 'names') return /^(go|java|c_sharp|rust|python)$/.test(grammar ?? '') ? null : extract(tree.rootNode, check);
         if (grammar === 'go') return extractGo(tree.rootNode, check);
         if (grammar === 'java' || grammar === 'c_sharp') return extractTypes(tree.rootNode, grammar, check);
         if (grammar === 'rust') return extractRust(tree.rootNode, check);
@@ -330,7 +331,7 @@ function exportInto(node: Node, info: FileInfo, localExports: LocalExports): voi
   }
 }
 
-function extract(root: Node, check?: 'imports' | 'exports'): FileInfo {
+function extract(root: Node, check?: Check): FileInfo {
   const info: FileInfo = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
   if (check === 'exports') info.namedExports = new Map();
   const localExports: LocalExports = [];
@@ -367,6 +368,7 @@ function extract(root: Node, check?: 'imports' | 'exports'): FileInfo {
       if (from) info.modules.push({ from, names: [] });
     }
   }
+  if (check === 'names') info.free = freeNames(root);
   if (info.namedExports) {
     const shapes = declaredFields(root);
     const asked = signatures(root, shapes);

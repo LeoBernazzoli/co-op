@@ -772,7 +772,9 @@ async function restack(args: string[]): Promise<void> {
         ...(r.misfits.length
           ? [
               'The merge is made, but these do not fit together in the result, which git cannot see:',
-              ...r.misfits.map(({ path, own, source, missing, of }) => {
+              ...r.misfits.map(({ path, own, source, missing, of, why }) => {
+                if (why === 'unimported') return `  your ${path} uses ${nameList(missing)}, which it does not import any more`;
+                if (why) return `  ${source === path ? `your ${path} has ${nameList(missing)} twice, once from each side` : `your ${path} and ${source} from ${r.onto} both declare ${nameList(missing)}`}`;
                 const [user, provider] = own ? [`your ${path}`, `${source} on ${r.onto}`] : [`${path} from ${r.onto}`, `your ${source}`];
                 if (!missing.length) return `  ${user} imports ${provider}, which is not there any more`;
                 return `  ${user} uses ${of ? `\`${of}\` without ${nameList(missing)}, which ${provider} now requires` : `${nameList(missing)}, which ${provider} no longer has`}`;

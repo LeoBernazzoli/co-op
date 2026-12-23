@@ -1083,7 +1083,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+990a1058ca" : "dev";
+var BUILD = true ? "1.4.0+bdc6729786" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2131,6 +2131,26 @@ var LocalGraph = class _LocalGraph {
   doubled(path, merged, sides) {
     const twice = this.inspect(path, merged, "exports")?.repeated ?? [];
     return alone(twice.filter((name) => !sides.some((side) => this.inspect(path, side, "exports")?.repeated?.includes(name))));
+  }
+  /** What `merged` uses and does not import any more, though one of the `sides` it was made from did (#202). */
+  unimported(path, merged, sides) {
+    const now = this.inspect(path, merged, "imports");
+    const before = sides.map((side) => this.inspect(path, side, "imports"));
+    if (!now || before.includes(null)) return [];
+    const imports = (info) => info?.imports ?? [];
+    if (path.endsWith(".go")) {
+      const used = new Set(now.uses?.map((use) => use.of));
+      const nameOf = (item) => item.local || this.graph.packageName(item, this.graph.resolve(path, item.from));
+      const names = new Set(now.imports.map(nameOf));
+      if (now.imports.some((item) => !item.local && !this.graph.resolve(path, item.from) && !used.has(nameOf(item)))) return [];
+      const declared = (name) => [path, ...this.graph.filesOf(packageFolder(path))].some((file) => this.graph.symbol(nodeId(file, name))) || now.symbols.some((symbol) => symbol.name === name);
+      return [...new Set(before.flatMap(imports).map(nameOf))].filter((name) => used.has(name) && !names.has(name) && !declared(name));
+    }
+    if (!/\.[cm]?[jt]sx?$/.test(path)) return [];
+    const has = (info, name) => imports(info).some((item) => item.local === name);
+    const lost = [...new Set(before.flatMap(imports).map((item) => item.local))].filter((name) => !has(now, name) && !(name in globalThis));
+    const free = lost.length ? this.inspect(path, merged, "names")?.free : null;
+    return lost.filter((name) => free?.includes(name) && !sides.some((side, i) => !has(before[i] ?? null, name) && this.inspect(path, side, "names")?.free?.includes(name)));
   }
   /** Go: what this file declares at the top level of its package and no file of the package does here. */
   adds(path, text2) {
@@ -5949,6 +5969,27 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
       }
     }
+    const goFiles = [...brought].filter((path) => path.endsWith(".go")).slice(0, MAX_MERGED_READ);
+    for (const path of [...mine].slice(0, MAX_MERGED_READ)) {
+      const file = readOwn(path);
+      if ("error" in file || file.text === null) continue;
+      const text2 = file.text;
+      if (brought.has(path)) {
+        const sides = (await Promise.all([fileAt(repo.root, head2, path), fileAt(repo.root, theirs, path)])).map((side) => side ?? "");
+        const [twice, unimported] = [graph2.doubled(path, text2, sides), graph2.unimported(path, text2, sides)];
+        if (twice.length) misfits.push({ path, own: true, source: path, missing: twice, why: "twice" });
+        if (unimported.length) misfits.push({ path, own: true, source: path, missing: unimported, why: "unimported" });
+      }
+      if (!path.endsWith(".go")) continue;
+      const had = new Set(graph2.declares(path, await fileAt(repo.root, theirs, path) ?? ""));
+      const names = graph2.declares(path, text2).filter((name) => !had.has(name));
+      for (const source of names.length ? goFiles : []) {
+        const other = source === path || packageFolder(source) !== packageFolder(path) ? null : readOwn(source);
+        if (!other || "error" in other || other.text === null) continue;
+        const twice = graph2.sameInPackage(path, text2, names, source, other.text, await fileAt(repo.root, head2, source));
+        if (twice.length) misfits.push({ path, own: true, source, missing: twice, why: "twice" });
+      }
+    }
     return misfits;
   };
   const restack2 = async (onto, force, whose) => {
@@ -7312,7 +7353,9 @@ async function restack(args) {
         ] : [],
         ...r.misfits.length ? [
           "The merge is made, but these do not fit together in the result, which git cannot see:",
-          ...r.misfits.map(({ path, own, source, missing, of }) => {
+          ...r.misfits.map(({ path, own, source, missing, of, why }) => {
+            if (why === "unimported") return `  your ${path} uses ${nameList(missing)}, which it does not import any more`;
+            if (why) return `  ${source === path ? `your ${path} has ${nameList(missing)} twice, once from each side` : `your ${path} and ${source} from ${r.onto} both declare ${nameList(missing)}`}`;
             const [user, provider] = own ? [`your ${path}`, `${source} on ${r.onto}`] : [`${path} from ${r.onto}`, `your ${source}`];
             if (!missing.length) return `  ${user} imports ${provider}, which is not there any more`;
             return `  ${user} uses ${of ? `\`${of}\` without ${nameList(missing)}, which ${provider} now requires` : `${nameList(missing)}, which ${provider} no longer has`}`;

@@ -4077,6 +4077,18 @@ function repeated(root) {
   }
   return [...new Set([...count].filter(([, times]) => times > 1).map(([key]) => key.slice(key.indexOf(" ") + 1)))];
 }
+function freeNames(root) {
+  const used = /* @__PURE__ */ new Set();
+  const bound = /* @__PURE__ */ new Set();
+  for (const node of root.descendantsOfType(["identifier", "type_identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern"])) {
+    const parent = node?.parent;
+    if (!node || !parent || /^(import_specifier|import_clause|namespace_import|nested_type_identifier)$/.test(parent.type)) continue;
+    const is = (field2) => parent.childForFieldName(field2)?.id === node.id;
+    const binds = node.type.endsWith("_pattern") || /_pattern$|^infer_type$/.test(parent.type) || is("pattern") || is("parameter") || is("name") && !parent.type.startsWith("jsx_") || parent.type === "for_in_statement" && is("left");
+    (binds ? bound : used).add(node.text);
+  }
+  return [...used].filter((name2) => !bound.has(name2));
+}
 function requiredFields(body2) {
   if (!body2) return null;
   const fields = /* @__PURE__ */ new Set();
@@ -5703,6 +5715,7 @@ function loadExtractor() {
       if (!tree) return null;
       try {
         if (check && tree.rootNode.hasError) return null;
+        if (check === "names") return /^(go|java|c_sharp|rust|python)$/.test(grammar ?? "") ? null : extract(tree.rootNode, check);
         if (grammar === "go") return extractGo(tree.rootNode, check);
         if (grammar === "java" || grammar === "c_sharp") return extractTypes(tree.rootNode, grammar, check);
         if (grammar === "rust") return extractRust(tree.rootNode, check);
@@ -5942,6 +5955,7 @@ function extract(root, check) {
       if (from) info2.modules.push({ from, names: [] });
     }
   }
+  if (check === "names") info2.free = freeNames(root);
   if (info2.namedExports) {
     const shapes = declaredFields(root);
     const asked = signatures(root, shapes);

@@ -99,7 +99,7 @@ test('Go: a struct gains a field while a teammate writes a value of it without f
 const REPORT = 'package report\n\n// Low is what is low.\nfunc Low() int {\n\treturn 1\n}\n\n// Value is what it is worth.\nfunc Value() int {\n\treturn 2\n}\n';
 const CALLER = 'package cli\n\nimport "shop/report"\n\n// Low prints what is low.\nfunc Low() int {\n\treturn report.Low()\n}\n\n// First is here to keep two changes apart.\nfunc First() int {\n\treturn 1\n}\n';
 
-test('Go: coop restack after renaming a package says that main has a new call by the old name, in a file both changed', { todo: 'the merge is said to be fine: "undefined: report"' }, async () => {
+test('Go: coop restack after renaming a package says that main has a new call by the old name, in a file both changed', async () => {
   await team({ 'go.mod': GO['go.mod'], 'report/report.go': REPORT, 'cli/stock.go': CALLER, 'cli/cli.go': GO['cli/cli.go'] }, ['ann', 'bob'], async ([ann, bob]) => {
     await wrote(bob, { 'cli/cli.go': GO['cli/cli.go'].replace('"run"', '"ran"') }, [ann]);
     assert.equal((await ann.coop('adopt', '--all', '--from', 'bob')).code, 0);
@@ -165,4 +165,34 @@ test('TypeScript: overloads, declarations that merge, and a type and a value of 
     assert.match(told, /adds `format`, and ann's unmerged version of it adds it too, at another place/);
     assert.doesNotMatch(told, /as written, merges with their version/);
   });
+});
+
+test('coop restack names what the merge has twice and what it uses without the import', async () => {
+  const files = { ...GO, 'src/dates.ts': DATES, 'src/use.ts': "import { today } from './dates';\n\nexport const a = today();\n\nexport const b = 1;\n\nexport const c = 2;\n\nexport const d = 3;\n" };
+  const merged = async (hers, his) => {
+    let said = '';
+    await team(files, ['ann', 'bob'], async ([ann, bob]) => {
+      await wrote(bob, { 'go.mod': `${GO['go.mod']}\n` }, [ann]);
+      assert.equal((await ann.coop('adopt', '--all', '--from', 'bob')).code, 0);
+      await wrote(ann, hers, [bob]);
+      await wrote(bob, his, []);
+      for (const dev of [ann, bob]) {
+        await git(dev.clone, 'add', '-A');
+        await git(dev.clone, 'commit', '--quiet', '-m', dev.name);
+      }
+      await git(bob.clone, 'push', '--quiet', 'origin', 'HEAD:main');
+      await git(ann.clone, 'fetch', '--quiet');
+      said = (await ann.coop('restack')).stdout;
+    });
+    return said;
+  };
+  const bad = await merged(
+    { 'src/dates.ts': `${DAYS}\n${DATES}`, 'src/use.ts': files['src/use.ts'].replace("import { today } from './dates';\n\nexport const a = today();", 'export const a = 0;'), 'cli/stock.go': GO['cli/stock.go'] + CENTS },
+    { 'src/dates.ts': `${DATES}\n${DAYS}`, 'src/use.ts': files['src/use.ts'].replace('d = 3', 'd = today()'), 'cli/cli.go': GO['cli/cli.go'] + CENTS },
+  );
+  assert.match(bad, /your src\/dates\.ts has `daysBetween` twice/);
+  assert.match(bad, /your src\/use\.ts uses `today`, which it does not import any more/);
+  assert.match(bad, /your cli\/stock\.go and cli\/cli\.go from origin\/main both declare `cents`/);
+  const good = await merged({ 'cli/stock.go': GO['cli/stock.go'] + CENTS }, { 'src/use.ts': files['src/use.ts'].replace('d = 3', 'd = today()') });
+  assert.doesNotMatch(good, /do not fit together/);
 });

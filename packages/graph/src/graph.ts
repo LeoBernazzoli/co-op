@@ -358,7 +358,7 @@ export class CodeGraph {
   }
 
   /** The name an import has when none is written: that of the package, or by custom the end of its path. */
-  private packageName({ from }: ImportInfo, folder?: string | null): string {
+  packageName({ from }: ImportInfo, folder?: string | null): string {
     return (folder && this.folders.get(folder)?.name) || (from.replace(/\/v\d+$/, '').split('/').at(-1) as string);
   }
 

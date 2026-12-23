@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import type { Aliases, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, SymbolInfo } from '@coop/graph';
+import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, SymbolInfo } from '@coop/graph';
 import { TOP_LEVEL, nodeId, outermost, rootSymbol, shapeOf, symbolsAt } from '@coop/graph/model';
 import { byNamespace, packageFolder, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
@@ -286,7 +286,7 @@ export class LocalGraph {
   }
 
   /** Reuse unchanged consumers and providers across hooks. Neither side enters the live graph. */
-  private inspect(path: string, text: string, check: 'imports' | 'exports'): FileInfo | null {
+  private inspect(path: string, text: string, check: Check): FileInfo | null {
     const key = `${check}:${path}:${createHash('sha1').update(text).digest('base64url')}`;
     const cached = this.checked.get(key);
     if (cached !== undefined) return cached;
@@ -711,6 +711,29 @@ export class LocalGraph {
   doubled(path: string, merged: string, sides: string[]): string[] {
     const twice = this.inspect(path, merged, 'exports')?.repeated ?? [];
     return alone(twice.filter((name) => !sides.some((side) => this.inspect(path, side, 'exports')?.repeated?.includes(name))));
+  }
+
+  /** What `merged` uses and does not import any more, though one of the `sides` it was made from did (#202). */
+  unimported(path: string, merged: string, sides: string[]): string[] {
+    const now = this.inspect(path, merged, 'imports');
+    const before = sides.map((side) => this.inspect(path, side, 'imports'));
+    if (!now || before.includes(null)) return [];
+    const imports = (info: FileInfo | null) => info?.imports ?? [];
+    if (path.endsWith('.go')) {
+      const used = new Set(now.uses?.map((use) => use.of));
+      const nameOf = (item: ImportInfo) => item.local || this.graph.packageName(item, this.graph.resolve(path, item.from));
+      const names = new Set(now.imports.map(nameOf));
+      // An import of another repository by whose name nothing goes: its package has another name, and may be any of these.
+      if (now.imports.some((item) => !item.local && !this.graph.resolve(path, item.from) && !used.has(nameOf(item)))) return [];
+      const declared = (name: string) => [path, ...this.graph.filesOf(packageFolder(path))].some((file) => this.graph.symbol(nodeId(file, name))) || now.symbols.some((symbol) => symbol.name === name);
+      return [...new Set(before.flatMap(imports).map(nameOf))].filter((name) => used.has(name) && !names.has(name) && !declared(name));
+    }
+    if (!/\.[cm]?[jt]sx?$/.test(path)) return [];
+    const has = (info: FileInfo | null, name: string) => imports(info).some((item) => item.local === name);
+    const lost = [...new Set(before.flatMap(imports).map((item) => item.local))].filter((name) => !has(now, name) && !(name in globalThis));
+    const free = lost.length ? this.inspect(path, merged, 'names')?.free : null;
+    // A side that used it without the import had it from elsewhere.
+    return lost.filter((name) => free?.includes(name) && !sides.some((side, i) => !has(before[i] ?? null, name) && this.inspect(path, side, 'names')?.free?.includes(name)));
   }
 
   /** Go: what this file declares at the top level of its package and no file of the package does here. */
