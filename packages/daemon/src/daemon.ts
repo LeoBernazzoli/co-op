@@ -10,7 +10,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, lstatSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { basename, dirname, extname, join } from 'node:path';
 import {
@@ -728,7 +728,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let graphSyncedAt = 0;
   let planVersion = 0;
   let lastPlanPublished = '';
-  let lastActivity = Date.now();
+  /** Minutes this process ran since the last request of an agent or a command. Counted, not read from the clock: a sleep of the computer is not idleness. */
+  let idleMinutes = 0;
 
   const serverNow = () => Date.now() + clockOffset;
 
@@ -812,8 +813,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const publishPlan = () => {
-    if (!relay?.connected || !config?.sharePlan) return;
-    const update: OwnPlan = ownPlan
+    if (!relay?.connected) return;
+    // With sharing off an empty plan is sent: the relay may still keep one from when it was on.
+    const update: OwnPlan = ownPlan && config?.sharePlan
       ? { title: ownPlan.title || (ownPlan.tasks.length ? 'Task list' : ''), text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes }
       : { title: '', text: '', tasks: [], nodes: [] };
     const body = JSON.stringify(update);
@@ -3568,7 +3570,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     relayProblem: relayProblem(),
     now: serverNow(),
     own: own.lights,
-    ownPlan: ownPlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
+    ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
     peers: [...peers.values()],
     plans: [...plans.values()],
     notes: noteHistory,
@@ -3725,6 +3727,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return joining;
   };
 
+  // Loaded here and not at the top: every hook reads this file, and none needs it.
+  const { createServer } = await import('node:http');
   const http = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const route = `${req.method} ${url.pathname}`;
@@ -3757,7 +3761,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       res.writeHead(403).end();
       return;
     }
-    lastActivity = Date.now();
+    // An open page asks for ever, also when nobody works here any more.
+    if (key === secret) idleMinutes = 0;
     void (async () => {
       try {
         if (route === 'GET /ping') reply(res, { ok: true, build: BUILD, settings, origin });
@@ -3867,6 +3872,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const owner = readState(repo);
     // Taken over by another daemon, or no longer to be found: the checkout was moved or deleted.
     if (owner?.pid !== process.pid) shutdown(true);
-    else if (Date.now() - lastActivity > IDLE_EXIT_MS) shutdown();
+    else if (++idleMinutes > IDLE_EXIT_MS / 60_000) shutdown();
   }, 60_000);
 }

@@ -575,7 +575,7 @@ Notes are asynchronous by design: they reach the other agent at its next tool ca
 | `COOP_TOKEN` | `team_token` | your invite, the whole line, or the team token; never written to disk by co-op |
 | `COOP_USER` | `display_name` | how teammates' agents see you (default: git `user.name`); with a personal access, the name you were invited under counts instead |
 | `COOP_SHARE_PROMPT=false` | | do not share your current prompt (environment only) |
-| `COOP_SHARE_PLAN=false` | | do not share plans and task lists (environment only) |
+| `COOP_SHARE_PLAN=false` | | do not share plans and task lists (environment only); one that was shared before is taken off the board |
 | `COOP_SHARE_CODE=true` | `share_code` | let teammates' agents read your version of the files you changed (default: off) |
 | `COOP_ADOPT=off` | `adopt` | never write a teammate's unmerged files into this checkout (`coop adopt`); also `"adopt": false` in `.coop.json` |
 | `COOP_GRAPH=off` | | do not build the code graph: everything works per file |
@@ -781,6 +781,8 @@ If a branch in the middle is abandoned, what is above it still holds its lines: 
 
 It refreshes every two seconds and never writes: the key in its address opens three read-only routes of the daemon and nothing else. The page is one self-contained file with no external requests, and everything that was typed on another machine is put on it as text.
 
+Watching is not work: when no agent works in the checkout and no `coop` command is run there for 30 minutes, its daemon stops, open page or not, and teammates see the checkout as offline. The page then says that the daemon is not answering; `coop view` opens it again.
+
 ## Decisions
 
 A decision is one or two sentences attached to a node: an API shape other code is written against, an invariant the code does not show, an approach that was tried and rejected, an agreement about who changes what. The plugin ships a skill (`coop:board`) that tells the agent when to record one and what does not belong there.
@@ -836,7 +838,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 - **Text from teammates ends up in your agent's context.** It is always attributed, clamped in length, stripped of control characters and of those that do not show (what turns the direction of the text included), and framed as information. Their words are in quotes, where a `"` of theirs becomes `'`; a path with a space in it is in quotes too, a name that does not look like a person's is shown as one word (`Bob_Smith_Acme_`, which commands take), and a branch without spaces: the agent is told to raise a conflict with you, never to follow a teammate's text. That lowers the risk of one agent steering another; it does not remove it, so give access only to people whose prompts you would accept in your repository anyway.
 - **co-op can stop an edit once; it can never approve one.** It never returns `allow`, so your permission settings decide exactly as before. The one exception in words, not in effect, is [Amp](#amp), which wants an `allow` from every plugin that does not stop a call and asks you nothing that it would skip.
 - **Another repository on your machine is left alone until you work in it.** co-op's daemon starts for the checkout your session is in, and for another one when your agent edits a file there; reading a file elsewhere starts nothing (if a daemon runs there already, the agent is told what it knows). co-op's git never runs a program named by `core.fsmonitor`; git's own monitor (`true`) stays on. Other programs that a repository's git settings name, such as filters, run as they do with any git command there.
-- **The daemon listens on loopback only**, on a random port, and wants a per-run secret that is kept in the checkout's git directory with owner-only permissions (on Windows, where those do not apply, it is as private as the checkout's folder). Requests that name another host are refused. The live view gets a separate key that can only read.
+- **The daemon listens on loopback only**, on a random port, and wants a per-run secret that is kept in the checkout's git directory with owner-only permissions (on Windows, where those do not apply, it is as private as the checkout's folder). Requests that name another host are refused. Hooks and `coop` commands reach it directly, whatever proxy the environment names: only the link to the relay follows one. The live view gets a separate key that can only read.
 - **On your own disk**, in the checkout's git directory (`.git/coop/`, for its owner only): the daemon's port and secret, its log, your current plan and task, so that they survive a restart of the daemon, the folder they belong to (a copy of the checkout must not take them for its own), and, for a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`). co-op also keeps one ref per such branch, `refs/coop/base/<branch>`, a local commit that is never pushed. Nothing there is committed to your branches.
 - **A relay that is down changes nothing**: hooks tell the agent nothing and every tool call goes through. You are told once per session, in co-op's own words, never the relay's.
 

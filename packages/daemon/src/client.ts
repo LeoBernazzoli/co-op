@@ -1,7 +1,7 @@
 /** Talking to the checkout's daemon from a short-lived process (a hook or a CLI command). */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, openSync, readFileSync } from 'node:fs';
-import { request as httpRequest } from 'node:http';
+import { connect } from 'node:net';
 import { BUILD } from './config.ts';
 import type { DaemonState } from './daemon.ts';
 import { logPath, makeStateDir, placeOf, statePath, type Repo } from './repo.ts';
@@ -17,38 +17,34 @@ export function readState(repo: Repo): DaemonState | null {
   }
 }
 
-/** One JSON request to the daemon's loopback port. Rejects on timeout or any non-200 answer. */
+/**
+ * One JSON request to the daemon's loopback port. Rejects on timeout or any non-200 answer.
+ * Written over a socket: node:http can be told to send it, secret included, to a proxy, and takes
+ * a quarter of a hook's time to load. HTTP/1.0, so that the answer comes whole and ends with the connection.
+ */
 export function request<T>(state: DaemonState, method: 'GET' | 'POST', path: string, body: unknown, timeoutMs: number): Promise<T> {
   return new Promise((resolve, reject) => {
-    const payload = body === undefined ? undefined : JSON.stringify(body);
-    const req = httpRequest(
-      {
-        host: '127.0.0.1',
-        port: state.port,
-        method,
-        path,
-        timeout: timeoutMs,
-        headers: {
-          'x-coop-secret': state.secret,
-          ...(payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {}),
-        },
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
-        res.on('end', () => {
-          if (res.statusCode !== 200) return reject(new Error(`daemon answered ${res.statusCode}`));
-          try {
-            resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as T);
-          } catch (error) {
-            reject(error as Error);
-          }
-        });
-      },
+    const payload = body === undefined ? '' : JSON.stringify(body);
+    const socket = connect({ host: '127.0.0.1', port: state.port, timeout: timeoutMs });
+    const chunks: Buffer[] = [];
+    socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+    socket.on('end', () => {
+      const answer = Buffer.concat(chunks).toString('utf8');
+      const status = /^HTTP\/1\.\d (\d+)/.exec(answer)?.[1];
+      if (status !== '200') return reject(new Error(`daemon answered ${status ?? 'nothing'}`));
+      try {
+        resolve(JSON.parse(answer.slice(answer.indexOf('\r\n\r\n'))) as T);
+      } catch (error) {
+        reject(error as Error);
+      }
+    });
+    socket.on('timeout', () => socket.destroy(new Error('daemon timed out')));
+    socket.on('error', reject);
+    // Not end(): the daemon drops the answer it is still working on when this side closes first.
+    socket.write(
+      `${method} ${path} HTTP/1.0\r\nhost: 127.0.0.1:${state.port}\r\nx-coop-secret: ${state.secret}\r\n` +
+        `content-type: application/json\r\ncontent-length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`,
     );
-    req.on('timeout', () => req.destroy(new Error('daemon timed out')));
-    req.on('error', reject);
-    req.end(payload);
   });
 }
 
