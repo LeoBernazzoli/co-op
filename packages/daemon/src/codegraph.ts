@@ -91,6 +91,12 @@ function readOptions(root: string, file: string, depth = 0): Options {
   return merged;
 }
 
+/** A pattern of `paths` or `exports`, with at most one `*`. */
+function aliasOf(pattern: string, targets: string[]): Aliases['paths'][number] {
+  const star = pattern.indexOf('*');
+  return { prefix: star < 0 ? pattern : pattern.slice(0, star), suffix: star < 0 ? '' : pattern.slice(star + 1), exact: star < 0, targets };
+}
+
 function aliasesIn(root: string, dir: string): Aliases | null {
   const says = (options: Options) => options.paths !== undefined || options.baseUrl !== undefined;
   for (const name of ['tsconfig.json', 'jsconfig.json']) {
@@ -107,13 +113,7 @@ function aliasesIn(root: string, dir: string): Aliases | null {
       const paths: Aliases['paths'] = [];
       for (const [pattern, targets] of Object.entries(options.paths ?? {})) {
         if (!Array.isArray(targets)) continue;
-        const star = pattern.indexOf('*');
-        paths.push({
-          prefix: star < 0 ? pattern : pattern.slice(0, star),
-          suffix: star < 0 ? '' : pattern.slice(star + 1),
-          exact: star < 0,
-          targets: targets.filter((t): t is string => typeof t === 'string').map((t) => posix.join(options.baseUrl ?? options.pathsDir ?? '.', t.replace(/\\/g, '/'))),
-        });
+        paths.push(aliasOf(pattern, targets.filter((t): t is string => typeof t === 'string').map((t) => posix.join(options.baseUrl ?? options.pathsDir ?? '.', t.replace(/\\/g, '/')))));
       }
       return { baseUrl: options.baseUrl ?? null, paths };
     } catch {
@@ -121,6 +121,30 @@ function aliasesIn(root: string, dir: string): Aliases | null {
     }
   }
   return null;
+}
+
+/**
+ * What an import by the name of a package of this repository (npm, pnpm, Yarn or Bun workspaces) leads to: what its `exports`,
+ * `types` or `main` say, and where that is built and not in git, the sources: `src/index` or `index`, for `name/a` `a` or `src/a`.
+ */
+function packages(root: string, files: readonly string[]): NonNullable<Aliases['packages']> {
+  const found: NonNullable<Aliases['packages']> = {};
+  // Of two with one name (an example, a fixture) the one nearest to the root.
+  for (const file of files.filter((file) => /\/package\.json$/.test(file)).sort((a, b) => a.split('/').length - b.split('/').length)) {
+    let config: { name?: unknown; exports?: unknown; types?: unknown; main?: unknown } | null = null;
+    try {
+      config = JSON.parse(readFileSync(join(root, file), 'utf8'));
+    } catch {
+      // Gone since it was listed, or a template.
+    }
+    const name = config?.name;
+    if (!config || typeof name !== 'string' || !name || Object.hasOwn(found, name)) continue;
+    const targets = (value: unknown): string[] => (typeof value === 'string' ? [posix.join(posix.dirname(file), value)] : value && typeof value === 'object' ? Object.values(value).flatMap(targets) : []);
+    const { exports } = config;
+    const parts = exports && typeof exports === 'object' && Object.keys(exports).some((key) => key.startsWith('.')) ? Object.entries(exports) : [['.', exports] as const];
+    found[name] = [...parts.map(([key, value]) => aliasOf(posix.join(name, key), targets(value))), aliasOf(name, targets([config.types, config.main, 'src/index', 'index'])), aliasOf(`${name}/*`, targets(['*', 'src/*']))];
+  }
+  return found;
 }
 
 /**
@@ -181,7 +205,7 @@ function crates(root: string, files: readonly string[]): [string, string][] {
 
 /**
  * `baseUrl` and `paths` of the root tsconfig or jsconfig, and of every other
- * folder of `files` that has one of its own; and the Go modules and the Rust crates among them.
+ * folder of `files` that has one of its own; and the npm packages, the Go modules and the Rust crates among them.
  */
 export function loadAliases(root: string, files: readonly string[] = []): Aliases {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
@@ -191,7 +215,7 @@ export function loadAliases(root: string, files: readonly string[] = []): Aliase
     if (aliases) nested.push([dir, aliases]);
   }
   const rust = crates(root, files);
-  return { ...(aliasesIn(root, '.') ?? { baseUrl: null, paths: [] }), nested, modules: goModules(root, files), ...(rust.length && { crates: rust }) };
+  return { ...(aliasesIn(root, '.') ?? { baseUrl: null, paths: [] }), nested, packages: packages(root, files), modules: goModules(root, files), ...(rust.length && { crates: rust }) };
 }
 
 /** Rust: functions that a type also has by a derive, or by a trait everyone has in scope. */
