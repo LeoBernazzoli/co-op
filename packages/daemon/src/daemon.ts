@@ -3542,11 +3542,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     /** Files of this branch merged with the places where a teammate's version was undone as in that version. */
     const mended = new Map<string, string>();
     const elsewhere = (path: string) => () => addedElsewhere(path, ownBase ?? fork, untracked);
-    for (const item of known) {
+    for (let item of known) {
+      const [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head, item.path)];
+      // A teammate who went back to a version given earlier has merged that one: with the newer one as the base, what this branch added in between would go.
+      for (const old of item.role === 'given' ? stack.served(branch).filter((one) => one.to === item.from && one.path === item.path && one.at < item.at).sort((a, b) => b.at - a.at) : []) {
+        const [older, newer] = [stack.snapshot(old.hash), stack.snapshot(item.baseHash)];
+        if (older !== null && newer !== null && isUndone(asFile(older), newer, atTarget)) item = { ...item, ...old, baseHash: old.hash };
+      }
       const versions = stack.versions(item.under, item.baseHash);
       let text = versions?.at(-1);
       if (!versions || text === undefined) continue;
-      const [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head, item.path)];
       // With a version that this branch undid as the base, git would take its lines out of main (#187): the base is
       // what is left below it, or main as it was. A new file that is gone counts as undone, unless its code is elsewhere or a teammate built on the deletion.
       const deleted = atFork === null && atHead === null && (given.some((entry) => entry.path === item.path && entry.hash === GONE_HASH) || movedAway(text, null, await elsewhere(item.path)()));
