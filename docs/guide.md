@@ -781,6 +781,8 @@ If a branch in the middle is abandoned, what is above it still holds its lines: 
 
 It refreshes every two seconds and never writes: the key in its address opens three read-only routes of the daemon and nothing else. The page is one self-contained file with no external requests, and everything that was typed on another machine is put on it as text.
 
+Watching is not work: when no agent works in the checkout and no `coop` command is run there for 30 minutes, its daemon stops, open page or not, and teammates see the checkout as offline. The page then says that the daemon is not answering; `coop view` opens it again.
+
 ## Decisions
 
 A decision is one or two sentences attached to a node: an API shape other code is written against, an invariant the code does not show, an approach that was tried and rejected, an agreement about who changes what. The plugin ships a skill (`coop:board`) that tells the agent when to record one and what does not belong there.
