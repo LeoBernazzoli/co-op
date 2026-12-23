@@ -1,0 +1,119 @@
+// #135: what the scripted runs of bench/tasks/five-people-ts and five-people-go found that co-op does not do yet,
+// each reduced to the few files it takes.
+import assert from 'node:assert/strict';
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+
+const TOKEN = 'five-token';
+
+/** A relay and a developer for each name, everyone on the board and the code read. */
+async function team(files, names, body) {
+  const world = await makeWorld(files, names);
+  const relay = await startRelay(world.dir, TOKEN);
+  const devs = names.map((name) => developer(name, world.clones[name], relay, TOKEN, { COOP_SHARE_CODE: 'true' }));
+  const patience = { timeoutMs: 30_000 };
+  try {
+    for (const dev of devs) await dev.hook('SessionStart');
+    await waitFor(async () => (await devs[0].who()).peers.length === names.length - 1, { ...patience, what: 'everyone on the board' });
+    for (const dev of devs) await waitFor(async () => (await dev.who()).graph.indexed >= Object.keys(files).filter((path) => /\.(ts|go)$/.test(path)).length, { ...patience, what: 'the code graph' });
+    await body(devs);
+  } finally {
+    for (const dev of devs) await dev.stop();
+    await relay.stop();
+    world.cleanup();
+  }
+}
+
+/** `dev` writes these files, an hour ago, and `others` know. */
+async function wrote(dev, files, others) {
+  const then = new Date(Date.now() - 3_600_000);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dev.clone, path)), { recursive: true });
+    writeFileSync(join(dev.clone, path), text);
+    utimesSync(join(dev.clone, path), then, then);
+  }
+  await dev.who();
+  for (const other of others) {
+    await waitFor(async () => {
+      const lights = (await other.who()).peers.find((peer) => peer.user === dev.name)?.lights ?? [];
+      return Object.keys(files).every((path) => lights.some((light) => light.path === path));
+    }, { timeoutMs: 30_000, what: `${other.name} to see what ${dev.name} wrote` });
+  }
+}
+
+/** Writes a file as an agent does, then ends the turn: everything co-op said on the way. */
+async function writes(dev, file, content) {
+  const call = { tool: 'Write', file, toolInput: { content } };
+  const before = (await dev.hook('PreToolUse', call)).json?.hookSpecificOutput;
+  mkdirSync(dirname(join(dev.clone, file)), { recursive: true });
+  writeFileSync(join(dev.clone, file), content);
+  const after = (await dev.hook('PostToolUse', call)).json?.hookSpecificOutput;
+  const stop = (await dev.hook('Stop')).json;
+  return [before?.permissionDecisionReason, before?.additionalContext, after?.additionalContext, stop?.reason].filter(Boolean).join('\n');
+}
+
+const GO = {
+  'go.mod': 'module shop\n\ngo 1.24\n',
+  'cli/cli.go': 'package cli\n\n// Run runs a command.\nfunc Run() string {\n\treturn "run"\n}\n',
+  'cli/stock.go': 'package cli\n\n// Low says what is low.\nfunc Low() string {\n\treturn "low"\n}\n',
+};
+const CENTS = '\nfunc cents(n int) int {\n\treturn n / 100\n}\n';
+
+test('Go: two people declare the same function in two files of one package, which merges and does not build', { todo: 'nothing compares the names that two branches add' }, async () => {
+  await team(GO, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(ann, { 'cli/cli.go': GO['cli/cli.go'] + CENTS }, [bob]);
+    assert.match(await writes(bob, 'cli/stock.go', GO['cli/stock.go'] + CENTS), /`cents`/);
+  });
+});
+
+const DATES = 'export function today(): string {\n  return new Date().toISOString();\n}\n\nexport function tomorrow(): string {\n  return today();\n}\n\nexport function later(): string {\n  return tomorrow();\n}\n';
+const DAYS = 'export function daysBetween(a: string, b: string): number {\n  return Date.parse(b) - Date.parse(a);\n}\n';
+
+test('TypeScript: two people add the same function at two places of one file, which merges and does not build', { todo: 'the trial merge is only tried for conflicts' }, async () => {
+  await team({ 'src/dates.ts': DATES }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(ann, { 'src/dates.ts': `${DAYS}\n${DATES}` }, [bob]);
+    assert.match(await writes(bob, 'src/dates.ts', `${DATES}\n${DAYS}`), /daysBetween.*(twice|also|already|both)/s);
+  });
+});
+
+const LINE = 'export interface Line {\n  sku: string;\n  total: number;\n}\n';
+
+test('TypeScript: a type gains a required field while a teammate writes a value of it by hand', { todo: 'gained() knows the parameters of a function and the props of a component, not the fields of an object literal' }, async () => {
+  await team({ 'src/line.ts': LINE }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(ann, { 'src/line.ts': LINE.replace('  total', '  origin: string;\n  total') }, [bob]);
+    assert.match(await writes(bob, 'src/sample.ts', "import type { Line } from './line';\n\nexport const sample: Line = { sku: 'a', total: 1 };\n"), /`origin`/);
+  });
+});
+
+const ROW = 'package report\n\n// Row is a line of the report.\ntype Row struct {\n\tSKU   string\n\tTotal int\n}\n';
+
+test('Go: a struct gains a field while a teammate writes a value of it without field names', { todo: 'the same, for Row{"a", 1}' }, async () => {
+  await team({ 'go.mod': GO['go.mod'], 'report/row.go': ROW }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(ann, { 'report/row.go': ROW.replace('Total int\n', 'Total int\n\tSupplier string\n') }, [bob]);
+    assert.match(await writes(bob, 'report/sample.go', 'package report\n\n// Sample is a line for the tests.\nvar Sample = Row{"a", 1}\n'), /`?Supplier`?/);
+  });
+});
+
+const REPORT = 'package report\n\n// Low is what is low.\nfunc Low() int {\n\treturn 1\n}\n\n// Value is what it is worth.\nfunc Value() int {\n\treturn 2\n}\n';
+const CALLER = 'package cli\n\nimport "shop/report"\n\n// Low prints what is low.\nfunc Low() int {\n\treturn report.Low()\n}\n\n// First is here to keep two changes apart.\nfunc First() int {\n\treturn 1\n}\n';
+
+test('Go: coop restack after renaming a package says that main has a new call by the old name, in a file both changed', { todo: 'the merge is said to be fine: "undefined: report"' }, async () => {
+  await team({ 'go.mod': GO['go.mod'], 'report/report.go': REPORT, 'cli/stock.go': CALLER, 'cli/cli.go': GO['cli/cli.go'] }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(bob, { 'cli/cli.go': GO['cli/cli.go'].replace('"run"', '"ran"') }, [ann]);
+    assert.equal((await ann.coop('adopt', '--all', '--from', 'bob')).code, 0);
+    await wrote(ann, { 'reports/report.go': REPORT.replace('package report', 'package reports'), 'cli/stock.go': CALLER.replace('shop/report', 'shop/reports').replace('report.Low', 'reports.Low') }, [bob]);
+    rmSync(join(ann.clone, 'report'), { recursive: true });
+    await wrote(bob, { 'cli/stock.go': `${CALLER}\n// Value prints what it is worth.\nfunc Value() int {\n\treturn report.Value()\n}\n` }, []);
+    for (const dev of [ann, bob]) {
+      await git(dev.clone, 'add', '-A');
+      await git(dev.clone, 'commit', '--quiet', '-m', dev.name);
+    }
+    await git(bob.clone, 'push', '--quiet', 'origin', 'HEAD:main');
+    await git(ann.clone, 'fetch', '--quiet');
+    const { code, stdout, stderr } = await ann.coop('restack');
+    assert.match(stdout, /merged origin\/main/, `${code} ${stderr}`);
+    assert.match(stdout, /cli\/stock\.go[^\n]*report/);
+  });
+});

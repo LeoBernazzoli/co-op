@@ -1,0 +1,44 @@
+{
+  "description": "The scripted edits of tasks/five-people-go/edits.mjs, each made on main alone. All five branches are green. a moved the files of the reports, and b's lines meet a's new names in the command line, where the merge stops.",
+  "outcome": "textual-conflict",
+  "filesTouchedByBoth": [
+    "README.md",
+    "internal/cli/cli.go",
+    "internal/cli/cli_test.go",
+    "internal/cli/stock.go",
+    "internal/httpapi/server.go",
+    "internal/httpapi/stock.go",
+    "internal/report/lowstock.go",
+    "internal/report/report_test.go",
+    "internal/report/value.go"
+  ],
+  "conflictFiles": [
+    "internal/cli/stock.go"
+  ],
+  "duplicateFiles": [],
+  "duplicateSymbols": [],
+  "duplicateComponents": [],
+  "checks": {
+    "feature-a": {
+      "build": true,
+      "test": true
+    },
+    "feature-b": {
+      "build": true,
+      "test": true
+    },
+    "feature-c": {
+      "build": true,
+      "test": true
+    },
+    "feature-d": {
+      "build": true,
+      "test": true
+    },
+    "feature-e": {
+      "build": true,
+      "test": true
+    },
+    "merged": null
+  }
+}

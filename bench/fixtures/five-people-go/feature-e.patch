@@ -1,0 +1,208 @@
+diff --git a/README.md b/README.md
+index 39e7922..77dddd5 100644
+--- a/README.md
++++ b/README.md
+@@ -24,6 +24,7 @@ internal/snapshot/   the whole state to and from a JSON file
+ internal/httpapi/    the JSON API
+ internal/cli/        the commands
+ internal/seed/       sample data
++internal/shoptest/   what the tests of several packages start from
+ ```
+ 
+ Money is an integer number of cents. Nothing below `cli` and `httpapi` reads the clock: the time is an argument. The ledger is the only code that changes a level.
+diff --git a/internal/orders/service_test.go b/internal/orders/service_test.go
+index fdb4560..a0955fc 100644
+--- a/internal/orders/service_test.go
++++ b/internal/orders/service_test.go
+@@ -3,22 +3,16 @@ package orders
+ import (
+ 	"errors"
+ 	"testing"
+-	"time"
+ 
+ 	"stockroom/internal/catalog"
++	"stockroom/internal/shoptest"
+ 	"stockroom/internal/stock"
+ )
+ 
+-var noon = time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+-
+ func shop(t *testing.T) (*Service, *stock.Ledger) {
+ 	t.Helper()
+-	c, err := catalog.New(catalog.Product{SKU: "TEA", Name: "Green tea", PriceCents: 450}, catalog.Product{SKU: "CUP", Name: "Cup", PriceCents: 900})
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	l := stock.NewLedger()
+-	if err := errors.Join(l.Receive("TEA", 10, noon), l.Receive("CUP", 2, noon)); err != nil {
++	c, l := shoptest.Shelf(t, catalog.Product{SKU: "TEA", Name: "Green tea", PriceCents: 450}, catalog.Product{SKU: "CUP", Name: "Cup", PriceCents: 900})
++	if err := errors.Join(l.Receive("TEA", 10, shoptest.Noon), l.Receive("CUP", 2, shoptest.Noon)); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	return NewService(c, l), l
+@@ -26,7 +20,7 @@ func shop(t *testing.T) (*Service, *stock.Ledger) {
+ 
+ func TestPlaceReservesTheLines(t *testing.T) {
+ 	s, l := shop(t)
+-	order, err := s.Place("Ada", []Request{{"TEA", 3}, {"CUP", 1}}, noon)
++	order, err := s.Place("Ada", []Request{{"TEA", 3}, {"CUP", 1}}, shoptest.Noon)
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -41,16 +35,16 @@ func TestPlaceReservesTheLines(t *testing.T) {
+ func TestPlaceReservesAllOrNothing(t *testing.T) {
+ 	s, l := shop(t)
+ 	var shortage *stock.ShortageError
+-	if _, err := s.Place("Ada", []Request{{"TEA", 3}, {"CUP", 5}}, noon); !errors.As(err, &shortage) {
++	if _, err := s.Place("Ada", []Request{{"TEA", 3}, {"CUP", 5}}, shoptest.Noon); !errors.As(err, &shortage) {
+ 		t.Errorf("error = %v, want a shortage", err)
+ 	}
+ 	if got := l.Level("TEA"); got.Reserved != 0 {
+ 		t.Errorf("tea still reserved: %+v", got)
+ 	}
+-	if _, err := s.Place("Ada", []Request{{"RUM", 1}}, noon); !errors.Is(err, catalog.ErrUnknownProduct) {
++	if _, err := s.Place("Ada", []Request{{"RUM", 1}}, shoptest.Noon); !errors.Is(err, catalog.ErrUnknownProduct) {
+ 		t.Errorf("error = %v, want ErrUnknownProduct", err)
+ 	}
+-	if _, err := s.Place("Ada", nil, noon); !errors.Is(err, ErrEmpty) {
++	if _, err := s.Place("Ada", nil, shoptest.Noon); !errors.Is(err, ErrEmpty) {
+ 		t.Errorf("error = %v, want ErrEmpty", err)
+ 	}
+ 	if n := len(s.List()); n != 0 {
+@@ -60,34 +54,34 @@ func TestPlaceReservesAllOrNothing(t *testing.T) {
+ 
+ func TestFulfilShipsOnce(t *testing.T) {
+ 	s, l := shop(t)
+-	order, err := s.Place("Ada", []Request{{"TEA", 3}}, noon)
++	order, err := s.Place("Ada", []Request{{"TEA", 3}}, shoptest.Noon)
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	if order, err = s.Fulfil(order.ID, noon); err != nil || order.Status != Fulfilled {
++	if order, err = s.Fulfil(order.ID, shoptest.Noon); err != nil || order.Status != Fulfilled {
+ 		t.Fatalf("Fulfil = %+v, %v", order, err)
+ 	}
+ 	if got := l.Level("TEA"); got.OnHand != 7 || got.Reserved != 0 {
+ 		t.Errorf("tea = %+v", got)
+ 	}
+-	if _, err := s.Fulfil(order.ID, noon); !errors.Is(err, ErrNotOpen) {
++	if _, err := s.Fulfil(order.ID, shoptest.Noon); !errors.Is(err, ErrNotOpen) {
+ 		t.Errorf("error = %v, want ErrNotOpen", err)
+ 	}
+ }
+ 
+ func TestCancelGivesTheStockBack(t *testing.T) {
+ 	s, l := shop(t)
+-	order, err := s.Place("Ada", []Request{{"TEA", 3}}, noon)
++	order, err := s.Place("Ada", []Request{{"TEA", 3}}, shoptest.Noon)
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	if _, err := s.Cancel(order.ID, noon); err != nil {
++	if _, err := s.Cancel(order.ID, shoptest.Noon); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	if got := l.Level("TEA"); got.Available() != 10 {
+ 		t.Errorf("tea = %+v", got)
+ 	}
+-	if _, err := s.Cancel("O9999", noon); !errors.Is(err, ErrUnknownOrder) {
++	if _, err := s.Cancel("O9999", shoptest.Noon); !errors.Is(err, ErrUnknownOrder) {
+ 		t.Errorf("error = %v, want ErrUnknownOrder", err)
+ 	}
+ }
+diff --git a/internal/report/edge_test.go b/internal/report/edge_test.go
+new file mode 100644
+index 0000000..9d356cb
+--- /dev/null
++++ b/internal/report/edge_test.go
+@@ -0,0 +1,27 @@
++package report
++
++import (
++	"errors"
++	"testing"
++
++	"stockroom/internal/catalog"
++	"stockroom/internal/shoptest"
++)
++
++var book = catalog.Product{SKU: "BOOK", Name: "Tea book", PriceCents: 1500}
++
++func TestLowStockOfAProductWithoutAReorderLevel(t *testing.T) {
++	if got := LowStock(shoptest.Shelf(t, book)); len(got) != 1 {
++		t.Errorf("LowStock = %+v", got)
++	}
++}
++
++func TestStockValueOfWhatIsPromised(t *testing.T) {
++	c, l := shoptest.Shelf(t, book)
++	if err := errors.Join(l.Receive("BOOK", 3, shoptest.Noon), l.Reserve("BOOK", 2, shoptest.Noon)); err != nil {
++		t.Fatal(err)
++	}
++	if got, err := StockValue(c, l); err != nil || got != (Value{Units: 3, TotalCents: 4500}) {
++		t.Errorf("StockValue = %+v, %v", got, err)
++	}
++}
+diff --git a/internal/report/report_test.go b/internal/report/report_test.go
+index ee56174..962e4fd 100644
+--- a/internal/report/report_test.go
++++ b/internal/report/report_test.go
+@@ -4,26 +4,20 @@ import (
+ 	"errors"
+ 	"reflect"
+ 	"testing"
+-	"time"
+ 
+ 	"stockroom/internal/catalog"
++	"stockroom/internal/shoptest"
+ 	"stockroom/internal/stock"
+ )
+ 
+-var noon = time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+-
+ func shop(t *testing.T) (*catalog.Catalog, *stock.Ledger) {
+ 	t.Helper()
+-	c, err := catalog.New(
++	c, l := shoptest.Shelf(t,
+ 		catalog.Product{SKU: "TEA", Name: "Green tea", PriceCents: 450, ReorderAt: 5},
+ 		catalog.Product{SKU: "CUP", Name: "Cup", PriceCents: 900, ReorderAt: 1},
+ 		catalog.Product{SKU: "POT", Name: "Teapot", PriceCents: 3000},
+ 	)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	l := stock.NewLedger()
+-	if err := errors.Join(l.Receive("TEA", 10, noon), l.Receive("CUP", 2, noon), l.Reserve("TEA", 5, noon)); err != nil {
++	if err := errors.Join(l.Receive("TEA", 10, shoptest.Noon), l.Receive("CUP", 2, shoptest.Noon), l.Reserve("TEA", 5, shoptest.Noon)); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	return c, l
+diff --git a/internal/shoptest/shop.go b/internal/shoptest/shop.go
+new file mode 100644
+index 0000000..6029ec7
+--- /dev/null
++++ b/internal/shoptest/shop.go
+@@ -0,0 +1,23 @@
++// Package shoptest has the shelf that tests start from.
++package shoptest
++
++import (
++	"testing"
++	"time"
++
++	"stockroom/internal/catalog"
++	"stockroom/internal/stock"
++)
++
++// Noon is the time in tests.
++var Noon = time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
++
++// Shelf returns a catalog with these products and an empty ledger.
++func Shelf(t *testing.T, products ...catalog.Product) (*catalog.Catalog, *stock.Ledger) {
++	t.Helper()
++	c, err := catalog.New(products...)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return c, stock.NewLedger()
++}

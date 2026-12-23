@@ -1,0 +1,151 @@
+diff --git a/internal/catalog/product.go b/internal/catalog/product.go
+index e0373fa..2ebff28 100644
+--- a/internal/catalog/product.go
++++ b/internal/catalog/product.go
+@@ -13,6 +13,8 @@ type Product struct {
+ 	PriceCents int    `json:"priceCents"`
+ 	// ReorderAt is the available quantity at which it is time to order more.
+ 	ReorderAt int `json:"reorderAt"`
++	// Supplier is who to order it from, when it is known.
++	Supplier string `json:"supplier,omitempty"`
+ }
+ 
+ func (p Product) validate() error {
+diff --git a/internal/cli/cli.go b/internal/cli/cli.go
+index 0ad4692..1b98117 100644
+--- a/internal/cli/cli.go
++++ b/internal/cli/cli.go
+@@ -19,7 +19,8 @@ import (
+ const usage = `usage: stockroom [-file shop.json] <command>
+ 
+   seed                                     add sample data
+-  add <sku> <name> <cents> <reorder at>    add a product
++  add <sku> <name> <cents> <reorder at> [<supplier>]
++                                           add a product
+   receive <sku> <quantity>                 put a delivery on the shelf
+   levels                                   what there is of each product
+   order <customer> <sku>=<quantity>...     place an order
+@@ -75,7 +76,10 @@ func Run(args []string, out io.Writer, now func() time.Time) error {
+ }
+ 
+ func add(state *snapshot.State, args []string) error {
+-	if len(args) != 4 {
++	if len(args) == 4 {
++		args = append(args, "")
++	}
++	if len(args) != 5 {
+ 		return errUsage
+ 	}
+ 	price, err := number(args[2])
+@@ -86,7 +90,7 @@ func add(state *snapshot.State, args []string) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	return state.Catalog.Add(catalog.Product{SKU: args[0], Name: args[1], PriceCents: price, ReorderAt: reorderAt})
++	return state.Catalog.Add(catalog.Product{SKU: args[0], Name: args[1], PriceCents: price, ReorderAt: reorderAt, Supplier: args[4]})
+ }
+ 
+ func number(text string) (int, error) {
+diff --git a/internal/cli/cli_test.go b/internal/cli/cli_test.go
+index 1313199..82df21e 100644
+--- a/internal/cli/cli_test.go
++++ b/internal/cli/cli_test.go
+@@ -40,7 +40,7 @@ func TestADayAtTheShop(t *testing.T) {
+ func TestSeed(t *testing.T) {
+ 	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
+ 	s.want("", "seed")
+-	s.want("POT-IRON     Iron teapot: 2 available, reorder at 2\nTEA-BLACK    Black tea 100 g: 9 available, reorder at 10\n", "low")
++	s.want("POT-IRON     Iron teapot: 2 available, reorder at 2, from Kaji\nTEA-BLACK    Black tea 100 g: 9 available, reorder at 10, from Leaf & Co\n", "low")
+ }
+ 
+ func TestErrors(t *testing.T) {
+diff --git a/internal/cli/stock.go b/internal/cli/stock.go
+index 091ac3c..e4d1157 100644
+--- a/internal/cli/stock.go
++++ b/internal/cli/stock.go
+@@ -37,7 +37,11 @@ func levels(state *snapshot.State, out io.Writer) error {
+ 
+ func low(state *snapshot.State, out io.Writer) error {
+ 	for _, row := range report.LowStock(state.Catalog, state.Ledger) {
+-		fmt.Fprintf(out, "%-12s %s: %d available, reorder at %d\n", row.SKU, row.Name, row.Available, row.ReorderAt)
++		from := ""
++		if row.Supplier != "" {
++			from = ", from " + row.Supplier
++		}
++		fmt.Fprintf(out, "%-12s %s: %d available, reorder at %d%s\n", row.SKU, row.Name, row.Available, row.ReorderAt, from)
+ 	}
+ 	return nil
+ }
+diff --git a/internal/cli/supplier_test.go b/internal/cli/supplier_test.go
+new file mode 100644
+index 0000000..1f2aaa3
+--- /dev/null
++++ b/internal/cli/supplier_test.go
+@@ -0,0 +1,13 @@
++package cli
++
++import (
++	"path/filepath"
++	"testing"
++)
++
++func TestLowSaysWhoToCall(t *testing.T) {
++	s := shop{t, filepath.Join(t.TempDir(), "shop.json")}
++	s.want("", "add", "TEA", "Green tea", "450", "5", "Leaf & Co")
++	s.want("", "add", "BOOK", "Tea book", "1500", "0")
++	s.want("TEA          Green tea: 0 available, reorder at 5, from Leaf & Co\n", "low")
++}
+diff --git a/internal/report/lowstock.go b/internal/report/lowstock.go
+index 599da88..129c4fe 100644
+--- a/internal/report/lowstock.go
++++ b/internal/report/lowstock.go
+@@ -12,14 +12,16 @@ type LowStockRow struct {
+ 	Name      string `json:"name"`
+ 	Available int    `json:"available"`
+ 	ReorderAt int    `json:"reorderAt"`
++	Supplier  string `json:"supplier"`
+ }
+ 
+ // LowStock lists the products whose available quantity is at or below their reorder level, ordered by SKU.
++// One without a reorder level is not ordered again.
+ func LowStock(c *catalog.Catalog, l *stock.Ledger) []LowStockRow {
+ 	rows := []LowStockRow{}
+ 	for _, product := range c.List() {
+-		if available := l.Level(product.SKU).Available(); available <= product.ReorderAt {
+-			rows = append(rows, LowStockRow{product.SKU, product.Name, available, product.ReorderAt})
++		if available := l.Level(product.SKU).Available(); product.ReorderAt > 0 && available <= product.ReorderAt {
++			rows = append(rows, LowStockRow{product.SKU, product.Name, available, product.ReorderAt, product.Supplier})
+ 		}
+ 	}
+ 	return rows
+diff --git a/internal/report/report_test.go b/internal/report/report_test.go
+index ee56174..cac8c68 100644
+--- a/internal/report/report_test.go
++++ b/internal/report/report_test.go
+@@ -30,7 +30,7 @@ func shop(t *testing.T) (*catalog.Catalog, *stock.Ledger) {
+ }
+ 
+ func TestLowStockGoesByWhatIsAvailable(t *testing.T) {
+-	want := []LowStockRow{{"POT", "Teapot", 0, 0}, {"TEA", "Green tea", 5, 5}}
++	want := []LowStockRow{{"TEA", "Green tea", 5, 5, ""}}
+ 	if got := LowStock(shop(t)); !reflect.DeepEqual(got, want) {
+ 		t.Errorf("LowStock = %+v, want %+v", got, want)
+ 	}
+diff --git a/internal/seed/seed.go b/internal/seed/seed.go
+index ee10b5d..f37ad44 100644
+--- a/internal/seed/seed.go
++++ b/internal/seed/seed.go
+@@ -13,10 +13,10 @@ var products = []struct {
+ 	catalog.Product
+ 	quantity int
+ }{
+-	{catalog.Product{SKU: "TEA-GREEN", Name: "Green tea 100 g", PriceCents: 450, ReorderAt: 10}, 40},
+-	{catalog.Product{SKU: "TEA-BLACK", Name: "Black tea 100 g", PriceCents: 420, ReorderAt: 10}, 12},
++	{catalog.Product{SKU: "TEA-GREEN", Name: "Green tea 100 g", PriceCents: 450, ReorderAt: 10, Supplier: "Leaf & Co"}, 40},
++	{catalog.Product{SKU: "TEA-BLACK", Name: "Black tea 100 g", PriceCents: 420, ReorderAt: 10, Supplier: "Leaf & Co"}, 12},
+ 	{catalog.Product{SKU: "CUP-BLUE", Name: "Blue cup", PriceCents: 900, ReorderAt: 6}, 18},
+-	{catalog.Product{SKU: "POT-IRON", Name: "Iron teapot", PriceCents: 5400, ReorderAt: 2}, 2},
++	{catalog.Product{SKU: "POT-IRON", Name: "Iron teapot", PriceCents: 5400, ReorderAt: 2, Supplier: "Kaji"}, 2},
+ }
+ 
+ // Fill adds the sample products, a delivery of each a week ago, and two orders.

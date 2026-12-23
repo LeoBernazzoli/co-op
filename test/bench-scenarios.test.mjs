@@ -14,10 +14,11 @@ const BENCH = join(dirname(fileURLToPath(import.meta.url)), '..', 'bench');
 const TASKS = join(BENCH, 'tasks');
 // The first three share bench/app; the others bring an app of their own.
 const SHARED = ['field-rename', 'module-split', 'toolbar'];
-const OWN = ['five-people', 'go-inventory', 'py-service', 'ts-monorepo'];
+const FIVE = { 'five-people': 'py-service', 'five-people-go': 'go-inventory', 'five-people-ts': 'ts-monorepo' };
+const OWN = [...Object.keys(FIVE), 'go-inventory', 'py-service', 'ts-monorepo'];
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
-test('the seven scenarios bench/README.md describes are there, and nothing else is', () => {
+test('the nine scenarios bench/README.md describes are there, and nothing else is', () => {
   const names = readdirSync(TASKS, { withFileTypes: true }).map((entry) => `${entry.name}${entry.isDirectory() ? '/' : ''}`).sort();
   assert.deepEqual(names, [...SHARED, ...OWN].map((name) => `${name}/`).sort());
   for (const name of SHARED) assert.deepEqual(readdirSync(join(TASKS, name)).sort(), ['feature-a.md', 'feature-b.md']);
@@ -35,13 +36,16 @@ test('a scenario without an app of its own gets bench/app and npm; one with its 
   assert.equal((await loadScenario('py-service')).app.install, null);
 });
 
-test('five-people has five tasks, on py-service\'s app and with its first two; the others stay pairs', async () => {
-  const five = await loadScenario('five-people');
-  const pair = await loadScenario('py-service');
-  assert.deepEqual(Object.keys(five.prompts), ['feature-a', 'feature-b', 'feature-c', 'feature-d', 'feature-e']);
-  assert.deepEqual(five.app, pair.app);
+test('the scenarios of five have five tasks, on the app of a pair, and five-people that pair\'s two; the others stay pairs', async () => {
+  for (const [name, pair] of Object.entries(FIVE)) {
+    const { prompts, app } = await loadScenario(name);
+    assert.deepEqual(Object.keys(prompts), ['feature-a', 'feature-b', 'feature-c', 'feature-d', 'feature-e']);
+    const its = (await loadScenario(pair)).app;
+    for (const key of ['dir', 'install', 'build', 'test']) assert.equal(app[key], its[key], `${name}: ${key}`);
+  }
+  const [five, pair] = [await loadScenario('five-people'), await loadScenario('py-service')];
   for (const feature of ['feature-a', 'feature-b']) assert.equal(five.prompts[feature], pair.prompts[feature]);
-  for (const name of [...SHARED, ...OWN.slice(1)]) assert.equal(Object.keys((await loadScenario(name)).prompts).length, 2, name);
+  for (const name of [...SHARED, ...OWN].filter((name) => !(name in FIVE))) assert.equal(Object.keys((await loadScenario(name)).prompts).length, 2, name);
 });
 
 test('tests are counted in the output of unittest and of go test -v', () => {
@@ -123,7 +127,7 @@ test('the command line refuses an unknown scenario, for a dry run too, before st
   const script = join(BENCH, 'run.mjs');
   const unknown = await run(process.execPath, [script, '--scenario', 'nope']);
   assert.equal(unknown.code, 2);
-  assert.match(unknown.stderr, /Unknown scenario "nope".*Available: field-rename, five-people, go-inventory, module-split, py-service, toolbar, ts-monorepo/);
+  assert.match(unknown.stderr, /Unknown scenario "nope".*Available: field-rename, five-people, five-people-go, five-people-ts, go-inventory, module-split, py-service, toolbar, ts-monorepo/);
   const dry = await run(process.execPath, [script, '--dry-run', '--scenario', 'nope']);
   assert.equal(dry.code, 2);
   assert.match(dry.stderr, /Unknown scenario "nope"/);
