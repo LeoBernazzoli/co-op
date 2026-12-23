@@ -826,7 +826,7 @@ const MAX_DECISION_LINES = 3;
 
 /**
  * The team's memory, delivered where it applies: each decision once per
- * session, attributed and dated, with how much the code moved since.
+ * session, attributed and dated, with how much the code moved since. What to do with one is said with the first.
  */
 export function noteDecisions(session: SessionState, hits: DecisionHit[], now: number): string | undefined {
   const lines: string[] = [];
@@ -845,6 +845,8 @@ export function noteDecisions(session: SessionState, hits: DecisionHit[], now: n
     lines.push(`coop: decision about ${where}${link} (by ${hit.decision.author}, ${ago(now - hit.decision.at)} ago${since}): ${quoted(hit.decision.text)}`);
   }
   if (lines.length === 0) return undefined;
+  if (session.seen.has('decision-rule')) return lines.join('\n');
+  session.seen.add('decision-rule');
   lines.push(`A decision records a choice a teammate or their agent already made. If your change goes against one, do not stop to ask: finish your user's task in a way that merges, and say so in your final answer.`);
   return lines.join('\n');
 }
