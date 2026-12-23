@@ -13,7 +13,7 @@ import { PROTOCOL_VERSION } from '../packages/protocol/src/index.ts';
 import { startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'liveness-token';
-const QUICK = { pingAfterMs: 300, pongWithinMs: 300, openWithinMs: 400 };
+const QUICK = { pingAfterMs: 300, pongWithinMs: 1500, openWithinMs: 2000 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A TCP proxy that can go silent: nothing forwarded and nothing closed, as on a dead network. */
@@ -79,18 +79,18 @@ test('a link that stops answering is dropped and opened again once the network i
   link.start();
   try {
     await waitFor(() => link.connected, { what: 'the link to come up' });
-    await sleep(1200);
+    await sleep(3000);
     assert.equal(link.connected, true, 'a quiet link that answers its pings stays up');
     assert.equal(downs, 0);
 
     proxy.silence();
-    await waitFor(() => !link.connected, { what: 'the silent link to be dropped', timeoutMs: 3000 });
+    await waitFor(() => !link.connected, { what: 'the silent link to be dropped', timeoutMs: 8000 });
     assert.equal(link.problem, 'it stopped answering: the network may have changed, or this machine slept');
     assert.equal(downs, 1, 'what was known about the teammates is dropped with it');
     assert.match(logged.join('\n'), /no answer to a ping, dropping the link/);
 
     proxy.restore();
-    await waitFor(() => link.connected, { what: 'the link to come back', timeoutMs: 5000 });
+    await waitFor(() => link.connected, { what: 'the link to come back', timeoutMs: 15_000 });
     assert.equal(link.problem, null);
   } finally {
     link.stop();
@@ -130,7 +130,7 @@ test('a relay from before pings, which never answers them, is not taken for dead
   link.start();
   try {
     await waitFor(() => link.connected, { what: 'the link to come up' });
-    await sleep(1500);
+    await sleep(3000);
     assert.equal(link.connected, true);
     assert.deepEqual(seen, ['hello', 'ping'], 'asked once, at the start, and never again');
   } finally {

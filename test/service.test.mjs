@@ -2,10 +2,10 @@
 // program on the PATH, that starts what the service's file says; home is a temporary folder.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { launchdPlist, systemdUnit } from '../packages/server/src/service.ts';
 import { SERVER, removeTree, run, waitFor } from './helpers.mjs';
@@ -61,6 +61,7 @@ function machine(t) {
   const env = { HOME: home, PATH: bin, XDG_CONFIG_HOME: '', COOP_TOKEN: '', COOP_DB: '', COOP_ADDRESS: '', COOP_PORT: '', COOP_HOST: '', COOP_TLS_CERT: '', COOP_TLS_KEY: '', NODE_NO_WARNINGS: '1' };
   return {
     home,
+    env,
     pid,
     file: MAC ? join(home, 'Library/LaunchAgents/io.github.leobernazzoli.coop-server.plist') : join(home, '.config/systemd/user/coop-server.service'),
     calls: () => readFileSync(join(bin, 'calls'), 'utf8'),
@@ -126,6 +127,57 @@ test('install refuses what would not work, and leaves nothing behind', { skip },
   await refused(/cannot read the TLS certificate/, '--tls-cert', 'nope', '--tls-key', 'nope');
   await refused(/--address/, '--address', 'http://relay');
   await refused(/options only/, 'relay');
+});
+
+test('an install that cannot work leaves the relay that runs as it is', { skip }, async (t) => {
+  const m = machine(t);
+  const port = await freePort();
+  assert.equal((await m.server('install', '--host', '127.0.0.1', '--port', port)).code, 0);
+  const settings = () => readFileSync(join(m.home, '.coop', 'service.json'), 'utf8');
+  const [before, pid] = [settings(), m.pid()];
+  const refused = async (pattern, ...args) => {
+    const { code, stderr } = await m.server('install', ...args);
+    assert.equal(code, 1);
+    assert.match(stderr, pattern);
+    assert.equal(settings(), before);
+    await waitFor(() => fetch(`http://127.0.0.1:${port}/health`).then((answer) => answer.ok, () => false), { what: 'the relay to answer' });
+  };
+  const listen = async (at, host) => {
+    const busy = createServer();
+    await new Promise((resolve, reject) => busy.once('error', reject).listen(at, host, resolve));
+    t.after(() => busy.close());
+    return String(busy.address().port);
+  };
+  await refused(/port \d+ is in use/, '--port', await listen(0, '127.0.0.1'));
+  writeFileSync(join(m.home, 'bad.pem'), 'not a certificate');
+  await refused(/do not load as a pair/, '--tls-cert', 'bad.pem', '--tls-key', 'bad.pem', '--address', 'wss://relay.example.com');
+  assert.equal(m.pid(), pid, 'it was not even stopped');
+
+  // The same port on another address: only known once the relay, which may hold it itself, is stopped.
+  await listen(Number(port), '::1');
+  await refused(/port \d+ is in use/, '--host', '::1');
+});
+
+test('a read-only copy of the program is replaced by the next install', { skip }, async (t) => {
+  const m = machine(t);
+  const program = join(m.home, 'download.cjs');
+  copyFileSync(SERVER, program);
+  chmodSync(program, 0o444);
+  const install = (...args) => run(process.execPath, [program, 'install', ...args], { env: m.env, cwd: m.home });
+  assert.equal((await install('--host', '127.0.0.1', '--port', await freePort())).code, 0);
+  const again = await install();
+  assert.equal(again.code, 0, again.stderr);
+});
+
+test("the service does not name fnm's folder of one shell, which goes away", { skip }, async (t) => {
+  const m = machine(t);
+  mkdirSync(join(m.home, 'fnm_multishells'));
+  const shell = join(m.home, 'fnm_multishells', '42_17');
+  symlinkSync(dirname(dirname(process.execPath)), shell);
+  const env = { ...m.env, PATH: `${join(shell, 'bin')}:${m.env.PATH}` };
+  const { code, stderr } = await run(process.execPath, [SERVER, 'install', '--host', '127.0.0.1', '--port', await freePort()], { env, cwd: m.home });
+  assert.equal(code, 0, stderr);
+  assert.doesNotMatch(readFileSync(m.file, 'utf8'), /fnm_multishells/);
 });
 
 test("each platform's file says what to run, whatever the paths hold", () => {

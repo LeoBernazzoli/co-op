@@ -112,18 +112,21 @@ async function until(check: () => boolean | Promise<boolean>, timeoutMs: number)
     if (Date.now() > deadline) return false;
   }
 }
-const isFree = (host: string, port: number) =>
+export const answers = (host: string, port: number) =>
   new Promise<boolean>((resolve) => {
-    const server = createServer().once('error', () => resolve(false));
-    server.listen(port, host, () => server.close(() => resolve(true)));
-  });
-const answers = (host: string, port: number) =>
-  new Promise<boolean>((resolve) => {
-    const socket = connect({ port, host: isWildcard(host) ? '127.0.0.1' : host }, () => done(true)).once('error', () => done(false));
+    const socket = connect({ port, host: isWildcard(host) ? '127.0.0.1' : host, timeout: 2_000 }, () => done(true)).once('error', () => done(false)).once('timeout', () => done(false));
     const done = (yes: boolean) => {
       socket.destroy();
       resolve(yes);
     };
+  });
+
+/** Asked both ways: macOS lets one program listen on every address and another on 127.0.0.1, on the same port. */
+const isFree = async (host: string, port: number) =>
+  !(await answers(host, port)) &&
+  new Promise<boolean>((resolve) => {
+    const server = createServer().once('error', () => resolve(false));
+    server.listen(port, host, () => server.close(() => resolve(true)));
   });
 
 const domain = () => `gui/${userInfo().uid}`;
@@ -144,10 +147,13 @@ async function start(file: string): Promise<void> {
   }
 }
 
-/** The node on PATH when it is this one: a package manager keeps that name, and replaces the folder behind it. */
+/**
+ * The node on PATH when it is this one: a package manager keeps that name, and replaces the folder behind it.
+ * Not fnm's name, which is made for one shell and goes away.
+ */
 function nodePath(): string {
   const names = (process.env.PATH ?? '').split(delimiter).map((dir) => join(dir, 'node'));
-  return names.find((name) => name.startsWith('/') && existsSync(name) && realpathSync(name) === realpathSync(process.execPath)) ?? process.execPath;
+  return names.find((name) => name.startsWith('/') && !name.includes('/fnm_multishells/') && existsSync(name) && realpathSync(name) === realpathSync(process.execPath)) ?? process.execPath;
 }
 
 /** Makes the relay a service of this user, or replaces the one there is. `settings` are complete, their paths absolute. */
@@ -159,13 +165,24 @@ export async function install(settings: ServiceSettings & { host: string; port: 
   for (const [name, value] of Object.entries(settings)) if (name !== 'address' && value) command.push(`--${name}`, value);
   if (command.some((part) => /[\u0000-\u001f]/.test(part))) throw new Error('a path with a line break or a control character cannot be put in a service');
 
-  if (existsSync(file)) stop();
-  if (!(await until(() => isFree(settings.host, Number(settings.port)), 5_000))) {
-    throw new Error(`port ${settings.port} is in use, perhaps by a relay started by hand: stop that first, or choose another --port, then run install again`);
+  const installed = existsSync(file);
+  const free = () => isFree(settings.host, Number(settings.port));
+  const inUse = new Error(`port ${settings.port} is in use, perhaps by a relay started by hand: stop that first, or choose another --port, then run install again`);
+  // On the port it has now, the service itself is what answers.
+  if (installed && installedSettings().port !== settings.port && !(await free())) throw inUse;
+  if (installed) stop();
+  if (!(await until(free, 5_000))) {
+    // Nothing was written yet: the service goes on as it was.
+    if (installed) await start(file);
+    throw inUse;
   }
   mkdirSync(folder(), { recursive: true, mode: 0o700 });
   const program = realpathSync(process.argv[1]!);
-  if (!existsSync(programPath()) || realpathSync(programPath()) !== program) copyFileSync(program, programPath());
+  if (!existsSync(programPath()) || realpathSync(programPath()) !== program) {
+    // A copy has the mode of its original, and a read-only one cannot be written over.
+    rmSync(programPath(), { force: true });
+    copyFileSync(program, programPath());
+  }
   writeFileSync(settingsPath(), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
   if (process.platform === 'darwin') {
     closeSync(openSync(logPath(), 'a', 0o600));

@@ -202,8 +202,6 @@ class Store {
         at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS decision_room ON decision (room, at);
-      -- Nobody is connected when the process starts.
-      UPDATE presence SET online = 0;
       -- Older relays stored numbers that node:sqlite does not read back.
       UPDATE presence SET version = 0 WHERE version NOT BETWEEN ${Number.MIN_SAFE_INTEGER} AND ${Number.MAX_SAFE_INTEGER};
       UPDATE plan SET version = 0 WHERE version NOT BETWEEN ${Number.MIN_SAFE_INTEGER} AND ${Number.MAX_SAFE_INTEGER};
@@ -215,6 +213,11 @@ class Store {
     if (!this.db.prepare('PRAGMA table_info(presence)').all().some((column) => column.name === 'built_on')) {
       this.db.exec("ALTER TABLE presence ADD COLUMN built_on TEXT NOT NULL DEFAULT ''");
     }
+  }
+
+  /** Nobody is connected when the relay starts. */
+  allOffline(): void {
+    this.db.exec('UPDATE presence SET online = 0');
   }
 
   getPresence(room: string, clientId: string): Presence | null {
@@ -758,6 +761,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     http.once('error', reject);
     http.listen(options.port, options.host, () => resolve());
   });
+  // Not before the port is ours: until then another relay may be running on this database.
+  store.allOffline();
   log(
     options.token
       ? 'started with a team token: whoever has it reads and writes every board, names are not checked, and personal accesses (coop-server invite) are not used'
@@ -779,7 +784,9 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       clearInterval(removed);
       for (const ws of wss.clients) ws.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
-      await new Promise<void>((resolve) => http.close(() => resolve()));
+      // Not waited for: a connection that never finished its TLS handshake is in no list, and would hold it for minutes.
+      http.close();
+      http.closeAllConnections();
       store.close();
     },
   };
