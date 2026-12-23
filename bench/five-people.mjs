@@ -365,7 +365,11 @@ class Agent {
 
   /** At the merge, with the sessions over: what a developer does about what `coop restack` said, or about a conflict. True when something changed. */
   async mend(restack, conflicts, landed) {
-    if (!this.remake && conflicts.length === 0 && restack?.status !== 'conflicts' && !restack?.misfits?.length) return false;
+    if (!this.remake && conflicts.length === 0 && restack?.status !== 'conflicts' && !restack?.misfits?.length) {
+      // "Build and run the tests on this merge before you push it": what fails then is one of the cases REPAIR lists, or stays.
+      if (restack?.status !== 'done' || !this.scenario.REPAIR || (await runTests(this.scenario, this.clone)).ok) return false;
+      this.goals = [...this.goals, ...this.scenario.REPAIR];
+    }
     this.remake = false;
     if (restack?.status === 'conflicts' && !this.mendedAlone) {
       const gone = restack.conflicts.filter((conflict) => conflict.deleted === 'here' && this.w.sources.has(conflict.path)).map((conflict) => conflict.path);

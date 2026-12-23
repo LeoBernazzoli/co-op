@@ -781,7 +781,7 @@ async function restack(args: string[]): Promise<void> {
               }),
               'Fix them on this branch, build and test, and commit before you push it.',
             ]
-          : []),
+          : ['co-op compares names, not behavior: build and run the tests on this merge before you push it or go on.']),
       ].join('\n'),
     );
     return;

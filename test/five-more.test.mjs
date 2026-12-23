@@ -167,7 +167,7 @@ test('TypeScript: overloads, declarations that merge, and a type and a value of 
   });
 });
 
-test('coop restack names what the merge has twice and what it uses without the import', async () => {
+test('coop restack names what the merge has twice and what it uses without the import, and else says to build', async () => {
   const files = { ...GO, 'src/dates.ts': DATES, 'src/use.ts': "import { today } from './dates';\n\nexport const a = today();\n\nexport const b = 1;\n\nexport const c = 2;\n\nexport const d = 3;\n" };
   const merged = async (hers, his) => {
     let said = '';
@@ -193,6 +193,8 @@ test('coop restack names what the merge has twice and what it uses without the i
   assert.match(bad, /your src\/dates\.ts has `daysBetween` twice/);
   assert.match(bad, /your src\/use\.ts uses `today`, which it does not import any more/);
   assert.match(bad, /your cli\/stock\.go and cli\/cli\.go from origin\/main both declare `cents`/);
+  assert.doesNotMatch(bad, /compares names/);
   const good = await merged({ 'cli/stock.go': GO['cli/stock.go'] + CENTS }, { 'src/use.ts': files['src/use.ts'].replace('d = 3', 'd = today()') });
+  assert.match(good, /co-op compares names, not behavior: build and run the tests/);
   assert.doesNotMatch(good, /do not fit together/);
 });

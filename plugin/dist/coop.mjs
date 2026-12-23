@@ -1083,7 +1083,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+bdc6729786" : "dev";
+var BUILD = true ? "1.4.1+b73570a405" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7361,7 +7361,7 @@ async function restack(args) {
             return `  ${user} uses ${of ? `\`${of}\` without ${nameList(missing)}, which ${provider} now requires` : `${nameList(missing)}, which ${provider} no longer has`}`;
           }),
           "Fix them on this branch, build and test, and commit before you push it."
-        ] : []
+        ] : ["co-op compares names, not behavior: build and run the tests on this merge before you push it or go on."]
       ].join("\n")
     );
     return;
