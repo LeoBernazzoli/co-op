@@ -722,6 +722,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const trialQueues = new Map<string, Promise<void>>();
   let limitSaidAt = 0;
   let trialSeq = 0;
+  /** When the scan that `own` is from began. */
+  let scannedAt = 0;
   let head: string | null = null;
   let config: Config | null = null;
   let relay: Relay | null = null;
@@ -962,6 +964,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const scanOnce = async (): Promise<void> => {
+    const started = Date.now();
     try {
       if (!isOurs()) return leave();
       const asked = treeStatus(repo.root);
@@ -1078,6 +1081,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       lights.push(...intentLights(new Set(files)));
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
+      scannedAt = started;
       // What teammates' boards say about this branch could not be read before the branch was known.
       if (switched) for (const peer of peers.values()) noteBuilder(peer);
       publish();
@@ -1120,6 +1124,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (noticeIds.has(id)) return;
     noticeIds.add(id);
     notices.push({ id, text, at: Date.now(), hold });
+  };
+
+  /** What was queued about a file taken from a teammate is not so any more. Said again if it is once more. */
+  const forgetTaken = (peerId: string, path: string): boolean => {
+    const old = notices.filter((n) => n.id.startsWith(`taken|${peerId}|${path}|`));
+    for (const n of old) noticeIds.delete(n.id);
+    notices = notices.filter((n) => !old.includes(n));
+    return old.length > 0;
   };
 
   /** Names that are shown in another form than the relay knows them by: see `personName`. */
@@ -1570,10 +1582,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- hooks ---------------------------------------------------------------------------------
 
-  /** A notice ages out, except that a file does not merge: that is news to a later session for as long as it holds (#6). */
-  const isCurrent = (n: Notice): boolean =>
-    n.at >= Date.now() - NOTICE_TTL_MS ||
-    (n.hold && [...toldTrial.keys()].some((key) => n.id.startsWith(`trial|${key}|`) && peers.get(key.slice(0, key.indexOf('|')))?.lights.some((l) => l.kind === 'edit' && key.endsWith(`|${l.path}`)) && own.lights.some((l) => l.kind === 'edit' && key.endsWith(`|${l.path}`))));
+  /** Of a notice that a file does not merge: `clientId|path`. */
+  const trialKey = (n: Notice): string | null => (n.hold && n.id.startsWith('trial|') ? n.id.slice('trial|'.length, n.id.lastIndexOf('|')) : null);
+
+  /** A notice ages out, except that a file does not merge: that is news to a later session for as long as it holds (#6), and no longer (#218). */
+  const isCurrent = (n: Notice): boolean => {
+    const key = trialKey(n);
+    if (key === null) return n.at >= Date.now() - NOTICE_TTL_MS;
+    const changedIn = (lights: Light[] = []) => lights.some((l) => l.kind === 'edit' && key.endsWith(`|${l.path}`));
+    // The edit it is about can be newer than the last look at the working tree.
+    return toldTrial.has(key) && changedIn(peers.get(key.slice(0, key.indexOf('|')))?.lights) && (n.at >= scannedAt || changedIn(own.lights));
+  };
+
+  /** News of a file taken from a teammate counts while this branch is built on it: a restack, a merge of main, a drop or a stash ends that. */
+  const isBuiltOn = (n: Notice): boolean => !n.id.startsWith('taken|') || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
 
   /**
    * Everything waiting for an agent in this checkout: notices from other
@@ -1581,8 +1603,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * so the relay stops redelivering them). `edited`: the files the call it goes with changed.
    */
   const takeMail = (s: LocalSession, edited: string[] = []): string[] => {
-    notices = notices.filter(isCurrent);
-    const fresh = notices.filter((n) => !s.seen.has(`notice|${n.id}`));
+    notices = notices.filter((n) => {
+      const key = trialKey(n);
+      if (isCurrent(n)) return true;
+      if (key === null || !toldTrial.has(key)) return false;
+      // One that was told waits for later sessions, should the file be changed on both sides again (a rebase takes it off the board for a moment).
+      if ([...sessions.values()].some((one) => one.seen.has(`notice|${n.id}`))) return true;
+      // Nobody heard of this one: the same conflict, when it comes back, is news.
+      toldTrial.delete(key);
+      triedAt.delete(key);
+      return false;
+    });
+    const fresh = notices.filter((n) => !s.seen.has(`notice|${n.id}`) && isCurrent(n) && isBuiltOn(n));
     for (const n of fresh) s.seen.add(`notice|${n.id}`);
     const planners = [...new Set(fresh.filter((n) => n.id.startsWith('intent|')).map((n) => n.id.split('|')[1]))];
     const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
@@ -3098,7 +3130,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** A file this branch is built on: is their version still the one that was taken? Said once per version of theirs. */
   const checkAdopted = async (peerId: string, path: string): Promise<void> => {
     const peer = peers.get(peerId);
-    const item = stack.adopted(own.branch).find((entry) => entry.path === path && entry.from === peerId);
+    const taken = () => stack.adopted(own.branch).find((entry) => entry.path === path && entry.from === peerId);
+    const item = taken();
     if (!peer?.online || !item) return;
     const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
     const prefix = `taken|${peerId}|${path}|`;
@@ -3134,7 +3167,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       );
     }
     const hash = snapshotHash(theirs.text);
-    if (hash === item.hash) return;
+    // Asking takes time: it may have been taken meanwhile.
+    if (hash === taken()?.hash) return void forgetTaken(peerId, path);
     const mine = readOwn(path);
     const trial = 'error' in mine ? null : await tryMerge(path, mine.text, theirs, peer);
     const fits = trial === null ? '' : conflictCount(trial) === 0 ? ' It still merges with yours.' : ` It no longer merges with yours (coop merge-check ${shellPath(path)}).`;
@@ -3394,6 +3428,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         return fail((error as Error).message, { ...who, skipped });
       }
       log(`stack: ${branch} now builds on ${peer.user}'s version of ${writes.map((write) => write.path).join(', ')}`);
+      // What was to be said is of the version before. One that moved since is looked at again.
+      for (const { path } of writes) if (forgetTaken(peer.clientId, path)) queueAdoptedCheck(peer.clientId, path);
       lastPublished = '';
       await rescan();
       const taken = new Set(stack.adopted(branch).map((item) => item.path));

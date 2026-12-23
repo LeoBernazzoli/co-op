@@ -70,3 +70,62 @@ test('a teammate whose branch is built on this one follows its names: only they 
   assert.doesNotMatch(told, /settle it|Tell your user/);
   assert.match(await bob.said('Stop'), /alice's unmerged src\/label\.ts uses `money`, which your src\/fmt\.ts no longer has.*only you can still fix this/s);
 });
+
+test('a conflict that ended before anyone heard of it is not told; when it comes back, it is', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const conflict = /src\/cart\.ts as you have it now would not merge with bob's unmerged version/;
+  const [hers, his] = [{ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') }, { 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') }];
+  await alice.said();
+  await alice.put(hers);
+  await sees(bob, 'src/cart.ts');
+  await bob.put(his);
+  await sees(alice, 'src/cart.ts');
+  // The trial runs in the background, and nothing but hearing of it shows that it is over.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await git(alice.clone, 'checkout', '-q', '--', 'src/cart.ts');
+  assert.equal(await alice.said('Stop'), '', 'she undid her change');
+  assert.equal(await alice.said(), '');
+
+  await alice.put(hers);
+  await alice.heard(conflict);
+  // Told once in this session; a later one hears it for as long as it holds.
+  assert.equal(await alice.said(), '');
+  await alice.heard(conflict, { session: 'later' });
+
+  await git(bob.clone, 'checkout', '-q', '--', 'src/cart.ts');
+  await bob.put({});
+  await sees(alice, 'src/cart.ts', false);
+  assert.doesNotMatch(await alice.said('PostToolUse', { session: 'last', tool: 'Bash' }), conflict, 'he undid his');
+});
+
+test('news of a file that was taken ends when its newer version is taken, and when the branch is restacked', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART, 'src/other.ts': 'export const x = 1\n' });
+  await alice.said();
+  const version = async (n) => {
+    await bob.put({ 'src/cart.ts': CART.replace('sum = 0', `sum = ${n}`) });
+    await sees(alice, 'src/cart.ts');
+  };
+  await version(100);
+  await alice.adopt('--all', '--from', 'bob');
+  await version(200);
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  await alice.adopt('--all', '--from', 'bob');
+  assert.equal(await alice.said(), '', 'she has it');
+  await version(300);
+  await alice.heard(/bob changed src\/cart\.ts after you built on it/);
+  await alice.adopt('--all', '--from', 'bob');
+
+  await git(bob.clone, 'commit', '-qam', 'bob');
+  await git(bob.clone, 'push', '-q', 'origin', 'HEAD:main');
+  await git(bob.clone, 'fetch', '-q');
+  await bob.put({});
+  await sees(alice, 'src/cart.ts', false);
+  await alice.heard(/bob no longer has unmerged changes to src\/cart\.ts.*coop restack/);
+  await alice.put({ 'src/other.ts': 'export const x = 2\n' });
+  await git(alice.clone, 'add', '-A');
+  await git(alice.clone, 'commit', '-qm', 'alice');
+  await git(alice.clone, 'fetch', '-q');
+  const { code, stderr } = await alice.coop('restack');
+  assert.equal(code, 0, stderr);
+  assert.doesNotMatch(await alice.said('PostToolUse', { session: 'next', tool: 'Bash' }), /cart\.ts|restack/, 'done already');
+});
