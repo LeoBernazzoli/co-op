@@ -13,6 +13,7 @@ const APP = 'src/App.tsx';
 const UTIL = 'src/util.ts';
 const MANY = 'src/many.ts';
 const LONG = 'src/long.ts';
+const CONSTS = 'src/consts.ts';
 
 const FILES = {
   [BUTTON]: 'export function Button({ label, onClick }: { label: string; onClick: () => void }) {\n  return <button onClick={onClick}>{label}</button>;\n}\n',
@@ -34,6 +35,7 @@ const FILES = {
   ].join('\n'),
   [APP]: "import { Toolbar } from './Toolbar';\n\nexport function App() {\n  return <Toolbar onNew={() => {}} />;\n}\n",
   [MANY]: Array.from({ length: 40 }, (_, i) => `export function f${i}(a: number) {\n  const b = a + ${i};\n  return b;\n}\n`).join(''),
+  [CONSTS]: 'export const A = 1;\nexport const B = 2;\nexport const C = 3;\n\nexport const D = 4;\n\nexport const E = 5;\n',
   [LONG]: `export function first() {\n  return 1;\n}\n${'// more\n'.repeat(5200)}export function last() {\n  return 2;\n}\n`,
   [UTIL]: 'export function formatDate(d: Date): string {\n  return d.toISOString();\n}\n\nexport function other(n: number): number {\n  return n + 1;\n}\n',
 };
@@ -164,6 +166,19 @@ test('a whole new text is judged by what it changes, not by the whole file', asy
   await edit(alice, MANY, 'export function f0(', "import './util';\nexport function f0(");
   await lightOf(bob, 'alice', MANY, (l) => l.symbols?.length === 2);
   assert.equal(await stopped('w-10', `import './Button';\n${text}`), true, 'a line added at the top, as she did');
+
+  // One line each, at one place, with no blank line around: git conflicts, and neither has the other's name.
+  file = CONSTS;
+  text = readFileSync(join(bob.clone, file), 'utf8');
+  await edit(alice, CONSTS, 'export const B', 'export const hers = 9;\nexport const B');
+  await lightOf(bob, 'alice', CONSTS, (l) => l.symbols?.includes('hers'));
+  const mine = 'export const his = 9;\n';
+  assert.equal(await stopped('c-1', text.replace('export const B', `${mine}export const B`)), true, 'between two declarations');
+  assert.equal(await stopped('c-2', text.replace('C = 3', 'C = 33')), false, 'another declaration');
+  const editing = async (session, from, to) => deny(await bob.hook('PreToolUse', { session, tool: 'Edit', file, toolInput: { old_string: from, new_string: to } }));
+  assert.equal(await editing('c-3', 'export const A = 1;', `export const A = 1;\n${mine.trim()}`), true, 'as an Edit');
+  assert.equal(await editing('c-4', 'export const D = 4;', `export const D = 4;\n\n${mine.trim()}`), false, 'next to a blank line');
+  assert.equal(await editing('c-5', 'C = 3', 'C = 33'), false);
 
   file = LONG;
   text = readFileSync(join(bob.clone, file), 'utf8');

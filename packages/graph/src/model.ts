@@ -204,3 +204,12 @@ export function symbolsAt(info: FileInfo, ranges: readonly (readonly [number, nu
   if (found.has(TOP_LEVEL)) names.push(TOP_LEVEL);
   return names.slice(0, limit);
 }
+
+/**
+ * Whether something added between these two lines is outside every declaration around it. It counts as top-level code then:
+ * what two people add at one place has two names, and git a conflict.
+ */
+export function betweenDeclarations(info: FileInfo, before: number, after: number): boolean {
+  const [above = '', below = ''] = [before, after].map((line) => rootSymbol(symbolsAt(info, [[line, line]])[0] ?? ''));
+  return above !== below;
+}

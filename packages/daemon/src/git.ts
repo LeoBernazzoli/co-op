@@ -687,6 +687,8 @@ export interface FileHunks {
   oldRanges: [number, number][];
   /** Lines of the current version that are new or changed; for a pure deletion, the line it happened at. */
   newRanges: [number, number][];
+  /** Those of `newRanges` that replace nothing. */
+  added: [number, number][];
 }
 
 export function parseHunks(diff: string, maxAreas: number, maxLength: number): Map<string, FileHunks> {
@@ -705,11 +707,12 @@ export function parseHunks(diff: string, maxAreas: number, maxLength: number): M
       const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/.exec(line);
       if (!file || !header) continue;
       let hunks = files.get(file);
-      if (!hunks) files.set(file, (hunks = { areas: [], oldRanges: [], newRanges: [] }));
+      if (!hunks) files.set(file, (hunks = { areas: [], oldRanges: [], newRanges: [], added: [] }));
       const [oldStart, oldCount, newStart, newCount] = [Number(header[1]), Number(header[2] ?? 1), Number(header[3]), Number(header[4] ?? 1)];
       if (oldCount > 0) hunks.oldRanges.push([oldStart, oldStart + oldCount - 1]);
       if (newCount > 0) hunks.newRanges.push([newStart, newStart + newCount - 1]);
-      else hunks.newRanges.push([Math.max(1, newStart), Math.max(1, newStart)]);
+      if (oldCount === 0) hunks.added.push([newStart, newStart + newCount - 1]);
+      if (newCount === 0) hunks.newRanges.push([Math.max(1, newStart), Math.max(1, newStart)]);
       const area = areaLabel(file, header[5] ?? '')?.slice(0, maxLength);
       if (area && hunks.areas.length < maxAreas && !hunks.areas.includes(area)) hunks.areas.push(area);
     }
@@ -906,7 +909,7 @@ export async function hunksBetween(root: string, before: string, after: string):
   // --no-index exits 1 when the files differ: that is the answer, not a failure.
   const diff = await gitResult(root, ['diff', '--no-index', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', '--', before, after]);
   if (diff.code !== 0 && diff.code !== 1) return undefined;
-  return [...parseHunks(diff.stdout, LIMITS.maxAreas, LIMITS.maxAreaLength).values()][0] ?? { areas: [], oldRanges: [], newRanges: [] };
+  return [...parseHunks(diff.stdout, LIMITS.maxAreas, LIMITS.maxAreaLength).values()][0] ?? { areas: [], oldRanges: [], newRanges: [], added: [] };
 }
 
 /**

@@ -131,8 +131,8 @@ function applyChunks(text: string, chunks: Chunk[]): { content: string; lines: [
   out.push(...full.slice(done));
   return {
     content: out.map((line) => (/[\r\n]$/.test(line) ? line : line + end)).join(''),
-    // An insertion counts as a change to the lines around it, as in `editTargets`.
-    lines: edits.map(({ at, removed }) => (removed ? [at + 1, at + removed] : [at, at + 1])),
+    // An insertion ends before it starts: see `editTargets`.
+    lines: edits.map(({ at, removed }) => [at + 1, at + removed]),
   };
 }
 
