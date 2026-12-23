@@ -258,6 +258,9 @@ export interface OwnPlan {
   nodes: string[];
 }
 
+/** The link to the board, as the CLI words it. */
+export type Link = Pick<BoardReport, 'server' | 'connected' | 'key' | 'relayProblem'>;
+
 /** Everything the CLI shows: this checkout's view of the shared board. */
 export interface BoardReport {
   build: string;
@@ -355,7 +358,7 @@ export interface ListedDecision extends Decision {
   gone: boolean;
 }
 
-export interface DecisionsReport {
+export interface DecisionsReport extends Link {
   now: number;
   /** The node the question was narrowed to, when one was given. */
   node: string | null;
@@ -407,6 +410,8 @@ export interface MergeCheckFile {
 export interface MergeCheckReport {
   /** Why nothing was tried, when nothing was. */
   note?: string;
+  /** Why nothing could be tried: there is no connection, or nobody of that name. */
+  error?: string;
   files: MergeCheckFile[];
   /** Files that merge cleanly and are not in `files`, because there are too many. */
   left?: number;
@@ -1464,7 +1469,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const decisionsReport = async (query: string): Promise<DecisionsReport> => {
-    const report: DecisionsReport = { now: serverNow(), node: null, decisions: [] };
+    const report: DecisionsReport = { ...link(), now: serverNow(), node: null, decisions: [] };
     head = await headCommit(repo.root);
     let chosen = [...decisions.values()];
     if (query.trim()) {
@@ -2786,9 +2791,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const mergeCheck = async (only: string, from: string): Promise<MergeCheckReport> => {
-    if (!relay?.connected) return { note: 'not connected to the relay', files: [] };
+    if (!relay?.connected) return { error: 'not connected to the relay', files: [] };
     await rescan();
     const ids = new Set(called(from).map((peer) => peer.clientId));
+    if (from && !ids.size) return { error: nobodyCalled(from), files: [] };
     const wanted = only.trim().replace(/^\.\//, '');
     const paths = own.lights.filter((light) => light.kind === 'edit' && (!wanted || light.path === wanted)).map((light) => light.path);
     const files: MergeCheckFile[] = [];
@@ -3610,15 +3616,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- loopback API for the hook handlers and the CLI -----------------------------------------
 
+  const link = (): Link => ({ server: config?.server ?? null, connected: relay?.connected ?? false, key, relayProblem: relayProblem() });
+
   const board = (): BoardReport => ({
     build: BUILD,
     clientId,
     user: config?.user ?? '',
     branch: own.branch,
-    server: config?.server ?? null,
-    connected: relay?.connected ?? false,
-    key,
-    relayProblem: relayProblem(),
+    ...link(),
     now: serverNow(),
     own: own.lights,
     ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
