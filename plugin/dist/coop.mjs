@@ -564,7 +564,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+a44687799a" : "dev";
+var BUILD = true ? "1.3.0+8c1ebab20e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2623,7 +2623,7 @@ function buildViewGraph(input) {
 var IDLE_EXIT_MS = 30 * 6e4;
 var RESCAN_MS = 2e4;
 var RESCAN_DEBOUNCE_MS = 200;
-var REFUSAL_MS = 1e4;
+var REFUSAL_MS = Number(process.env.COOP_REFUSAL_MS) || 1e4;
 var NOTICE_TTL_MS = 60 * 6e4;
 var INTENT_TTL_MS = 2 * 60 * 6e4;
 var REMEMBER_MS = 24 * 60 * 6e4;

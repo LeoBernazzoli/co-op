@@ -1,0 +1,111 @@
+// Building on a teammate's work with three developers (#13): what is refused, rings and older versions included.
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { LANDED, landedShare } from '../packages/daemon/src/stack.ts';
+import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
+import { developer, git, waitFor } from './helpers.mjs';
+import { ALICE, BOB, CAROL, FILES, FLOW, HELP, NOTE, TOKEN, chain, setup } from './three.mjs';
+
+test("a third developer's lines go on through a teammate only while their own checkout shares code", async (t) => {
+  const w = await chain(t);
+  const { alice, bob, carol, devs } = w;
+  await bob.stop();
+  devs.bob = developer('bob', bob.clone, w.relay, TOKEN, { COOP_SHARE_CODE: 'false' });
+  await devs.bob.hook('SessionStart');
+  await waitFor(async () => (await alice.who()).peers.some((p) => p.user === 'bob' && p.online && !p.code && p.lights.length), { what: 'bob to share no more' });
+  const refused = await carol.coop('adopt', FLOW, '--from', 'alice');
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /src\/flow\.ts: it has bob's unmerged work in it, and bob does not share code now/);
+  assert.equal(w.read(carol), FILES[FLOW]);
+});
+
+/** A checkout that speaks the protocol by hand. */
+async function byHand(w, presence, onRequest) {
+  const db = new DatabaseSync(join(w.world.dir, 'relay.db'), { readOnly: true });
+  const rows = db.prepare('SELECT room, client_id, user FROM presence').all();
+  db.close();
+  const id = (name) => rows.find((row) => row.user === name).client_id;
+  const socket = new WebSocket(w.relay.url);
+  const send = (message) => socket.send(JSON.stringify(message));
+  const answers = [];
+  await new Promise((resolve) => {
+    socket.addEventListener('open', () => send({ t: 'hello', v: 1, room: rows[0].room, token: TOKEN, clientId: 'direct-client-0001', user: 'dana' }));
+    socket.addEventListener('message', (event) => {
+      const message = JSON.parse(String(event.data));
+      if (message.t === 'welcome') resolve();
+      if (message.t === 'code-reply') answers.push(message);
+      if (message.t === 'code-request') onRequest(message, send, id);
+    });
+  });
+  send({ t: 'presence', branch: 'feat/dana', what: '', code: true, version: 1, ...presence });
+  return { send, id, answers, close: () => socket.close() };
+}
+
+test('a ring that closes while a file is being taken is seen before anything is written, and an older co-op is never part of a longer stack', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  const base = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
+  const lights = [{ nodeId: NOTE, path: NOTE, kind: 'edit', areas: [], touchedAt: Date.now() }];
+  let old = false;
+  const dana = await byHand(w, { lights }, (request, send, id) => {
+    // Dana starts to build on bob after alice asked her: the relay passes that on before her answer.
+    if (!old) send({ t: 'presence', branch: 'feat/dana', what: '', code: true, version: 2, lights, taking: id('bob') });
+    send({ t: 'code-reply', to: request.from, id: request.id, ok: true, error: '', path: NOTE, symbol: '', status: 'modified', base, text: 'export const note = 9\n', lines: null, truncated: false, ...(old ? {} : { stack: true }) });
+  });
+  t.after(() => dana.close());
+  await w.write(alice, FLOW, BOB);
+  await w.adopt(bob, '--all', '--from', 'alice');
+
+  await waitFor(async () => (await alice.who()).peers.some((p) => p.user === 'dana' && p.lights.length), { what: 'dana on the board' });
+  const ring = await alice.coop('adopt', NOTE, '--from', 'dana');
+  assert.equal(ring.code, 1);
+  assert.match(ring.stderr, /dana's branch is built on your unmerged work, through bob's, so yours goes first/);
+  assert.equal(w.read(alice, NOTE), FILES[NOTE]);
+
+  // Dana's co-op is from before this: with one on top already there is no telling what it knows.
+  old = true;
+  dana.send({ t: 'presence', branch: 'feat/dana', what: '', code: true, version: 3, lights });
+  await waitFor(async () => (await alice.who()).peers.some((p) => p.user === 'dana' && !p.taking), { what: 'dana to have stopped' });
+  const older = await bob.coop('adopt', NOTE, '--from', 'dana');
+  assert.match(older.stderr, /this would build on more than one branch, and dana's co-op or the relay is too old for that/);
+  assert.equal(w.read(bob, NOTE), FILES[NOTE]);
+  // And one that asks as before gets the refusal it always got.
+  await w.write(bob, FLOW, ALICE);
+  dana.send({ t: 'code-request', to: dana.id('bob'), id: 'request-0001', path: FLOW, symbol: '', want: 'adopt', gone: true });
+  const answer = await waitFor(() => dana.answers[0], { what: "bob's answer" });
+  assert.match(answer.error, /bob's branch is itself built on alice's unmerged work: coop does not stack on a stack/);
+  // On nobody yet, building on it alone works as it always did.
+  await carol.coop('adopt', NOTE, '--from', 'dana').then((r) => assert.equal(r.code, 0, r.stderr));
+});
+
+test('three adopts at once never end in a ring', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  await w.write(alice, FLOW, BOB);
+  await w.write(bob, NOTE, 'export const note = 2\n');
+  await w.write(carol, HELP, 'export const help = 3\n');
+  for (let round = 0; round < 3; round++) {
+    await Promise.all([alice.coop('adopt', NOTE, '--from', 'bob'), bob.coop('adopt', HELP, '--from', 'carol'), carol.coop('adopt', FLOW, '--from', 'alice')]);
+  }
+  const built = await Promise.all([alice, bob, carol].map(async (dev) => Object.keys(await w.stack(dev)).length));
+  assert.ok(built.some((n) => n === 0), `someone builds on nobody: ${built}`);
+});
+
+test('what a longer stack adds to the protocol is clamped, and an older side sees only what it knows', () => {
+  const on = (n) => ({ clientId: `client-000${n}`, user: `u${n}`, files: [{ path: 'a.ts', hash: 'a'.repeat(32) }] });
+  const clean = sanitizePresenceUpdate({ lights: [], taking: 'client-0009', builtOn: { ...on(0), also: [{ ...on(1), also: [on(2)] }, 'junk', ...Array.from({ length: 20 }, () => on(3))] } });
+  assert.equal(clean.taking, 'client-0009');
+  assert.deepEqual(clean.builtOn.also[0], on(1));
+  assert.ok(clean.builtOn.also.length < LIMITS.maxBuiltOn);
+  assert.equal('taking' in sanitizePresenceUpdate({ lights: [], taking: 'no good' }), false);
+  assert.equal(sanitizeCodeRequest({ id: 'request-0001', path: 'a.ts', want: 'adopt', stack: true }).stack, true);
+  const reply = { id: 'request-0001', ok: true, path: 'a.ts', text: 'x', stack: true, under: ['y'] };
+  assert.deepEqual(sanitizeCodeReply(reply).under, ['y']);
+  assert.equal(sanitizeCodeReply({ ...reply, under: ['y'.repeat(LIMITS.maxUnderBytes + 1)] }).ok, false);
+  // Four deep: the version on top is there only when its own change is.
+  assert.equal(landedShare(FILES[FLOW], [BOB, ALICE, CAROL], ALICE), 0);
+  assert.equal(landedShare(FILES[FLOW], [BOB, ALICE], ALICE), 1);
+  assert.equal(landedShare(FILES[FLOW], [BOB], ALICE) >= LANDED, true);
+});
