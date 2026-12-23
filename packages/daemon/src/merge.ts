@@ -122,13 +122,17 @@ process.on('exit', () => {
   }
 });
 
+/** As `git merge` aligns two texts; its own default is another. git before 2.44 cannot be told, and is asked without from then on. */
+let aligned = ['--diff-algorithm=histogram'];
+
 function mergeTexts(mine: string, base: string, theirs: string, flags: string[] = []): Promise<{ conflicts: number; merged: string }> {
   const dir = mkdtempSync(join(tmpdir(), 'coop-merge-'));
   underWay.add(dir);
   const files = ['mine', 'base', 'theirs'].map((name) => join(dir, name));
   [mine, base, theirs].forEach((text, i) => writeFileSync(files[i] as string, text, { mode: 0o600 }));
   return new Promise((resolve, reject) => {
-    runGit(['merge-file', '-p', ...flags, `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
+    const merge = (how: string[]): void => runGit(['merge-file', '-p', ...how, ...flags, `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
+      if (error?.code === 129 && how.length) return merge((aligned = []));
       rmSync(dir, { recursive: true, force: true });
       underWay.delete(dir);
       // The exit status is the number of conflicts; anything else (a binary file, no git) is a failure.
@@ -136,6 +140,7 @@ function mergeTexts(mine: string, base: string, theirs: string, flags: string[] 
       if (status < 0 || status > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
       else resolve({ conflicts: status, merged: stdout });
     });
+    merge(aligned);
   });
 }
 
