@@ -535,6 +535,8 @@ interface LocalSession extends SessionState {
   followup?: string;
   /** When it was last told of a file by itself: see MAX_FILES_TOLD. */
   filesTold?: number[];
+  /** See `Notice.again`: the state each topic was last told in. */
+  toldLast?: Map<string, string>;
 }
 
 interface Notice {
@@ -545,6 +547,8 @@ interface Notice {
   hold: boolean;
   /** Their newer version of a file taken from them: see `noteMoved`. */
   moved?: { peerId: string; path: string; merges: boolean };
+  /** Said in place of `text` to a session that heard the last one on this `topic` in the same `state`. */
+  again?: { topic: string; state: string; text: string };
 }
 
 /**
@@ -1123,7 +1127,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- relay ---------------------------------------------------------------------------------
 
-  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved'> = {}) => {
+  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved' | 'again'> = {}) => {
     if (noticeIds.has(id)) return;
     noticeIds.add(id);
     notices.push({ id, text, at: Date.now(), hold, ...more });
@@ -1292,11 +1296,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const news = stack.confirm(own.branch, peer.clientId, mine.files);
     if (news.length === 0) return;
     const shown = news.slice(0, 4).map(safeName).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
+    const order = stack.adopted(own.branch).length ? 'merged before theirs, and after the one it is built on' : 'the one to merge first';
     addNotice(
       `builder|${peer.clientId}|${news.join(',')}`,
       `coop: ${peer.user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. ` +
         `Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. ` +
-        `Your branch is ${stack.adopted(own.branch).length ? 'merged before theirs, and after the one it is built on' : 'the one to merge first'} (then they run coop restack); say so in your final answer.`,
+        `Your branch is ${order} (then they run coop restack); say so in your final answer.`,
+      false,
+      { again: { topic: `builder|${peer.clientId}`, state: order, text: `coop: ${peer.user} now builds on your unmerged version of ${shown} too.` } },
     );
   };
 
@@ -1637,7 +1644,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     s.filesTold = [...recent, ...others.map(() => Date.now())];
     const inFull = [...aboutFiles.filter(ownEdit).slice(0, MAX_FILES_TOLD), ...others];
     const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
-    const lines = fresh.filter((n) => !counted.has(n) && (!n.id.startsWith('intent|') || !untold.has(n.id.split('|')[1]))).map((n) => n.text);
+    const lines = fresh
+      .filter((n) => !counted.has(n) && (!n.id.startsWith('intent|') || !untold.has(n.id.split('|')[1])))
+      .map(({ text, again }) => {
+        if (!again) return text;
+        if (s.toldLast?.get(again.topic) === again.state) return again.text;
+        (s.toldLast ??= new Map()).set(again.topic, again.state);
+        return text;
+      });
     for (const id of new Set([...counted].map((n) => n.id.split('|')[1] ?? ''))) {
       const theirs = [...counted].filter((n) => n.id.split('|')[1] === id);
       lines.push(noteMoreFiles(fromName(peers.get(id) ?? { user: 'a teammate' }), {
