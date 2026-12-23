@@ -91,7 +91,7 @@ async function story(w, seed, round, rand, seen, name) {
         rmSync(join(p.clone, path));
         continue;
       }
-      for (let n = 1 + Math.floor(rand() * 2); n > 0; n--) {
+      for (let n = 1 + Math.floor(rand() * 2); n > 0 && lines.length; n--) {
         const at = Math.floor(rand() * lines.length);
         const how = pick(['rewrite', 'rewrite', 'add', 'remove']);
         if (how !== 'add') meant[p.who].get(path).add(lines[at]);
