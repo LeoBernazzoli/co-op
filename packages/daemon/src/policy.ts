@@ -390,6 +390,8 @@ export function gateEdit(
 
   const overlapWith: string[] = [];
   for (const hit of hits) {
+    // Moved off their code, as advised: that is not going on anyway. An edit back on it is.
+    if (!forecasts.get(hit.peer.clientId) && !sameSpot(targets, hit.light)) continue;
     if (!session.pendingAck.delete(pair(hit))) continue;
     // Stopped before, and now going through: they are told, unless the edit was rewritten into one that merges.
     const measuredNow = forecasts.get(hit.peer.clientId);
