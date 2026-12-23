@@ -62,6 +62,7 @@ export function parseMerged(merged: string, mine: string): TrialConflict[] {
       side = 'none';
     } else if (side === 'ours') current.ours.push(line);
     else if (side === 'theirs') current.theirs.push(line);
+    else if (own[cursor] === line) cursor++;
     else {
       // A merged line is one of this file's, in order, or one only the other side has.
       const ahead = own.slice(cursor, cursor + LOOKAHEAD).indexOf(line);
@@ -114,7 +115,7 @@ function mergeTexts(mine: string, base: string, theirs: string, flags: string[] 
   const files = ['mine', 'base', 'theirs'].map((name) => join(dir, name));
   [mine, base, theirs].forEach((text, i) => writeFileSync(files[i] as string, text, { mode: 0o600 }));
   return new Promise((resolve, reject) => {
-    runGit(['merge-file', '-p', ...flags, `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+    runGit(['merge-file', '-p', ...flags, `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
       rmSync(dir, { recursive: true, force: true });
       // The exit status is the number of conflicts; anything else (a binary file, no git) is a failure.
       const status = error ? (typeof error.code === 'number' ? error.code : -1) : 0;

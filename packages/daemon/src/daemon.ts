@@ -69,6 +69,7 @@ import {
   untrackedFiles,
   type FileHunks,
 } from './git.ts';
+import { pack, unpack } from './delta.ts';
 import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
 import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, importSpecifiers, landedShare, siblingsOf, snapshotHash } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
@@ -81,6 +82,7 @@ import {
   noteDecisions,
   holdAbove,
   holdImports,
+  isBinary,
   isLockFile,
   manifestsOf,
   noteImports,
@@ -89,6 +91,7 @@ import {
   noteRead,
   noteTeam,
   noteTrial,
+  noteUntried,
   shellName,
   shellPath,
   trialCount,
@@ -160,7 +163,11 @@ const ADOPTED_CHECK_DEBOUNCE_MS = 600;
 const NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md)(\/|$)/i;
 /** Everyone else in a team of five, on 50 files each. */
 const MAX_THEIR_VERSIONS = 200;
+/** And this much text in all, which 200 files of `maxCodeBytes` never reach. */
+const MAX_THEIR_BYTES = 40 * 1024 * 1024;
 const MAX_FILE_STEPS = 40;
+/** The most text of a large lock file's history that is read at once: within what one git answer may be. */
+const MAX_STEPS_BYTES = 24 * 1024 * 1024;
 /** That the relay's limit on code requests is reached is said this often. */
 const LIMIT_SAID_MS = 60 * 60_000;
 
@@ -567,6 +574,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** A teammate's version of a file, kept until their light on it says it changed. Key: `clientId|path`. */
   const theirVersions = new Map<string, { touchedAt: number; reply: CodeReply; at: number }>();
   const fetching = new Map<string, Promise<CodeReply>>();
+  let lastLock: { key: string; text: Promise<string | null> } | null = null;
+  /** The last answer about a large lock file: what changed in it, by where from and to what. */
+  let lastPacked: { key: string; text: Promise<string> } | null = null;
   const quietUntil = new Map<string, number>();
   /** Files whose version was asked for and not given, by clientId, then path. `again`: how often they were asked for again. */
   const missed = new Map<string, Map<string, { touchedAt: number; again: number }>>();
@@ -604,6 +614,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const seenIn = new Set<string>();
   /** Whether a version of theirs is all on main, by the commits here it was compared with: a hook asks git once. */
   const landedOn = new WeakMap<CodeReply, { on: string; here: boolean }>();
+  /** Files taken that were not on main when last looked at, by `fork|version`: every scan asks, and for a large lock file that is 50 ms. */
+  const notLanded = new Map<string, string>();
   /** The teammate's checkout this one is taking files from at this moment. */
   let adopting: string | null = null;
   /** The relay link went down since that began: what the board said meanwhile may be missing. */
@@ -1543,7 +1555,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Never through a link: it could lead out of the repository.
       const stat = lstatSync(full);
       if (!stat.isFile()) return { error: 'not a regular file' };
-      if (stat.size > LIMITS.maxCodeBytes) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
+      if (stat.size > (isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxCodeBytes)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
       const text = readFileSync(full, 'utf8');
       return text.includes('\0') ? { error: 'a binary file' } : { text };
     } catch (error) {
@@ -1574,7 +1586,29 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (await isUnmerged(repo.root, request.path)) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
     const base = (await baseCommit(repo.root)) ?? '';
     const before = base ? await fileAt(repo.root, base, request.path) : null;
+    // As git stores it: with CRLF, as Windows checks files out, every line of a large lock file would have changed.
+    const sent = disk.text !== null && disk.text.length > LIMITS.maxCodeBytes && lineEnds(disk.text) === 'crlf' ? toLf(disk.text) : disk.text;
     const status: CodeReply['status'] = disk.text === null ? 'deleted' : before === null ? 'added' : 'modified';
+    /** The whole file, with the versions `under` it: as it is, or a lock file too large for that as what changed in it. */
+    const whole = async (text: string, under: string[] = []): Promise<Partial<CodeReply>> => {
+      const bytes = Buffer.byteLength(text);
+      const below = under.reduce((sum, version) => sum + Buffer.byteLength(version), 0);
+      if (bytes <= LIMITS.maxCodeBytes && below <= LIMITS.maxUnderBytes) return { ok: true, status, base, text, ...(under.length ? { under } : {}) };
+      const tooLarge = { error: `${me}'s ${request.path} is too large (${Math.round(Math.max(bytes, below) / 1024)} KB)` };
+      if (!isLockFile(request.path) || !request.have || !base) return tooLarge;
+      // Where both branches left main, both have. A newer main than this checkout knows is ahead of its own.
+      const from = (await commonBase(repo.root, request.have, base)) ?? base;
+      const hash = snapshotHash([...under, text].join('\0'));
+      const key = `${from}|${request.path}|${hash}`;
+      // A team that hears of a change asks for it at once: worked out for the first of them.
+      if (lastPacked?.key !== key) lastPacked = { key, text: lockAt(from, request.path).then((start) => pack(start ?? '', [...under, text])) };
+      const packed = await lastPacked.text.catch((error) => {
+        lastPacked = null;
+        throw error;
+      });
+      if (packed.length > LIMITS.maxCodeBytes) return { error: `${tooLarge.error}, and so is what changed in it` };
+      return { ok: true, status, base, text: packed, delta: { from, hash } };
+    };
 
     if (request.want === 'adopt') {
       // They are going to build on this version: never a ring.
@@ -1593,10 +1627,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const silent = within(request.path).find((on) => peers.get(on.clientId)?.code !== true);
       if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
       const under = item ? stack.versions(item.under, item.baseHash) : [];
-      if (!under || under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) > LIMITS.maxUnderBytes) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on main` });
+      if (!under || (!isLockFile(request.path) && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) > LIMITS.maxUnderBytes)) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
-      stack.serve(own.branch, from, user, request.path, disk.text ?? GONE, item ? [...item.under, item.baseHash] : []);
-      return send({ ok: true, status, base, text: disk.text ?? '', stack: true, ...(under.length ? { under } : {}) });
+      const answer = await whole(sent ?? '', under);
+      if (answer.ok) stack.serve(own.branch, from, user, request.path, sent ?? GONE, item ? [...item.under, item.baseHash] : []);
+      return send({ ...answer, stack: true });
     }
 
     if (request.want === 'symbol') {
@@ -1621,11 +1656,26 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // 'modified' is how the asker, older checkouts included, knows the text is a diff.
       return send({ ok: true, status: 'modified', base, text: cut ? diff.slice(0, LIMITS.maxCodeBytes / 4) : diff, truncated: cut });
     }
-    send({ ok: true, status, base, text: disk.text ?? '' });
+    send(await whole(sent ?? ''));
+  };
+
+  /** The answer with the file itself, from what changed in it (`delta`) and this checkout's copy of the commit that names. */
+  const rebuilt = async (peer: Presence, path: string, { delta, ...answer }: CodeReply): Promise<CodeReply> => {
+    try {
+      const versions = unpack((await lockAt(delta?.from ?? '', path)) ?? '', answer.text);
+      if (snapshotHash(versions.join('\0')) !== delta?.hash) throw new Error('not the text that was sent');
+      const text = versions.pop() as string;
+      return { ...answer, text, ...(versions.length ? { under: versions } : {}) };
+    } catch (error) {
+      log(`could not rebuild ${peer.user}'s ${path}: ${String(error)}`);
+      return { ...answer, ok: false, text: '', error: `${peer.user}'s ${path} is too large to be sent whole, and what changed in it does not apply to main as this checkout knows it: git fetch` };
+    }
   };
 
   /** Ask a teammate's checkout for its unmerged code. Always resolves: a refusal or a silence is an answer with `ok: false`. */
-  const askCode = (peer: Presence, path: string, symbol: string, want: CodeRequest['want']): Promise<CodeReply> => {
+  const askCode = (peer: Presence, path: string, symbol: string, want: CodeRequest['want'], toMerge = want === 'adopt'): Promise<CodeReply> => {
+    // Only to compare or build on: `coop show` never prints megabytes of a lock file.
+    const have = toMerge && isLockFile(path) ? ownFork : null;
     const id = randomBytes(12).toString('base64url');
     const failed = (error: string): CodeReply => {
       const answer: CodeReply = { id, ok: false, error, path, symbol, status: 'modified', base: '', text: '', lines: null, truncated: false };
@@ -1635,7 +1685,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!peer.code) return Promise.resolve(failed(`${peer.user} has not switched on code sharing for their checkout`));
     if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
     if ((quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
-    if (!relay?.send({ t: 'code-request', to: peer.clientId, id, path, symbol, want, ...(want === 'adopt' ? { gone: true, stack: true } : {}) })) return Promise.resolve(failed('not connected to the relay'));
+    if (!relay?.send({ t: 'code-request', to: peer.clientId, id, path, symbol, want, ...(want === 'adopt' ? { gone: true, stack: true } : {}), ...(have ? { have } : {}) })) return Promise.resolve(failed('not connected to the relay'));
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         awaitingCode.delete(id);
@@ -1647,7 +1697,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         done: (answer) => {
           clearTimeout(timer);
           awaitingCode.delete(id);
-          resolve(answer);
+          resolve(have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer);
         },
       });
     });
@@ -1700,7 +1750,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const flight = `${key}|${light.touchedAt}`;
     const asked = fetching.get(flight);
     if (asked) return asked;
-    const asking = askCode(peer, light.path, '', 'text').then((answer) => {
+    const asking = askCode(peer, light.path, '', 'text', true).then((answer) => {
       fetching.delete(flight);
       if (answer.ok) missed.get(peer.clientId)?.delete(light.path);
       else {
@@ -1718,6 +1768,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         theirVersions.delete(key);
         if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value as string);
         theirVersions.set(key, { touchedAt: light.touchedAt, reply: answer, at: Date.now() });
+        let bytes = [...theirVersions.values()].reduce((sum, { reply }) => sum + reply.text.length, 0);
+        for (const [old, { reply }] of theirVersions) {
+          if (bytes <= MAX_THEIR_BYTES) break;
+          bytes -= reply.text.length;
+          theirVersions.delete(old);
+        }
       }
       return answer;
     });
@@ -1758,13 +1814,26 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return stack.snapshot(hash) ?? undefined;
   };
 
+  /** `fileAt` for a lock file: every teammate's version starts from the same one, so the last one read is kept. */
+  const lockAt = (commit: string, path: string): Promise<string | null> => {
+    const key = `${commit}|${path}`;
+    if (lastLock?.key === key) return lastLock.text;
+    const text = fileAt(repo.root, commit, path);
+    lastLock = { key, text };
+    // Not there, or not known here yet: a fetch may change that.
+    void text.then((found) => {
+      if (found === null && lastLock?.key === key) lastLock = null;
+    });
+    return text;
+  };
+
   const toLf = <T extends string | null>(text: T): T => (text?.replace(/\r\n/g, '\n') ?? null) as T;
   const sameText = (base: string | null, theirs: CodeReply): boolean => toLf(base) === (theirs.status === 'deleted' ? null : toLf(theirs.text));
 
   /** Where this checkout's work on `path` started: git is asked when it is first needed, once for all the teammates on the file. */
   const startOf = (path: string) => {
     let asked: Promise<{ ours: string | null; text: string | null }> | undefined;
-    return () => (asked ??= baseCommit(repo.root).then(async (ours) => ({ ours, text: ours ? await fileAt(repo.root, ours, path) : null })));
+    return () => (asked ??= baseCommit(repo.root).then(async (ours) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : fileAt(repo.root, ours, path)) : null })));
   };
 
   /** The text of `path` that both this checkout's version and a teammate's come from; null when there was no such file. */
@@ -1784,15 +1853,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // HEAD is asked for: a commit since the last scan is one they may have on main already.
     const to = from === ours ? ((await headCommit(repo.root)) ?? ours) : ours;
     const range = `${from}..${to}|${path}`;
+    const size = Math.max(start?.length ?? 0, theirs.text.length);
+    const large = size > LIMITS.maxCodeBytes;
     let steps = fileStepsOf.get(range);
     if (!steps) {
       if (fileStepsOf.size >= MAX_FILE_STEPS) fileStepsOf.delete(fileStepsOf.keys().next().value as string);
-      fileStepsOf.set(range, (steps = fileSteps(repo.root, from, to, path)));
+      fileStepsOf.set(range, (steps = fileSteps(repo.root, from, to, path, large ? Math.max(1, Math.floor(MAX_STEPS_BYTES / size) - 1) : undefined)));
+      // Read again at the next trial, instead of kept: up to MAX_STEPS_BYTES each.
+      if (large) void steps.finally(() => fileStepsOf.delete(range));
     }
     const text = theirs.status === 'deleted' ? null : toLf(theirs.text);
     let base = start;
     for (const { commit, before, after } of await steps) {
       const key = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
+      // About 45 ms each for 3 MB: hooks are answered in between.
+      if (large) await new Promise(setImmediate);
       if (!seenIn.has(key) && !carries(toLf(before), toLf(after), text)) continue;
       seenIn.add(key);
       if (base === before || base === null || before === null || after === null) base = after;
@@ -1849,12 +1924,22 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    */
   const runTrials = async (path: string, afterOwnEdit = false): Promise<void> => {
     const mine = readOwn(path);
-    if ('error' in mine) return;
     const start = startOf(path);
+    /** Not compared because of what the file is: said once, instead of passing for a file that merges. */
+    const untried = (peer: Presence, why: string): void => {
+      const key = `${peer.clientId}|${path}`;
+      if (isLockFile(path) && isBinary(why)) {
+        // As sure as a trial that fails: news to a later session too, for as long as it holds.
+        if (!toldTrial.has(key)) addNotice(`trial|${key}|${++trialSeq}`, noteUntried(path, peer.user, why), true);
+        toldTrial.set(key, 1);
+      } else if (isBinary(why) || why.includes('too large')) addNotice(`untried|${key}`, noteUntried(path, peer.user, why), isLockFile(path));
+    };
     const tryOne = async ({ peer, light }: { peer: Presence; light: Light }): Promise<void> => {
       const key = `${peer.clientId}|${path}`;
+      if ('error' in mine) return untried(peer, `your ${path} is ${mine.error}`);
       const theirs = await theirVersion(peer, light);
-      if (!theirs.ok) return;
+      // Not in their words: this reaches an agent that asked for nothing.
+      if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? 'theirs is a binary file' : theirs.error.includes('too large') ? 'theirs is too large' : '');
       const shared = sharedSnapshot(path, peer);
       const state = `${digest(mine.text ?? '\0')}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${ownFork}`;
       if (triedAt.get(key) === state) return;
@@ -2276,11 +2361,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const settleLanded = async (branch: string, fork: string): Promise<void> => {
     const done: { path: string; hash: string }[] = [];
     for (const item of stack.adopted(branch)) {
-      if (!item.fork || item.fork === fork) continue;
+      const key = `${fork}|${item.baseHash}`;
+      if (!item.fork || item.fork === fork || notLanded.get(item.path) === key) continue;
       const versions = stack.versions(item.under, item.baseHash);
       if (versions === null) continue;
       const share = landedShare(await fileAt(repo.root, item.fork, item.path), versions, await fileAt(repo.root, fork, item.path));
       if (share >= LANDED) done.push(item);
+      else notLanded.set(item.path, key);
     }
     if (done.length === 0) return;
     stack.settle(branch, done);

@@ -777,6 +777,7 @@ const LOCK_FILES = new Map([
   ['yarn.lock', 'package.json'],
   ['pnpm-lock.yaml', 'package.json'],
   ['bun.lock', 'package.json'],
+  ['bun.lockb', 'package.json'],
   ['deno.lock', 'deno.json'],
   ['poetry.lock', 'pyproject.toml'],
   ['uv.lock', 'pyproject.toml'],
@@ -792,6 +793,8 @@ const LOCK_FILES = new Map([
 ]);
 
 const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+/** Whether a reason why a file could not be read (`readOwn`, here or at a teammate's) is its content. */
+export const isBinary = (why: string): boolean => why.endsWith('a binary file');
 export const isLockFile = (path: string): boolean => LOCK_FILES.has(baseName(path));
 
 /** Of the files a teammate changed, the manifests the lock file `path` is written from: its own, and those of the workspaces below it. */
@@ -812,6 +815,14 @@ function noteLock(path: string, user: string, manifests: string[], adopt: boolea
   return baseName(path) === 'go.sum'
     ? `${said} Now ${take}: it keeps the lines of both. Then build, without \`go mod tidy\`: it drops what only their code uses.${first}`
     : `${said} Now ${take} (theirs replaces yours), then your package manager's install or lock command, which adds your dependencies to it.${first}`;
+}
+
+/** Said once of a file both sides changed that could not be compared: `why` is what kept it from being. */
+export function noteUntried(path: string, user: string, why: string): string {
+  const said = `coop: you and ${user} both changed ${path}`;
+  if (!isLockFile(path)) return `${said}, and the two versions were not compared: ${why}. git may find a conflict there at the merge: say so in your final answer.`;
+  const out = "Do not merge it by hand: whoever merges second takes main's version of it and runs the package manager's install again, which adds their own dependencies. Say so in your final answer.";
+  return isBinary(why) ? `${said}, a binary file: git cannot merge it, so it will conflict. ${out}` : `${said}, and the two versions were not compared: ${why}. It may conflict at the merge. ${out}`;
 }
 
 /**

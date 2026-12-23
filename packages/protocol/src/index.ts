@@ -20,6 +20,8 @@ export const LIMITS = {
   maxMessageBytes: 1024 * 1024,
   /** The most source text one answer to a code request carries. */
   maxCodeBytes: 200 * 1024,
+  /** The largest lock file compared: over `maxCodeBytes` only what changed in it travels, within `maxCodeBytes`. */
+  maxLockBytes: 8 * 1024 * 1024,
   /** The most text of the versions below a file that go with it (`under`). */
   maxUnderBytes: 400 * 1024,
   /** Reading a teammate's unmerged code is on request: a checkout may ask this many times per rolling hour. */
@@ -180,6 +182,11 @@ export interface CodeRequest {
    * Without it a branch that is itself built on a teammate's gives nothing to build on.
    */
   stack?: boolean;
+  /**
+   * For a whole lock file: the commit of main the asker is on. A lock file too large to send can then come as
+   * what changed in it (`delta`). An older checkout, and an older relay, leave it out: such a file is refused.
+   */
+  have?: string;
 }
 
 /** The answer. The relay passes it on and keeps nothing of it. */
@@ -206,6 +213,8 @@ export interface CodeReply {
    * lowest first, each made from the one before. Without them nobody can tell whose lines are on main.
    */
   under?: string[];
+  /** `text` is not the file but what changed in it, and in the versions below it, since commit `from`; `hash` names the result. */
+  delta?: { from: string; hash: string };
 }
 
 export type ClientMessage =
@@ -374,13 +383,15 @@ export function sanitizeDecisionFields(raw: unknown): { id: string; node: string
 
 const validId = (value: unknown): string => (typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : '');
 
+const isCommit = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{7,64}$/.test(value);
+
 export function sanitizeCodeRequest(raw: unknown): CodeRequest | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const r = raw as Record<string, unknown>;
   const id = validId(r.id);
   const path = text(r.path, LIMITS.maxPathLength);
   if (!id || !path) return null;
-  return { id, path, symbol: text(r.symbol, LIMITS.maxSymbolLength), want: r.want === 'diff' || r.want === 'symbol' || r.want === 'adopt' ? r.want : 'text', ...(r.gone === true ? { gone: true } : {}), ...(r.stack === true ? { stack: true } : {}) };
+  return { id, path, symbol: text(r.symbol, LIMITS.maxSymbolLength), want: r.want === 'diff' || r.want === 'symbol' || r.want === 'adopt' ? r.want : 'text', ...(r.gone === true ? { gone: true } : {}), ...(r.stack === true ? { stack: true } : {}), ...(isCommit(r.have) ? { have: r.have } : {}) };
 }
 
 export function sanitizeCodeReply(raw: unknown): CodeReply | null {
@@ -391,6 +402,7 @@ export function sanitizeCodeReply(raw: unknown): CodeReply | null {
   const lines = Array.isArray(r.lines) && r.lines.length === 2 && r.lines.every((n) => Number.isInteger(n) && (n as number) > 0) ? (r.lines as [number, number]) : null;
   // Source text is kept byte for byte, only capped: whoever shows it to an agent cleans it for display.
   const body = typeof r.text === 'string' ? r.text : '';
+  const delta = typeof r.delta === 'object' && r.delta !== null ? (r.delta as Record<string, unknown>) : {};
   const under = (Array.isArray(r.under) ? r.under : []).map(String);
   const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) <= LIMITS.maxUnderBytes;
   return {
@@ -406,5 +418,6 @@ export function sanitizeCodeReply(raw: unknown): CodeReply | null {
     truncated: r.truncated === true,
     ...(r.stack === true ? { stack: true } : {}),
     ...(fits && under.length ? { under } : {}),
+    ...(isCommit(delta.from) && isSnapshotHash(delta.hash) ? { delta: { from: delta.from, hash: delta.hash } } : {}),
   };
 }

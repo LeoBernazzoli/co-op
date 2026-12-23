@@ -1,6 +1,7 @@
 // Two branches that each add a dependency: the lock file is written again on top of the teammate's, not merged by hand (#121).
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { manifestsOf, noteTrial } from '../packages/daemon/src/policy.ts';
@@ -60,14 +61,34 @@ async function mergeBoth(world, alice, bob) {
 
 const lib = (name) => ({ [`libs/${name}/package.json`]: json({ name, version: '1.0.0' }), [`libs/${name}/index.js`]: `module.exports = '${name}';\n` });
 
+/** Packages of the registry, each needing two more: about 400 bytes each in the lock file. */
+function registry(count) {
+  const names = Array.from({ length: count }, (_, i) => `pkg-${createHash('sha1').update(`${i}`).digest('hex').slice(0, 9)}`);
+  const packages = names.map((name, i) => {
+    const needs = [2 * i + 1, 2 * i + 2].filter((n) => n < count).map((n) => [names[n], '^1.0.0']);
+    return [`node_modules/${name}`, { version: '1.0.0', resolved: `https://registry.npmjs.org/${name}/-/${name}-1.0.0.tgz`, integrity: `sha512-${createHash('sha512').update(name).digest('base64')}`, license: 'MIT', ...(needs.length ? { dependencies: Object.fromEntries(needs.sort()) } : {}) }];
+  });
+  return { first: names[0], packages: Object.fromEntries(packages.sort(([a], [b]) => (a < b ? -1 : 1))) };
+}
+
 // `apart`: whether the two lines in package.json merge; when not, the advice has one more step.
-for (const [title, mine, apart] of [['package.json merges', 'aaa', true], ['package.json conflicts too', 'yyy', false]]) {
+// `large`: how many packages of the registry are in the lock file too, so that it cannot be sent whole (#144).
+for (const [title, mine, apart, large = 0] of [['package.json merges', 'aaa', true], ['package.json conflicts too', 'yyy', false], ['a lock file of 300 KB', 'aaa', true, 900]]) {
   test(`npm: the advice, followed to the letter, merges clean and installs (${title})`, async (t) => {
     const seed = {
       '.gitignore': 'node_modules\n',
       'package.json': json({ name: 'app', version: '1.0.0', dependencies: { mmm: 'file:libs/mmm', nnn: 'file:libs/nnn' } }),
       ...Object.assign({}, ...['aaa', 'mmm', 'nnn', 'yyy', 'zzz'].map(lib)),
     };
+    // Nothing to download them from: npm then works on the lock file alone.
+    const lockOnly = large ? ['--package-lock-only'] : [];
+    if (large) {
+      const { first, packages } = registry(large);
+      const app = JSON.parse(seed['package.json']);
+      app.dependencies[first] = '^1.0.0';
+      seed['package.json'] = json(app);
+      seed['package-lock.json'] = json({ name: 'app', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': app, ...packages } });
+    }
     const { world, alice, bob } = await setUp(t, seed);
     // The lock file of main, on both branches.
     await npm(alice.clone, 'install', '--package-lock-only');
@@ -77,8 +98,9 @@ for (const [title, mine, apart] of [['package.json merges', 'aaa', true], ['pack
     await git(alice.clone, 'fetch', '--quiet');
     await git(bob.clone, 'pull', '--quiet', 'origin', 'main');
 
-    await npm(bob.clone, 'install', './libs/zzz');
-    await npm(alice.clone, 'install', `./libs/${mine}`);
+    assert.equal(statSync(join(bob.clone, 'package-lock.json')).size > 200 * 1024, large > 0);
+    await npm(bob.clone, 'install', './libs/zzz', ...lockOnly);
+    await npm(alice.clone, 'install', `./libs/${mine}`, ...lockOnly);
     const told = await stopAfter(alice, bob, 'package-lock.json');
     const command = 'coop adopt package.json package-lock.json --from bob';
     assert.ok(told.includes(`coop: package-lock.json would not merge with bob's unmerged version. Do not edit it by hand. Now run \`${command}\` (theirs replaces yours), then your package manager's install or lock command`), told);
@@ -96,10 +118,17 @@ for (const [title, mine, apart] of [['package.json merges', 'aaa', true], ['pack
     const adopt = await alice.coop(...command.split(' ').slice(1));
     assert.equal(adopt.code, 0, adopt.stderr);
     assert.match(adopt.stdout, /package-lock\.json: yours did not merge with theirs\. Run your package manager's install or lock command now/);
-    await npm(alice.clone, 'install', ...(apart ? [] : [`./libs/${mine}`]));
+    await npm(alice.clone, 'install', ...(apart ? [] : [`./libs/${mine}`]), ...lockOnly);
     assert.equal((await alice.hook('Stop')).json, null, 'nothing more to say');
 
     const main = await mergeBoth(world, alice, bob);
+    if (large) {
+      const merged = readFileSync(join(main, 'package-lock.json'), 'utf8');
+      for (const name of [mine, 'zzz']) assert.ok(JSON.parse(merged).packages[`node_modules/${name}`], name);
+      await npm(main, 'install', ...lockOnly);
+      assert.equal(readFileSync(join(main, 'package-lock.json'), 'utf8'), merged, 'npm has nothing to add to it');
+      return;
+    }
     await npm(main, 'ci');
     const out = await run(process.execPath, ['-p', `require('${mine}') + require('zzz')`], { cwd: main });
     assert.equal(out.stdout.trim(), `${mine}zzz`, out.stderr);
