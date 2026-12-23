@@ -8,7 +8,7 @@ import { loadAliases } from '../packages/daemon/src/codegraph.ts';
 import { parseHunks } from '../packages/daemon/src/git.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
 import { CodeGraph, TOP_LEVEL, isSupported, loadExtractor, loadGrammars, outermost, symbolsAt } from '../packages/graph/src/index.ts';
-import { goPackage, resolveAmong } from '../packages/graph/src/resolve.ts';
+import { besideScript, goPackage, resolveAmong } from '../packages/graph/src/resolve.ts';
 import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -1164,4 +1164,10 @@ test("Python: an absolute import of a standard module is Python's own, and any o
   assert.equal(resolve('ns/typing'), 'ns/typing.py');
   assert.equal(resolve('../typing'), 'ns/typing.py');
   assert.equal(resolve('./typing', 'ns/b.py'), 'ns/typing.py');
+  // Next to a script, a file that declares the name comes before Python's own.
+  const beside = (specifier, from = 'ns/a.py', ...more) => besideScript(from, specifier, (path) => files.has(path) || more.includes(path), (path, name) => path === 'ns/typing.py' && name === 'Money');
+  assert.equal(beside('typing/Money'), 'ns/typing.py');
+  assert.equal(beside('typing/TypeVar'), null, 'a name that file only has from elsewhere');
+  assert.equal(beside('typing/Money', 'ns/a.py', 'ns/__init__.py'), null, 'in a package, by its bare name');
+  assert.equal(beside('typing/Money', 'ns/inner/a.py'), null, 'in another folder');
 });

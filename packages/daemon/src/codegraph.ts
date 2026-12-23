@@ -354,7 +354,7 @@ export class LocalGraph {
       if (item.imported === 'default' || item.imported === '*') continue;
       // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
       if (path.endsWith('.py') && this.graph.resolve(path, `${item.from}/${item.imported}`)) continue;
-      const source = this.graph.resolve(path, item.from);
+      const source = this.graph.resolveImport(path, item);
       if (!source || source === path) continue;
       add(source, item);
       // `from models import Loan`, where models/__init__.py has it from models/loan.py: its fields are declared there.
