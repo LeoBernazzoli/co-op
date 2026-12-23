@@ -736,6 +736,23 @@ const REACHED = {
   },
 };
 
+test('Java, C#: what a type of the platform gives is known, so a member that is gone from one made on it is told (#140)', async (t) => {
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, {
+    'shed/Shelf.java': 'package shed;\n\npublic class Shelf implements AutoCloseable, Iterable<String> {\n  public int size() { return 1; }\n  public void close() { }\n}\n',
+    'Fault.cs': 'namespace Shed;\n\npublic class Fault : Exception\n{\n    public int Size => 1;\n    public override string Message => "";\n}\n',
+  });
+  const his = {
+    'shed/Shelf.java': 'package shed;\n\npublic abstract class Shelf implements AutoCloseable, Iterable<String> {\n}\n',
+    'Fault.cs': 'namespace Shed;\n\npublic class Fault : Exception\n{\n}\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.equal(await propose('shed/Desk.java', 'package shed;\n\nclass Desk { void f(Shelf shelf) { shelf.close(); } }\n'), '');
+  assert.equal(await propose('Desk.cs', 'namespace Shed;\n\nclass Desk { string F(Fault fault) => fault.Message; }\n'), '');
+  assert.match(await propose('shed/Desk.java', 'package shed;\n\nclass Desk { int f(Shelf shelf) { return shelf.size(); } }\n'), /`Shelf\.size`/);
+  assert.match(await propose('Desk.cs', 'namespace Shed;\n\nclass Desk { int F(Fault fault) => fault.Size; }\n'), /`Fault\.Size`/);
+});
+
 for (const [language, { files, his, fits, breaks, said }] of Object.entries(REACHED)) {
   test(`${language}: a member is followed through the types that declarations say, as long as they say the same (#140)`, async (t) => {
     const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);

@@ -872,7 +872,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+1e465222d6" : "dev";
+var BUILD = true ? "1.4.0+da0d979574" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1492,8 +1492,15 @@ var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(
 var GIVEN = {
   "java.lang.Object": "equals hashCode toString getClass notify notifyAll wait",
   "java.lang.Enum": "name ordinal compareTo getDeclaringClass describeConstable values valueOf",
-  Comparable: "compareTo",
+  AutoCloseable: "close",
+  Callable: "call",
   Cloneable: "",
+  Closeable: "close",
+  Comparable: "compareTo",
+  ...Object.fromEntries(["Exception", "RuntimeException"].map((name) => [name, "addSuppressed fillInStackTrace getCause getLocalizedMessage getMessage getStackTrace getSuppressed initCause printStackTrace setStackTrace Data GetBaseException GetObjectData HelpLink HResult InnerException Message SerializeObjectState Source StackTrace TargetSite"])),
+  Iterable: "forEach iterator spliterator",
+  Iterator: "forEachRemaining hasNext next remove",
+  Runnable: "run",
   Serializable: "",
   "java.io.Serializable": "",
   "System.Object": "Equals GetHashCode GetType ToString ReferenceEquals",
