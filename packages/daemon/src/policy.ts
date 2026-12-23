@@ -630,26 +630,35 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
 /**
  * Changes one step away in the code graph: not the same code, so never a stop,
  * but the place where two branches that merge cleanly still break each other.
- * One line each, once per changed declaration and session.
+ * One line for all of a teammate's declarations in a file that stand in the same relation to
+ * the one being edited; each declaration once per session.
  */
 export function noteNear(session: SessionState, hits: NearHit[], now: number): string | undefined {
-  const lines: string[] = [];
+  const groups = new Map<string, NearHit[]>();
+  let cut: NearHit | undefined;
   for (const hit of hits) {
     const seen = `near|${hit.light.path}#${hit.theirs}|${hit.peer.clientId}`;
     if (session.seen.has(seen)) continue;
-    if (lines.length >= MAX_NEAR_LINES) {
-      lines.push(`coop: more related changes exist; see them with: coop graph ${shellPath(hit.light.path)}`);
-      break;
+    const key = `${hit.mine}|${hit.relation}|${hit.light.path}|${hit.peer.clientId}`;
+    const group = groups.get(key);
+    if (!group && groups.size >= MAX_NEAR_LINES) {
+      cut ??= hit;
+      continue;
     }
     session.seen.add(seen);
-    const their = hit.theirs ? `${asCode(hit.theirs)} in ${safeName(hit.light.path)}` : safeName(hit.light.path);
-    const by = who(hit.peer, hit.light, now);
-    lines.push(
-      hit.relation === 'uses'
-        ? `coop: \`${hit.mine}\`, which you are editing, uses ${their}, which ${by} is changing. Your copy has it as it was before their change.`
-        : `coop: \`${hit.mine}\`, which you are editing, is used by ${their}, which ${by} is changing. Their copy will not have your change: keep how \`${hit.mine}\` is used compatible, or tell your user.`,
-    );
+    if (group) group.push(hit);
+    else groups.set(key, [hit]);
   }
+  const lines = [...groups.values()].map((group) => {
+    const { mine, relation, peer, light } = group[0] as NearHit;
+    const names = group.map((hit) => hit.theirs).filter(Boolean);
+    const their = names.length ? `${nameList(names)} in ${safeName(light.path)}` : safeName(light.path);
+    const by = who(peer, light, now);
+    return relation === 'uses'
+      ? `coop: \`${mine}\`, which you are editing, uses ${their}, which ${by} is changing. Your copy has ${names.length > 1 ? 'them as they were' : 'it as it was'} before their change.`
+      : `coop: \`${mine}\`, which you are editing, is used by ${their}, which ${by} is changing. Their copy will not have your change: keep how \`${mine}\` is used compatible, or tell your user.`;
+  });
+  if (cut) lines.push(`coop: more related changes exist; see them with: coop graph ${shellPath(cut.light.path)}`);
   return lines.length ? lines.join('\n') : undefined;
 }
 
