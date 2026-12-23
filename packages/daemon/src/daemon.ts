@@ -584,8 +584,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const askingAgain = new Set<string>();
   /** How many conflicts the agents here were last told about, by `clientId|path`. */
   const toldTrial = new Map<string, number>();
-  /** What a stop said an edit would lead to, by `clientId|path`: not repeated when that edit lands. */
-  const forewarned = new Map<string, { count: number; at: number }>();
+  /** What a stop said an edit would lead to, by `clientId|path`: not repeated when that edit lands. `from` and `to`: the file here before and after it. */
+  const forewarned = new Map<string, { count: number; at: number; from: string; to: string }>();
   /** Both sides' state at the last trial, by `clientId|path`: the same state is not tried twice. */
   const triedAt = new Map<string, string>();
   const trialTimers = new Map<string, NodeJS.Timeout>();
@@ -1379,7 +1379,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // With a teammate who shares their code, the edit is tried against their version before it is made.
     const deadline = sleep(TRIAL_WAIT_MS);
     const [forecasts, broken] = await Promise.all([
-      Promise.race([forecastEdit(tool, call, path), deadline.then(() => new Map<string, EditForecast>())]),
+      Promise.race([forecastEdit(tool, call, path), deadline.then((): Awaited<ReturnType<typeof forecastEdit>> => new Map())]),
       checkImports(deadline, { path, tool, call }),
     ]);
     await noteLanded([path], deadline, (id) => builtOn.add(id));
@@ -1389,7 +1389,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (decision.deny) {
       // What the stop just said is not said again when the edit goes through as it is.
       for (const [peerClientId, forecast] of forecasts) {
-        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now() });
+        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now(), from: forecast.from, to: forecast.to });
       }
       return { path, deny: decision.deny, notes: [], overlapWith: [] };
     }
@@ -1943,7 +1943,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Not in their words: this reaches an agent that asked for nothing.
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? 'theirs is a binary file' : theirs.error.includes('too large') ? 'theirs is too large' : '');
       const shared = sharedSnapshot(path, peer);
-      const state = `${digest(mine.text ?? '\0')}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${ownFork}`;
+      const text = digest(mine.text ?? '\0');
+      const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${ownFork}`;
       if (triedAt.get(key) === state) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       triedAt.set(key, state);
@@ -1955,11 +1956,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       };
       const count = trialCount(report);
       let before = toldTrial.get(key);
-      if (afterOwnEdit) {
-        // The edit that just landed was stopped first, and the stop said what it would lead to.
-        const warned = forewarned.get(key);
+      const warned = forewarned.get(key);
+      // While the file is as it was at the stop, the edit is still to come.
+      if (warned && warned.from !== text) {
         forewarned.delete(key);
-        if (warned && Date.now() - warned.at < FOREWARNED_MS && count > 0 && count <= warned.count && (before ?? 0) < count) before = count;
+        // The edit that landed was stopped first, and the stop said what it would lead to. A scan may see it before its hook does.
+        if ((afterOwnEdit || warned.to === text) && Date.now() - warned.at < FOREWARNED_MS && count > 0 && count <= warned.count && (before ?? 0) < count) before = count;
       }
       // The way out of a deletion is to build on their restructure: said in full once per teammate.
       const restructure = report.whole === 'deleted-there' && canAdoptFrom(peer, path);
@@ -2193,8 +2195,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * teammate's version once it is? Empty when nobody shares, or the edit cannot
    * be worked out ahead of time.
    */
-  const forecastEdit = async (tool: string, input: Record<string, unknown>, path: string): Promise<Map<string, EditForecast>> => {
-    const forecasts = new Map<string, EditForecast>();
+  const forecastEdit = async (tool: string, input: Record<string, unknown>, path: string): Promise<Map<string, EditForecast & { from: string; to: string }>> => {
+    const forecasts = new Map<string, EditForecast & { from: string; to: string }>();
     const sharing = sharingOn(path);
     if (sharing.length === 0) return forecasts;
     const mine = readOwn(path);
@@ -2218,6 +2220,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           rewrite = base === null || next === null ? 'mine' : await collision(next, base, theirs.text).catch(() => undefined);
         }
         forecasts.set(peer.clientId, {
+          from: digest(mine.text ?? '\0'),
+          to: digest(next ?? '\0'),
           before: conflictCount(before),
           after: conflictCount(after),
           ...(rewrite ? { rewrite } : {}),

@@ -194,3 +194,50 @@ test('what changed here while a teammate was offline is tried when they are back
   await teammate('bob', theirs, { touchedAt });
   await waitFor(async () => /would not merge/.test(JSON.stringify((await alice.hook('PostToolUse', { tool: 'Bash' })).json)), { what: 'alice to hear of the conflict' });
 });
+
+const told = async (alice, options) => JSON.stringify((await alice.hook('PostToolUse', options)).json) ?? '';
+const mineAt = (row) => ({ old_string: `  row${row},`, new_string: `  mine${row},` });
+const stopped = async (alice, toolInput) => (await alice.hook('PreToolUse', { tool: 'Edit', file: FILE, toolInput })).json?.hookSpecificOutput?.permissionDecision === 'deny';
+
+test('what a stop said is not said again by a trial that runs between the write and its hook', async (t) => {
+  const other = 'src/other.ts';
+  const { alice, teammate } = await setup(t, { [FILE]: START, [other]: START });
+  const theirs = START.replace('  row10,', '  theirs,');
+  await teammate('bob', { [FILE]: theirs, [other]: theirs });
+  assert.ok(await stopped(alice, mineAt(10)));
+  assert.ok(!(await stopped(alice, mineAt(10))), 'the retry goes through');
+  // Written, and seen by a scan before the hook of the edit is called. The other file's note says that the trials of that scan have started.
+  const mine = START.replace('  row10,', '  mine10,');
+  writeFileSync(join(alice.clone, FILE), mine);
+  writeFileSync(join(alice.clone, other), mine);
+  await alice.who();
+  let said = '';
+  await waitFor(async () => /src\/other\.ts as you have it now would not merge/.test((said += await told(alice, { tool: 'Bash' }))), { what: 'the trials of the scan' });
+  said += await told(alice, { tool: 'Edit', file: FILE, toolInput: mineAt(10) });
+  assert.doesNotMatch(said, /src\/list\.ts as you have it now would not merge/);
+
+  // It was used up: gone and made again by a command, the conflict is news.
+  writeFileSync(join(alice.clone, FILE), START);
+  assert.match(await told(alice, { tool: 'Edit', file: FILE, toolInput: {} }), /src\/list\.ts now merges cleanly/);
+  writeFileSync(join(alice.clone, FILE), mine);
+  await waitFor(async () => /src\/list\.ts as you have it now would not merge/.test(await told(alice, { tool: 'Bash' })), { what: 'the conflict made by a command' });
+});
+
+test('the hook of an earlier edit does not use up what a stop said, and a command that makes another conflict is still told', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,') });
+  // Two calls at once: the first is written when the second is stopped, and its hook comes after.
+  const first = START.replace('  row40,', '  mine40,');
+  writeFileSync(join(alice.clone, FILE), first);
+  assert.ok(await stopped(alice, mineAt(10)));
+  assert.doesNotMatch(await told(alice, { tool: 'Edit', file: FILE, toolInput: mineAt(40) }), /would not merge/);
+  assert.ok(!(await stopped(alice, mineAt(10))));
+  writeFileSync(join(alice.clone, FILE), first.replace('  row10,', '  mine10,'));
+  assert.doesNotMatch(await told(alice, { tool: 'Edit', file: FILE, toolInput: mineAt(10) }), /would not merge/);
+
+  writeFileSync(join(alice.clone, FILE), first);
+  assert.match(await told(alice, { tool: 'Edit', file: FILE, toolInput: {} }), /now merges cleanly/);
+  assert.ok(await stopped(alice, { old_string: '  row10,', new_string: '  again,' }));
+  writeFileSync(join(alice.clone, FILE), first.replace('  row10,', '  by a command,'));
+  await waitFor(async () => /would not merge/.test(await told(alice, { tool: 'Bash' })), { what: 'the conflict made by a command' });
+});
