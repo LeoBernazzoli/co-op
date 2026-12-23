@@ -33,14 +33,19 @@ test('a scan starts two git processes when nothing changed, four when something 
 
   await alice.hook('SessionStart');
   await waitFor(async () => (await alice.who()).graph.indexed === 2, { what: 'the code graph' });
-  writeFileSync(join(alice.clone, FILE), START.replace('return 1', 'return 5'));
-  const first = await scan();
-  assert.deepEqual(names(first), ['one']);
-  // Four, and the version at the base, which is read once.
-  assert.ok(first.processes <= 5, `${first.processes} git processes after a change`);
-  const quiet = await scan();
-  assert.deepEqual(names(quiet), ['one']);
-  assert.ok(quiet.processes <= 2, `${quiet.processes} git processes with nothing changed`);
+  // The daemon also scans by itself, now and then in the same moment: the fewest of three is what one scan takes.
+  const after = [];
+  const quiet = [];
+  for (const value of [5, 6, 7]) {
+    writeFileSync(join(alice.clone, FILE), START.replace('return 1', `return ${value}`));
+    for (const counts of [after, quiet]) {
+      const seen = await scan();
+      assert.deepEqual(names(seen), ['one']);
+      counts.push(seen.processes);
+    }
+  }
+  assert.ok(Math.min(...after) <= 4, `${after} git processes after a change`);
+  assert.ok(Math.min(...quiet) <= 2, `${quiet} git processes with nothing changed`);
 
   // The same size, and git status prints the same line for it.
   writeFileSync(join(alice.clone, FILE), START.replace('return 2', 'return 5'));
