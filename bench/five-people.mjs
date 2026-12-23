@@ -281,10 +281,10 @@ class Agent {
     writeFileSync(base, before);
     writeFileSync(other, theirs);
     const both = (await run('git', ['merge-file', '-p', '--union', mine, base, other], { cwd: this.clone })).stdout;
-    // Where two changes touch, both sides are kept, and with them a line that one of the two replaced: that one goes.
-    const lines = new Set(theirs.split('\n'));
-    for (const line of before.split('\n')) if (!lines.has(line)) (this.replaced ??= new Set()).add(line);
-    this.w.source = both.split('\n').filter((line) => !this.replaced?.has(line)).join('\n').replace(/^(.*\S.*\n)\1+/gm, '$1');
+    // Where two changes touch, both sides are kept, and with them a line that one of the two replaced: that one goes, until one of them has it back.
+    const [was, now] = [before, theirs].map((text) => new Set(text.split('\n')));
+    this.replaced = (this.replaced ?? new Set()).union(was.difference(now)).difference(now.difference(was));
+    this.w.source = both.split('\n').filter((line) => !this.replaced.has(line)).join('\n').replace(/^(.*\S.*\n)\1+/gm, '$1');
   }
 
   async commit(message) {

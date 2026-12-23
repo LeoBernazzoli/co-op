@@ -1,6 +1,6 @@
 // #135: five people at once. The scenario of bench/tasks/five-people played once by the scripts of
-// bench/five-people.mjs, which plays it in many orders; and, as `todo`, what those runs found that co-op does not
-// do yet, each reduced to the few files it takes.
+// bench/five-people.mjs, which plays it in many orders; and what those runs found that co-op did not do,
+// each reduced to the few files it takes (#171 to #176).
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -11,7 +11,7 @@ import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.m
 
 const python = await run('python3', ['-c', 'import sys; sys.exit(sys.version_info < (3, 12))']).catch(() => ({ code: 1 }));
 const skip = process.platform === 'win32' ? "the sample app's own tests delete a database that is still open" : python.code === 0 ? false : 'needs python3 3.12';
-// The split goes first here: the orders where it comes last are what the `todo` tests below are about.
+// The split goes first here: what the orders where it comes last need is in the tests below.
 const plan = { work: 'one after another', people: ['dev-c', 'dev-d', 'dev-a', 'dev-b', 'dev-e'], batch: 1, merges: null, wholeFiles: true };
 
 test('five people without co-op: every branch is green, and git cannot merge the five', { skip }, async () => {

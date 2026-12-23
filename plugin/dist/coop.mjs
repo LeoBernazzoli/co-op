@@ -934,7 +934,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+b61962dc84" : "dev";
+var BUILD = true ? "1.4.0+22028cf0ee" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1359,7 +1359,12 @@ async function mergeFile(mine, base, theirs, flags = []) {
 }
 var underWay = /* @__PURE__ */ new Set();
 process.on("exit", () => {
-  for (const dir of underWay) rmSync(dir, { recursive: true, force: true });
+  for (const dir of underWay) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+    }
+  }
 });
 function mergeTexts(mine, base, theirs, flags = []) {
   const dir = mkdtempSync(join4(tmpdir(), "coop-merge-"));

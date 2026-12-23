@@ -113,7 +113,13 @@ export async function mergeFile(mine: string, base: string, theirs: string, flag
 /** Folders of merges under way: they hold teammates' unmerged code, so none outlives the daemon (#177). */
 const underWay = new Set<string>();
 process.on('exit', () => {
-  for (const dir of underWay) rmSync(dir, { recursive: true, force: true });
+  for (const dir of underWay) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // On Windows a folder that git still reads cannot go.
+    }
+  }
 });
 
 function mergeTexts(mine: string, base: string, theirs: string, flags: string[] = []): Promise<{ conflicts: number; merged: string }> {
