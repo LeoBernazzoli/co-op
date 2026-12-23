@@ -842,12 +842,14 @@ var REFUSALS = {
   user: "it did not accept the user name",
   checkouts: "you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)"
 };
-var UNREACHABLE = "cannot reach it";
+var UNREACHABLE = "cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open";
 var BAD_ADDRESS = "its address is not valid: it must start with ws:// or wss://";
 var NO_WEBSOCKET = "this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer";
-var SECRET_IN_ADDRESS = "a secret was pasted into its address, which is not kept secret: put the whole invite in the team token instead, and leave the address empty";
+var SECRET_IN_ADDRESS = 'an invite was pasted as its address, which is not kept secret: put the whole line in "Your invite" (team_token) and leave the address empty';
 var SECRET_IN_REPOSITORY = "the address in this repository's .coop.json holds a secret, which everyone with the repository can read: take it out, and ask whoever runs the relay to remove that person and invite them again";
-var isFinal = (problem) => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY].includes(problem);
+var INVITE_NOT_WHOLE = "an invite is set but it is not whole: paste the entire line, ws://...#... (a team token needs the relay's address too)";
+var FILE_NOT_VALID = '~/.coop/config.json is not valid JSON, or cannot be read: it must look like { "team_token": "ws://...#...", "share_code": true }';
+var isFinal = (problem) => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
 var UNTRUSTED = "its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment your agent starts with)";
 var TLS_PROBLEMS = {
   DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
@@ -1084,7 +1086,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+f72605eae2" : "dev";
+var BUILD = true ? "1.4.0+1f90046606" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1096,13 +1098,13 @@ var option = (key2) => env(`CLAUDE_PLUGIN_OPTION_${key2.toUpperCase()}`, `CLAUDE
 function readJson(path) {
   try {
     const parsed = JSON.parse(readFileSync3(path, "utf8"));
-    return typeof parsed === "object" && parsed !== null ? parsed : {};
-  } catch {
-    return {};
+    return typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch (error) {
+    return error.code === "ENOENT" ? {} : null;
   }
 }
 function inviteOf(token) {
-  const [, address, secret] = /^(.+)#([^#]*)$/s.exec(token ?? "") ?? [];
+  const [, address, secret] = /^(.+)#([^#]*)$/s.exec((token ?? "").replace(/^(["'`“‘])(.*)["'`”’]$/s, "$2")) ?? [];
   return address !== void 0 && secret !== void 0 && (address.includes("://") || /^[\w-]{43}$/.test(secret)) ? { address: address.trim(), secret: secret.trim() } : null;
 }
 function shownAddress(raw) {
@@ -1111,27 +1113,32 @@ function shownAddress(raw) {
 }
 function ownFile(server) {
   const file = readJson(join3(homedir(), ".coop", "config.json"));
-  const own = (key2) => String(file[key2] ?? "").trim() || void 0;
-  const named = inviteOf(own("team_token"))?.address ?? own("server_url");
-  return named && (!server || server === named) ? own : () => void 0;
+  const read = (key2) => String(file?.[key2] ?? "").trim() || void 0;
+  const named = inviteOf(read("team_token"))?.address ?? read("server_url");
+  return {
+    own: named && (!server || server === named) ? read : () => void 0,
+    problem: !file ? FILE_NOT_VALID : read("team_token") && !named ? INVITE_NOT_WHOLE : null
+  };
 }
 async function resolveConfig(repo) {
-  const shared2 = readJson(join3(repo.root, ".coop.json"));
+  const shared2 = readJson(join3(repo.root, ".coop.json")) ?? {};
   const named = env("COOP_SERVER") ?? option("server_url");
   const given = env("COOP_TOKEN") ?? option("team_token");
-  const own = ownFile(inviteOf(given)?.address ?? named);
+  const { own, problem } = ownFile(inviteOf(given)?.address ?? named);
   const setting = (key2) => option(key2) ?? own(key2);
   const token = given ?? own("team_token") ?? "";
   const invite = inviteOf(token);
   const personal = invite?.address ?? named ?? own("server_url");
   const address = personal ?? (typeof shared2.server === "string" ? shared2.server.trim() : "");
+  const broken = invite ? !invite.secret || invite.address.includes("#") : token && (!address || /^wss?:\/\//.test(token));
+  const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes("#") ? personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY : broken ? INVITE_NOT_WHOLE : token ? null : problem;
   const user = sanitizeUser(env("COOP_USER") ?? setting("display_name") ?? await gitUserName(repo.root) ?? "") || sanitizeUser(userInfo().username) || "someone";
   const enabled = (value) => !["false", "0", "no", "off"].includes((value ?? "true").toLowerCase());
   const asked = (value) => ["true", "1", "yes", "on"].includes((value ?? "").toLowerCase());
   const share = env("COOP_SHARE_CODE") ?? setting("share_code");
   return {
-    server: shownAddress(address) || null,
-    serverProblem: !address.includes("#") ? null : personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY,
+    server: shownAddress(address) || serverProblem && "your team's relay",
+    serverProblem,
     token: invite?.secret ?? token,
     user,
     sharePrompt: enabled(env("COOP_SHARE_PROMPT") ?? option("share_prompt")),
@@ -2910,7 +2917,7 @@ var Stack = class {
         const served = [];
         for (const item of Array.isArray(raw.served) ? raw.served : []) {
           const r = entry(item);
-          if (r && typeof r.to === "string") served.push({ path: r.path, hash: r.hash, to: r.to, user: personName(r.user), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, under: hashes(r.under) });
+          if (r && typeof r.to === "string") served.push({ path: r.path, hash: r.hash, to: r.to, user: personName(r.user), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, under: hashes(r.under), fork: typeof r.fork === "string" ? r.fork : "" });
         }
         if (adopted.length || served.length) this.branches.set(branch, { adopted, served });
       }
@@ -3079,12 +3086,12 @@ var Stack = class {
     return this.branches.get(branch)?.served ?? [];
   }
   /** A teammate took this version of a file to build on. Returns its hash. */
-  serve(branch, to, user, path, text2, under = []) {
+  serve(branch, to, user, path, text2, under = [], fork = "") {
     const entry = this.branch(branch);
     const hash = this.keep(text2);
     const same = entry.served.find((item) => item.to === to && item.path === path && item.hash === hash);
-    if (same) Object.assign(same, { at: Date.now(), under });
-    else entry.served.push({ path, hash, to, user, at: Date.now(), confirmedAt: 0, under });
+    if (same) Object.assign(same, { at: Date.now(), under, fork });
+    else entry.served.push({ path, hash, to, user, at: Date.now(), confirmedAt: 0, under, fork });
     const versions = entry.served.filter((item) => item.to === to && item.path === path).sort((a, b) => b.at - a.at);
     for (const old of versions.slice(MAX_SERVED_VERSIONS)) entry.served.splice(entry.served.indexOf(old), 1);
     this.save();
@@ -3504,6 +3511,7 @@ var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS?\.md|AGENTS\.ove
 var OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 var isDetached = (branch) => branch.startsWith("detached@");
 var duringRebase = (branch) => `a rebase of ${branch} is under way: finish it (git rebase --continue) or give it up (git rebase --abort) first`;
+var duringMerge = (branch) => `a merge into ${branch} is under way: finish it (git commit) or give it up (git merge --abort) first`;
 var MAX_THEIR_VERSIONS = 200;
 var MAX_THEIR_BYTES = 40 * 1024 * 1024;
 var MAX_FILE_STEPS = 40;
@@ -4560,6 +4568,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (adopting !== null && (adopting !== from || clientId < from)) {
         return send({ error: `${me}'s checkout is taking a teammate's version at this very moment: only one of two branches can be built on the other. Try again in a moment, or settle who goes first with coop msg send` });
       }
+      if (merging(repo.root).length) return send({ error: `${me} is in the middle of a merge: try again when it is done` });
       const ring = all.find((item2) => pathTo(item2.from, from));
       if (ring) return send({ error: `${me}'s branch is built on yours, through ${ring.user}'s: yours goes first` });
       const item = all.find((entry) => entry.path === request2.path);
@@ -4569,7 +4578,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!under || !isLockFile(request2.path) && under.reduce((sum, version2) => sum + Buffer.byteLength(version2), 0) > LIMITS.maxUnderBytes) return send({ error: `${me} cannot say whose lines are whose in ${request2.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
       const answer = await whole(sent ?? "", under);
-      if (answer.ok) stack.serve(own.branch, from, user, request2.path, sent ?? GONE, item ? [...item.under, item.baseHash] : []);
+      if (answer.ok) stack.serve(own.branch, from, user, request2.path, sent ?? GONE, item ? [...item.under, item.baseHash] : [], base);
       return send({ ...answer, stack: true });
     }
     if (request2.want === "symbol") {
@@ -5222,19 +5231,41 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const canAdoptFrom = (peer, path) => config?.adopt === true && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path);
   const settleLanded = async (branch, fork) => {
+    const back = [];
     const done = [];
     for (const item of stack.recorded(branch)) {
       const key3 = `${fork}|${item.baseHash}`;
       if (!item.fork || item.fork === fork || notLanded.get(item.path) === key3) continue;
       const versions = stack.versions(item.under, item.baseHash);
       if (versions === null) continue;
+      if (!await stillOn(item.fork, "HEAD") && await resolveCommit(repo.root, item.fork)) {
+        const under = await onMain(versions, await fileAt(repo.root, item.fork, item.path), await fileAt(repo.root, fork, item.path));
+        if (under) {
+          back.push({ path: item.path, from: item.from, text: under.pop(), under });
+          continue;
+        }
+      }
       const share = landedShare(await fileAt(repo.root, item.fork, item.path), versions, await fileAt(repo.root, fork, item.path));
       if (share >= LANDED) done.push(item);
       else notLanded.set(item.path, key3);
     }
+    if (back.length) stack.refork(branch, fork, back);
     if (done.length === 0) return;
     stack.settle(branch, done);
     log(`stack: ${done.length} file(s) ${branch} was built on are on main now`);
+  };
+  const stillOn = async (fork, head2) => !fork || (await gitResult(repo.root, ["merge-base", "--is-ancestor", fork, head2])).code === 0;
+  const onMain = async (versions, before, now) => {
+    const moved = [];
+    for (const version2 of versions) {
+      if (version2 === GONE || now === before) moved.push(version2);
+      else {
+        const merged = now === null || before === null ? null : await mergeFile(now, before, version2);
+        if (!merged || merged.conflicts) return null;
+        moved.push(merged.merged);
+      }
+    }
+    return moved;
   };
   const addedElsewhere = async (path, base, untracked) => {
     const found = [];
@@ -5338,6 +5369,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     await rescan();
     const branch = own.branch;
     if (own.rebasing) return fail(duringRebase(branch));
+    if (merging(repo.root).length) return fail(duringMerge(branch));
     if (!branch || branch === "no-commits" || isDetached(branch)) return fail("check out a branch first: what a branch is built on is remembered per branch");
     const changing = [...peers.values()].filter((peer2) => peer2.lights.some((light) => light.kind === "edit" && light.path === first));
     const named2 = from ? [...peers.values()].filter((peer2) => peer2.user.toLowerCase() === from.toLowerCase()) : changing;
@@ -5487,6 +5519,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const closedNow = ring();
       if (closedNow) return fail(closedNow, who3);
       if (lostLink) return fail("the relay link went down meanwhile: try again", who3);
+      if (merging(repo.root).length) return fail(duringMerge(branch), who3);
       const theirPresence = peers.get(peer.clientId) ?? peer;
       const below = buildsOn(theirPresence);
       const several = others.size > 0 || below.length > 0 || [...peers.keys()].some((id) => id !== peer.clientId && pathTo(id, clientId, true));
@@ -5642,9 +5675,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const version2 = await gitVersion(repo.root);
     if (!version2 || version2[0] < 2 || version2[0] === 2 && version2[1] < 40) return refuse("coop restack needs git 2.40 or later (git merge-tree --merge-base)");
     if (own.rebasing) return refuse(duringRebase(branch));
+    if (merging(repo.root).length) return refuse(duringMerge(branch));
     if (!branch || branch === "no-commits" || isDetached(branch)) return refuse("check out the branch to restack first");
     const taken = stack.recorded(branch).map((item) => ({ ...item, role: "taken" }));
-    const given = stack.builders(branch).map((item) => ({ ...item, baseHash: item.hash, from: item.to, fork: "", role: "given" }));
+    const given = stack.builders(branch).map((item) => ({ ...item, baseHash: item.hash, from: item.to, role: "given" }));
     const passedOn = (item) => taken.some((entry) => entry.path === item.path);
     const known = [...given.filter(passedOn), ...taken, ...given.filter((item) => !passedOn(item))];
     if (known.length === 0) {
@@ -5696,12 +5730,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (asFile(text2) !== atFork && !deleted) {
         const start = item.fork && item.fork !== fork ? await fileAt(repo.root, item.fork, item.path) : atFork;
         const share2 = landedShare(atFork, versions, atTarget);
-        while (versions.length && (atHead === atFork || isUndone(versions.length > 1 ? asFile(versions.at(-2)) : start, versions.at(-1), atHead))) versions.pop();
+        const stale = !await stillOn(item.fork, head2);
+        while (versions.length && (stale || atHead === atFork || isUndone(versions.length > 1 ? asFile(versions.at(-2)) : start, versions.at(-1), atHead))) versions.pop();
         if (!versions.length) {
           const there2 = force && (!whose || item.user.toLowerCase() === whose.toLowerCase()) || share2 >= LANDED;
           files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share2 * 100) / 100, landed: there2 });
           if (there2) landed.push(item);
-          if (there2 && atTarget !== atFork) noteUndone(item.path, item.user, true);
+          if (there2 && !stale && atTarget !== atFork) noteUndone(item.path, item.user, true);
           continue;
         }
         text2 = versions.at(-1);
@@ -5787,15 +5822,8 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       if (!versions || count2 === void 0 || count2 === 0 && landed.every((file) => file.role === "taken" && file.from === item.from)) continue;
       const before = count2 > 0 ? asFile(versions[count2 - 1]) : await fileAt(repo.root, fork, item.path);
       const now = await fileAt(repo.root, theirs, item.path);
-      const moved2 = [];
-      for (const version3 of versions.slice(count2)) {
-        if (version3 === GONE || now === before) moved2.push(version3);
-        else if (now !== null && before !== null) {
-          const merged2 = await mergeFile(now, before, version3);
-          if (!merged2.conflicts) moved2.push(merged2.merged);
-        }
-      }
-      if (moved2.length === versions.length - count2) waiting2.push({ path: item.path, from: item.from, text: moved2.pop(), under: moved2 });
+      const moved2 = await onMain(versions.slice(count2), before, now);
+      if (moved2) waiting2.push({ path: item.path, from: item.from, text: moved2.pop(), under: moved2 });
     }
     if (waiting2.length) stack.refork(branch, theirs, waiting2);
     stack.settle(branch, landed);
@@ -6527,14 +6555,20 @@ async function daemonHere() {
 async function board() {
   return request(await daemonHere(), "POST", "/rescan", void 0, 2e4);
 }
-function connection(r) {
+var agentHere = () => process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : process.env.OPENCODE ? "OpenCode" : process.env.ANTIGRAVITY_AGENT ? "Antigravity" : "Claude Code");
+var forkOf = (r) => forkNote(findRepo(process.cwd())?.root ?? ".", r.key);
+async function connection(r, fork) {
   if (r.connected) return `connected to ${r.server}`;
-  const agent = process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : process.env.OPENCODE ? "OpenCode" : process.env.ANTIGRAVITY_AGENT ? "Antigravity" : "Claude Code");
+  const agent = agentHere();
   const set = agent === "Claude Code" ? "it with /plugin configure coop@coop" : "team_token in ~/.coop/config.json";
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
   if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
+  if (r.relayProblem === INVITE_NOT_WHOLE) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
   if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
+  if (/does not open/.test(r.relayProblem) && /start a new session/.test((fork === void 0 ? await forkOf(r) : fork) ?? "")) {
+    return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? "below" : "of coop status"})`;
+  }
   const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite (was removed|does not open)|know your invite/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite${/open/.test(r.relayProblem) ? ` with ${r.key} in it` : ""}, set ${set}, ${then}` : "";
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
@@ -6560,7 +6594,7 @@ async function who2(json) {
     console.log(JSON.stringify(r, null, 2));
     return;
   }
-  const lines = [`coop: ${r.user} on ${r.branch}, ${connection(r)}`];
+  const lines = [`coop: ${r.user} on ${r.branch}, ${await connection(r)}`];
   const peers = [...r.peers].sort((a, b) => Number(b.online) - Number(a.online) || a.user.localeCompare(b.user));
   if (r.connected && peers.length === 0) lines.push("", "Nobody else has unmerged work in this repository.");
   for (const peer of peers) {
@@ -6594,7 +6628,7 @@ async function plan(args) {
   const full = args.includes("--full");
   const user = args.find((a) => !a.startsWith("--"));
   const r = await board();
-  if (!r.connected) console.log(`coop: ${connection(r)}`);
+  if (!r.connected) console.log(`coop: ${await connection(r)}`);
   if (!user) {
     const lines = r.plans.map((p) => `${p.user}: ${quoted(p.title || "untitled")} (${progress(p.tasks)}${p.nodes.length ? `; files: ${p.nodes.slice(0, 8).map(safeName).join(", ")}${p.nodes.length > 8 ? ", ..." : ""}` : ""})`);
     if (r.ownPlan) lines.push(`you: "${r.ownPlan.title || "untitled"}" (${progress(r.ownPlan.tasks)})`);
@@ -7032,19 +7066,20 @@ async function restack(args) {
 }
 async function status2() {
   const r = await board();
-  const fork = await forkNote(findRepo(process.cwd())?.root ?? ".", r.key);
+  const fork = await forkOf(r);
+  const option2 = agentHere() === "Claude Code" ? "the plugin option share_code (/plugin configure coop@coop)" : '"share_code": true in ~/.coop/config.json';
   console.log(
     [
       `user:    ${r.user}`,
       `branch:  ${r.branch}`,
-      `relay:   ${connection(r)}`,
+      `relay:   ${await connection(r, fork)}`,
       `board:   ${boardName(r.key)}`,
       ...fork ? [`fork:    ${fork}`] : [],
       `lights:  ${r.own.length} of yours, ${r.peers.reduce((n, p) => n + p.lights.length, 0)} from ${r.peers.length} other checkout(s)`,
       `plans:   ${r.plans.length} shared by others${r.ownPlan ? ", yours is shared" : ""}`,
       `notes:   ${r.notes.filter((n) => !n.shown).length} not yet seen by an agent here`,
       `decided: ${r.decisions} decision(s) recorded for this repository`,
-      `code:    ${r.shareCode ? "teammates may read your unmerged version of the files you changed" : "not shared: your files stay on this machine, teammates see their paths and the names of what changed (COOP_SHARE_CODE=true to share)"}`,
+      `code:    ${r.shareCode ? "teammates may read your unmerged version of the files you changed" : `not shared: your files stay on this machine, teammates see their paths and the names of what changed (to share: ${option2}, or COOP_SHARE_CODE=true)`}`,
       `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total + r.graph.leftOut} source files read${r.graph.leftOut ? ` (${r.graph.leftOut} left out: co-op reads at most ${r.graph.total})` : ""}` : r.graph.loading ? "loading" : "off (lights work per file)"}`,
       `build:   ${r.build}`
     ].join("\n")

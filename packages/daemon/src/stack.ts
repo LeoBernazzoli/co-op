@@ -72,6 +72,8 @@ export interface Served {
   confirmedAt: number;
   /** The versions below it that this branch had taken from others: see `Adopted.under`. */
   under: string[];
+  /** The commit this branch had left main at when the file was given. Empty when unknown. */
+  fork: string;
 }
 
 interface BranchStack {
@@ -140,7 +142,7 @@ export class Stack {
         const served: Served[] = [];
         for (const item of Array.isArray(raw.served) ? raw.served : []) {
           const r = entry(item);
-          if (r && typeof r.to === 'string') served.push({ path: r.path as string, hash: r.hash as string, to: r.to, user: personName(r.user as string), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, under: hashes(r.under) });
+          if (r && typeof r.to === 'string') served.push({ path: r.path as string, hash: r.hash as string, to: r.to, user: personName(r.user as string), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, under: hashes(r.under), fork: typeof r.fork === 'string' ? r.fork : '' });
         }
         if (adopted.length || served.length) this.branches.set(branch, { adopted, served });
       }
@@ -332,12 +334,12 @@ export class Stack {
   }
 
   /** A teammate took this version of a file to build on. Returns its hash. */
-  serve(branch: string, to: string, user: string, path: string, text: string, under: string[] = []): string {
+  serve(branch: string, to: string, user: string, path: string, text: string, under: string[] = [], fork = ''): string {
     const entry = this.branch(branch);
     const hash = this.keep(text);
     const same = entry.served.find((item) => item.to === to && item.path === path && item.hash === hash);
-    if (same) Object.assign(same, { at: Date.now(), under });
-    else entry.served.push({ path, hash, to, user, at: Date.now(), confirmedAt: 0, under });
+    if (same) Object.assign(same, { at: Date.now(), under, fork });
+    else entry.served.push({ path, hash, to, user, at: Date.now(), confirmedAt: 0, under, fork });
     // Only the latest few versions given to that teammate for that file are worth keeping.
     const versions = entry.served.filter((item) => item.to === to && item.path === path).sort((a, b) => b.at - a.at);
     for (const old of versions.slice(MAX_SERVED_VERSIONS)) entry.served.splice(entry.served.indexOf(old), 1);

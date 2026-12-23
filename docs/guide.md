@@ -656,7 +656,7 @@ co-op remembers the exact text it took. From then on:
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. His agent is told, once, that his branch is the one to merge first; yours is told to say in its final answer that the branch now depends on his.
 - **When his version moves**, the one who built on it is told whether it still merges, and `coop adopt` again takes the new version, merged with what was changed since.
 - **What git undoes is undone.** A reset, a stash or a checkout that puts a file back as it is on `main` ends the dependency for as long as it lasts, and `git stash pop` brings it back. A new file of his that is gone counts as deleted by you, unless it is in the stash or everything else you took from him was undone too.
-- **It follows the branch.** `git branch -m`, or `git checkout -b` from the branch you were on, takes the dependency along. During a rebase the branch stays built on his work; `coop adopt` and `coop restack` wait until the rebase ends.
+- **It follows the branch.** `git branch -m`, or `git checkout -b` from the branch you were on, takes the dependency along. During a rebase the branch stays built on his work. `coop adopt` and `coop restack` refuse while a rebase or a merge is under way, because it can still be given up; a file cannot be taken from a checkout in the middle of a merge either.
 - **When he is on another branch**, the one who built on him is told so once, with what to do if the branch was merged. A conflict already told is not told again when he comes back.
 - **Edits are tried as `coop restack` will merge them.** A third teammate's version of a file you built on is compared starting from the version you took, not from `main`: next to a line that was changed below you, the two can give different answers.
 
@@ -733,7 +733,7 @@ A merge without a conflict can still not build: a file that came with `main` use
 It changes nothing when it cannot finish, and says why:
 
 - the other branch is not on `main` yet. That is checked on the content of `main`, not its history, so a squash or a rebase of the other branch does not matter: at least 60% of the lines that version added or removed have to be on `main` that way. `--landed` says they are, when they landed in another shape. Run on the branch that others are built on, it says that this one goes first and needs only a plain git merge;
-- your work is not committed, a rebase is under way, or you are not on a branch;
+- your work is not committed, a rebase or a merge is under way, or you are not on a branch;
 - your own change collides with something that came to `main` after you took the file. Those are real conflicts between two changes, reported one by one. For a file one side deleted it says how to keep both: make the other side's change where that code lives now, and put the file back as it is on `main` until the restack is made;
 - git is older than 2.40;
 - your git signs commits (`commit.gpgsign`), so the merge commit is signed too, and the signature fails or takes more than 30 seconds, for example because the key wants a passphrase.

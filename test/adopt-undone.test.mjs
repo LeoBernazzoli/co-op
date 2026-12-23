@@ -126,6 +126,67 @@ test('restack --landed keeps a new file that is not on main', async (t) => {
   assert.equal(w.read(bob, NEW), FRESH);
 });
 
+test('nothing is taken in the middle of a merge, and what was taken on a main that the branch left again takes none of its lines out', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  const lines = Array.from({ length: 30 }, (_, i) => `line${i}()`);
+  const big = (...added) => text(...lines.flatMap((line, i) => [line, ...added.filter(([at]) => at === i).map(([, what]) => what)]));
+  const [ours, mains] = [[15, 'aliceAdd()'], [5, 'mainAdd()']];
+  const main = async (files) => {
+    for (const [path, content] of Object.entries(files)) writeFileSync(join(w.seed, path), content);
+    await git(w.seed, 'add', '-A');
+    await git(w.seed, 'commit', '-qm', 'main moves');
+    await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+    for (const dev of [alice, bob, carol]) await git(dev.clone, 'fetch', '-q');
+  };
+  await main({ 'src/big.ts': big() });
+  for (const dev of [alice, bob, carol]) await git(dev.clone, 'merge', '-q', '--ff-only', 'origin/main');
+  await w.write(alice, 'src/big.ts', big(ours));
+  await w.adopt(bob, 'src/big.ts', '--from', 'alice');
+  writeFileSync(join(bob.clone, NOTE), 'export const note = 2\n');
+  await w.commit(bob);
+  await main({ [NOTE]: 'export const note = 3\n', 'src/big.ts': big(mains) });
+  assert.notEqual((await run('git', ['merge', 'origin/main'], { cwd: bob.clone })).code, 0);
+  for (const command of [['adopt', 'src/big.ts', '--from', 'alice'], ['restack']]) assert.match((await bob.coop(...command)).stderr, /a merge into feat\/bob is under way/);
+  assert.match((await carol.coop('adopt', 'src/big.ts', '--from', 'bob')).stderr, /in the middle of a merge/);
+  // A merge that was made and then taken back is not seen at the time: the record is put right after it.
+  await g('checkout', '--theirs', '--', NOTE);
+  await w.commit(bob);
+  await w.adopt(bob, 'src/big.ts', '--from', 'alice');
+  await g('reset', '-q', '--hard', 'HEAD^');
+  await g('checkout', 'origin/main', '--', NOTE);
+  await w.commit(bob);
+  assert.deepEqual((await bob.who()).own, []);
+  await w.commit(alice);
+  await w.land(alice);
+  assert.equal((await w.restack(bob)).status, 'done');
+  assert.equal(w.read(bob, 'src/big.ts'), big(ours, mains));
+});
+
+test('what a teammate was given on a main that the branch left again takes none of its lines out', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  const mine = FILES[LIST].replace('fifth,', 'fifthOfAlice,');
+  await w.write(alice, LIST, mine);
+  await w.commit(alice);
+  writeFileSync(join(w.seed, LIST), FILES[LIST].replace('first,', 'firstOfMain,'));
+  await git(w.seed, 'commit', '-qam', 'main moves');
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+  for (const dev of [alice, bob]) await git(dev.clone, 'fetch', '-q');
+  await git(alice.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  await alice.who();
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await alice.who();
+  await git(alice.clone, 'reset', '-q', '--hard', 'HEAD^');
+  await w.commit(bob);
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  await w.land(bob);
+  const result = await w.restack(alice);
+  if (result.status === 'done') assert.match(w.read(alice, LIST), /firstOfMain,[^]*fifthOfAlice,/);
+  else assert.equal(result.status, 'conflicts', JSON.stringify(result));
+});
+
 test('of a chain, only the part that was undone is main’s again', async (t) => {
   const w = await setup(t);
   const { alice, bob, carol } = w;

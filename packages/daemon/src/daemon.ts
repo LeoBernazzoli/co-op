@@ -192,6 +192,7 @@ const OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 /** A branch name that is a commit instead: see `treeStatus`. */
 const isDetached = (branch: string): boolean => branch.startsWith('detached@');
 const duringRebase = (branch: string): string => `a rebase of ${branch} is under way: finish it (git rebase --continue) or give it up (git rebase --abort) first`;
+const duringMerge = (branch: string): string => `a merge into ${branch} is under way: finish it (git commit) or give it up (git merge --abort) first`;
 /** Everyone else in a team of five, on 50 files each. */
 const MAX_THEIR_VERSIONS = 200;
 /** And this much text in all, which 200 files of `maxCodeBytes` never reach. */
@@ -1868,6 +1869,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (adopting !== null && (adopting !== from || clientId < from)) {
         return send({ error: `${me}'s checkout is taking a teammate's version at this very moment: only one of two branches can be built on the other. Try again in a moment, or settle who goes first with coop msg send` });
       }
+      if (merging(repo.root).length) return send({ error: `${me} is in the middle of a merge: try again when it is done` });
       const ring = all.find((item) => pathTo(item.from, from));
       if (ring) return send({ error: `${me}'s branch is built on yours, through ${ring.user}'s: yours goes first` });
       const item = all.find((entry) => entry.path === request.path);
@@ -1878,7 +1880,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!under || (!isLockFile(request.path) && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) > LIMITS.maxUnderBytes)) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
       const answer = await whole(sent ?? '', under);
-      if (answer.ok) stack.serve(own.branch, from, user, request.path, sent ?? GONE, item ? [...item.under, item.baseHash] : []);
+      if (answer.ok) stack.serve(own.branch, from, user, request.path, sent ?? GONE, item ? [...item.under, item.baseHash] : [], base);
       return send({ ...answer, stack: true });
     }
 
@@ -2717,19 +2719,46 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * here on they are main's, and nothing of them needs remembering.
    */
   const settleLanded = async (branch: string, fork: string): Promise<void> => {
+    const back: Parameters<Stack['refork']>[2] = [];
     const done: { path: string; hash: string }[] = [];
     for (const item of stack.recorded(branch)) {
       const key = `${fork}|${item.baseHash}`;
       if (!item.fork || item.fork === fork || notLanded.get(item.path) === key) continue;
       const versions = stack.versions(item.under, item.baseHash);
       if (versions === null) continue;
+      // Taken after a merge of main that was then undone (git reset, git merge --abort): put on the main the branch is on.
+      if (!(await stillOn(item.fork, 'HEAD')) && (await resolveCommit(repo.root, item.fork))) {
+        const under = await onMain(versions, await fileAt(repo.root, item.fork, item.path), await fileAt(repo.root, fork, item.path));
+        if (under) {
+          back.push({ path: item.path, from: item.from, text: under.pop() as string, under });
+          continue;
+        }
+      }
       const share = landedShare(await fileAt(repo.root, item.fork, item.path), versions, await fileAt(repo.root, fork, item.path));
       if (share >= LANDED) done.push(item);
       else notLanded.set(item.path, key);
     }
+    if (back.length) stack.refork(branch, fork, back);
     if (done.length === 0) return;
     stack.settle(branch, done);
     log(`stack: ${done.length} file(s) ${branch} was built on are on main now`);
+  };
+
+  /** Whether `head` has the main `fork` a version was taken or given on. Unknown, as in older records, counts as yes. */
+  const stillOn = async (fork: string, head: string): Promise<boolean> => !fork || (await gitResult(repo.root, ['merge-base', '--is-ancestor', fork, head])).code === 0;
+
+  /** Versions of a file made on a main that has `before`, as they are on one that has `now`; null when one does not merge. */
+  const onMain = async (versions: string[], before: string | null, now: string | null): Promise<string[] | null> => {
+    const moved: string[] = [];
+    for (const version of versions) {
+      if (version === GONE || now === before) moved.push(version);
+      else {
+        const merged = now === null || before === null ? null : await mergeFile(now, before, version);
+        if (!merged || merged.conflicts) return null;
+        moved.push(merged.merged);
+      }
+    }
+    return moved;
   };
 
   /** What this branch itself added to files other than `path`, from `base` on: where code taken out of `path` may have gone. */
@@ -2855,6 +2884,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     await rescan();
     const branch = own.branch;
     if (own.rebasing) return fail(duringRebase(branch));
+    // What is taken is put on the main this branch is on, and that merge can still be aborted.
+    if (merging(repo.root).length) return fail(duringMerge(branch));
     if (!branch || branch === 'no-commits' || isDetached(branch)) return fail('check out a branch first: what a branch is built on is remembered per branch');
 
     const changing = [...peers.values()].filter((peer) => peer.lights.some((light) => light.kind === 'edit' && light.path === first));
@@ -3030,6 +3061,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const closedNow = ring();
       if (closedNow) return fail(closedNow, who);
       if (lostLink) return fail('the relay link went down meanwhile: try again', who);
+      if (merging(repo.root).length) return fail(duringMerge(branch), who);
       const theirPresence = peers.get(peer.clientId) ?? peer;
       const below = buildsOn(theirPresence);
       const several = others.size > 0 || below.length > 0 || [...peers.keys()].some((id) => id !== peer.clientId && pathTo(id, clientId, true));
@@ -3210,9 +3242,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const version = await gitVersion(repo.root);
     if (!version || version[0] < 2 || (version[0] === 2 && version[1] < 40)) return refuse('coop restack needs git 2.40 or later (git merge-tree --merge-base)');
     if (own.rebasing) return refuse(duringRebase(branch));
+    if (merging(repo.root).length) return refuse(duringMerge(branch));
     if (!branch || branch === 'no-commits' || isDetached(branch)) return refuse('check out the branch to restack first');
     const taken = stack.recorded(branch).map((item) => ({ ...item, role: 'taken' as const }));
-    const given = stack.builders(branch).map((item) => ({ ...item, baseHash: item.hash, from: item.to, fork: '', role: 'given' as const }));
+    const given = stack.builders(branch).map((item) => ({ ...item, baseHash: item.hash, from: item.to, role: 'given' as const }));
     // A file taken from one and given on to another: the version given has the other in it, so it is looked for first.
     const passedOn = (item: { path: string }): boolean => taken.some((entry) => entry.path === item.path);
     const known = [...given.filter(passedOn), ...taken, ...given.filter((item) => !passedOn(item))];
@@ -3274,12 +3307,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (asFile(text) !== atFork && !deleted) {
         const start = item.fork && item.fork !== fork ? await fileAt(repo.root, item.fork, item.path) : atFork;
         const share = landedShare(atFork, versions, atTarget);
-        while (versions.length && (atHead === atFork || isUndone(versions.length > 1 ? asFile(versions.at(-2) as string) : start, versions.at(-1) as string, atHead))) versions.pop();
+        // Taken or given on a main that this branch left again, and not put on this one: as the base it would take that main's lines out.
+        const stale = !(await stillOn(item.fork, head));
+        while (versions.length && (stale || atHead === atFork || isUndone(versions.length > 1 ? asFile(versions.at(-2) as string) : start, versions.at(-1) as string, atHead))) versions.pop();
         if (!versions.length) {
           const there = (force && (!whose || item.user.toLowerCase() === whose.toLowerCase())) || share >= LANDED;
           files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
           if (there) landed.push(item);
-          if (there && atTarget !== atFork) noteUndone(item.path, item.user, true);
+          if (there && !stale && atTarget !== atFork) noteUndone(item.path, item.user, true);
           continue;
         }
         text = versions.at(-1) as string;
@@ -3375,16 +3410,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!versions || count === undefined || (count === 0 && landed.every((file) => file.role === 'taken' && file.from === item.from))) continue;
       const before = count > 0 ? asFile(versions[count - 1] as string) : await fileAt(repo.root, fork, item.path);
       const now = await fileAt(repo.root, theirs, item.path);
-      const moved: string[] = [];
-      for (const version of versions.slice(count)) {
-        if (version === GONE || now === before) moved.push(version);
-        else if (now !== null && before !== null) {
-          const merged = await mergeFile(now, before, version);
-          if (!merged.conflicts) moved.push(merged.merged);
-        }
-      }
+      const moved = await onMain(versions.slice(count), before, now);
       // Where that does not merge it stays as it was: main's lines then count as this branch's, and nothing is lost.
-      if (moved.length === versions.length - count) waiting.push({ path: item.path, from: item.from, text: moved.pop() as string, under: moved });
+      if (moved) waiting.push({ path: item.path, from: item.from, text: moved.pop() as string, under: moved });
     }
     if (waiting.length) stack.refork(branch, theirs, waiting);
     stack.settle(branch, landed);
