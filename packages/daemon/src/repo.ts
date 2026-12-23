@@ -8,14 +8,14 @@ export interface Repo {
   gitDir: string;
 }
 
-/** Real path of `path`, even when it does not exist yet (a file about to be created). */
-export function realPath(path: string): string {
+/** Real path of `path`, even when it does not exist yet (a file about to be created). `real`: realpathSync.native gives names in the case they have on disk. */
+export function realPath(path: string, real: (path: string) => string = realpathSync): string {
   const absolute = resolve(path);
   const missing: string[] = [];
   let current = absolute;
   for (;;) {
     try {
-      return join(realpathSync(current), ...missing.reverse());
+      return join(real(current), ...missing.reverse());
     } catch {
       const parent = dirname(current);
       if (parent === current) return absolute;
@@ -47,13 +47,19 @@ export function findRepo(start: string): Repo | null {
   }
 }
 
-/** Repo-relative POSIX path of `file`, or null when it is outside the working tree or inside `.git`. */
-export function repoRelative(repo: Repo, file: string): string | null {
-  const rel = relative(repo.root, realPath(file));
+/** Repo-relative POSIX path of `file`, spelled as given, or null when it is outside the working tree or inside `.git`. */
+export function repoRelative(repo: Repo, file: string, real = realpathSync as (path: string) => string): string | null {
+  const rel = relative(realPath(repo.root, real), realPath(file, real));
   if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
   const posix = sep === '/' ? rel : rel.split(sep).join('/');
   if (posix === '.git' || posix.startsWith('.git/')) return null;
   return posix;
+}
+
+/** `repoRelative` with the name the file has on disk: on a Mac and on Windows many names open one file. Accents composed, as git does on a Mac. */
+export function nameOnDisk(repo: Repo, file: string): string | null {
+  const path = repoRelative(repo, file, realpathSync.native);
+  return process.platform === 'darwin' ? (path?.normalize('NFC') ?? null) : path;
 }
 
 /** Where this checkout really is, in one spelling: what its state files are marked with, since a copied folder brings them along. */

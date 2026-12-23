@@ -4,6 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
+import { findRepo } from './repo.ts';
 
 /** The git that is run: the one on PATH, or the one behind Apple's launcher once `findGit` knows it. */
 let program = 'git';
@@ -314,18 +315,29 @@ const refsOf = (remote: string, names: string[]): string[] => ['remotes/' + remo
 /** The branch this checkout's work goes to, and the commit it forked from it at. */
 interface Trunk {
   ref: string | null;
+  /** The commit that branch is at. */
+  tip: string | null;
   base: string;
 }
 /** The last answer, by the commits it was worked out from: this is asked at every scan and hook. */
 let lastTrunk: { key: string; trunk: Trunk } | null = null;
 
+/** The commits being merged into this checkout, while a merge waits for its conflicts to be resolved. */
+export function merging(root: string): string[] {
+  try {
+    return readFileSync(join(findRepo(root)?.gitDir ?? root, 'MERGE_HEAD'), 'utf8').split('\n').filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The main branch, or `develop` when this checkout forked from that. Which one is told by their first-parent
  * histories, where each one's own commits are: a branch forked from the one it has the later commit of. Work forked
  * from main and merged into develop to be tried there is not on that history, so it still counts against main.
- * Null when there is no commit at all.
+ * Null when there is no commit at all. `knownHead`: HEAD, when it is being asked for already.
  */
-async function trunkOf(root: string, knownHead?: Promise<string | null>): Promise<Trunk | null> {
+export async function trunkOf(root: string, knownHead?: Promise<string | null>): Promise<Trunk | null> {
   // A fork's own main is as old as its last sync: what counts is the project's.
   const remote = (await projectOf(root))?.remote ?? 'origin';
   const remoteHead = `refs/remotes/${remote}/HEAD`;
@@ -336,7 +348,9 @@ async function trunkOf(root: string, knownHead?: Promise<string | null>): Promis
   ]);
   if (!head) return null;
   const listed = refs ?? '';
-  const key = `${head}\n${listed}`;
+  // What main brings in a merge that is not committed yet is not this checkout's change.
+  const heads = [head, ...merging(root)];
+  const key = `${heads}\n${listed}`;
   if (lastTrunk?.key === key) return lastTrunk.trunk;
   const tips = new Map<string, string>();
   let defaultRef = '';
@@ -345,20 +359,20 @@ async function trunkOf(root: string, knownHead?: Promise<string | null>): Promis
     if (name === remoteHead) defaultRef = target || name;
     if (tip) tips.set(name === remoteHead ? defaultRef : name, tip);
   }
-  const mergeBase = async (tip: string): Promise<string> => (await tryGit(root, ['merge-base', head, tip]))?.trim() ?? '';
+  const mergeBase = async (tip: string): Promise<string> => (await tryGit(root, ['merge-base', tip, ...heads]))?.trim() ?? '';
   /** The newest commit of a branch's first-parent history that this checkout has. */
   const leftAt = async (tip: string): Promise<string | undefined> => {
-    const missing = await tryGit(root, ['rev-list', '--first-parent', '--parents', tip, `^${head}`]);
+    const missing = await tryGit(root, ['rev-list', '--first-parent', '--parents', tip, ...heads.map((commit) => `^${commit}`)]);
     return missing === '' ? tip : missing?.trim().split('\n').pop()?.split(' ')[1];
   };
 
   const mains = [defaultRef, ...mainRefs].filter((ref) => tips.has(ref));
   // No main branch to compare with: only uncommitted work counts.
-  let trunk: Trunk = { ref: mains[0] ?? null, base: '' };
+  let trunk: Trunk = { ref: mains[0] ?? null, tip: null, base: '' };
   for (const ref of mains) {
     const base = await mergeBase(tips.get(ref) as string);
     if (!base) continue;
-    trunk = { ref, base };
+    trunk = { ref, tip: tips.get(ref) as string, base };
     break;
   }
   const main = trunk.base ? (tips.get(trunk.ref as string) as string) : null;
@@ -372,7 +386,7 @@ async function trunkOf(root: string, knownHead?: Promise<string | null>): Promis
       const there = await leftAt(main);
       if (!there || (await gitResult(root, ['merge-base', '--is-ancestor', here, there])).code !== 1) continue;
     }
-    trunk = { ref, base: await mergeBase(tip) };
+    trunk = { ref, tip, base: await mergeBase(tip) };
     break;
   }
   // Not remembered: in a shallow clone a fetch can bring the common commit without moving any branch.
@@ -381,8 +395,8 @@ async function trunkOf(root: string, knownHead?: Promise<string | null>): Promis
   return trunk;
 }
 
-/** The commit this checkout's work is measured against: where it forked from `mainRef`. Null when there is no commit at all. `head`: HEAD, when it is being asked for already. */
-export const baseCommit = async (root: string, head?: Promise<string | null>): Promise<string | null> => (await trunkOf(root, head))?.base ?? null;
+/** The commit this checkout's work is measured against: where it forked from `mainRef`. Null when there is no commit at all. */
+export const baseCommit = async (root: string): Promise<string | null> => (await trunkOf(root))?.base ?? null;
 
 /** The main branch, or the develop this checkout forked from, as last seen on the remote; else the local one. */
 export const mainRef = async (root: string): Promise<string | null> => (await trunkOf(root))?.ref ?? null;
@@ -408,6 +422,12 @@ export async function isIgnored(root: string, path: string): Promise<boolean | n
 /** Whether a merge, rebase or cherry-pick left conflicts in `path` that are not resolved yet, by git's index. */
 export async function isUnmerged(root: string, path: string): Promise<boolean> {
   return Boolean(await tryGit(root, ['--literal-pathspecs', 'ls-files', '--unmerged', '-z', '--', path]));
+}
+
+/** Of files that are not on disk, those a sparse checkout keeps away: they are not deleted. */
+export async function hiddenFiles(root: string, missing: string[]): Promise<string[]> {
+  if (!missing.length) return [];
+  return splitNul(await tryGit(root, ['--literal-pathspecs', 'ls-files', '-t', '-z', '--', ...missing])).filter((line) => line.startsWith('S ')).map((line) => line.slice(2));
 }
 
 /** Files in the working tree that git does not track yet (ignored files excluded). */
@@ -626,6 +646,24 @@ export async function fileAt(root: string, commit: string, path: string): Promis
   return tryGit(root, ['show', `${commit}:${path}`]);
 }
 
+/** Files that .gitattributes gives a filter, by `root|path`. shortcut: asked once each, a filter added later counts from the daemon's next start. */
+const filtered = new Map<string, Promise<boolean>>();
+
+/**
+ * `fileAt` as a checkout writes it, to compare with files on disk: through the filter git runs on it, a program this
+ * machine's git configuration names. Only of a filter that keeps the lines: behind one that does not (LFS,
+ * encryption) git merges what it stores, where any two changes conflict, and so they must here.
+ */
+export async function checkedOutAt(root: string, commit: string, path: string): Promise<string | null> {
+  const key = `${root}|${path}`;
+  let filter = filtered.get(key);
+  if (!filter) filtered.set(key, (filter = tryGit(root, ['check-attr', '-z', 'filter', '--', path]).then((out) => !/^(un(set|specified))?$/.test(out?.split('\0')[2] ?? ''))));
+  const [stored, hasFilter] = await Promise.all([fileAt(root, commit, path), filter]);
+  if (stored === null || !hasFilter) return stored;
+  const written = await tryGit(root, ['cat-file', '--filters', `${commit}:${path}`]);
+  return written?.split('\n').length === stored.split('\n').length ? written.replace(/\r\n/g, '\n') : stored;
+}
+
 /** What each of the newest `most` commits of `from..to` that touched `path` made of it, the oldest first; a merge counts as one step. */
 export async function fileSteps(root: string, from: string, to: string, path: string, most = 50): Promise<{ commit: string; before: string | null; after: string | null }[]> {
   const log = await tryGit(root, ['--literal-pathspecs', 'log', '--first-parent', '--reverse', '-n', String(most), '--format=%H', `${from}..${to}`, '--', path]);
@@ -647,6 +685,21 @@ export async function fileSteps(root: string, from: string, to: string, path: st
   }
   if (texts.length !== names.length) return [];
   return commits.map((commit, i) => ({ commit, before: texts[i] as string | null, after: texts[i + 1] as string | null }));
+}
+
+/** The newest commits of `base..head`, the newest first, and which of them last changed each file, and when. Names cut to 12 digits, for the board. */
+export async function branchCommits(root: string, base: string, head: string): Promise<{ commits: string[]; last: Map<string, { commit: string; at: number }> }> {
+  // -c: a merge counts for the files it made different from both sides.
+  const log = await tryGit(root, ['log', '--topo-order', '--no-show-signature', '-n', String(LIMITS.maxCommits), '-c', '--no-renames', '--name-only', '--format=%x00%H %ct', `${base}..${head}`]);
+  const commits: string[] = [];
+  const last = new Map<string, { commit: string; at: number }>();
+  for (const entry of splitNul(log)) {
+    const [name = '', ...files] = entry.split('\n').filter(Boolean);
+    const commit = name.slice(0, 12);
+    commits.push(commit);
+    for (const file of files) if (!last.has(file)) last.set(file, { commit, at: Number(name.split(' ')[1]) * 1000 });
+  }
+  return { commits, last };
 }
 
 export async function headCommit(root: string): Promise<string | null> {

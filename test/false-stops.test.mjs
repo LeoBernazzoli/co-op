@@ -1,0 +1,231 @@
+// Ordinary git situations where git merges without a conflict, so nobody is stopped (#188). Beside each, the same
+// situation with a real clash, which still is.
+import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+
+const fn = (name) => `export function ${name}() {\n  const a = 1;\n  const b = 2;\n  return 1;\n}\n\n`;
+const A = 'src/a.ts';
+const B = 'src/b.ts';
+const FILES = { [A]: fn('one') + fn('two') + fn('three'), [B]: fn('b1') + fn('b2') };
+const LINE = 'one() {\n  const a = 1;';
+const HERS = 'one() {\n  const a = 111;';
+
+async function start(t, { share = true, files = FILES } = {}) {
+  const world = await makeWorld(files, ['alice', 'bob']);
+  const relay = await startRelay(world.dir, 'tok');
+  const devs = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', share ? { COOP_SHARE_CODE: 'true' } : {}));
+  t.after(async () => {
+    for (const dev of devs) await dev.stop();
+    await relay.stop();
+    world.cleanup();
+  });
+  for (const dev of devs) {
+    await dev.hook('SessionStart');
+    await waitFor(async () => {
+      const { connected, graph } = await dev.who();
+      return connected && graph.available && !graph.indexing;
+    }, { timeoutMs: 20_000, what: `${dev.name} on the board` });
+  }
+  return { world, alice: devs[0], bob: devs[1] };
+}
+
+const read = (dev, path) => readFileSync(join(dev.clone, path), 'utf8');
+const put = (dev, path, from, to) => writeFileSync(join(dev.clone, path), read(dev, path).replace(from, to));
+const commit = (dev) => git(dev.clone, 'commit', '-qam', 'work');
+const push = (dev) => git(dev.clone, 'push', '-qf', 'origin', 'HEAD');
+
+/** Waits until `dev` sees `other`'s board as it is now, and `dev`'s own is up to date too. */
+async function settled(dev, other) {
+  const { own } = await other.who();
+  const plain = (lights) => JSON.stringify(lights.map(({ path, touchedAt, commit }) => [path, touchedAt, commit]));
+  await waitFor(async () => plain((await dev.who()).peers.find((peer) => peer.user === other.name)?.lights ?? []) === plain(own), { what: `${dev.name} to see ${other.name}'s board` });
+}
+
+let sessions = 0;
+/** Whether an agent with nothing told yet is stopped before this edit. */
+async function stopped(dev, file, from, to) {
+  assert.ok(read(dev, file).includes(from), 'the text to change is there');
+  const { json } = await dev.hook('PreToolUse', { session: `s${++sessions}`, tool: 'Edit', file, toolInput: { old_string: from, new_string: to } });
+  return json?.hookSpecificOutput?.permissionDecision === 'deny';
+}
+
+/** A commit on origin's main; `files` by path. */
+async function onMain(world, files, ...options) {
+  const seed = join(world.dir, 'seed');
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(seed, path)), { recursive: true });
+    writeFileSync(join(seed, path), text);
+  }
+  await git(seed, 'add', '-A');
+  await git(seed, '-c', 'user.name=S', '-c', 'user.email=s@example.invalid', 'commit', '-qm', 'main moves', ...options);
+  await git(seed, 'push', '-qf', 'origin', 'main');
+}
+
+for (const share of [true, false]) {
+  test(`two people on one branch: each goes on in the lines they both have, ${share ? 'with' : 'without'} code sharing`, async (t) => {
+    const { alice, bob } = await start(t, { share });
+    put(alice, A, LINE, HERS);
+    await commit(alice);
+    await push(alice);
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'checkout', '-q', '--detach', 'origin/feat/alice');
+    await settled(alice, bob);
+    await settled(bob, alice);
+    assert.equal(await stopped(alice, A, 'a = 111', 'a = 1112'), false, 'her own line');
+    assert.equal(await stopped(bob, A, 'a = 111', 'a = 5'), false, 'a line he has as she has it');
+
+    // She goes on, committed or not: now it is a clash.
+    put(alice, A, 'a = 111', 'a = 1112');
+    await settled(bob, alice);
+    assert.equal(await stopped(bob, A, 'a = 111', 'a = 5'), true, 'not committed');
+    await commit(alice);
+    await settled(bob, alice);
+    assert.equal(await stopped(bob, A, 'a = 111', 'a = 5'), true, 'committed, and not here');
+  });
+
+  test(`the other's pushed branch merged into one's own, ${share ? 'with' : 'without'} code sharing`, async (t) => {
+    const { alice, bob } = await start(t, { share });
+    put(alice, A, LINE, HERS);
+    await alice.who();
+    await commit(alice);
+    await push(alice);
+    put(bob, B, 'return 1', 'return 5');
+    await commit(bob);
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/feat/alice');
+    await bob.who();
+    // Her daemon has not looked at the working tree since she committed; his merge commit is not known in her checkout.
+    await waitFor(async () => {
+      const { port, secret } = JSON.parse(readFileSync(join(alice.clone, '.git/coop/daemon.json'), 'utf8'));
+      const board = await (await fetch(`http://127.0.0.1:${port}/board`, { headers: { 'x-coop-secret': secret } })).json();
+      return board.peers.find((peer) => peer.user === 'bob')?.lights.some((light) => light.path === A && light.commit);
+    }, { what: 'alice to see his merge' });
+    assert.equal(await stopped(alice, A, 'a = 111', 'a = 1112'), false);
+    put(bob, A, 'a = 111', 'a = 5');
+    await commit(bob);
+    await settled(alice, bob);
+    assert.equal(await stopped(alice, A, 'a = 111', 'a = 1112'), true, 'he changed that line after the merge');
+  });
+}
+
+test('the same change made twice, without a common commit, is still compared from main', async (t) => {
+  const { alice, bob } = await start(t);
+  put(alice, A, LINE, HERS);
+  await commit(alice);
+  await push(alice);
+  await git(bob.clone, 'fetch', '-q');
+  put(bob, B, 'return 1', 'return 5');
+  await commit(bob);
+  await git(bob.clone, 'cherry-pick', 'origin/feat/alice');
+  await settled(alice, bob);
+  assert.equal(await stopped(alice, A, 'a = 111', 'a = 1112'), true);
+});
+
+for (const share of [true, false]) {
+  test(`a merge of main stopped by a conflict: what main changed is not hers, ${share ? 'with' : 'without'} code sharing`, async (t) => {
+    const { world, alice, bob } = await start(t, { share });
+    put(alice, A, LINE, HERS);
+    await commit(alice);
+    await onMain(world, { [A]: FILES[A].replace(LINE, LINE.replace('1;', '9;')), [B]: FILES[B].replace('return 1', 'return 9') });
+    await git(alice.clone, 'fetch', '-q');
+    await alice.who();
+    assert.equal((await run('git', ['merge', 'origin/main'], { cwd: alice.clone })).code, 1);
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'reset', '-q', '--hard', 'origin/main');
+    assert.deepEqual((await alice.who()).own.map((light) => light.path), [A], 'the file she is resolving');
+    await settled(bob, alice);
+    assert.equal(await stopped(bob, B, 'return 9', 'return 10'), false);
+    // She changes that file too, before she commits the merge.
+    put(alice, B, 'return 9', 'return 11');
+    await settled(bob, alice);
+    assert.equal(await stopped(bob, B, 'return 9', 'return 10'), true);
+  });
+
+  test(`her branch was squashed onto main and she stays on it, ${share ? 'with' : 'without'} code sharing`, async (t) => {
+    const { world, alice, bob } = await start(t, { share });
+    put(alice, A, LINE, HERS);
+    await commit(alice);
+    await onMain(world, { [A]: FILES[A].replace(LINE, HERS) });
+    await git(alice.clone, 'fetch', '-q');
+    assert.deepEqual((await alice.who()).own, []);
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'reset', '-q', '--hard', 'origin/main');
+    await settled(bob, alice);
+    assert.equal(await stopped(bob, A, 'a = 111', 'a = 5'), false);
+    const last = 'three() {\n  const a = 1;';
+    put(alice, A, last, last.replace('1;', '3;'));
+    await settled(bob, alice);
+    assert.equal(await stopped(bob, A, last, last.replace('1;', '4;')), true, 'what she changed since');
+  });
+}
+
+test('main rewritten with the same content: what it holds is not her change', async (t) => {
+  const { world, alice } = await start(t);
+  await onMain(world, { [B]: FILES[B].replace('return 1', 'return 9') });
+  await git(alice.clone, 'fetch', '-q');
+  await git(alice.clone, 'reset', '-q', '--hard', 'origin/main');
+  put(alice, A, LINE, HERS);
+  await commit(alice);
+  await onMain(world, {}, '--amend', '-m', 'said better');
+  await git(alice.clone, 'fetch', '-q');
+  assert.deepEqual((await alice.who()).own.map((light) => light.path), [A]);
+});
+
+test('work taken from a teammate is still remembered after a merge of main that is aborted', async (t) => {
+  const { world, alice, bob } = await start(t);
+  put(alice, A, LINE, HERS);
+  await settled(bob, alice);
+  assert.equal((await bob.coop('adopt', A, '--from', 'alice')).code, 0);
+  put(bob, B, 'return 1', 'return 5');
+  await commit(bob);
+  await onMain(world, { [A]: FILES[A].replace(LINE, HERS), [B]: FILES[B].replace('return 1', 'return 9') });
+  await git(bob.clone, 'fetch', '-q');
+  assert.equal((await run('git', ['merge', 'origin/main'], { cwd: bob.clone })).code, 1);
+  await bob.who();
+  await git(bob.clone, 'merge', '--abort');
+  await bob.who();
+  assert.equal(JSON.parse((await bob.coop('stack', '--json')).stdout).builtOn?.user, 'alice');
+});
+
+test('a committed file that a sparse checkout hides is not deleted', async (t) => {
+  const { alice, bob } = await start(t, { files: { ...FILES, 'README.md': '# hi\n' } });
+  put(bob, A, LINE, HERS);
+  await commit(bob);
+  await git(bob.clone, 'sparse-checkout', 'set', '--no-cone', '/README.md');
+  assert.equal((await bob.who()).own[0]?.path, A);
+  await settled(alice, bob);
+  const last = 'three() {\n  const a = 1;';
+  assert.equal(await stopped(alice, A, last, last.replace('1;', '3;')), false, 'another line');
+  assert.equal(await stopped(alice, A, LINE, LINE.replace('1;', '5;')), true, 'the line he changed');
+  assert.match((await alice.coop('show', A, '--from', 'bob', '--diff')).stdout, /\+  const a = 111;/);
+  // Deleted for real.
+  await git(bob.clone, 'sparse-checkout', 'disable');
+  await git(bob.clone, 'rm', '-q', A);
+  await settled(alice, bob);
+  assert.equal(await stopped(alice, A, last, last.replace('1;', '3;')), true);
+});
+
+test('a file git writes through a filter is compared as it is on disk; behind one that stores it whole, as git merges it', { skip: process.platform === 'win32' }, async (t) => {
+  const five = 'one\ntwo\nthree\nfour\nfive\n';
+  const files = { '.gitattributes': '*.up filter=up\n*.whole filter=whole\n', 'x.up': five.toUpperCase(), 'x.whole': `${Buffer.from(five).toString('base64')}\n` };
+  const { alice, bob } = await start(t, { files });
+  for (const { clone } of [alice, bob]) {
+    for (const [name, clean, smudge] of [['up', 'tr a-z A-Z', 'tr A-Z a-z'], ['whole', 'openssl base64 -A; echo', 'openssl base64 -d -A']]) {
+      await git(clone, 'config', `filter.${name}.clean`, clean);
+      await git(clone, 'config', `filter.${name}.smudge`, smudge);
+    }
+    for (const path of ['x.up', 'x.whole']) writeFileSync(join(clone, path), five);
+    await git(clone, 'add', '-A');
+    assert.equal(await git(clone, 'status', '--short'), '');
+  }
+  for (const path of ['x.up', 'x.whole']) put(bob, path, 'one', 'won');
+  await settled(alice, bob);
+  assert.equal(await stopped(alice, 'x.up', 'five', 'fife'), false, 'another line');
+  assert.equal(await stopped(alice, 'x.up', 'one', 'once'), true, 'the same line');
+  for (const path of ['x.up', 'x.whole']) put(alice, path, 'five', 'fife');
+  assert.match((await alice.coop('merge-check', 'x.up')).stdout, /merges cleanly/);
+  assert.match((await alice.coop('merge-check', 'x.whole')).stdout, /version: \d conflict/);
+});

@@ -29,6 +29,8 @@ export const LIMITS = {
   maxCodeRequestsPerHour: 3000,
   /** The most files of a teammate's unmerged work one checkout builds on at a time. */
   maxAdopted: 40,
+  /** The most commits of a branch that are named to the others, the newest ones. */
+  maxCommits: 50,
   /** The most teammates one branch builds on at a time. All of them travel: a ring must not hide in one left out. */
   maxBuiltOn: 8,
   maxPlanText: 20_000,
@@ -67,6 +69,8 @@ export interface Light {
   symbols?: string[];
   /** When the node was last modified, epoch ms on the *server* clock. 0 when unknown. */
   touchedAt: number;
+  /** The commit that made the file what it is there, one of the branch's `commits`. Absent with a change not committed, and from an older checkout or relay. */
+  commit?: string;
 }
 
 /** What one checkout (one daemon) publishes about itself. */
@@ -87,6 +91,11 @@ export interface PresenceUpdate {
    * the relay keeps the order, so of several checkouts closing a ring at once the last to say it sees all the others.
    */
   taking?: string;
+  /**
+   * The branch's own newest commits, the newest first: two checkouts that have one in common are compared from it,
+   * not from where each left main. Absent when there are none, and from an older checkout or relay.
+   */
+  commits?: string[];
   /** Bumped by the client whenever the content changes. */
   version: number;
 }
@@ -307,10 +316,12 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
         .filter(Boolean),
       ...(symbols.length ? { symbols } : {}),
       touchedAt: typeof l.touchedAt === 'number' && Number.isFinite(l.touchedAt) ? Math.max(0, l.touchedAt) : 0,
+      ...(isCommit(l.commit) ? { commit: l.commit } : {}),
     });
   }
   const builtOn = sanitizeBuiltOn(r.builtOn);
   const taking = validId(r.taking);
+  const commits = (Array.isArray(r.commits) ? r.commits : []).slice(0, LIMITS.maxCommits).filter(isCommit);
   return {
     branch: text(r.branch, LIMITS.maxBranchLength),
     what: text(r.what, LIMITS.maxWhatLength),
@@ -318,6 +329,7 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
     ...(r.code === true ? { code: true } : {}),
     ...(builtOn ? { builtOn } : {}),
     ...(taking ? { taking } : {}),
+    ...(commits.length ? { commits } : {}),
     version: Number.isSafeInteger(r.version) ? (r.version as number) : 0,
   };
 }

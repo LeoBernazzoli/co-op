@@ -851,6 +851,18 @@ export function noteUntried(path: string, user: string, why: string): string {
   return isBinary(why) ? `${said}, a binary file: git cannot merge it, so it will conflict. ${out}` : `${said}, and the two versions were not compared: ${why}. It may conflict at the merge. ${out}`;
 }
 
+/** Said of one teammate when there is news of more files than an agent can use one by one: how many of each kind. */
+export function noteMoreFiles(user: string, { conflicts, merged, untried, taken }: { conflicts: number; merged: number; untried: number; taken: number }): string {
+  const files = (count: number) => `${count} more file${count === 1 ? '' : 's'}`;
+  const parts = [
+    conflicts && `${files(conflicts)} here would not merge with their unmerged versions`,
+    merged && `${files(merged)} now merge${merged === 1 ? 's' : ''} cleanly`,
+    untried && `${files(untried)} could not be compared`,
+    taken && `${files(taken)} you built on moved on their side (coop stack)`,
+  ].filter(Boolean);
+  return `coop: about ${user}: ${parts.join('; ')}.${conflicts || untried ? ` See: coop merge-check --from ${shellName(user)}` : ''}`;
+}
+
 /**
  * Said when a file starts to conflict with someone's version, when it conflicts
  * in more places than before, and when it stops: `before` is the count the

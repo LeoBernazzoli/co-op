@@ -584,6 +584,7 @@ async function mergeCheck(args: string[]): Promise<void> {
       });
     }
   }
+  if (r.left) lines.push('', `${r.left} more not tried: name a file (coop merge-check <file>), or a teammate (--from <user>).`);
   if (conflicting) lines.push('', `${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   console.log(lines.join('\n'));
 }
@@ -844,7 +845,11 @@ async function main(): Promise<void> {
       const repo = findRepo(args.includes('--root') && root ? root : process.cwd());
       if (!repo) throw new Error('daemon: not a git repository');
       const origin = args[args.indexOf('--origin') + 1] as Origin;
-      return runDaemon(repo, args.includes('--origin') && ORIGINS.includes(origin) ? origin : 'start');
+      return runDaemon(repo, args.includes('--origin') && ORIGINS.includes(origin) ? origin : 'start').catch((error: unknown) => {
+        console.error(`coop: the daemon could not start: ${String(error)}`);
+        // What it opened already would keep it alive, serving nobody.
+        process.exit(1);
+      });
     }
     case 'who':
       return who(args.includes('--json'));

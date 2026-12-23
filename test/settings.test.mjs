@@ -94,7 +94,7 @@ test('a daemon a command started from a shell gives way to the first hook, which
   const shell = developer('dana', world.clones.dana, relay, '');
   await shell.stop();
   await shell.coop('status');
-  const started = daemonPid();
+  const started = await waitFor(() => { try { return daemonPid(); } catch { return null; } }, { what: "the command's daemon" });
   const refused = await waitFor(async () => {
     const line = await relayLine(shell);
     return /refused|no invite/.test(line) ? line : null;
