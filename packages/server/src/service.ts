@@ -147,10 +147,13 @@ async function start(file: string): Promise<void> {
   }
 }
 
-/** The node on PATH when it is this one: a package manager keeps that name, and replaces the folder behind it. */
+/**
+ * The node on PATH when it is this one: a package manager keeps that name, and replaces the folder behind it.
+ * Not fnm's name, which is made for one shell and goes away.
+ */
 function nodePath(): string {
   const names = (process.env.PATH ?? '').split(delimiter).map((dir) => join(dir, 'node'));
-  return names.find((name) => name.startsWith('/') && existsSync(name) && realpathSync(name) === realpathSync(process.execPath)) ?? process.execPath;
+  return names.find((name) => name.startsWith('/') && !name.includes('/fnm_multishells/') && existsSync(name) && realpathSync(name) === realpathSync(process.execPath)) ?? process.execPath;
 }
 
 /** Makes the relay a service of this user, or replaces the one there is. `settings` are complete, their paths absolute. */

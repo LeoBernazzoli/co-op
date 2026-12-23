@@ -2,10 +2,10 @@
 // program on the PATH, that starts what the service's file says; home is a temporary folder.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { launchdPlist, systemdUnit } from '../packages/server/src/service.ts';
 import { SERVER, removeTree, run, waitFor } from './helpers.mjs';
@@ -167,6 +167,17 @@ test('a read-only copy of the program is replaced by the next install', { skip }
   assert.equal((await install('--host', '127.0.0.1', '--port', await freePort())).code, 0);
   const again = await install();
   assert.equal(again.code, 0, again.stderr);
+});
+
+test("the service does not name fnm's folder of one shell, which goes away", { skip }, async (t) => {
+  const m = machine(t);
+  mkdirSync(join(m.home, 'fnm_multishells'));
+  const shell = join(m.home, 'fnm_multishells', '42_17');
+  symlinkSync(dirname(dirname(process.execPath)), shell);
+  const env = { ...m.env, PATH: `${join(shell, 'bin')}:${m.env.PATH}` };
+  const { code, stderr } = await run(process.execPath, [SERVER, 'install', '--host', '127.0.0.1', '--port', await freePort()], { env, cwd: m.home });
+  assert.equal(code, 0, stderr);
+  assert.doesNotMatch(readFileSync(m.file, 'utf8'), /fnm_multishells/);
 });
 
 test("each platform's file says what to run, whatever the paths hold", () => {
