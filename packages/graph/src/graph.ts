@@ -11,7 +11,8 @@
  *
  * Where a package is a folder and its files share their names without an import
  * (Go), such a name is an edge to the folder (`internal/stock/`), and which file
- * declares it is looked up when asked.
+ * declares it is looked up when asked. Where a namespace is in no path at all (Java, C#), it is an edge to the
+ * language (`*.java`), and `declarers` tells whose it is.
  */
 import { nodeId, rootSymbol, splitNodeId, type FileInfo, type ImportInfo, type SymbolInfo } from './model.ts';
 import { packageFolder, resolveAmong, type Aliases } from './resolve.ts';
@@ -22,7 +23,17 @@ const MAX_REEXPORT_DEPTH = 5;
 interface RawTarget {
   file: string;
   name: string;
+  /** Rust: it may come from this file, of which everything is imported. */
+  maybe?: true;
 }
+
+const languageOf = (path: string): string => path.slice(path.lastIndexOf('.')).toLowerCase();
+/** How many folders two paths have in common, from the root. */
+const nearness = (a: string, b: string): number => {
+  const [x, y] = [a.split('/'), b.split('/')];
+  const at = x.findIndex((part, i) => part !== y[i]);
+  return at < 0 ? x.length : at;
+};
 
 interface Entry {
   info: FileInfo;
@@ -45,6 +56,10 @@ export class CodeGraph {
   private reexporters = new Map<string, Set<string>>();
   /** Go: folder -> its files, and the name of the package others import from it */
   private folders = new Map<string, { files: Set<string>; name: string | null }>();
+  /** Java, C#: language and name of an outermost type -> the files that declare it */
+  private types = new Map<string, Set<string>>();
+  /** C#: file -> the namespaces of its `global using`s */
+  private globalUsings = new Map<string, string[]>();
   /** What import paths resolve to has changed: every file's edges are recomputed at the next question. */
   private stale = false;
 
@@ -66,6 +81,16 @@ export class CodeGraph {
     if (!this.stale && this.entries.has(path)) this.unlink(path);
     const top = new Map<string, SymbolInfo>();
     for (const symbol of info.symbols) if (!top.has(symbol.name)) top.set(symbol.name, symbol);
+    if (info.sees) {
+      this.forget(path);
+      if (info.global) this.globalUsings.set(path, info.global);
+      for (const name of top.keys()) {
+        if (name.includes('.')) continue;
+        const key = languageOf(path) + name;
+        if (!this.types.has(key)) this.types.set(key, new Set());
+        this.types.get(key)!.add(path);
+      }
+    }
     this.entries.set(path, { info, top, out: new Map(), fileOut: [], reexportFrom: [] });
     if (info.package) {
       const folder = packageFolder(path);
@@ -91,7 +116,10 @@ export class CodeGraph {
   }
 
   private forget(path: string): void {
+    const entry = this.entries.get(path);
+    if (entry?.info.sees) for (const name of entry.top.keys()) this.types.get(languageOf(path) + name)?.delete(path);
     this.entries.delete(path);
+    this.globalUsings.delete(path);
     if (path.endsWith('.go')) this.folders.get(packageFolder(path))?.files.delete(path);
   }
 
@@ -121,9 +149,13 @@ export class CodeGraph {
     const raw = symbol ? (entry.out.get(symbol) ?? []) : [...entry.fileOut, ...[...entry.out.values()].flat()];
     const found = new Set<string>();
     for (const target of raw) {
+      if (target.file.startsWith('*')) {
+        for (const file of this.declarers(path, target.name)) if (symbol || file !== path) found.add(nodeId(file, target.name));
+        continue;
+      }
       const resolved = this.canonical(target.file, target.name, 0);
       // A name no file of the package declares: a predeclared one, or one that is not there yet.
-      if (resolved.endsWith('/')) continue;
+      if (resolved.endsWith('/') || (target.maybe && !resolved.includes('#'))) continue;
       if (resolved !== id && splitNodeId(resolved).path !== (symbol ? '' : path)) found.add(resolved);
     }
     return [...found].sort();
@@ -141,6 +173,7 @@ export class CodeGraph {
       const folder = this.incoming.get(packageFolder(path));
       const shared = folder ? [...(this.entries.get(path)?.top.keys() ?? [])].map((name) => folder.get(name) ?? []) : [];
       for (const users of [...(this.incoming.get(path)?.values() ?? []), ...shared]) for (const user of users) if (splitNodeId(user).path !== path) found.add(user);
+      if (this.entries.get(path)?.info.sees) for (const name of this.entries.get(path)!.top.keys()) if (!name.includes('.')) for (const user of this.usedBy(nodeId(path, name))) found.add(user);
       return [...found].sort();
     }
     const root = rootSymbol(symbol);
@@ -148,6 +181,7 @@ export class CodeGraph {
       for (const user of this.incoming.get(file)?.get(name) ?? []) {
         const from = splitNodeId(user);
         if (from.path === path && rootSymbol(from.symbol) === root) continue;
+        if (file.startsWith('*') && !this.declarers(from.path, root).includes(path)) continue;
         found.add(user);
       }
     }
@@ -203,11 +237,24 @@ export class CodeGraph {
 
     const imports = new Map<string, RawTarget>();
     entry.fileOut = [];
+    /** Rust: `use super::*`. */
+    const everything: string[] = [];
+    // The types written inside others of this file, by their own name.
+    const inner = new Map<string, string>();
+    const language = `*${languageOf(path)}`;
+    if (info.sees) for (const symbol of info.symbols) if (symbol.kind !== 'method' && symbol.kind !== 'field' && symbol.name.includes('.')) inner.set(symbol.name.slice(symbol.name.lastIndexOf('.') + 1), symbol.name);
     for (const item of info.imports) {
+      if (info.sees) {
+        const target = { file: language, name: rootSymbol(item.imported) };
+        imports.set(item.local, target);
+        entry.fileOut.push(target);
+        continue;
+      }
       // Python: `from pkg import mod` names a module when there is one.
-      const module = path.endsWith('.py') && item.imported !== '*' ? this.resolve(path, `${item.from}/${item.imported}`) : null;
+      const module = /\.(py|rs)$/.test(path) && item.imported !== '*' ? this.resolve(path, `${item.from}${path.endsWith('.py') ? '/' : '::'}${item.imported}`) : null;
       const file = module ?? this.resolve(path, item.from);
       if (!file || file === path) continue;
+      if (item.local === '*' && path.endsWith('.rs')) everything.push(file);
       const target = { file, name: module || item.imported === '*' ? '' : item.imported };
       imports.set(item.local || this.packageName(item, file), target);
       entry.fileOut.push(target);
@@ -219,16 +266,16 @@ export class CodeGraph {
       const root = rootSymbol(symbol.name);
       const targets = entry.out.get(symbol.name) ?? [];
       const seen = new Set(targets.map((t) => `${t.file}\n${t.name}`));
-      const add = (file: string, name: string) => {
+      const add = (file: string, name: string, maybe?: true) => {
         const key = `${file}\n${name}`;
         if (seen.has(key)) return;
         seen.add(key);
-        targets.push({ file, name });
+        targets.push({ file, name, ...(maybe && { maybe }) });
         this.use(file, name, user);
       };
       for (const ref of symbol.refs) {
-        // A Go method may be in another file than its type.
-        if (ref === root && !(folder && !entry.top.has(root))) continue;
+        // A Go or Rust method may be in another file than its type.
+        if (ref === root && entry.top.has(root)) continue;
         // A declaration of this file wins over an import of the same name.
         if (entry.top.has(ref)) add(path, ref);
         else {
@@ -236,6 +283,8 @@ export class CodeGraph {
           // A namespace import counts as a use of the file only when no member of it can be named.
           if (imported && (imported.name !== '' || !symbol.memberRefs.some((member) => member.startsWith(`${ref}.`)))) add(imported.file, imported.name);
           else if (folder && !imported) add(folder, ref);
+          else if (info.sees && !imported) inner.has(ref) ? add(path, inner.get(ref) as string) : add(language, ref);
+          else if (!imported) for (const file of everything) add(file, ref, true);
         }
       }
       for (const member of symbol.memberRefs) {
@@ -272,6 +321,37 @@ export class CodeGraph {
     return resolveAmong(from, specifier, among, this.aliases);
   }
 
+  /** C#: what the `global using`s of its project add to a file. shortcut: those of the files in the folders above it, read the project file when that misses some. */
+  private globals(path: string): string[] {
+    return [...this.globalUsings].flatMap(([file, spaces]) => (path.startsWith(packageFolder(file).replace(/^\.\/$|Properties\/$/, '')) ? spaces : []));
+  }
+
+  /** Java, C#: the namespaces the type `name` can be in for a file, the nearest first: that of an import of its name, or those the file sees. */
+  spacesOf(path: string, name: string, info: FileInfo): string[] {
+    const named = info.imports.filter((item) => rootSymbol(item.imported) === name).map((item) => item.from);
+    return named.length ? named : [...(info.sees ?? []), ...this.globals(path)];
+  }
+
+  /** Java, C#: every file with an outermost type of this name, in the language of `path`. */
+  named(path: string, name: string): string[] {
+    return [...(this.types.get(languageOf(path) + name) ?? [])];
+  }
+
+  /**
+   * Java, C#: the files that declare the type `name` means in the file `path`: an import of its name first, then the
+   * namespaces the file sees, the nearest first. Several for a partial class.
+   */
+  declarers(path: string, name: string, info = this.file(path)): string[] {
+    const files = [...(this.types.get(languageOf(path) + name) ?? [])];
+    if (!info?.sees || !files.length) return [];
+    for (const space of this.spacesOf(path, name, info)) {
+      const found = files.filter((file) => (this.entries.get(file)?.top.get(name)?.namespace ?? '') === space).sort((a, b) => nearness(b, path) - nearness(a, path));
+      // Java has no partial class: two are two builds of the same code, and the nearest is meant.
+      if (found.length) return path.endsWith('.java') ? found.slice(0, 1) : found;
+    }
+    return [];
+  }
+
   /** The files of a Go package, as `packageFolder` writes it. */
   filesOf(folder: string): string[] {
     return [...(this.folders.get(folder)?.files ?? [])];
@@ -296,6 +376,11 @@ export class CodeGraph {
   reaches(path: string, sources: ReadonlySet<string>): boolean {
     const info = this.file(path);
     if (!info) return false;
+    if (info.sees) {
+      const spaces = new Set([...info.sees, ...this.globals(path), ...info.imports.map((item) => item.from)]);
+      // One that is gone, or cannot be read, may have been in any.
+      return [...sources].some((source) => languageOf(source) === languageOf(path) && (this.file(source)?.symbols.some((symbol) => spaces.has(symbol.namespace ?? '')) ?? true));
+    }
     const targets = new Set(info.imports.map((item) => this.resolve(path, item.from)));
     if (info.package) targets.add(packageFolder(path));
     return [...sources].some((source) => targets.has(source) || (source.endsWith('.go') && targets.has(packageFolder(source))));
@@ -340,6 +425,7 @@ export class CodeGraph {
     const found = new Map<string, [string, string]>();
     let frontier: [string, string][] = [[path, symbol]];
     const entry = this.entries.get(path);
+    if (entry?.info.sees) return [[path, symbol], [`*${languageOf(path)}`, symbol]];
     if (entry?.info.package) frontier.push([packageFolder(path), symbol]);
     if (entry?.info.defaultExport === symbol) frontier.push([path, 'default']);
     for (const [exported, local] of Object.entries(entry?.info.exportAliases ?? {})) if (local === symbol) frontier.push([path, exported]);

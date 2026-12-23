@@ -15,7 +15,8 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { goPackage, packageFolder, pythonModule, type Aliases } from '@coop/graph/resolve';
+import { rootSymbol } from '@coop/graph/model';
+import { goPackage, packageFolder, pythonModule, resolveAmong, type Aliases } from '@coop/graph/resolve';
 import { LIMITS, isSnapshotHash, type Light } from '@coop/protocol';
 import { writeBatch, type FileWrite } from './file-batch.ts';
 import { commitWithFiles, setRef } from './git.ts';
@@ -497,6 +498,43 @@ export function goNeeds(path: string, text: string, lights: readonly Light[], al
       return !names || names.length >= LIMITS.maxSymbols || whole.has(folder) || names.some((name) => words.has(name.slice(name.lastIndexOf('.') + 1)));
     })
     .map((light) => light.path);
+}
+
+/**
+ * The same for a Java or C# file: of what someone changed, the files of the types whose name is in `text`. In Java only
+ * those in the folder of its own package or of one it imports; in C# no path tells the namespace.
+ */
+export function typeNeeds(path: string, text: string, lights: readonly Light[]): string[] {
+  const words = new Set(text.match(/[\p{L}_][\p{L}\p{N}_]*/gu));
+  const packages = path.endsWith('.java') ? [...text.matchAll(/^[ \t]*(?:package|import(?:[ \t]+static)?)[ \t]+([\p{L}\p{N}_.]+)/gmu)].map((match) => `/${(match[1] as string).replace(/\.(\p{Lu}.*)?$/u, '').replaceAll('.', '/')}`) : null;
+  return lights
+    .filter((light) => {
+      if (light.kind !== 'edit' || light.path === path || posix.extname(light.path) !== posix.extname(path)) return false;
+      if (packages && !packages.some((folder) => `/${posix.dirname(light.path)}`.endsWith(folder))) return false;
+      return [posix.basename(light.path).split('.', 1)[0] as string, ...(light.symbols ?? []).map(rootSymbol)].some((name) => words.has(name));
+    })
+    .map((light) => light.path);
+}
+
+/** The same for a Rust file: the files its paths lead to among `files`, `use` or not. A new one (`added`) needs the module that names it, too. */
+export function rustNeeds(path: string, text: string, files: ReadonlySet<string>, aliases: Aliases, added: boolean): string[] {
+  const found = new Set<string | null>([...(added ? [resolveAmong(path, 'super', files, aliases)] : [])]);
+  const code = text.replace(/\/\/.*/g, '').replace(/\s*::\s*/g, '::');
+  for (const [, name] of code.matchAll(/\bmod\s+(\w+)\s*;/g)) found.add(resolveAmong(path, `self::${name}`, files, aliases));
+  // `use crate::{store::{self, Loan}, desk}`: what is before a brace is before all that is in it.
+  const before: string[] = [];
+  for (const [, words = '', brace] of code.matchAll(/((?:\w+::)*\w*)([{}]?)/g)) {
+    const whole = (before.at(-1) ?? '') + words;
+    // The longest part of it that is a module: `crate::store::Loan::new` is of `crate::store`.
+    for (let at = words && whole.includes('::') ? whole : ''; at && brace !== '{'; at = at.slice(0, Math.max(0, at.lastIndexOf('::')))) {
+      const file = resolveAmong(path, at, files, aliases);
+      if (file) found.add(file);
+      if (file) break;
+    }
+    if (brace === '{') before.push(words.endsWith('::') ? whole : '');
+    if (brace === '}') before.pop();
+  }
+  return [...found].filter((file): file is string => file !== null && file !== path);
 }
 
 /** Files that go with `path` by name (`Toolbar.test.tsx`, `Toolbar.css` for `Toolbar.tsx`), among `candidates`. */

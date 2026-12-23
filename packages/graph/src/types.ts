@@ -1,0 +1,373 @@
+/**
+ * Reading a Java or a C# file: everything is in a type, and a type is in a namespace (Java's package), which no folder
+ * tells and which its files share without an import. What a name means is looked for in graph.ts, by `sees`.
+ */
+import type { Node } from 'web-tree-sitter';
+import { rootSymbol, type FileInfo, type SymbolKind, type Use } from './model.ts';
+import { emptyInfo, field, named, namesUnder, symbolOf, type At } from './syntax.ts';
+
+const TYPES: Record<string, SymbolKind> = {
+  class_declaration: 'class',
+  record_declaration: 'class',
+  struct_declaration: 'class',
+  interface_declaration: 'interface',
+  annotation_type_declaration: 'interface',
+  enum_declaration: 'enum',
+  delegate_declaration: 'type',
+};
+const MEMBERS: Record<string, SymbolKind> = {
+  method_declaration: 'method',
+  constructor_declaration: 'method',
+  compact_constructor_declaration: 'method',
+  annotation_type_element_declaration: 'method',
+  indexer_declaration: 'method',
+  field_declaration: 'field',
+  constant_declaration: 'field',
+  property_declaration: 'field',
+  event_declaration: 'field',
+  event_field_declaration: 'field',
+  enum_constant: 'field',
+  enum_member_declaration: 'field',
+};
+/** What stands around members without being one. */
+const AROUND = new Set(['enum_body_declarations', 'preproc_if', 'preproc_elif', 'preproc_else', 'declaration_list', 'ERROR']);
+
+const plain = (text: string): string => text.replace(/\s+/g, '').replace(/^global::/, '');
+/** `a.b.Outer.Inner` in Java, where only a type has a capital: the package, and the type in it. */
+const splitType = (path: string): [string, string] => {
+  const parts = path.split('.');
+  const at = parts.findIndex((part) => /^\p{Lu}/u.test(part));
+  const type = at < 0 ? parts.length - 1 : at;
+  return [parts.slice(0, type).join('.'), parts.slice(type).join('.')];
+};
+
+export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: 'imports' | 'exports'): FileInfo {
+  const info = emptyInfo();
+  if (root.hasError) info.broken = true;
+  const java = language === 'java';
+  const using: string[] = [];
+  const spaces: string[] = [];
+
+  // A type has a capital; of the rest only what a static import brings can be told. In C# `loan.Status` is not the type `Status`.
+  const pick = ({ type, parent, text, field }: At): string | null => {
+    if (type !== 'identifier' && type !== 'type_identifier') return null;
+    const name = text();
+    if (!/^\p{Lu}/u.test(name)) return java && info.imports.some((item) => item.local === name) ? name : '';
+    const own = java ? /_(declaration|constant)$/.test(parent) : parent !== 'qualified_name' && parent !== 'attribute';
+    return own && field() === 'name' ? '' : name;
+  };
+
+  const add = (name: string, kind: SymbolKind, range: Node, space: string): void => {
+    const symbol = symbolOf(name, kind, range, check ? new Set() : namesUnder(range, pick), !range.children.some((child) => /^(modifiers?)$/.test(child?.type ?? '') && /\bprivate\b/.test(child?.text ?? '')));
+    if (space) symbol.namespace = space;
+    info.symbols.push(symbol);
+  };
+
+  const members = (body: Node | null, owner: string, space: string): void => {
+    for (const node of named(body)) {
+      if (TYPES[node.type]) declare(node, owner, space);
+      else if (AROUND.has(node.type)) members(node, owner, space);
+      const kind = MEMBERS[node.type];
+      if (!kind) continue;
+      if (!java && node.type === 'method_declaration' && /^\(\s*(\[[^\]]*\]\s*)?this\s/.test(node.childForFieldName('parameters')?.text ?? '')) (info.extensions ??= []).push(node.childForFieldName('name')?.text ?? '');
+      const list = java ? field(node, 'declarator') : named(named(node).find((child) => child.type === 'variable_declaration')).filter((child) => child.type === 'variable_declarator');
+      const names = list.length ? list.map((item) => item.childForFieldName('name')?.text) : [node.type === 'indexer_declaration' ? 'this' : node.childForFieldName('name')?.text];
+      for (const name of names) if (name) add(`${owner}.${name}`, kind, node, space);
+    }
+  };
+  const declare = (node: Node, owner: string, space: string): void => {
+    const own = node.childForFieldName('name')?.text;
+    if (!own) return;
+    const name = owner ? `${owner}.${own}` : own;
+    ((info.bases ??= {})[name] ??= []).push(...basesOf(node, java), ...givenBy(node, java));
+    add(name, TYPES[node.type] as SymbolKind, node, space);
+    if (node.type === 'record_declaration') {
+      const parameters = node.childForFieldName('parameters') ?? named(node).find((child) => child.type === 'parameter_list');
+      for (const parameter of named(parameters)) {
+        const part = parameter.childForFieldName('name') ?? named(parameter).find((child) => child.type === 'variable_declarator')?.childForFieldName('name');
+        if (part) add(`${name}.${part.text}`, 'field', parameter, space);
+      }
+    }
+    members(node.childForFieldName('body'), name, space);
+  };
+
+  /** `import a.b.C`, `import static a.b.C.m`, `import a.b.*`; `using A.B`, `using static A.B.C`, `using L = A.B.C`. */
+  const bring = (node: Node): void => {
+    const parts = named(node).filter((child) => child.type !== 'asterisk');
+    const path = plain(parts.at(-1)?.text ?? '').replace(/<.*/s, '');
+    const words = new Set(node.children.map((child) => child?.type));
+    const alias = java ? undefined : node.childForFieldName('name')?.text;
+    if (java ? words.has('asterisk') && !words.has('static') && !/(^|\.)\p{Lu}/u.test(path) : !alias && !words.has('static')) {
+      if (words.has('global')) (info.global ??= []).push(path);
+      using.push(path);
+      return;
+    }
+    const dot = path.lastIndexOf('.');
+    const [from, imported] = java ? splitType(path) : [path.slice(0, Math.max(0, dot)), path.slice(dot + 1)];
+    if (imported) info.imports.push({ local: words.has('asterisk') || (!java && !alias) ? '*' : (alias ?? path.slice(dot + 1)), imported, from });
+  };
+
+  const inside = (node: Node, space: string): void => {
+    for (const child of named(node)) {
+      if (child.type === 'package_declaration') space = plain(named(child).at(-1)?.text ?? ''), spaces.push(space);
+      else if (child.type === 'import_declaration' || child.type === 'using_directive') bring(child);
+      else if (child.type.endsWith('namespace_declaration')) {
+        const name = plain(child.childForFieldName('name')?.text ?? '');
+        const full = space ? `${space}.${name}` : name;
+        // `namespace A.B` sees what is in `A` too.
+        for (let at = full; at; at = at.slice(0, Math.max(0, at.lastIndexOf('.')))) spaces.push(at);
+        inside(child.childForFieldName('body') ?? child, full);
+      } else if (TYPES[child.type]) declare(child, '', space);
+      else if (AROUND.has(child.type)) inside(child, space);
+    }
+  };
+  inside(root, '');
+  if (check === 'imports') info.uses = usesOf(root, java, info);
+  if (check === 'exports') {
+    if (!java) for (const part of root.descendantsOfType('preproc_else')) (info.extensions ??= []).push(...new Set(part?.text.match(/[\p{L}_][\p{L}\p{N}_]*/gu)));
+    info.namedExports = new Map(info.symbols.map((symbol) => [symbol.name, null]));
+    info.signatures = signaturesOf(root, java);
+    // A constructor that is gone leaves the one the language gives, or a tool: only what it asks for is compared.
+    for (const name of info.namedExports.keys()) if (isConstructor(name)) info.namedExports.delete(name);
+  }
+  info.sees = [...new Set([...spaces, ...(java && spaces.length ? [] : ['']), ...using])];
+  return info;
+}
+
+// ---- what a change breaks ----------------------------------------------------------------------
+
+/** `Loan.Loan`, `Shop.Loan.Loan`. */
+const isConstructor = (name: string): boolean => /(?:^|\.)([^.]+)\.\1$/.test(name);
+const modifiersOf = (node: Node): string => node.children.filter((child) => /^(modifiers?|attribute_list)$/.test(child?.type ?? '')).map((child) => child?.text).join(' ');
+
+/** The types a type has members from, as written; `?` when others can add some: a tool that writes code (Lombok), another part of a partial type. */
+function basesOf(node: Node, java: boolean): string[] {
+  const lists = named(node).filter((child) => /^(superclass|super_interfaces|extends_interfaces|base_list)$/.test(child.type));
+  const types = lists.flatMap((list) => named(list)).flatMap((item) => (item.type === 'type_list' ? named(item) : [item])).filter((item) => item.type !== 'argument_list');
+  const names = types.map((type) => plain(type.text).replace(/<.*/s, ''));
+  const written = modifiersOf(node);
+  const made = java ? /@(lombok\.(\w+\.)*)?(Data|Value|Getter|Setter|Builder|SuperBuilder|With|Accessors|Delegate|FieldNameConstants|StandardException|\w*Constructor)\b/.test(node.text) : /\bpartial\b/.test(written);
+  return made ? [...names, '?'] : names;
+}
+
+/** The types it has members from without writing it. */
+function givenBy(node: Node, java: boolean): string[] {
+  const type = node.type === 'enum_declaration' ? 'Enum' : null;
+  if (java) return ['java.lang.Object', ...(type ? ['java.lang.Enum'] : [])];
+  const struct = type || node.type === 'struct_declaration' || node.children.some((child) => child?.type === 'struct');
+  // `Level?` of a struct is another type, with members of its own.
+  return ['System.Object', ...(type ? ['System.Enum'] : []), ...(struct ? ['System.Nullable'] : []), ...(node.type === 'record_declaration' ? ['record'] : [])];
+}
+
+/** What each method and constructor asks of a call, by name; not one that is there more than once, or takes any number. */
+function signaturesOf(root: Node, java: boolean): Map<string, { params: string[]; props: null }> {
+  const found = new Map<string, { params: string[]; props: null } | null>();
+  const visit = (node: Node, owner: string): void => {
+    for (const child of named(node)) {
+      const own = child.childForFieldName('name')?.text ?? '';
+      const list = child.childForFieldName('parameters') ?? named(child).find((part) => part.type === 'parameter_list');
+      const type = TYPES[child.type] !== undefined;
+      if (list && own && (type || child.type === 'method_declaration' || child.type === 'constructor_declaration') && child.type !== 'delegate_declaration') {
+        // A record, or a class with its constructor in the first line.
+        const name = type ? `${owner}${own}.${own}` : `${owner}${own}`;
+        const params: string[] = [];
+        let any = false;
+        for (const parameter of named(list)) {
+          if (parameter.type === 'attribute_list' || parameter.type === 'receiver_parameter') continue;
+          // In C# what comes after the name is its default; `params` leaves its parts in the list itself.
+          if (parameter.type !== (java ? 'formal_parameter' : 'parameter')) any = true;
+          else if (!java && parameter.children.some((part) => part?.type === '=')) break;
+          else params.push(parameter.childForFieldName('name')?.text ?? '_');
+        }
+        found.set(name, any || found.has(name) ? null : { params, props: null });
+      }
+      if (type) visit(child.childForFieldName('body') ?? child, `${owner}${own}.`);
+      else if (AROUND.has(child.type) || child.type.endsWith('namespace_declaration')) visit(child, owner);
+    }
+  };
+  visit(root, '');
+  return new Map([...found].flatMap(([name, signature]) => (signature ? [[name, signature] as const] : [])));
+}
+
+/** Java and C#: the type a name was declared with, null when its text does not tell. */
+type Names = Map<string, string | null>;
+interface Scope {
+  fields: Names;
+  /** It has members that are not written here. */
+  open: boolean;
+}
+
+/**
+ * The types a file names, and the members it uses of them, where a declaration of the file says the type of what is
+ * before the dot. A name declared in two ways in one method, or without a type (`var x = f()`, `x -> ...`), says nothing.
+ */
+function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
+  const uses = new Map<string, Use>();
+  const own = new Set(info.symbols.filter((symbol) => symbol.kind !== 'method' && symbol.kind !== 'field').map((symbol) => symbol.name.slice(symbol.name.lastIndexOf('.') + 1)));
+  for (const node of root.descendantsOfType(['type_parameter', 'class_declaration', 'interface_declaration', 'enum_declaration', 'record_declaration'])) {
+    const name = node?.childForFieldName('name') ?? (node?.type === 'type_parameter' ? named(node).find((child) => child.type === 'type_identifier') : null);
+    if (name) own.add(name.text);
+  }
+  let scopes: Scope[] = [];
+  let locals: Names = new Map();
+
+  const use = (name: string, calls?: number, bare?: true): void => {
+    if (own.has(name.split('.', 1)[0] as string)) return;
+    const key = `${name}${bare ?? ''}`;
+    if (!uses.has(key)) uses.set(key, { of: '', name, ...(bare && { bare }) });
+    if (calls !== undefined) (uses.get(key)!.calls ??= []).push(calls);
+  };
+  /** The type a node names, without what it is made of; null for a list, an array or a name with its namespace. */
+  const typeName = (node: Node | null | undefined): string | null => {
+    const text = plain(node?.text ?? '').replace(java ? /<.*>$/s : /<.*>\??$|\?$/s, '');
+    return /^\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(text) && !own.has(text.split('.', 1)[0] as string) ? text : null;
+  };
+  const bind = (names: Names, name: string | undefined, type: string | null): void => {
+    if (name) names.set(name, names.has(name) && names.get(name) !== type ? null : type);
+  };
+  const made = (node: Node | null | undefined): string | null => (node?.type === 'object_creation_expression' ? typeName(node.childForFieldName('type')) : null);
+  /** Every name `node` declares, however deep. */
+  const collect = (node: Node, names: Names): void => {
+    const type = node.childForFieldName(node.type === 'instanceof_expression' ? 'right' : 'type');
+    if (/^(field|constant|local_variable|variable)_declaration$/.test(node.type)) {
+      for (const item of named(node)) {
+        if (item.type !== 'variable_declarator') continue;
+        const inferred = type?.text === 'var';
+        bind(names, item.childForFieldName('name')?.text, item.childForFieldName('dimensions') ? null : inferred ? made(java ? item.childForFieldName('value') : named(item).at(-1)) : typeName(type));
+      }
+    } else if (/^(lambda_expression|inferred_parameters|record_pattern_component|type_pattern|spread_parameter)$/.test(node.type)) {
+      for (const item of node.type === 'lambda_expression' ? field(node, 'parameters') : named(node)) {
+        if (/^(identifier|implicit_parameter|variable_declarator)$/.test(item.type)) bind(names, item.childForFieldName('name')?.text ?? item.text, null);
+      }
+    } else if (!/^(member_\w+_expression|qualified_name|scoped_identifier|method_invocation|argument|(marker_)?annotation|attribute|variable_declarator|(?!catch_)\w+_(declaration|constant))$/.test(node.type)) {
+      // `Loan x`, `out Loan x`, `is Loan x`, `from x in ...`, `var (x, y)`.
+      for (const name of field(node, node.type === 'foreach_statement' ? 'left' : 'name')) if (name.type === 'identifier') bind(names, name.text, typeName(type));
+    }
+    for (const child of named(node)) collect(child, names);
+  };
+
+  /** Undefined when nothing here declares it. */
+  const lookup = (name: string): string | null | undefined => {
+    if (locals.has(name)) return locals.get(name);
+    for (const scope of scopes) {
+      if (scope.fields.has(name)) return scope.fields.get(name);
+      // It may be a field from its base, whatever a type around it has of that name.
+      if (scope.open && !/^\p{Lu}/u.test(name)) return null;
+    }
+    return undefined;
+  };
+  /** The type of the value an expression gives. */
+  const typeOf = (node: Node | null | undefined): string | null => {
+    switch (node?.type) {
+      case 'identifier':
+        return lookup(node.text) ?? null;
+      case 'parenthesized_expression':
+      case 'postfix_unary_expression':
+        return node.type === 'parenthesized_expression' || node.text.endsWith('!') ? typeOf(named(node)[0]) : null;
+      case 'cast_expression':
+        return typeName(node.childForFieldName('type'));
+      case 'as_expression':
+        return typeName(node.childForFieldName('right'));
+      case 'object_creation_expression':
+        return made(node);
+      case 'field_access':
+      case 'member_access_expression': {
+        const object = node.childForFieldName(java ? 'object' : 'expression');
+        const name = node.childForFieldName(java ? 'field' : 'name')?.text ?? '';
+        return /^this\s*\./.test(node.text) && (!object || object.text === 'this') ? (scopes[0]?.fields.get(name) ?? null) : null;
+      }
+      default:
+        return null;
+    }
+  };
+  const member = (object: Node | null | undefined, name: string | undefined, calls?: number): void => {
+    if (!object || !name) return;
+    const type = typeOf(object);
+    if (type) return use(`${type}.${name}`, calls);
+    // `Loan.of()`, `Loan.Kind.OPEN`: a type, when nothing of that name is declared here.
+    const path = plain(object.text);
+    if (!/^\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(path) || lookup(path.split('.', 1)[0] as string) !== undefined) return;
+    // In C# it may as well be a property that comes from a base.
+    const bare = !java && scopes.some((scope) => scope.open) ? true : undefined;
+    use(path, undefined, bare);
+    use(`${path}.${name}`, calls, bare);
+  };
+  const argumentsOf = (node: Node): number | undefined => {
+    const list = node.childForFieldName('arguments');
+    return list ? named(list).length : undefined;
+  };
+  const isType = (node: Node, parent: Node): boolean =>
+    java
+      ? node.type === 'type_identifier' || node.type === 'scoped_type_identifier'
+      : (node.type === 'identifier' || node.type === 'qualified_name' || node.type === 'generic_name') &&
+        (/^(base_list|type_argument_list|nullable_type|array_type|type_parameter_constraint)$/.test(parent.type) || [...field(parent, 'type'), ...field(parent, 'returns')].some((type) => type.id === node.id));
+
+  const visit = (node: Node, parent: Node): void => {
+    if (TYPES[node.type] && node.type !== 'delegate_declaration') return declare(node);
+    if (node.type.endsWith('import_declaration') || node.type === 'using_directive' || node.type === 'package_declaration') return;
+    if (isType(node, parent)) {
+      const type = typeName(node);
+      if (type) use(type);
+      if (node.type !== 'generic_name') return;
+    }
+    if (node.type === 'method_invocation' && !node.childForFieldName('object')) {
+      // `max(1)` of a static import, unless a method of that name can be there without one.
+      const name = node.childForFieldName('name')?.text ?? '';
+      if (info.imports.some((item) => item.local === name) && !scopes.some((scope) => scope.open) && !info.symbols.some((symbol) => symbol.name.endsWith(`.${name}`))) use(name, argumentsOf(node));
+    } else if (node.type === 'method_invocation') member(node.childForFieldName('object'), node.childForFieldName('name')?.text, argumentsOf(node));
+    else if (node.type === 'method_reference') {
+      const [object, name] = named(node);
+      if (object?.type === 'identifier') member(object, name?.text);
+    } else if (node.type === 'field_access') member(node.childForFieldName('object'), node.childForFieldName('field')?.text);
+    else if (node.type === 'member_access_expression') {
+      const name = node.childForFieldName('name');
+      member(node.childForFieldName('expression'), (name?.type === 'generic_name' ? named(name)[0] : name)?.text, parent.type === 'invocation_expression' ? argumentsOf(parent) : undefined);
+    } else if (node.type === 'conditional_access_expression') {
+      // `loan?.Due`, `loan?.Free()`
+      const [object, then] = named(node);
+      const call = then?.type === 'invocation_expression' ? then.childForFieldName('function') : then;
+      if (call?.type === 'member_binding_expression') member(object, call.childForFieldName('name')?.text, then === call ? undefined : argumentsOf(then as Node));
+    } else if (node.type === 'object_creation_expression') {
+      const type = made(node);
+      if (type) {
+        use(`${type}.${type.slice(type.lastIndexOf('.') + 1)}`, argumentsOf(node));
+        for (const item of named(node.childForFieldName('initializer'))) if (item.type === 'assignment_expression' && item.childForFieldName('left')?.type === 'identifier') use(`${type}.${item.childForFieldName('left')?.text}`);
+      }
+    }
+    for (const child of named(node)) visit(child, node);
+  };
+  const declare = (node: Node): void => {
+    const before = { scopes, locals };
+    const fields: Names = new Map();
+    const body = node.childForFieldName('body');
+    const parts = (at: Node | null): Node[] => named(at).flatMap((child) => (AROUND.has(child.type) ? parts(child) : [child]));
+    // The parameters of a record or of its first line are there in the whole of it.
+    for (const child of named(node)) if (/^(formal_parameters|parameter_list)$/.test(child.type)) collect(child, fields);
+    for (const item of parts(body)) {
+      if (/^(field|constant|event_field)_declaration$/.test(item.type)) for (const inner of java ? [item] : named(item)) collectOwn(inner, fields);
+      else if (item.type === 'property_declaration') bind(fields, item.childForFieldName('name')?.text, typeName(item.childForFieldName('type')));
+    }
+    // What a class has from a C# interface is not used through the class.
+    const bases = basesOf(node, java).filter((name) => java || node.type === 'interface_declaration' || !/(^|\.)I\p{Lu}/u.test(name));
+    scopes = [{ fields, open: java ? bases.length > 0 : bases.length > 0 || /\bpartial\b/.test(modifiersOf(node)) }, ...scopes];
+    for (const child of named(node)) if (child.id !== body?.id) visit(child, node);
+    for (const item of parts(body)) {
+      locals = new Map();
+      if (!TYPES[item.type] && !/^(field|property)_declaration$/.test(item.type)) collect(item, locals);
+      // What a value or an accessor declares, a lambda's parameter, is not a field.
+      else if (!TYPES[item.type]) for (const child of named(item)) for (const inner of named(child)) collect(inner, locals);
+      visit(item, body as Node);
+    }
+    ({ scopes, locals } = before);
+  };
+  /** The names a field declaration gives, without those its value declares. */
+  const collectOwn = (node: Node, names: Names): void => {
+    const type = node.childForFieldName('type');
+    for (const item of named(node)) if (item.type === 'variable_declarator') bind(names, item.childForFieldName('name')?.text, item.childForFieldName('dimensions') ? null : typeName(type));
+  };
+
+  // An import is a use of its own.
+  for (const item of info.imports) for (const name of new Set([rootSymbol(item.imported), item.imported])) use(name);
+  for (const child of named(root)) visit(child, root);
+  return [...uses.values()];
+}

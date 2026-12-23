@@ -872,7 +872,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+2b768027a4" : "dev";
+var BUILD = true ? "1.4.0+98d81c73fa" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1133,10 +1133,12 @@ function symbolsAt(info, ranges, limit = 24) {
 import { createHash as createHash5, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync as existsSync3, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync6, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { createServer } from "node:http";
-import { basename as basename2, join as join9 } from "node:path";
+import { basename as basename2, extname, join as join9 } from "node:path";
 
 // packages/graph/src/resolve.ts
 import { posix } from "node:path";
+var byNamespace = (path) => /\.(java|cs)$/.test(path);
+var movesFreely = (path) => path.endsWith(".go") || byNamespace(path);
 var packageFolder = (path) => posix.join(posix.dirname(path), "/");
 function goPackage(from, specifier, modules = []) {
   const moduleOf = (path) => modules.find(({ dir }) => dir === "." || path.startsWith(`${dir}/`));
@@ -1148,6 +1150,31 @@ function goPackage(from, specifier, modules = []) {
   const folder = posix.join(best[1], specifier.slice(best[0].length), "/");
   return moduleOf(folder)?.dir === best[1] ? folder : null;
 }
+function rustModule(from, specifier, candidates, crates2 = []) {
+  const first = (paths) => paths.map((path) => posix.normalize(path)).find((path) => candidates.has(path)) ?? null;
+  const rootIn = (dir) => crates2.find(([, file]) => posix.dirname(file) === dir && candidates.has(file))?.[1] ?? first([`${dir}/lib.rs`, `${dir}/main.rs`]);
+  const isRoot = (file) => /(^|\/)(lib|main|build)\.rs$|(^|\/)(tests|examples|benches|bin)\/[^/]+\.rs$/.test(file) || crates2.some(([, root2]) => root2 === file);
+  const child = (file, name) => {
+    const dir = isRoot(file) || file.endsWith("/mod.rs") ? posix.dirname(file) : file.slice(0, -3);
+    return first([`${dir}/${name}.rs`, `${dir}/${name}/mod.rs`]);
+  };
+  const parent = (file) => {
+    if (isRoot(file)) return null;
+    const dir = posix.dirname(file.replace(/\/mod\.rs$/, ""));
+    return first([`${dir}.rs`, `${dir}/mod.rs`]) ?? rootIn(dir);
+  };
+  const root = (file) => {
+    if (isRoot(file)) return file;
+    for (let dir = posix.dirname(file); ; dir = posix.dirname(dir)) {
+      const found = rootIn(dir);
+      if (found || dir === ".") return found;
+    }
+  };
+  const [start = "", ...rest] = specifier.split("::");
+  let at = start === "crate" ? root(from) : start === "self" ? from : start === "super" ? parent(from) : child(from, start) ?? crates2.find(([name]) => name === start)?.[1] ?? null;
+  for (const part of rest) at = at && (part === "super" ? parent(at) : child(at, part));
+  return at;
+}
 var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
 var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
 function pythonModule(name) {
@@ -1156,6 +1183,8 @@ function pythonModule(name) {
 }
 function resolveAmong(from, specifier, candidates, aliases) {
   if (from.endsWith(".go")) return goPackage(from, specifier, aliases.modules);
+  if (from.endsWith(".rs")) return rustModule(from, specifier, candidates, aliases.crates);
+  if (byNamespace(from)) return null;
   const bases = [];
   const python = from.endsWith(".py");
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
@@ -1426,6 +1455,21 @@ function goModules(root, files) {
     return { dir, sees: sees.map(([path, to]) => [path, to.replace(/(.)\/$/, "$1")]).filter(([, to]) => !to.startsWith("..")) };
   });
 }
+function crates(root, files) {
+  return files.filter((file) => /(^|\/)Cargo\.toml$/.test(file)).flatMap((file) => {
+    let text2 = "";
+    try {
+      text2 = readFileSync4(join5(root, file), "utf8");
+    } catch {
+    }
+    const value = (section, key2) => {
+      const body = new RegExp(String.raw`^\[${section}\][^\n]*\n((?:(?!\[)[^\n]*(?:\n|$))*)`, "m").exec(text2)?.[1] ?? "";
+      return new RegExp(String.raw`^\s*${key2}\s*=\s*["']([^"']+)`, "m").exec(body)?.[1];
+    };
+    const name = value("lib", "name") ?? value("package", "name");
+    return name ? [[name.replaceAll("-", "_"), posix2.join(posix2.dirname(file), value("lib", "path") ?? "src/lib.rs")]] : [];
+  });
+}
 function loadAliases(root, files = []) {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix2.dirname(file)));
   const nested = [];
@@ -1433,8 +1477,25 @@ function loadAliases(root, files = []) {
     const aliases = aliasesIn(root, dir);
     if (aliases) nested.push([dir, aliases]);
   }
-  return { ...aliasesIn(root, ".") ?? { baseUrl: null, paths: [] }, nested, modules: goModules(root, files) };
+  const rust = crates(root, files);
+  return { ...aliasesIn(root, ".") ?? { baseUrl: null, paths: [] }, nested, modules: goModules(root, files), ...rust.length && { crates: rust } };
 }
+var TRAIT_NAMES = new Set("default clone clone_from clone_into eq ne lt le gt ge cmp max min clamp partial_cmp hash fmt type_id borrow_mut from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description".split(" "));
+var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(Try)?(From|Into)|FromStr|ToString|ToOwned|As(Ref|Mut)|Borrow(Mut)?|Deref(Mut)?|Drop|Index(Mut)?|(Add|Sub|Mul|Div|Rem|Bit(And|Or|Xor)|Sh[lr])(Assign)?|Neg|Not|FromIterator|IntoIterator|Extend|Sum|Product|Send|Sync|Unpin|Error|Serialize|Deserialize)$/;
+var GIVEN = {
+  "java.lang.Object": "equals hashCode toString getClass notify notifyAll wait",
+  "java.lang.Enum": "name ordinal compareTo getDeclaringClass describeConstable values valueOf",
+  Comparable: "compareTo",
+  Cloneable: "",
+  Serializable: "",
+  "java.io.Serializable": "",
+  "System.Object": "Equals GetHashCode GetType ToString ReferenceEquals",
+  "System.Enum": "CompareTo HasFlag GetTypeCode Parse TryParse GetName GetNames GetValues GetUnderlyingType IsDefined Format ToObject",
+  "System.Nullable": "Value HasValue GetValueOrDefault",
+  record: "Deconstruct"
+};
+var ENUMERABLE = /(Enumerable|Queryable|Collection|List|Set|Dictionary|Lookup|Grouping)$/;
+var inSpaces = (info, name, spaces) => !spaces || info?.symbols.some((symbol) => symbol.name === rootSymbol(name) && spaces.includes(symbol.namespace ?? "")) === true;
 var LocalGraph = class _LocalGraph {
   stats = /* @__PURE__ */ new Map();
   queue = [];
@@ -1500,6 +1561,8 @@ var LocalGraph = class _LocalGraph {
    */
   imports(path, text2, also = []) {
     if (path.endsWith(".go")) return this.goImports(path, text2, also);
+    if (byNamespace(path)) return this.typeImports(path, text2, also);
+    if (path.endsWith(".rs")) return this.rustImports(path, text2);
     const result = /* @__PURE__ */ new Map();
     const add = (source, item) => {
       if (!result.has(source)) result.set(source, []);
@@ -1513,6 +1576,36 @@ var LocalGraph = class _LocalGraph {
       add(source, item);
       const origin = this.graph.origin(source, item.imported);
       if (origin.symbol && origin.path !== source && origin.path !== path) add(origin.path, { ...item, imported: origin.symbol, indirect: true });
+    }
+    return result;
+  }
+  /** Rust: the same; a name that a module only passes on (`pub use store::Loan`) is asked of the file that declares it. */
+  rustImports(path, text2) {
+    const result = /* @__PURE__ */ new Map();
+    for (const item of this.inspect(path, text2, "imports")?.imports ?? []) {
+      const source = this.graph.resolve(path, item.from);
+      if (!source || this.graph.resolve(path, `${item.from}::${item.imported}`)) continue;
+      const root = rootSymbol(item.imported);
+      const origin = this.graph.origin(source, root);
+      const at = origin.symbol ? origin.path : source;
+      if (at !== path) result.set(at, [...result.get(at) ?? [], { ...item, imported: (origin.symbol || root) + item.imported.slice(root.length) }]);
+    }
+    return result;
+  }
+  /** Java, C#: the same, of the files that declare the types this one names; those are found by namespace. */
+  typeImports(path, text2, also) {
+    const result = /* @__PURE__ */ new Map();
+    const info = this.inspect(path, text2, "imports");
+    const before = [...also].filter((file) => file !== path && posix2.extname(file) === posix2.extname(path));
+    for (const { name, calls, bare } of info?.uses ?? []) {
+      const [first = "", ...rest] = name.split(".");
+      const imported = [info.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join(".");
+      const root = rootSymbol(imported);
+      const spaces = this.graph.spacesOf(path, root, info);
+      const files = this.graph.declarers(path, root, info).filter((file) => file !== path && !this.graph.file(file)?.broken);
+      if (bare && !files.some((file) => this.graph.symbol(nodeId(file, root))?.kind === "enum")) continue;
+      const lost = files.length ? [] : before.filter((file) => this.graph.file(file)?.symbols.some((symbol) => spaces.includes(symbol.namespace ?? "")) ?? true);
+      for (const source of files.length ? files : lost) result.set(source, [...result.get(source) ?? [], { local: first, imported, from: "", spaces, calls }]);
     }
     return result;
   }
@@ -1596,6 +1689,7 @@ var LocalGraph = class _LocalGraph {
   settled(path, text2, source, names, uses, theirs, changed, asks = false) {
     const info = this.inspect(path, text2, "imports");
     if (!info) return [];
+    const types = byNamespace(source);
     const folder = packageFolder(source);
     const versions = /* @__PURE__ */ new Map();
     const versionsOf = (file) => {
@@ -1614,6 +1708,13 @@ var LocalGraph = class _LocalGraph {
     };
     const has = (one, name) => one?.symbols.some((symbol) => symbol.name === name) === true;
     try {
+      if (source.endsWith(".rs")) {
+        const all = [.../* @__PURE__ */ new Set([source, ...theirs.keys()])].filter((file) => file.endsWith(".rs") && file !== path).map((file) => ({ file, one: versionsOf(file) }));
+        if (all.some(({ one }) => one.includes(null))) return [];
+        const read = all.flatMap(({ file, one }) => one.map((each) => ({ file, one: each })));
+        return asks ? names : names.filter((name) => this.rustSettled(name, path, source, uses, read));
+      }
+      if (types) return names.filter((name) => this.typeSettled(name, path, info, source, uses.filter((item) => item.imported === name), [...theirs.keys()], versionsOf, asks));
       const dir = join5(this.repo.root, folder);
       const there = existsSync2(dir) ? readdirSync(dir).filter((file) => file.endsWith(".go")).map((file) => posix2.join(folder, file)) : [];
       const files = [.../* @__PURE__ */ new Set([...there, ...[...theirs.keys()].filter((file) => packageFolder(file) === folder)])].filter((file) => file !== path);
@@ -1632,6 +1733,49 @@ var LocalGraph = class _LocalGraph {
     } catch {
       return [];
     }
+  }
+  /** Rust: the same for one name. What a path names is in that file or nowhere; but a type may have a function from an `impl` in another file, or a member through a trait, a `Deref` or a macro. */
+  rustSettled(name, path, source, uses, versions) {
+    const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf(".") + 1)];
+    const has = (one, name2) => one.symbols.some((symbol) => symbol.name === name2);
+    if (type === name) return uses.some((item) => item.imported === name && this.graph.resolve(path, item.from) === source) || !versions.some(({ file, one }) => file !== source && has(one, name));
+    if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
+    if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) || one.symbols.some((owner) => owner.kind === "interface" && has(one, `${owner.name}.${last}`)))) return false;
+    const traits = versions.flatMap(({ one }) => one.bases?.[type] ?? []).filter((trait) => !PLAIN_TRAITS.test(trait));
+    const known = (trait) => versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === trait && symbol.kind === "interface")) || this.graph.find(trait, 200).some((id) => this.graph.symbol(id)?.kind === "interface");
+    if (!traits.every(known)) return false;
+    const elsewhere = [`${type}.${last}`, `${type}.deref`].flatMap((name2) => this.graph.find(name2)).some((id) => !id.startsWith(`${source}#`));
+    return !elsewhere && !this.graph.find(last, 200).some((id) => this.graph.symbol(id.slice(0, id.lastIndexOf(".")))?.kind === "interface");
+  }
+  /** Java, C#: the same for one name. A type may be declared by another file by now, or a member come from a type it extends, from code a tool writes, or in C# from an extension method. */
+  typeSettled(name, path, info, source, uses, theirs, versionsOf, asks) {
+    const spaces = new Set(uses.flatMap((item) => item.spaces ?? []));
+    const dot = name.lastIndexOf(".");
+    const [owner, last] = [name.slice(0, Math.max(0, dot)), name.slice(dot + 1)];
+    const others = theirs.filter((file) => byNamespace(file));
+    const declares = (one, name2, among) => one.symbols.some((symbol) => symbol.name === name2 && (!among || among.has(symbol.namespace ?? "")));
+    const versions = (type) => {
+      const found = [.../* @__PURE__ */ new Set([source, ...this.graph.named(source, rootSymbol(type)), ...others])].filter((file) => file !== path).flatMap(versionsOf);
+      if (found.includes(null)) throw new Error("one of them cannot be read");
+      return found.filter((one) => declares(one, type));
+    };
+    const isInterface = (one, type) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === "interface");
+    const inherits = (one, type, lent = source.endsWith(".java") || isInterface(one, type), depth = 0) => (one.bases?.[type] ?? []).some((base) => {
+      const from = depth < 8 ? versions(base) : [];
+      if (from.length) return from.some((other) => (lent || !isInterface(other, base)) && declares(other, `${base}.${last}`) || inherits(other, base, lent, depth + 1));
+      if (Object.hasOwn(GIVEN, base)) return GIVEN[base].split(" ").includes(last);
+      return lent || ENUMERABLE.test(base) || !new RegExp("(^|\\.)I\\p{Lu}", "u").test(base);
+    });
+    if (declares(info, rootSymbol(name))) return false;
+    const holding = versions(name).filter((one) => declares(one, name, spaces));
+    if (asks ? holding.length !== 1 : holding.length > 0) return false;
+    if (others.flatMap(versionsOf).some((one) => one?.extensions?.includes(last))) return false;
+    if (!owner) return true;
+    const owners = versions(owner).filter((one) => declares(one, owner, spaces));
+    if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(id.slice(0, id.indexOf("#")))?.extensions?.includes(last))) return false;
+    const bare = uses.some((item) => item.calls?.includes(0));
+    if (last === owner.slice(owner.lastIndexOf(".") + 1)) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === "?" || bare && base === "System.Nullable"));
+    return !owners.some((one) => inherits(one, owner));
   }
   /** The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93). */
   lost(path, text2, gone) {
@@ -1658,12 +1802,13 @@ var LocalGraph = class _LocalGraph {
   }
   /** Only report names present here and absent there. A star re-export could still supply a name. */
   removed(path, here, there, imports) {
-    const before = this.inspect(path, here, "exports")?.namedExports;
+    const was = this.inspect(path, here, "exports");
+    const before = was?.namedExports;
     const after = this.inspect(path, there, "exports")?.namedExports;
     if (!before || !after || after.has("*")) return [];
     const missing = /* @__PURE__ */ new Set();
-    for (const { imported, fields, indirect } of imports) {
-      if (!before.has(imported)) continue;
+    for (const { imported, fields, indirect, spaces } of imports) {
+      if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect) missing.add(imported);
       } else {
@@ -1682,10 +1827,12 @@ var LocalGraph = class _LocalGraph {
    */
   gained(path, was, now, imports) {
     const found = /* @__PURE__ */ new Map();
-    const before = /\.([mc]?tsx?|py|go)$/.test(path) ? this.inspect(path, was, "exports")?.signatures : void 0;
+    const from = /\.([mc]?tsx?|py|go|java|cs|rs)$/.test(path) ? this.inspect(path, was, "exports") : null;
+    const before = from?.signatures;
     const after = before && this.inspect(path, now, "exports")?.signatures;
     if (!before || !after) return found;
-    for (const { imported, jsx = [], calls = [] } of imports) {
+    for (const { imported, jsx = [], calls = [], spaces } of imports) {
+      if (!inSpaces(from, imported, spaces)) continue;
       const old = before.get(imported);
       const next = after.get(imported);
       if (!old || !next) continue;
@@ -2345,6 +2492,32 @@ function goNeeds(path, text2, lights, aliases) {
     const names = light.symbols;
     return !names || names.length >= LIMITS.maxSymbols || whole.has(folder) || names.some((name) => words.has(name.slice(name.lastIndexOf(".") + 1)));
   }).map((light) => light.path);
+}
+function typeNeeds(path, text2, lights) {
+  const words = new Set(text2.match(/[\p{L}_][\p{L}\p{N}_]*/gu));
+  const packages = path.endsWith(".java") ? [...text2.matchAll(/^[ \t]*(?:package|import(?:[ \t]+static)?)[ \t]+([\p{L}\p{N}_.]+)/gmu)].map((match) => `/${match[1].replace(new RegExp("\\.(\\p{Lu}.*)?$", "u"), "").replaceAll(".", "/")}`) : null;
+  return lights.filter((light) => {
+    if (light.kind !== "edit" || light.path === path || posix3.extname(light.path) !== posix3.extname(path)) return false;
+    if (packages && !packages.some((folder) => `/${posix3.dirname(light.path)}`.endsWith(folder))) return false;
+    return [posix3.basename(light.path).split(".", 1)[0], ...(light.symbols ?? []).map(rootSymbol)].some((name) => words.has(name));
+  }).map((light) => light.path);
+}
+function rustNeeds(path, text2, files, aliases, added) {
+  const found = /* @__PURE__ */ new Set([...added ? [resolveAmong(path, "super", files, aliases)] : []]);
+  const code = text2.replace(/\/\/.*/g, "").replace(/\s*::\s*/g, "::");
+  for (const [, name] of code.matchAll(/\bmod\s+(\w+)\s*;/g)) found.add(resolveAmong(path, `self::${name}`, files, aliases));
+  const before = [];
+  for (const [, words = "", brace] of code.matchAll(/((?:\w+::)*\w*)([{}]?)/g)) {
+    const whole = (before.at(-1) ?? "") + words;
+    for (let at = words && whole.includes("::") ? whole : ""; at && brace !== "{"; at = at.slice(0, Math.max(0, at.lastIndexOf("::")))) {
+      const file = resolveAmong(path, at, files, aliases);
+      if (file) found.add(file);
+      if (file) break;
+    }
+    if (brace === "{") before.push(words.endsWith("::") ? whole : "");
+    if (brace === "}") before.pop();
+  }
+  return [...found].filter((file) => file !== null && file !== path);
 }
 function siblingsOf(path, candidates) {
   const stem = posix3.basename(path).split(".")[0] ?? "";
@@ -4273,14 +4446,18 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const misfit2 = async (graph2, file, source, was, now, uses, peer, deadline) => {
     const missing = graph2.removed(source, was, now, uses);
     const gained = graph2.gained(source, was, now, uses);
-    if (!source.endsWith(".go") || !missing.length && !gained.size) return { missing, gained };
+    if (!(movesFreely(source) || source.endsWith(".rs")) || !missing.length && !gained.size) return { missing, gained };
     const theirs = /* @__PURE__ */ new Map();
     const hit = uses.filter((item) => missing.includes(item.imported) || gained.has(item.imported));
     const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name)]).map(rootSymbol));
+    const lastOf = (name) => name.slice(name.lastIndexOf(".") + 1);
+    const hidden = /\.(cs|rs)$/.test(source) && missing.some((name) => name.includes("."));
+    const lasts = new Set(hit.map((item) => lastOf(item.imported)));
     const folders = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
+    const anywhere = !source.endsWith(".go");
     const asked = (peer?.lights ?? []).filter((light) => {
-      if (light.kind !== "edit" || !light.path.endsWith(".go") || light.path === file.path || !folders.has(packageFolder(light.path))) return false;
-      return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)));
+      if (light.kind !== "edit" || extname(light.path) !== extname(source) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
+      return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || anywhere && lasts.has(lastOf(name)) || hidden && !name.includes(".") && !graph2.code.has(light.path));
     });
     const unknown = { missing: [], gained: /* @__PURE__ */ new Map() };
     if (asked.length > MAX_STOP_TRIALS) return unknown;
@@ -4332,7 +4509,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           if (!version2) {
             if (pending.size >= (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
             version2 = theirVersion(peer, light).then(async (reply2) => {
-              if (!reply2.ok || reply2.truncated || !(reply2.status === "modified" || reply2.status === "deleted" && source.endsWith(".go")) || reply2.path !== source) return null;
+              if (!reply2.ok || reply2.truncated || !(reply2.status === "modified" || reply2.status === "deleted" && movesFreely(source)) || reply2.path !== source) return null;
               if (reply2.base !== ownBase && (!reply2.base || await fileAt(repo.root, reply2.base, source) !== local)) return null;
               return reply2.text;
             });
@@ -4411,7 +4588,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           for (const [source, imports] of graph2.imports(light.path, text2, mine)) {
             if (!mine.has(source)) continue;
             const here = readOwn(source);
-            if ("error" in here || here.text === null && !source.endsWith(".go")) continue;
+            if ("error" in here || here.text === null && !movesFreely(source)) continue;
             if (!before.has(source)) before.set(source, fileAt(repo.root, base, source));
             const was = await before.get(source);
             if (was == null) continue;
@@ -4664,7 +4841,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     try {
       publish();
       const theirs = new Set(peer.lights.filter((light) => light.kind === "edit").map((light) => light.path));
-      const aliases = loadAliases(repo.root, await knownFiles(repo.root));
+      const known = await knownFiles(repo.root);
+      const aliases = loadAliases(repo.root, known);
       const got = /* @__PURE__ */ new Map();
       const skipped = [];
       const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: "", named: !all }));
@@ -4690,7 +4868,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
         got.set(path, { reply: reply2, because });
         if (!deps || all) continue;
-        if (path.endsWith(".go")) queue.push(...goNeeds(path, reply2.text, peer.lights, aliases).filter((needs) => !got.has(needs)).map((needs) => ({ path: needs, because: path, named: false })));
+        const byName = path.endsWith(".go") ? goNeeds(path, reply2.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply2.text, peer.lights) : path.endsWith(".rs") ? rustNeeds(path, reply2.text, /* @__PURE__ */ new Set([...known, ...theirs]), aliases, !known.includes(path)).filter((needs) => theirs.has(needs)) : null;
+        if (byName) queue.push(...byName.filter((needs) => !got.has(needs)).map((needs) => ({ path: needs, because: path, named: false })));
         else for (const specifier of importSpecifiers(reply2.text, path.endsWith(".py"))) {
           const needs = resolveAmong(path, specifier, theirs, aliases);
           if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path, named: false });
@@ -4897,7 +5076,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         for (const [source, imports] of graph2.imports(path, file.text, sources)) {
           if (!sources.has(source)) continue;
           const now = readOwn(source);
-          if ("error" in now || now.text === null && !source.endsWith(".go")) continue;
+          if ("error" in now || now.text === null && !movesFreely(source)) continue;
           if (!before.has(source)) before.set(source, await fileAt(repo.root, side, source));
           const was = before.get(source);
           if (was == null) continue;

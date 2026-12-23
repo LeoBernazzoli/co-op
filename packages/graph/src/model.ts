@@ -16,6 +16,8 @@ export interface SymbolInfo {
   memberRefs: string[];
   /** Go: the text of its type, or for a function of the first type it returns. */
   result?: string;
+  /** Java, C#: the namespace its outermost type is in; none for the global one. */
+  namespace?: string;
 }
 
 /** Go, only for an import check: a name the file uses and does not declare in a scope of its own. */
@@ -32,6 +34,8 @@ export interface Use {
    */
   steps?: string[];
   held?: true;
+  /** C#: its first name may be a property as well as a type; only that of an enum is surely one. */
+  bare?: true;
 }
 
 export interface ImportInfo {
@@ -47,6 +51,8 @@ export interface ImportInfo {
   calls?: number[];
   /** Only its fields and calls are compared: that the name is not there says nothing, it may come from elsewhere. */
   indirect?: true;
+  /** Java, C#: the namespaces it can be in for this file. */
+  spaces?: string[];
   /** Go: `imported` is a member of a type that these declarations lead to, as long as each holds or returns that `result`. */
   via?: { path: string; name: string; result: string }[];
 }
@@ -77,7 +83,15 @@ export interface FileInfo {
   exportAliases: Record<string, string>;
   /** Go: the name in its `package` clause. */
   package?: string;
-  /** Go: part of it could not be parsed, so what is not listed may be there. */
+  /** Java, C#: the namespaces whose types this file names without more, the nearest first. */
+  sees?: string[];
+  /** C#: those a `global using` of this file adds to the others of its project. */
+  global?: string[];
+  /** C#: the names of its extension methods, and in a check also the words in its `#else` parts, which are not parsed: a member may be there after all. */
+  extensions?: string[];
+  /** Java, C#: type -> those it has members from, also the ones every type has (`java.lang.Object`); `?` when that cannot be told. Rust: type -> the traits implemented for it. */
+  bases?: Record<string, string[]>;
+  /** Not TypeScript nor Python: part of it could not be parsed, so what is not listed may be there. */
   broken?: true;
   /** Go: its types that have members this file does not list: with an embedded type, or made from another type. */
   open?: string[];

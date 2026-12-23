@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gateEdit, hitsOn, newSessionState } from '../packages/daemon/src/policy.ts';
-import { LANDED, goNeeds, importSpecifiers, landedScore, siblingsOf, snapshotHash } from '../packages/daemon/src/stack.ts';
+import { LANDED, goNeeds, importSpecifiers, landedScore, rustNeeds, siblingsOf, snapshotHash, typeNeeds } from '../packages/daemon/src/stack.ts';
 import { resolveAmong } from '../packages/graph/src/resolve.ts';
 import { LIMITS, sanitizeCodeRequest, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -235,4 +235,19 @@ test('what a Go file needs: by the names it uses, of its own package and of thos
   assert.deepEqual(needs('app/page.go', 'package app\r\n\r\nimport (\r\n\t"fmt"\r\n\ts "example.com/shed/stock" // ours\r\n\t_ "example.com/shed/hooks"\r\n)\r\n\r\nfunc title() { s.New().Find() }\r\n'), ['app/old.go', 'stock/find.go', 'stock/old_version.go', 'hooks/init.go'], 'where a declaration came from too: two of it do not build');
   assert.deepEqual(needs('app/page_test.go', 'package app\n\nimport "example.com/shed/far"\n\nvar x = far.Find(Page{})\n'), ['app/page.go', 'far/find.go']);
   assert.deepEqual(needs('app/page.go', 'package app\n'), []);
+});
+
+test('what a Java, a C# or a Rust file needs of what someone changed (#140)', () => {
+  const light = (path, ...symbols) => ({ path, kind: 'edit', ...(symbols.length ? { symbols } : {}) });
+  const java = ['a/src/shed/stock/Ledger.java', 'a/src/shed/stock/Level.java', 'b/src/shed/far/Ledger.java', 'b/src/shed/desk/Clerk.java', 'b/src/shed/kit/Kit.java', 'b/src/shed/desk/Clerk.cs'].map((path) => light(path));
+  assert.deepEqual(typeNeeds('b/src/shed/desk/Desk.java', 'package shed.desk;\nimport shed.stock.Ledger;\nimport static shed.kit.Kit.open;\nimport java.util.*;\nclass Desk { Clerk clerk; Ledger ledger; }\n', java), ['a/src/shed/stock/Ledger.java', 'b/src/shed/desk/Clerk.java', 'b/src/shed/kit/Kit.java']);
+  const sharp = [light('Stock/Ledger.cs', 'Ledger.Find'), light('Stock/Ledger.Text.cs', 'Ledger.Name'), light('Stock/Types.cs', 'Level', 'Size'), light('Stock/Other.cs', 'Other'), light('Stock/Shelf.cs')];
+  assert.deepEqual(typeNeeds('Desk.cs', 'class Desk { Ledger ledger; Size size; Shelf shelf; }', sharp), ['Stock/Ledger.cs', 'Stock/Ledger.Text.cs', 'Stock/Types.cs', 'Stock/Shelf.cs']);
+
+  const files = new Set(['src/lib.rs', 'src/store.rs', 'src/store/item.rs', 'src/store/new.rs', 'src/desk/mod.rs', 'src/far.rs', 'src/kit.rs']);
+  const needs = (path, text, added = false) => rustNeeds(path, text, files, { baseUrl: null, paths: [] }, added).sort();
+  assert.deepEqual(needs('src/desk/mod.rs', 'use crate::{store::{self, item::{Item, Kind}}, far}; // crate::kit\nfn f() { Item { a: 1 }; if a { b } }\n'), ['src/far.rs', 'src/store.rs', 'src/store/item.rs']);
+  assert.deepEqual(needs('src/store.rs', 'mod item;\nfn f() -> crate::Loan { super::kit::Kit::open::<u32>() }\n'), ['src/kit.rs', 'src/lib.rs', 'src/store/item.rs']);
+  assert.deepEqual(needs('src/store/new.rs', 'pub struct New;\n'), []);
+  assert.deepEqual(needs('src/store/new.rs', 'pub struct New;\n', true), ['src/store.rs'], 'a new file is part of the crate by the module that names it');
 });

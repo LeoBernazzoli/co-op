@@ -275,8 +275,8 @@ const shed = {
   'main.go': 'package main\n\nfunc main() {}\n',
 };
 
-async function goSetup(t, options = {}) {
-  const world = await makeWorld(shed, ['alice', 'bob']);
+async function goSetup(t, options = {}, files = shed) {
+  const world = await makeWorld(files, ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'go');
   const [alice, bob] = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'go', { COOP_SHARE_CODE: 'true', ...options }));
   t.after(async () => {
@@ -377,3 +377,151 @@ test('adopting one Go file brings what it needs of its own package and of those 
     assert.equal(because['stock/total.go'], 'report.go');
   }
 });
+
+/** Per language: a repository, what bob made of it, code of alice's that fits both, and code that does not with what is said of it. */
+const LANGUAGES = {
+  Java: {
+    files: {
+      'src/shed/stock/Ledger.java': 'package shed.stock;\n\npublic class Ledger extends Book {\n  public Ledger(String name) { }\n  public Level find(String sku) { return null; }\n  public String title() { return ""; }\n}\n',
+      'src/shed/stock/Book.java': 'package shed.stock;\n\npublic class Book { }\n',
+      'src/shed/stock/Level.java': 'package shed.stock;\n\npublic class Level {\n  public String toString() { return ""; }\n  public int onHand;\n  public int reserved;\n  public int free() { return onHand; }\n  public int free(int less) { return onHand - less; }\n}\n',
+      'src/shed/stock/Sizes.java': 'package shed.stock;\n\npublic class Sizes { public static int max() { return 1; } }\n',
+    },
+    his: {
+      // `find` gets a new name, `title` goes up to the class it extends, one `free` of two is gone, `Sizes` moves to another package.
+      'src/shed/stock/Ledger.java': 'package shed.stock;\n\npublic class Ledger extends Book {\n  public Ledger(int size, String name) { }\n  public Level lookup(String sku) { return null; }\n}\n',
+      'src/shed/stock/Book.java': 'package shed.stock;\n\npublic class Book {\n  public String title() { return ""; }\n}\n',
+      'src/shed/stock/Level.java': 'package shed.stock;\n\npublic class Level {\n  public int onHand;\n  public int held;\n  public int free(int less) { return onHand - less; }\n}\n',
+      'src/shed/stock/Sizes.java': null,
+      'src/shed/kit/Sizes.java': 'package shed.kit;\n\npublic class Sizes { public static int max() { return 1; } }\n',
+    },
+    fits: ['src/shed/desk/Ok.java', 'package shed.desk;\n\nimport shed.stock.*;\n\nclass Ok { int f(Ledger l, Level v) { l.title(); v.toString(); return v.onHand + v.free(1); } }\n'],
+    breaks: ['src/shed/desk/Desk.java', 'package shed.desk;\n\nimport shed.stock.Ledger;\nimport shed.stock.Level;\nimport shed.stock.Sizes;\n\nclass Desk { int f(Level v) { new Ledger("a").find("b"); return v.reserved + v.onHand + Sizes.max(); } }\n'],
+    said: [/`Level\.reserved`/, /`Ledger\.Ledger` without `size`/, /`Sizes`/],
+    needs: { 'src/shed/desk/Till.java': 'package shed.desk;\n\nimport shed.kit.Coin;\n\nclass Till { Coin coin; }\n', 'src/shed/kit/Coin.java': 'package shed.kit;\n\npublic class Coin { Mint mint; }\n', 'src/shed/kit/Mint.java': 'package shed.kit;\n\nclass Mint { }\n', 'src/shed/kit/Spare.java': 'package shed.kit;\n\nclass Spare { }\n' },
+  },
+  'C#': {
+    files: {
+      'Stock/Ledger.cs': 'namespace Shed.Stock;\n\npublic class Ledger\n{\n    public Ledger(string name) { }\n    public string Title() => "";\n    public string Name { get; set; }\n    public int Pages;\n    public int Count() => 1;\n}\n',
+      'Stock/Plus.cs': 'namespace Shed.Stock;\n\npublic static class Plus { public static int Count(this object any) => 1; }\n',
+      'Stock/Level.cs': 'namespace Shed.Stock;\n\npublic class Level\n{\n    public override string ToString() => "";\n    public int OnHand;\n    public int Reserved { get; set; }\n    public int Free(int less) => OnHand - less;\n}\n\npublic class Size { public int Max; }\n',
+    },
+    his: {
+      // `Title` becomes an extension method, `Count` leaves the one there was, `Pages` is there in one build, `Size` moves to a file of its own, `Free` asks for more and may be given more.
+      'Stock/Ledger.cs': 'namespace Shed.Stock;\n\npublic class Ledger\n{\n    public Ledger(string name) { }\n    public string Label { get; set; }\n#if OLD\n#else\n    public int Pages;\n#endif\n}\n',
+      'Stock/Text.cs': 'namespace Shed.Stock;\n\npublic static class Text { public static string Title(this Ledger ledger) => ""; }\n',
+      'Stock/Level.cs': 'namespace Shed.Stock;\n\npublic class Level\n{\n    public int OnHand;\n    public int Held { get; set; }\n    public int Free(int less, int more, int far = 1) => OnHand - less;\n}\n',
+      'Stock/Size.cs': 'namespace Shed.Stock;\n\npublic class Size { public int Max; }\n',
+    },
+    fits: ['Desk/Ok.cs', 'using Shed.Stock;\nnamespace Shed.Desk;\n\nclass Ok { int F(Ledger l, Level v, Size s) { l.Title(); l.Count(); v.ToString(); return l.Pages + v.OnHand + s.Max; } }\n'],
+    breaks: ['Desk/Desk.cs', 'using Shed.Stock;\nnamespace Shed.Desk;\n\nclass Desk { int F(Level v, Size s) { new Ledger("a") { Name = "b" }; return v.Reserved + v.Free(1) + s.Max; } }\n'],
+    said: [/`Level\.Reserved`/, /`Level\.Free` without `more`/, /`Ledger\.Name`/],
+    needs: { 'Desk/Till.cs': 'namespace Shed.Desk;\n\nclass Till { Coin coin; }\n', 'Kit/Coin.cs': 'namespace Shed;\n\nclass Coin { Mint mint; }\n', 'Kit/Mint.cs': 'namespace Shed;\n\nclass Mint { }\n', 'Kit/Spare.cs': 'namespace Shed;\n\nclass Spare { }\n' },
+  },
+  Rust: {
+    files: {
+      'Cargo.toml': '[package]\nname = "shed"\n',
+      'src/lib.rs': 'pub mod desk;\npub mod store;\npub use store::ledger::Ledger;\npub use store::ledger::Page;\n',
+      'src/desk.rs': '\n',
+      'src/store.rs': 'pub mod ledger;\npub mod level;\n',
+      'src/store/ledger.rs': 'pub struct Ledger { pub name: String }\n\npub struct Page;\n\nimpl Ledger {\n    pub fn new(name: String) -> Self { Ledger { name } }\n    pub fn title(&self) -> u32 { 1 }\n    pub fn pages(&self) -> u32 { 1 }\n}\n',
+      'src/store/level.rs': 'pub struct Level {\n    pub on_hand: u32,\n    pub reserved: u32,\n}\n\npub fn clean(level: &Level) {}\n',
+    },
+    his: {
+      // `title` moves to an `impl` in another file, `Page` to another module that lib.rs names, `pages` gets a new name.
+      'src/lib.rs': 'pub mod desk;\npub mod store;\npub mod text;\npub use store::ledger::Ledger;\npub use text::Page;\n',
+      'src/store/ledger.rs': 'pub struct Ledger { pub name: String }\n\nimpl Ledger {\n    pub fn new(size: u32, name: String) -> Self { Ledger { name } }\n    pub fn leaves(&self) -> u32 { 1 }\n}\n',
+      'src/text.rs': 'use crate::store::ledger::Ledger;\n\npub struct Page;\n\nimpl Ledger {\n    pub fn title(&self) -> u32 { 1 }\n}\n',
+      'src/store/level.rs': 'pub struct Level {\n    pub on_hand: u32,\n    pub held: u32,\n}\n\npub fn tidy(level: &Level) {}\n',
+    },
+    fits: ['src/desk.rs', 'use crate::{Ledger, Page, store::level::Level};\n\nfn ok(ledger: &Ledger, page: Page, level: Level) -> u32 { ledger.title() + level.on_hand }\n'],
+    breaks: ['src/desk.rs', 'use crate::{Ledger, store::level::{self, Level}};\n\nfn desk(ledger: &Ledger, level: Level) -> u32 { level::clean(&level); Ledger::new(name).pages(); ledger.pages() + level.reserved }\n'],
+    said: [/`Level\.reserved`/, /`Ledger\.pages`/, /`Ledger\.new` without `size`/, /`clean`/],
+    needs: { 'src/desk/till.rs': 'use crate::kit::Coin;\n', 'src/desk.rs': 'mod till;\n', 'src/kit.rs': 'mod mint;\npub struct Coin;\n', 'src/kit/mint.rs': 'pub struct Mint;\n', 'src/spare.rs': 'pub struct Spare;\n' },
+  },
+};
+
+for (const [language, { files, his, fits, breaks, said, needs }] of Object.entries(LANGUAGES)) {
+  test(`${language}: what a teammate removed or asks for is named, not what is still there another way; adopt brings what a file needs (#140)`, async (t) => {
+    const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+    await put(bob, his);
+    await sees(alice, his);
+    const changed = (await alice.who()).peers.find((p) => p.user === 'bob').lights.flatMap((l) => l.symbols ?? []);
+    for (const name of [/^Level\.held$/i, /^Level\.reserved$/i]) assert(changed.some((symbol) => name.test(symbol)), `the declarations that changed are named: ${changed}`);
+    assert.equal(await propose(...fits), '', 'all of it is still there');
+    const context = await propose(...breaks);
+    for (const name of said) assert.match(context, name);
+    assert.doesNotMatch(context, /title|onHand|OnHand|on_hand|`Size[`.]|`Page`/);
+    // The other side: hers is done, and does not fit what he changed.
+    await put(alice, { [breaks[0]]: breaks[1] });
+    const held = (await alice.hook('Stop')).json;
+    assert.equal(held?.decision, 'block');
+    assert.match(held.reason, said[0]);
+    await put(alice, { [breaks[0]]: files[breaks[0]] ?? null });
+
+    await put(bob, needs);
+    await sees(alice, needs);
+    const first = Object.keys(needs)[0];
+    const taken = JSON.parse((await alice.coop('adopt', first, '--from', 'bob', '--json')).stdout);
+    const paths = taken.files.map((f) => f.path);
+    for (const path of Object.keys(needs)) assert.equal(paths.includes(path), !/spare/i.test(path), `${path}: ${paths}`);
+  });
+}
+
+/** Per language: members a type wrote for itself and has all the same without them, a file that uses them, and one use of a member that is really gone. */
+const GIVEN = {
+  Java: {
+    files: {
+      'src/shed/Level.java': 'package shed;\n\npublic class Level {\n  public String toString() { return ""; }\n  public int hashCode() { return 1; }\n  public boolean equals(Level other) { return true; }\n  public int size() { return 1; }\n}\n',
+      'src/shed/Kind.java': 'package shed;\n\npublic enum Kind {\n  IN;\n  public String name(int width) { return ""; }\n  public String toString() { return ""; }\n}\n',
+      'src/shed/Rank.java': 'package shed;\n\npublic abstract class Rank implements Comparable<Rank> {\n  public int compareTo(Rank other) { return 1; }\n}\n',
+      'src/shed/Count.java': 'package shed;\n\npublic interface Count {\n  String toString();\n}\n',
+    },
+    his: {
+      'src/shed/Level.java': 'package shed;\n\npublic class Level {\n  public boolean equals(Level other, int within) { return true; }\n}\n',
+      'src/shed/Kind.java': 'package shed;\n\npublic enum Kind {\n  IN;\n}\n',
+      'src/shed/Rank.java': 'package shed;\n\npublic abstract class Rank implements Comparable<Rank> {\n}\n',
+      'src/shed/Count.java': 'package shed;\n\npublic interface Count {\n}\n',
+    },
+    fits: ['src/shed/Desk.java', 'package shed;\n\nclass Desk {\n  void f(Level level, Kind kind, Rank rank, Count count) { level.toString(); level.hashCode(); level.equals(level); kind.name(); kind.toString(); rank.compareTo(rank); count.toString(); }\n}\n'],
+    gone: ['level.toString()', 'level.size()', /`Level\.size`/],
+  },
+  'C#': {
+    files: {
+      'Level.cs': 'public class Level\n{\n    public override string ToString() => "";\n    public bool Equals(Level other) => true;\n    public int Size() => 1;\n}\n',
+      'Span.cs': 'public struct Span\n{\n    public int From;\n    public Span() { From = 1; }\n    public int Value => 1;\n    public override int GetHashCode() => 1;\n}\n',
+      'Shelf.cs': 'using System.Collections.Generic;\n\npublic interface IShelf : IEnumerable<int> { }\n\npublic abstract class Shelf : IShelf\n{\n    public int Count() => 1;\n}\n',
+      'Loan.cs': 'public record Loan(int Due)\n{\n    public void Deconstruct(out int due) { due = Due; }\n}\n',
+    },
+    his: {
+      'Level.cs': 'public class Level\n{\n    public bool Equals(Level other, int within) => true;\n}\n',
+      'Span.cs': 'public struct Span\n{\n    public int From;\n    public Span(int from) { From = from; }\n}\n',
+      'Shelf.cs': 'using System.Collections.Generic;\n\npublic interface IShelf : IEnumerable<int> { }\n\npublic abstract class Shelf : IShelf\n{\n}\n',
+      'Loan.cs': 'public record Loan(int Due)\n{\n}\n',
+    },
+    fits: ['Desk.cs', 'using System.Linq;\n\nclass Desk\n{\n    void F(Level level, Span? span, Shelf shelf, Loan loan) { level.ToString(); level.Equals(level); new Span(); span.Value.GetHashCode(); var one = span.Value; shelf.Count(); loan.Deconstruct(out var due); }\n}\n'],
+    gone: ['level.ToString()', 'level.Size()', /`Level\.Size`/],
+  },
+  Rust: {
+    files: {
+      'src/lib.rs': 'pub mod desk;\npub mod level;\n',
+      'src/desk.rs': '\n',
+      'src/level.rs': '#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct Level {\n    pub on_hand: u32,\n}\n\nimpl Level {\n    pub fn max(self, other: Level) -> Level { other }\n    pub fn size(&self) -> u32 { 1 }\n}\n\npub struct Pages;\n\nimpl Pages {\n    pub fn count(self) -> usize { 1 }\n}\n\nimpl Iterator for Pages {\n    type Item = u32;\n    fn next(&mut self) -> Option<u32> { None }\n}\n',
+    },
+    his: {
+      'src/level.rs': '#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct Level {\n    pub on_hand: u32,\n}\n\npub struct Pages;\n\nimpl Iterator for Pages {\n    type Item = u32;\n    fn next(&mut self) -> Option<u32> { None }\n}\n',
+    },
+    fits: ['src/desk.rs', 'use crate::level::{Level, Pages};\n\npub fn desk(level: Level, other: Level, pages: Pages) {\n    level.max(other);\n    pages.count();\n}\n'],
+    gone: ['level.max(other)', 'level.size()', /`Level\.size`/],
+  },
+};
+
+for (const [language, { files, his, fits: [path, text], gone: [still, lost, said] }] of Object.entries(GIVEN)) {
+  test(`${language}: a member every type of its kind has is not gone with the one that was written (#140)`, async (t) => {
+    const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+    await put(bob, his);
+    await sees(alice, his);
+    assert.equal(await propose(path, text), '');
+    assert.match(await propose(path, text.replace(still, lost)), said);
+  });
+}
