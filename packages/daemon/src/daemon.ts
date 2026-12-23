@@ -57,6 +57,7 @@ import {
   gitVersion,
   credentialShaped,
   headCommit,
+  hiddenFiles,
   hunksBetween,
   isClean,
   isIgnored,
@@ -821,6 +822,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return scanNext;
   };
 
+  /** Changed files that a sparse checkout keeps off the disk, as HEAD has them. */
+  let hidden = new Map<string, string | null>();
   /** The last scan's answer from `git diff`, and what it holds for. */
   let diffed: { key: string; files: string[]; gone: Set<string>; hunks: Map<string, FileHunks> } | null = null;
 
@@ -867,6 +870,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       wasCut = cut;
       const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>());
+      if (!known) {
+        const away = await hiddenFiles(repo.root, files.filter((path) => !existsSync(join(repo.root, path))));
+        hidden = new Map(await Promise.all(away.map(async (path) => [path, await fileAt(repo.root, 'HEAD', path)] as const)));
+      }
       diffed = tracked && read && !cut ? { key, files, gone, hunks: read } : null;
       const hunks = new Map(read);
       if (taken.length > 0) {
@@ -908,8 +915,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           modified = statSync(join(repo.root, path)).mtimeMs;
           deletedAt.delete(path);
         } catch {
-          modified = deletedAt.get(path) ?? now;
-          deletedAt.set(path, modified);
+          const committed = hidden.has(path) ? ownCommits.last.get(path)?.at : undefined;
+          modified = committed ?? deletedAt.get(path) ?? now;
+          if (!committed) deletedAt.set(path, modified);
         }
         // What leaves the machine about a changed file: its path and, where the code graph reads it,
         // the names of the declarations that changed (never one shaped like a key or a token). git's
@@ -921,7 +929,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const names = named?.length ? named : undefined;
         const areas: string[] = [];
         // git status lists the file when it differs from HEAD.
-        const commit = state.includes(` ${path}\0`) ? undefined : ownCommits.last.get(path);
+        const commit = state.includes(` ${path}\0`) ? undefined : ownCommits.last.get(path)?.commit;
         return { nodeId: path, path, kind: 'edit', areas, ...(names ? { symbols: names } : {}), touchedAt: Math.round(modified + clockOffset), ...(commit ? { commit } : {}) };
       });
       for (const path of deletedAt.keys()) if (!files.includes(path)) deletedAt.delete(path);
@@ -1714,7 +1722,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return text.includes('\0') ? { error: 'a binary file' } : { text };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      return code === 'ENOENT' || code === 'ENOTDIR' ? { text: null } : { error: 'not readable' };
+      return code === 'ENOENT' || code === 'ENOTDIR' ? (hidden.get(path)?.includes('\0') ? { error: 'a binary file' } : { text: hidden.get(path) ?? null }) : { error: 'not readable' };
     }
   };
 

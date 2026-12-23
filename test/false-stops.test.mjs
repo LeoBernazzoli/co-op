@@ -189,3 +189,21 @@ test('work taken from a teammate is still remembered after a merge of main that 
   await bob.who();
   assert.equal(JSON.parse((await bob.coop('stack', '--json')).stdout).builtOn?.user, 'alice');
 });
+
+test('a committed file that a sparse checkout hides is not deleted', async (t) => {
+  const { alice, bob } = await start(t, { files: { ...FILES, 'README.md': '# hi\n' } });
+  put(bob, A, LINE, HERS);
+  await commit(bob);
+  await git(bob.clone, 'sparse-checkout', 'set', '--no-cone', '/README.md');
+  assert.equal((await bob.who()).own[0]?.path, A);
+  await settled(alice, bob);
+  const last = 'three() {\n  const a = 1;';
+  assert.equal(await stopped(alice, A, last, last.replace('1;', '3;')), false, 'another line');
+  assert.equal(await stopped(alice, A, LINE, LINE.replace('1;', '5;')), true, 'the line he changed');
+  assert.match((await alice.coop('show', A, '--from', 'bob', '--diff')).stdout, /\+  const a = 111;/);
+  // Deleted for real.
+  await git(bob.clone, 'sparse-checkout', 'disable');
+  await git(bob.clone, 'rm', '-q', A);
+  await settled(alice, bob);
+  assert.equal(await stopped(alice, A, last, last.replace('1;', '3;')), true);
+});

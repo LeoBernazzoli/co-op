@@ -534,6 +534,10 @@ async function isIgnored(root, path) {
 async function isUnmerged(root, path) {
   return Boolean(await tryGit(root, ["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", path]));
 }
+async function hiddenFiles(root, missing) {
+  if (!missing.length) return [];
+  return splitNul(await tryGit(root, ["--literal-pathspecs", "ls-files", "-t", "-z", "--", ...missing])).filter((line) => line.startsWith("S ")).map((line) => line.slice(2));
+}
 async function untrackedFiles(root) {
   return splitNul(await tryGit(root, ["ls-files", "--others", "--exclude-standard", "-z"]));
 }
@@ -680,14 +684,14 @@ async function fileSteps(root, from, to, path, most = 50) {
   return commits.map((commit, i) => ({ commit, before: texts[i], after: texts[i + 1] }));
 }
 async function branchCommits(root, base, head) {
-  const log = await tryGit(root, ["log", "--topo-order", "--no-show-signature", "-n", String(LIMITS.maxCommits), "-c", "--no-renames", "--name-only", "--format=%x00%H", `${base}..${head}`]);
+  const log = await tryGit(root, ["log", "--topo-order", "--no-show-signature", "-n", String(LIMITS.maxCommits), "-c", "--no-renames", "--name-only", "--format=%x00%H %ct", `${base}..${head}`]);
   const commits = [];
   const last = /* @__PURE__ */ new Map();
   for (const entry of splitNul(log)) {
     const [name = "", ...files] = entry.split("\n").filter(Boolean);
     const commit = name.slice(0, 12);
     commits.push(commit);
-    for (const file of files) if (!last.has(file)) last.set(file, commit);
+    for (const file of files) if (!last.has(file)) last.set(file, { commit, at: Number(name.split(" ")[1]) * 1e3 });
   }
   return { commits, last };
 }
@@ -1040,7 +1044,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+32574da234" : "dev";
+var BUILD = true ? "1.4.0+feade1fb3d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3610,6 +3614,7 @@ async function runDaemon(repo, origin) {
     });
     return scanNext;
   };
+  let hidden = /* @__PURE__ */ new Map();
   let diffed = null;
   const readCommits = async (fork, at) => {
     const range = `${fork}..${at}`;
@@ -3646,6 +3651,10 @@ ${state2}`;
       }
       wasCut = cut;
       const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : /* @__PURE__ */ new Map());
+      if (!known) {
+        const away = await hiddenFiles(repo.root, files.filter((path) => !existsSync3(join9(repo.root, path))));
+        hidden = new Map(await Promise.all(away.map(async (path) => [path, await fileAt(repo.root, "HEAD", path)])));
+      }
       diffed = tracked && read && !cut ? { key: key3, files, gone, hunks: read } : null;
       const hunks = new Map(read);
       if (taken.length > 0) {
@@ -3683,14 +3692,15 @@ ${state2}`;
           modified = statSync4(join9(repo.root, path)).mtimeMs;
           deletedAt.delete(path);
         } catch {
-          modified = deletedAt.get(path) ?? now;
-          deletedAt.set(path, modified);
+          const committed = hidden.has(path) ? ownCommits.last.get(path)?.at : void 0;
+          modified = committed ?? deletedAt.get(path) ?? now;
+          if (!committed) deletedAt.set(path, modified);
         }
         const secret2 = secretFile(path);
         const named2 = secret2 ? void 0 : symbols.get(path)?.filter((name) => !credentialShaped(name));
         const names = named2?.length ? named2 : void 0;
         const areas = [];
-        const commit = state2.includes(` ${path}\0`) ? void 0 : ownCommits.last.get(path);
+        const commit = state2.includes(` ${path}\0`) ? void 0 : ownCommits.last.get(path)?.commit;
         return { nodeId: path, path, kind: "edit", areas, ...names ? { symbols: names } : {}, touchedAt: Math.round(modified + clockOffset), ...commit ? { commit } : {} };
       });
       for (const path of deletedAt.keys()) if (!files.includes(path)) deletedAt.delete(path);
@@ -4324,7 +4334,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       return text2.includes("\0") ? { error: "a binary file" } : { text: text2 };
     } catch (error) {
       const code2 = error.code;
-      return code2 === "ENOENT" || code2 === "ENOTDIR" ? { text: null } : { error: "not readable" };
+      return code2 === "ENOENT" || code2 === "ENOTDIR" ? hidden.get(path)?.includes("\0") ? { error: "a binary file" } : { text: hidden.get(path) ?? null } : { error: "not readable" };
     }
   };
   const answerCode = async (from, user, request2) => {
@@ -4736,13 +4746,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const hit = uses.filter((item) => missing.includes(item.imported) || gained.has(item.imported));
     const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name)]).map(rootSymbol));
     const lastOf = (name) => name.slice(name.lastIndexOf(".") + 1);
-    const hidden = /\.(cs|rs)$/.test(source) && missing.some((name) => name.includes("."));
+    const hidden2 = /\.(cs|rs)$/.test(source) && missing.some((name) => name.includes("."));
     const lasts = new Set(hit.map((item) => lastOf(item.imported)));
     const folders = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
     const anywhere = !source.endsWith(".go");
     const asked = (peer?.lights ?? []).filter((light) => {
       if (light.kind !== "edit" || extname(light.path) !== extname(source) && !rewrites(light.path, source) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
-      return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || anywhere && lasts.has(lastOf(name)) || hidden && !name.includes(".") && !graph2.code.has(light.path));
+      return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || anywhere && lasts.has(lastOf(name)) || hidden2 && !name.includes(".") && !graph2.code.has(light.path));
     });
     const unknown = { missing: [], gained: /* @__PURE__ */ new Map() };
     if (asked.length > MAX_STOP_TRIALS) return unknown;

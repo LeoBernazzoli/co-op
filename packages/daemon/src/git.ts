@@ -424,6 +424,12 @@ export async function isUnmerged(root: string, path: string): Promise<boolean> {
   return Boolean(await tryGit(root, ['--literal-pathspecs', 'ls-files', '--unmerged', '-z', '--', path]));
 }
 
+/** Of files that are not on disk, those a sparse checkout keeps away: they are not deleted. */
+export async function hiddenFiles(root: string, missing: string[]): Promise<string[]> {
+  if (!missing.length) return [];
+  return splitNul(await tryGit(root, ['--literal-pathspecs', 'ls-files', '-t', '-z', '--', ...missing])).filter((line) => line.startsWith('S ')).map((line) => line.slice(2));
+}
+
 /** Files in the working tree that git does not track yet (ignored files excluded). */
 export async function untrackedFiles(root: string): Promise<string[]> {
   return splitNul(await tryGit(root, ['ls-files', '--others', '--exclude-standard', '-z']));
@@ -663,17 +669,17 @@ export async function fileSteps(root: string, from: string, to: string, path: st
   return commits.map((commit, i) => ({ commit, before: texts[i] as string | null, after: texts[i + 1] as string | null }));
 }
 
-/** The newest commits of `base..head`, the newest first, and which of them last changed each file. Names cut to 12 digits, for the board. */
-export async function branchCommits(root: string, base: string, head: string): Promise<{ commits: string[]; last: Map<string, string> }> {
+/** The newest commits of `base..head`, the newest first, and which of them last changed each file, and when. Names cut to 12 digits, for the board. */
+export async function branchCommits(root: string, base: string, head: string): Promise<{ commits: string[]; last: Map<string, { commit: string; at: number }> }> {
   // -c: a merge counts for the files it made different from both sides.
-  const log = await tryGit(root, ['log', '--topo-order', '--no-show-signature', '-n', String(LIMITS.maxCommits), '-c', '--no-renames', '--name-only', '--format=%x00%H', `${base}..${head}`]);
+  const log = await tryGit(root, ['log', '--topo-order', '--no-show-signature', '-n', String(LIMITS.maxCommits), '-c', '--no-renames', '--name-only', '--format=%x00%H %ct', `${base}..${head}`]);
   const commits: string[] = [];
-  const last = new Map<string, string>();
+  const last = new Map<string, { commit: string; at: number }>();
   for (const entry of splitNul(log)) {
     const [name = '', ...files] = entry.split('\n').filter(Boolean);
     const commit = name.slice(0, 12);
     commits.push(commit);
-    for (const file of files) if (!last.has(file)) last.set(file, commit);
+    for (const file of files) if (!last.has(file)) last.set(file, { commit, at: Number(name.split(' ')[1]) * 1000 });
   }
   return { commits, last };
 }
