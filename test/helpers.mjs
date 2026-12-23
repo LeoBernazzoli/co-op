@@ -1,14 +1,18 @@
 // Shared plumbing for the end-to-end tests: a relay, an origin repository and
 // clones of it, and a way to call the real hook binary as Claude Code would.
-import { spawn } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const COOP = join(ROOT, 'plugin', 'dist', 'coop.mjs');
 export const SERVER = join(ROOT, 'packages', 'server', 'dist', 'coop-server.cjs');
+
+// Apple's /usr/bin/git looks up the real git at every call, which takes three times as long as the call: the tests start the real one.
+if (process.platform === 'darwin') process.env.PATH = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim() + delimiter + process.env.PATH;
 
 export function run(command, args, { cwd, env, input } = {}) {
   return new Promise((resolve, reject) => {
@@ -30,10 +34,16 @@ export async function git(cwd, ...args) {
   return result.stdout;
 }
 
+/** Set while `waitFor` asks again: when the board was last read after a scan of the working tree. */
+const polling = new AsyncLocalStorage();
+/** A scan is six or more git processes: a repeated question reads the board as it is, and scans again only this often. */
+const SCAN_AGAIN_MS = 1000;
+
 export async function waitFor(check, { timeoutMs = 8000, what = 'condition' } = {}) {
   const deadline = Date.now() + timeoutMs;
+  const scanned = new Map();
   for (;;) {
-    const value = await check();
+    const value = await polling.run(scanned, check);
     if (value) return value;
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -68,9 +78,10 @@ export async function startRelay(dir, token, { tls } = {}) {
 /**
  * `git clone` with LF line ends whatever the machine's git says: git on Windows
  * checks files out with CRLF by default, and the tests compare texts. What co-op
- * does with CRLF checkouts has a test of its own.
+ * does with CRLF checkouts has a test of its own. Without the maintenance process
+ * that git otherwise starts after every commit, merge and fetch.
  */
-export const CLONE = ['clone', '--quiet', '-c', 'core.autocrlf=false'];
+export const CLONE = ['clone', '--quiet', '-c', 'core.autocrlf=false', '-c', 'maintenance.auto=false'];
 
 /**
  * An origin with one commit on main, and one clone per name, each on its own
@@ -81,22 +92,23 @@ export async function makeWorld(files, names) {
   const origin = join(dir, 'origin.git');
   await git(dir, 'init', '--quiet', '--bare', '--initial-branch=main', origin);
 
+  // Committed in the origin itself, from a folder that then becomes a clone of it: a push is seven more processes.
   const seed = join(dir, 'seed');
-  await git(dir, ...CLONE, origin, seed);
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(seed, path)), { recursive: true });
     writeFileSync(join(seed, path), content);
   }
-  await git(seed, 'add', '-A');
-  await git(seed, '-c', 'user.name=Seed', '-c', 'user.email=seed@example.invalid', 'commit', '--quiet', '-m', 'initial');
-  await git(seed, 'push', '--quiet', 'origin', 'HEAD:main');
+  const inOrigin = ['--git-dir', origin, '--work-tree', seed, '-c', 'core.autocrlf=false', '-c', 'maintenance.auto=false'];
+  await git(seed, ...inOrigin, 'add', '-A');
+  await git(seed, ...inOrigin, '-c', 'user.name=Seed', '-c', 'user.email=seed@example.invalid', 'commit', '--quiet', '-m', 'initial');
+  removeTree(seed);
+  rmSync(join(origin, 'index'));
+  await git(dir, ...CLONE, origin, seed);
 
   const clones = {};
   for (const name of names) {
     const clone = join(dir, name);
-    await git(dir, ...CLONE, origin, clone);
-    await git(clone, 'config', 'user.name', name);
-    await git(clone, 'config', 'user.email', `${name}@example.invalid`);
+    await git(dir, ...CLONE, '-c', `user.name=${name}`, '-c', `user.email=${name}@example.invalid`, origin, clone);
     await git(clone, 'checkout', '--quiet', '-b', `feat/${name}`);
     clones[name] = clone;
   }
@@ -119,10 +131,21 @@ export function removeTree(dir) {
   }
 }
 
-/** The pid of a checkout's daemon, from its state file; null when none is running. */
-function daemonPid(clone) {
+/** A checkout's daemon, from its state file; null when none is running, or the file came with a copy of another checkout. */
+function daemonState(clone) {
   try {
-    return JSON.parse(readFileSync(join(clone, '.git', 'coop', 'daemon.json'), 'utf8')).pid ?? null;
+    const state = JSON.parse(readFileSync(join(clone, '.git', 'coop', 'daemon.json'), 'utf8'));
+    return state.root === realpathSync.native(clone) ? state : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Ask a daemon what a `coop` command would, without starting a process for it; null when it does not answer. */
+async function ask(state, method, path) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${state.port}${path}`, { method, headers: { 'x-coop-secret': state.secret }, signal: AbortSignal.timeout(20_000) });
+    return res.ok ? await res.json() : null;
   } catch {
     return null;
   }
@@ -160,7 +183,16 @@ export function developer(name, clone, relay, token, extraEnv = {}) {
       if (result.code !== 0) throw new Error(`hook exited ${result.code}: ${result.stderr}`);
       return { stdout: result.stdout, json: result.stdout ? JSON.parse(result.stdout) : null };
     },
+    /** What `coop who --json` prints. The command itself runs only when no daemon answers, which it then starts. */
     async who() {
+      const state = daemonState(clone);
+      const scanned = polling.getStore();
+      const scan = !(Date.now() - scanned?.get(clone) < SCAN_AGAIN_MS);
+      const board = state && (await ask(state, ...(scan ? ['POST', '/rescan'] : ['GET', '/board'])));
+      if (board) {
+        if (scan) scanned?.set(clone, Date.now());
+        return board;
+      }
       const result = await coop('who', '--json');
       if (result.code !== 0) throw new Error(`who failed: ${result.stderr}`);
       return JSON.parse(result.stdout);
@@ -168,10 +200,10 @@ export function developer(name, clone, relay, token, extraEnv = {}) {
     coop,
     /** Stop the checkout's daemon and wait until it is gone, so that its folder can be removed. */
     async stop() {
-      const pid = daemonPid(clone);
-      const result = await coop('stop');
-      if (pid) await waitFor(() => !alive(pid), { timeoutMs: 10_000, what: `${name}'s daemon to exit` }).catch(() => {});
-      return result;
+      const state = daemonState(clone);
+      if (!state) return;
+      await ask(state, 'POST', '/stop');
+      await waitFor(() => !alive(state.pid), { timeoutMs: 10_000, what: `${name}'s daemon to exit` }).catch(() => {});
     },
   };
 }
