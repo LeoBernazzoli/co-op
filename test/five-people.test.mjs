@@ -169,7 +169,7 @@ test('a file deleted here that two teammates change: it is built on both, and me
   });
 });
 
-test('coop restack on the branch a teammate built on: it goes first, and is not told to wait for theirs', { todo: 'it says "The other branch goes first" to both of them, so each waits for the other' }, async () => {
+test('coop restack on the branch a teammate built on: it goes first, and is not told to wait for theirs', async () => {
   await team({ 'src/a.ts': LINES, 'src/b.ts': LINES }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
     await wrote(bob, { 'src/a.ts': LINES.replace('n5 = 5', 'n5 = 50') }, [ann]);
     const taken = await ann.coop('adopt', '--all', '--from', 'bob');
@@ -181,6 +181,11 @@ test('coop restack on the branch a teammate built on: it goes first, and is not 
     await git(bob.clone, 'fetch', '--quiet');
     const { stdout, stderr } = await bob.coop('restack');
     assert.doesNotMatch(stdout + stderr, /The other branch goes first/);
+    assert.match(stderr, /Your branch goes first/);
+    // And to the one on top, that it waits.
+    await git(ann.clone, 'commit', '--quiet', '-am', 'ann');
+    await git(ann.clone, 'fetch', '--quiet');
+    assert.match((await ann.coop('restack')).stderr, /The other branch goes first/);
   });
 });
 

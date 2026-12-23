@@ -706,7 +706,7 @@ A merge without a conflict can still not build: a file that came with `main` use
 
 It changes nothing when it cannot finish, and says why:
 
-- the other branch is not on `main` yet. That is checked on the content of `main`, not its history, so a squash or a rebase of the other branch does not matter: at least 60% of the lines that version added or removed have to be on `main` that way. `--landed` says they are, when they landed in another shape;
+- the other branch is not on `main` yet. That is checked on the content of `main`, not its history, so a squash or a rebase of the other branch does not matter: at least 60% of the lines that version added or removed have to be on `main` that way. `--landed` says they are, when they landed in another shape. Run on the branch that others are built on, it says that this one goes first and needs only a plain git merge;
 - your work is not committed, or you are not on a branch;
 - your own change collides with something that came to `main` after you took the file. Those are real conflicts between two changes, reported one by one. For a file one side deleted it says how to keep both: make the other side's change where that code lives now, and put the file back as it is on `main` until the restack is made;
 - git is older than 2.40;

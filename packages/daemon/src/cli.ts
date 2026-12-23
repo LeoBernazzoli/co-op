@@ -750,7 +750,10 @@ async function restack(args: string[]): Promise<void> {
   }
   const lines = [`${r.error ?? 'no answer'}.`, ...shared];
   if (r.status === 'waiting' && r.files.length) {
-    lines.push(`The other branch goes first: once it is merged, ${await fetchHere()} and run this again. If that work is on ${r.onto} in another shape, say so: coop restack --landed${new Set(r.files.map((file) => file.user)).size > 1 ? ' <user>' : ''}.`);
+    const several = new Set(r.files.map((file) => file.user)).size > 1 ? ' <user>' : '';
+    const above = r.files.every((file) => file.role === 'given');
+    const [first, whose] = above ? ['Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge is all it needs.', 'their'] : [`The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`, 'that'];
+    lines.push(`${first} If ${whose} work is on ${r.onto} in another shape, say so: coop restack --landed${several}.`);
   }
   if (r.status === 'conflicts') {
     for (const conflict of r.conflicts) lines.push(`  ${conflict.path}: ${count(conflict.count, 'conflict')}`);
