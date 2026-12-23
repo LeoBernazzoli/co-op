@@ -14,7 +14,7 @@ export interface SymbolInfo {
   refs: string[];
   /** `object.property` accesses on plain identifiers: how a namespace import is used. */
   memberRefs: string[];
-  /** Go: the text of its type, or for a function of the first type it returns. */
+  /** Go, Java, C#, Rust: the text of its type, or for a function of the (first) type it returns. */
   result?: string;
   /** Java, C#: the namespace its outermost type is in; none for the global one. */
   namespace?: string;
@@ -31,12 +31,25 @@ export interface Use {
   /**
    * What is used is the member at the end of these steps: a member's name, `()` for what a function returns, `[]` for an
    * element. They start from a value of the type `name`, or, when `held`, from the declaration `name` itself.
+   * In Java and C# a method's step has its `()` with it, and `await` is one.
    */
   steps?: string[];
   held?: true;
   /** C#: its first name may be a property as well as a type; only that of an enum is surely one. */
   bare?: true;
+  heir?: Heir;
 }
+
+/** Java, C#, Rust: a type of the file that has to have what the type it is made on asks for: a class of an interface, an `impl` of a trait. */
+export interface Heir {
+  /** What it has, as `shapeOf` writes it. */
+  members: string[];
+  /** The other types it may have a member from. */
+  bases: string[];
+}
+
+/** `onOpen(id, at)` -> `onOpen/2`: a member written for one number of parameters does not stand in for another. */
+export const shapeOf = (label: string): string => label.replace(/\((.*)\)$/s, (_, params: string) => `/${params ? params.split(', ').length : 0}`);
 
 export interface ImportInfo {
   /** The name it has in this file; in Go empty when it is the name of the package it comes from. */
@@ -53,7 +66,12 @@ export interface ImportInfo {
   indirect?: true;
   /** Java, C#: the namespaces it can be in for this file. */
   spaces?: string[];
-  /** Go: `imported` is a member of a type that these declarations lead to, as long as each holds or returns that `result`. */
+  heir?: Heir;
+  /** Rust, on the way to `via`: as in `Use`, where a method's step has its `()` with it, and `?` and `await` are steps. */
+  steps?: string[];
+  /** Java, C#: the type it was used on, which had it from the one it is asked of. */
+  through?: string;
+  /** `imported` is a member of a type that these declarations lead to, as long as each holds or returns that `result`. */
   via?: { path: string; name: string; result: string }[];
 }
 
@@ -63,6 +81,15 @@ export interface Signature {
   params: string[];
   /** The required fields of its first parameter (a component's props), when that is a closed object shape of the same file. */
   props: Set<string> | null;
+}
+
+/** One of the functions of a name: its parameters, and how many arguments a call of it can have. */
+export interface Form {
+  params: string[];
+  min: number;
+  max: number;
+  /** The constructor the language gives. */
+  made?: true;
 }
 
 export interface ReExportInfo {
@@ -103,6 +130,10 @@ export interface FileInfo {
   namedExports?: Map<string, Set<string> | null>;
   /** Only for an export check. The exported functions whose signature could be read. */
   signatures?: Map<string, Signature>;
+  /** Java, C#, Rust, only for an export check: each function with every form of it there is. */
+  takes?: Map<string, Form[]>;
+  /** Java, C#, Rust, only for an export check: by type, the members without a body that another made on it has to write, `onOpen(id, at)`; null for a type that is there twice. */
+  needs?: Map<string, string[] | null>;
 }
 
 /** Where a change falls when it is outside every declaration: imports, top-level statements. */

@@ -9,8 +9,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import type { Aliases, CodeGraph, Extractor, FileInfo, GoModule, ImportInfo } from '@coop/graph';
-import { TOP_LEVEL, nodeId, outermost, rootSymbol, symbolsAt } from '@coop/graph/model';
+import type { Aliases, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, SymbolInfo } from '@coop/graph';
+import { TOP_LEVEL, nodeId, outermost, rootSymbol, shapeOf, symbolsAt } from '@coop/graph/model';
 import { byNamespace, packageFolder, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
@@ -192,8 +192,15 @@ const PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display
 const GIVEN: Record<string, string> = {
   'java.lang.Object': 'equals hashCode toString getClass notify notifyAll wait',
   'java.lang.Enum': 'name ordinal compareTo getDeclaringClass describeConstable values valueOf',
-  Comparable: 'compareTo',
+  AutoCloseable: 'close',
+  Callable: 'call',
   Cloneable: '',
+  Closeable: 'close',
+  Comparable: 'compareTo',
+  ...Object.fromEntries(['Exception', 'RuntimeException'].map((name) => [name, 'addSuppressed fillInStackTrace getCause getLocalizedMessage getMessage getStackTrace getSuppressed initCause printStackTrace setStackTrace Data GetBaseException GetObjectData HelpLink HResult InnerException Message SerializeObjectState Source StackTrace TargetSite'])),
+  Iterable: 'forEach iterator spliterator',
+  Iterator: 'forEachRemaining hasNext next remove',
+  Runnable: 'run',
   Serializable: '',
   'java.io.Serializable': '',
   'System.Object': 'Equals GetHashCode GetType ToString ReferenceEquals',
@@ -211,6 +218,8 @@ const inSpaces = (info: FileInfo | null, name: string, spaces: string[] | undefi
 /** The namespace a Kotlin, Scala, Groovy or Razor file says it is in. shortcut: null, for any, where a Razor file leaves it to its folder and project; work it out if a class that is gone goes unsaid. */
 const spaceIn = (path: string, text: string): string | null =>
   path.endsWith('.razor') ? (/^\uFEFF?@namespace[ \t]+([\w.]+)/m.exec(text)?.[1] ?? null) : [...text.matchAll(/^\uFEFF?package[ \t]+([^\s;{]+)/gm)].map((match) => match[1]).join('.').replaceAll('`', '');
+
+const lacks = (heir: Heir, label: string): boolean => !heir.members.includes(shapeOf(label));
 
 export class LocalGraph {
   /** Every file git lists, those the graph does not read too. */
@@ -290,7 +299,7 @@ export class LocalGraph {
   imports(path: string, text: string, also: Iterable<string> = []): Map<string, ImportInfo[]> {
     if (path.endsWith('.go')) return this.goImports(path, text, also);
     if (byNamespace(path)) return this.typeImports(path, text, also);
-    if (path.endsWith('.rs')) return this.rustImports(path, text);
+    if (path.endsWith('.rs')) return this.rustImports(path, text, also);
     const result = new Map<string, ImportInfo[]>();
     const add = (source: string, item: ImportInfo) => {
       if (!result.has(source)) result.set(source, []);
@@ -311,14 +320,21 @@ export class LocalGraph {
   }
 
   /** Rust: the same; a name that a module only passes on (`pub use store::Loan`) is asked of the file that declares it. */
-  private rustImports(path: string, text: string): Map<string, ImportInfo[]> {
+  private rustImports(path: string, text: string, also: Iterable<string>): Map<string, ImportInfo[]> {
     const result = new Map<string, ImportInfo[]>();
+    const before = [...also].filter((file) => file.endsWith('.rs') && !this.graph.has(file));
+    const among = before.length ? new Set([...this.known, ...before]) : undefined;
     for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
-      const source = this.graph.resolve(path, item.from);
-      if (!source || this.graph.resolve(path, `${item.from}::${item.imported}`)) continue;
+      const source = this.graph.resolve(path, item.from, among);
+      if (!source || this.graph.resolve(path, `${item.from}::${item.imported}`, among)) continue;
       const root = rootSymbol(item.imported);
       const origin = this.graph.origin(source, root);
       const at = origin.symbol ? origin.path : source;
+      if (item.steps) {
+        const to = origin.symbol ? this.follow([at], origin.symbol, item.steps) : null;
+        if (to && to.path !== path) result.set(to.path, [...(result.get(to.path) ?? []), { ...item, imported: to.name, via: to.via }]);
+        continue;
+      }
       if (at !== path) result.set(at, [...(result.get(at) ?? []), { ...item, imported: (origin.symbol || root) + item.imported.slice(root.length) }]);
     }
     return result;
@@ -329,18 +345,97 @@ export class LocalGraph {
     const result = new Map<string, ImportInfo[]>();
     const info = this.inspect(path, text, 'imports');
     const before = [...also].filter((file) => file !== path && posix.extname(file) === posix.extname(path));
-    for (const { name, calls, bare } of info?.uses ?? []) {
+    for (const { name, calls, bare, heir, steps } of info?.uses ?? []) {
       const [first = '', ...rest] = name.split('.');
       const imported = [info!.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join('.');
       const root = rootSymbol(imported);
       const spaces = this.graph.spacesOf(path, root, info as FileInfo);
       const files = this.graph.declarers(path, root, info).filter((file) => file !== path && !this.graph.file(file)?.broken);
       if (bare && !files.some((file) => this.graph.symbol(nodeId(file, root))?.kind === 'enum')) continue;
+      const dot = imported.lastIndexOf('.');
+      const isMember = steps || (dot > 0 && !heir && !files.some((file) => this.graph.symbol(nodeId(file, imported))) && imported.slice(0, dot).split('.').at(-1) !== imported.slice(dot + 1));
+      if (isMember) {
+        const at = this.follow(files, steps ? imported : imported.slice(0, dot), steps ?? [imported.slice(dot + 1)]);
+        if (at && at.path !== path) result.set(at.path, [...(result.get(at.path) ?? []), { local: first, imported: at.name, from: '', spaces: [this.graph.symbol(nodeId(at.path, at.name))?.namespace ?? ''], calls, via: at.via, ...(at.through && { through: at.through }) }]);
+        if (steps) continue;
+      }
       // One that is nowhere may have been in what changed here, in one of those namespaces.
       const lost = files.length ? [] : before.filter((file) => this.graph.file(file)?.symbols.some((symbol) => spaces.includes(symbol.namespace ?? '')) ?? true);
-      for (const source of files.length ? files : lost) result.set(source, [...(result.get(source) ?? []), { local: first, imported, from: '', spaces, calls }]);
+      for (const source of files.length ? files : lost) result.set(source, [...(result.get(source) ?? []), { local: first, imported, from: '', spaces, calls, heir }]);
     }
     return result;
+  }
+
+  /**
+   * Java, C#, Rust: the member that `steps` lead to from a value of the type `name`, or in Rust from the function of that
+   * name, by the types this checkout's declarations are written with; null when one does not tell. `through`: the type
+   * at the end, when it has the member from one it extends.
+   */
+  private follow(files: string[], name: string, steps: string[]): { path: string; name: string; via: NonNullable<ImportInfo['via']>; through?: string } | null {
+    const via: NonNullable<ImportInfo['via']> = [];
+    const rust = files[0]?.endsWith('.rs') === true;
+    const isType = (symbol: SymbolInfo | null): boolean => /^(class|interface|enum)$/.test(symbol?.kind ?? '');
+    /** The declarations of a member, in the type or in the nearest one it extends. */
+    const member = (at: { files: string[]; type: string }, step: string, depth = 0): { path: string; type: string; symbols: SymbolInfo[] } | null => {
+      const [last, isCall] = [step.replace('()', ''), step.endsWith('()')];
+      for (const path of at.files) {
+        const symbols = this.graph.file(path)?.symbols.filter((symbol) => symbol.name === (at.type ? `${at.type}.${last}` : last)) ?? [];
+        if (symbols.length) return { path, type: at.type, symbols: symbols.filter((symbol) => !isCall || /^(method|function)$/.test(symbol.kind)) };
+      }
+      if (rust || depth > 5) return null;
+      for (const path of at.files) {
+        for (const base of this.graph.file(path)?.bases?.[at.type] ?? []) {
+          const above = typeAt(path, at.type, base);
+          const found = above && member(above, step, depth + 1);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+    /** The type that `text` names where `owner` is declared. */
+    const typeAt = (path: string, owner: string, text: string): { files: string[]; type: string } | null => {
+      const info = this.graph.file(path);
+      let bare = text.replace(/\s+/g, ' ').replace(rust ? /^(&\s?('\w+\s)?(mut\s)?)+/ : /\?$/, '');
+      if (rust) bare = /^(?:Box|Rc|Arc)<(.*)>$/.exec(bare)?.[1] ?? bare;
+      bare = bare.replace(/<.*>$/, '');
+      if (!info || !/^[\p{L}_][\w$]*((\.|::)[\p{L}_][\w$]*)*$/u.test(bare)) return null;
+      if (rust) {
+        if (bare === 'Self') return { files: [path], type: owner };
+        if (this.graph.symbol(nodeId(path, bare))) return { files: [path], type: bare };
+        const cut = bare.lastIndexOf('::');
+        const item = cut < 0 ? info.imports.find((one) => one.local === bare) : { from: bare.slice(0, cut), imported: bare.slice(cut + 2) };
+        const source = item && this.graph.resolve(path, item.from);
+        const origin = source ? this.graph.origin(source, item.imported) : null;
+        return origin?.symbol ? { files: [origin.path], type: origin.symbol } : null;
+      }
+      for (let around = owner; around; around = around.slice(0, Math.max(0, around.lastIndexOf('.')))) if (isType(this.graph.symbol(nodeId(path, `${around}.${bare}`)))) return { files: [path], type: `${around}.${bare}` };
+      const files = this.graph.declarers(path, rootSymbol(bare));
+      return files.length ? { files, type: bare } : null;
+    };
+    let at: { files: string[]; type: string } | null = { files, type: name };
+    let [path, owner, text] = ['', '', ''];
+    for (const step of steps.slice(0, -1)) {
+      const inner = step === 'await' ? (rust ? text : /^(?:Value)?Task<(.*)>$/s.exec(text)?.[1]) : step === '?' || (rust && /^(unwrap|expect)\(\)$/.test(step)) ? /^(?:\w+::)*(?:Option|Result)<([^,<]+(?:<.*>)?)(?:,.*)?>$/s.exec(text)?.[1] : undefined;
+      if (inner !== undefined) text = inner;
+      else {
+        // The function itself: `open()?`.
+        const found: ReturnType<typeof member> = !at ? null : step === '()' ? member({ files, type: '' }, `${name}()`) : member(at, step);
+        const first: SymbolInfo | undefined = found?.symbols[0];
+        // `Ledger.Kind`, a type inside the other.
+        if (found && first && isType(first)) {
+          at = { files: [found.path], type: first.name };
+          continue;
+        }
+        const result = first?.result;
+        if (!found || !first || !result || found.symbols.some((symbol) => symbol.result !== result)) return null;
+        [path, owner, text] = [found.path, found.type, result];
+        via.push({ path, name: first.name, result });
+      }
+      at = typeAt(path, owner, text);
+    }
+    const last = steps.at(-1) as string;
+    const found = at && member(at, last);
+    return found?.symbols.length ? { path: found.path, name: `${found.type}.${last}`, via, ...(found.type !== at?.type && { through: at?.type }) } : null;
   }
 
   private goImports(path: string, text: string, also: Iterable<string>): Map<string, ImportInfo[]> {
@@ -368,11 +463,11 @@ export class LocalGraph {
       const folder = folderOf(of);
       if (!of && !held && !steps.length) for (const dot of dots) want(dot, false, { imported: name, calls });
       if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls });
-      else if (folder) this.follow(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
+      else if (folder) this.followGo(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
       else {
         // Not an import of this repository: `Type.Method`, or a member of `Default`, a variable of the package.
         if (!held && !steps.length) want(here, true, { imported: `${of}.${name}`, calls });
-        this.follow(here, of, true, [name, ...steps], (to, imported, via) => want(to, to === here, { imported, calls, via }));
+        this.followGo(here, of, true, [name, ...steps], (to, imported, via) => want(to, to === here, { imported, calls, via }));
       }
     }
     const before = new Set([...also].filter((file) => file.endsWith('.go')));
@@ -387,7 +482,7 @@ export class LocalGraph {
   }
 
   /** Go: the member that `steps` lead to (see `Use`), by the types this checkout's declarations are written with; nothing when one does not tell. */
-  private follow(folder: string, name: string, held: boolean, steps: string[], found: (folder: string, member: string, via: ImportInfo['via']) => void): void {
+  private followGo(folder: string, name: string, held: boolean, steps: string[], found: (folder: string, member: string, via: ImportInfo['via']) => void): void {
     const via: NonNullable<ImportInfo['via']> = [];
     let type: { folder: string; name: string; many: boolean } | null = held ? null : { folder, name, many: false };
     /** A function named and not called yet. */
@@ -423,12 +518,13 @@ export class LocalGraph {
   }
 
   /**
-   * Go: the part of `names`, gone from `source` (or, for `asks`, with parameters added there), that the package has nowhere
+   * Go: the part of `names`, gone from `source` (or, with `asks`, that ask for more there: what `gained` found, less what
+   * a type here has from elsewhere), that the package has nowhere
    * once both sides are together. A declaration may have moved to the file next to it, be there once per platform, or come
    * from an embedded type. `theirs`: a teammate's versions of files, null for one they deleted; `changed`: the files changed here.
    * Whatever cannot be read leaves nothing to say.
    */
-  settled(path: string, text: string, source: string, names: string[], uses: ImportInfo[], theirs: ReadonlyMap<string, string | null>, changed: ReadonlySet<string>, asks = false): string[] {
+  settled(path: string, text: string, source: string, names: string[], uses: ImportInfo[], theirs: ReadonlyMap<string, string | null>, changed: ReadonlySet<string>, asks?: Map<string, string[]>): string[] {
     const info = this.inspect(path, text, 'imports');
     if (!info) return [];
     const types = byNamespace(source);
@@ -449,13 +545,33 @@ export class LocalGraph {
       versions.set(file, found);
       return found;
     };
+    /** Whether a use still leads to the same type: every declaration on its way holds or returns what it did. */
+    const leads = ({ via = [] }: ImportInfo): boolean =>
+      via.every((at) => versionsOf(at.path).length > 0 && versionsOf(at.path).every((one) => one?.symbols.some((symbol) => symbol.name === at.name) && one.symbols.every((symbol) => symbol.name !== at.name || symbol.result === at.result)));
     const has = (one: FileInfo | null, name: string): boolean => one?.symbols.some((symbol) => symbol.name === name) === true;
     try {
       if (source.endsWith('.rs')) {
         const all = [...new Set([source, ...theirs.keys()])].filter((file) => file.endsWith('.rs') && file !== path).map((file) => ({ file, one: versionsOf(file) }));
         if (all.some(({ one }) => one.includes(null))) return [];
         const read = all.flatMap(({ file, one }) => one.map((each) => ({ file, one: each as FileInfo })));
-        return asks ? names : names.filter((name) => this.rustSettled(name, path, source, uses, read));
+        const before = new Set([...this.known, source]);
+        const isHere = (file: string) => theirs.get(file) != null || ((!theirs.has(file) || changed.has(file)) && existsSync(join(this.repo.root, file)));
+        const now = new Set(before);
+        for (const file of [source, ...changed, ...theirs.keys()]) isHere(file) ? now.add(file) : now.delete(file);
+        const stands = (at: string, from: string, name: string, depth = 0): boolean => {
+          const found = this.graph.resolve(at, from, now);
+          if (found && now.has(found)) {
+            const text = theirs.get(found) ?? readFileSync(join(this.repo.root, found), 'utf8');
+            const one = this.inspect(found, text, 'exports');
+            if (!one || one.broken || one.namedExports?.has('*') || one.symbols.some((symbol) => symbol.name === name)) return true;
+            return one.imports.some((item) => item.local === name && (item.imported === '*' || depth > 5 || stands(found, item.from, item.imported, depth + 1)));
+          }
+          // A path that never led anywhere here is of another crate, or of a module that a macro declares.
+          if (!this.graph.resolve(at, from, before)) return true;
+          const cut = from.lastIndexOf('::');
+          return cut > 0 && depth <= 5 && stands(at, from.slice(0, cut), from.slice(cut + 2), depth + 1);
+        };
+        return names.filter((name) => uses.some((item) => item.imported === name.replace(/\(.*/s, '') && leads(item)) && (asks || name.endsWith(')') || this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported))));
       }
       if (types) {
         // The file is gone, but may have been written again in a language that is not read (#169).
@@ -465,9 +581,11 @@ export class LocalGraph {
           return [other, here].filter((one) => typeof one === 'string').map((one) => spaceIn(file, one));
         });
         return names.filter((name) => {
-          const items = uses.filter((item) => item.imported === name);
+          const plain = name.replace(/\(.*/s, '');
+          const items = uses.filter((item) => item.imported === plain && leads(item));
+          if (!items.length) return false;
           if (again.some((space) => space === null || items.some((item) => item.spaces?.includes(space)))) return false;
-          return this.typeSettled(name, path, info, source, items, [...theirs.keys()], versionsOf, asks);
+          return this.typeSettled(plain, path, info, source, items, [...theirs.keys()], versionsOf, plain === name ? asks : new Map());
         });
       }
       const dir = join(this.repo.root, folder);
@@ -484,7 +602,7 @@ export class LocalGraph {
         // Without its type, the member is no news; and a type that embeds another may have it from there.
         if (type !== name && !(inPackage || seen.some((all) => all.every((one) => has(one, type))))) return false;
         if (type !== name && seen.some((all) => all.some((one) => one?.open?.includes(type)))) return false;
-        return items.some(({ via = [] }) => via.every((at) => versionsOf(at.path).length > 0 && versionsOf(at.path).every((one) => one?.symbols.some((symbol) => symbol.name === at.name && symbol.result === at.result))));
+        return items.some(leads);
       });
     } catch {
       return [];
@@ -492,11 +610,12 @@ export class LocalGraph {
   }
 
   /** Rust: the same for one name. What a path names is in that file or nowhere; but a type may have a function from an `impl` in another file, or a member through a trait, a `Deref` or a macro. */
-  private rustSettled(name: string, path: string, source: string, uses: ImportInfo[], versions: { file: string; one: FileInfo }[]): boolean {
+  private rustSettled(name: string, source: string, uses: ImportInfo[], versions: { file: string; one: FileInfo }[], stands: (item: ImportInfo) => boolean): boolean {
+    // An `impl` writes what its trait declares and nothing else.
+    if (uses.some((item) => item.imported === name && item.heir && name.includes('.'))) return versions.some(({ file, one }) => file === source && one.symbols.some((symbol) => symbol.name === rootSymbol(name) && symbol.kind === 'interface'));
     const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf('.') + 1)];
     const has = (one: FileInfo, name: string) => one.symbols.some((symbol) => symbol.name === name);
-    // Passed on by another module, which may take it from another file by now.
-    if (type === name) return uses.some((item) => item.imported === name && this.graph.resolve(path, item.from) === source) || !versions.some(({ file, one }) => file !== source && has(one, name));
+    if (type === name) return uses.some((item) => item.imported === name && !stands(item));
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
     if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) || one.symbols.some((owner) => owner.kind === 'interface' && has(one, `${owner.name}.${last}`)))) return false;
     // A trait gives more functions than an `impl` of it writes: those of one of this repository are known by name, of another (`Iterator`) not.
@@ -508,7 +627,8 @@ export class LocalGraph {
   }
 
   /** Java, C#: the same for one name. A type may be declared by another file by now, or a member come from a type it extends, from code a tool writes, or in C# from an extension method. */
-  private typeSettled(name: string, path: string, info: FileInfo, source: string, uses: ImportInfo[], theirs: string[], versionsOf: (file: string) => (FileInfo | null)[], asks: boolean): boolean {
+  private typeSettled(name: string, path: string, info: FileInfo, source: string, uses: ImportInfo[], theirs: string[], versionsOf: (file: string) => (FileInfo | null)[], asks?: Map<string, string[]>): boolean {
+    const java = source.endsWith('.java');
     const spaces = new Set(uses.flatMap((item) => item.spaces ?? []));
     const dot = name.lastIndexOf('.');
     const [owner, last] = [name.slice(0, Math.max(0, dot)), name.slice(dot + 1)];
@@ -522,24 +642,34 @@ export class LocalGraph {
     };
     const isInterface = (one: FileInfo, type: string): boolean => one.symbols.some((symbol) => symbol.name === type && symbol.kind === 'interface');
     /** Whether `type` may have the member from a type it extends; any of that name will do. In C# a class does not lend those of its interfaces. */
-    const inherits = (one: FileInfo, type: string, lent = source.endsWith('.java') || isInterface(one, type), depth = 0): boolean =>
-      (one.bases?.[type] ?? []).some((base) => {
-        const from = depth < 8 ? versions(base) : [];
-        if (from.length) return from.some((other) => ((lent || !isInterface(other, base)) && declares(other, `${base}.${last}`)) || inherits(other, base, lent, depth + 1));
-        if (Object.hasOwn(GIVEN, base)) return (GIVEN[base] as string).split(' ').includes(last);
-        return lent || ENUMERABLE.test(base) || !/(^|\.)I\p{Lu}/u.test(base);
-      });
+    const inherits = (one: FileInfo, type: string, lent = java || isInterface(one, type), depth = 0): boolean => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth));
+    const lends = (base: string, member: string, lent: boolean, depth = 0): boolean => {
+      const from = depth < 8 ? versions(base) : [];
+      if (from.length) return from.some((other) => ((lent || !isInterface(other, base)) && declares(other, `${base}.${member}`)) || (other.bases?.[base] ?? []).some((next) => lends(next, member, lent, depth + 1)));
+      if (Object.hasOwn(GIVEN, base)) return (GIVEN[base] as string).split(' ').includes(member);
+      return lent || ENUMERABLE.test(base) || !/(^|\.)I\p{Lu}/u.test(base);
+    };
     if (declares(info, rootSymbol(name))) return false;
-    const holding = versions(name).filter((one) => declares(one, name, spaces));
+    const maker = owner !== '' && last === owner.slice(owner.lastIndexOf('.') + 1);
+    // The constructor the language gives is declared nowhere: its type is.
+    const held = asks && maker ? owner : name;
+    const holding = versions(held).filter((one) => declares(one, held, spaces));
     if (asks ? holding.length !== 1 : holding.length > 0) return false;
+    const heirs = uses.flatMap((item) => item.heir ?? []);
+    if (asks?.has(name) && heirs.length) {
+      const parts = (asks.get(name) as string[]).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ''), java))));
+      asks.set(name, parts);
+      return parts.length > 0;
+    }
     if (others.flatMap(versionsOf).some((one) => one?.extensions?.includes(last))) return false;
     if (!owner) return true;
+    if (uses.every((item) => [...(item.through ? [item.through] : []), ...(item.heir?.bases ?? [])].some((base) => lends(base, last, java)))) return false;
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
     if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(id.slice(0, id.indexOf('#')))?.extensions?.includes(last))) return false;
     // A constructor is never one of another type, but a tool may write one more.
     // And a struct can always be made with nothing: `new Level()`.
     const bare = uses.some((item) => item.calls?.includes(0));
-    if (last === owner.slice(owner.lastIndexOf('.') + 1)) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === '?' || (bare && base === 'System.Nullable')));
+    if (maker) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === '?' || (bare && base === 'System.Nullable')));
     return !owners.some((one) => inherits(one, owner));
   }
 
@@ -570,13 +700,27 @@ export class LocalGraph {
     return !exports || exports.has(name) || exports.has('*');
   }
 
-  /** Only report names present here and absent there. A star re-export could still supply a name. */
+  /** Only report names present here and absent there, and `open(id)` when `open` is there and takes no such call any more. A star re-export could still supply a name. */
   removed(path: string, here: string, there: string, imports: ImportInfo[]): string[] {
     const was = this.inspect(path, here, 'exports');
     const before = was?.namedExports;
-    const after = this.inspect(path, there, 'exports')?.namedExports;
+    const now = this.inspect(path, there, 'exports');
+    const after = now?.namedExports;
     if (!before || !after || after.has('*')) return [];
     const missing = new Set<string>();
+    const fits = (form: Form, count: number): boolean => form.min <= count && count <= form.max;
+    for (const { imported, calls = [], heir, spaces } of imports) {
+      const next = now?.takes?.get(imported);
+      if (!next || !inSpaces(was, imported, spaces)) continue;
+      for (const count of calls) {
+        const old = was?.takes?.get(imported)?.find((form) => fits(form, count));
+        if (!old || next.some((form) => fits(form, count))) continue;
+        // What `gained` tells: which parameter is missing, or which form a type has to write now.
+        const [owner, last] = [imported.slice(0, imported.lastIndexOf('.')), imported.slice(imported.lastIndexOf('.') + 1)];
+        if (heir ? now?.needs?.get(owner)?.some((label) => label.startsWith(`${last}(`)) : was?.signatures?.has(imported) && now?.signatures?.has(imported) && count < (next[0] as Form).min) continue;
+        missing.add(`${imported}(${old.params.join(', ')})`);
+      }
+    }
     for (const { imported, fields, indirect, spaces } of imports) {
       if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
@@ -602,11 +746,17 @@ export class LocalGraph {
     const before = from?.signatures;
     const after = before && this.inspect(path, now, 'exports')?.signatures;
     if (!before || !after) return found;
-    for (const { imported, jsx = [], calls = [], spaces } of imports) {
+    for (const { imported, jsx = [], calls = [], spaces, heir } of imports) {
       if (!inSpaces(from, imported, spaces)) continue;
+      const needed = heir && from?.needs?.get(imported);
+      if (needed) {
+        const had = new Set(needed.map(shapeOf));
+        const parts = (this.inspect(path, now, 'exports')?.needs?.get(imported) ?? []).filter((part) => !had.has(shapeOf(part)) && lacks(heir, part));
+        if (parts.length) found.set(imported, [...new Set([...(found.get(imported) ?? []), ...parts])]);
+      }
       const old = before.get(imported);
       const next = after.get(imported);
-      if (!old || !next) continue;
+      if (!old || !next || heir) continue;
       const parts = new Set<string>();
       if (old.props && next.props) for (const given of jsx) for (const prop of next.props) if (!old.props.has(prop) && !given.includes(prop)) parts.add(prop);
       // A parameter put in the middle: the new ones by name, not the last ones.

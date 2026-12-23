@@ -568,3 +568,198 @@ for (const [language, { was, now, other, uses }] of Object.entries(CONVERTED)) {
     assert.match((await alice.hook('Stop')).json?.reason ?? '', /uses `Level`/);
   });
 }
+
+/** Per language: what a type asks of those made on it, and what it asks for in his version; a file that gives it, by itself or by another type, and one that does not. */
+const HEIRS = {
+  Java: {
+    files: {
+      'src/shed/Watch.java': 'package shed;\n\npublic interface Watch {\n  void onOpen(String id);\n  void onClose();\n}\n',
+      'src/shed/Base.java': 'package shed;\n\npublic abstract class Base implements Watch {\n  public void onOpen(String id) { }\n  public void onClose() { }\n}\n',
+    },
+    his: {
+      'src/shed/Watch.java': 'package shed;\n\npublic interface Watch {\n  void onOpen(String id, int at);\n  void onFree(String... ids);\n  default void onIdle() { }\n  static void none() { }\n  String toString();\n}\n',
+      'src/shed/Base.java': 'package shed;\n\npublic abstract class Base implements Watch {\n  public void onOpen(String id, int at) { }\n  public void onFree(String... ids) { }\n}\n',
+    },
+    fits: ['src/shed/Desk.java', 'package shed;\n\nclass Desk extends Base implements Watch { }\n\nabstract class Half implements Watch { }\n\ninterface Wide extends Watch { }\n\nrecord Whole(int size) implements Watch {\n  @Override public void onOpen(String id, int at) { }\n  @Override public void onFree(String... ids) { }\n}\n'],
+    breaks: ['src/shed/Desk.java', 'package shed;\n\nclass Desk implements Watch {\n  @Override public void onOpen(String id) { }\n  @Override public void onClose() { }\n  Object bell = new Watch() {\n    public void onOpen(String id) { }\n    public void onClose() { }\n  };\n}\n'],
+    said: [/`Watch\.onClose`/, /`Watch` without `onOpen\(id, at\)`, `onFree\(ids\)`, which/],
+  },
+  'C#': {
+    files: {
+      'IWatch.cs': 'namespace Shed;\n\npublic interface IWatch\n{\n    int Size { get; }\n    void OnOpen(string id);\n}\n\npublic abstract class Bell\n{\n    public virtual void Ring() { }\n    public virtual void Stop() { }\n}\n',
+      'Base.cs': 'namespace Shed;\n\npublic class Base : IWatch\n{\n    public int Size => 1;\n    public void OnOpen(string id) { }\n}\n',
+    },
+    his: {
+      'IWatch.cs': 'namespace Shed;\n\npublic interface IWatch\n{\n    int Size { get; }\n    int Width { get; }\n    int Height => 1;\n    void OnOpen(string id, params int[] at);\n}\n\npublic abstract class Bell\n{\n    public virtual void Stop() { }\n    protected abstract void Hang();\n}\n',
+      'Base.cs': 'namespace Shed;\n\npublic class Base : IWatch\n{\n    public int Size => 1;\n    public int Width => 1;\n    public void OnOpen(string id, params int[] at) { }\n}\n',
+    },
+    fits: ['Desk.cs', 'namespace Shed;\n\nclass Desk : Base, IWatch { }\n\npartial class Half : IWatch { }\n\nclass Tower : Bell\n{\n    public override void Stop() { }\n    protected override void Hang() { }\n}\n\nrecord Whole(int Size, int Width) : IWatch\n{\n    void IWatch.OnOpen(string id, params int[] at) { }\n}\n'],
+    breaks: ['Desk.cs', 'namespace Shed;\n\nclass Desk : IWatch\n{\n    public int Size => 1;\n    public void OnOpen(string id) { }\n}\n\nclass Tower : Bell\n{\n    public override void Ring() { }\n}\n'],
+    said: [/`Bell\.Ring`/, /`IWatch` without `Width`, `OnOpen\(id, at\)`, which/, /`Bell` without `Hang\(\)`/],
+  },
+  Rust: {
+    files: {
+      'src/lib.rs': 'pub mod desk;\npub mod watch;\n',
+      'src/desk.rs': '\n',
+      'src/watch.rs': 'pub trait Watch {\n    fn on_open(&self, id: &str);\n    fn on_close(&self);\n}\n',
+    },
+    his: {
+      'src/watch.rs': 'pub trait Watch {\n    type Id;\n    const SIZE: u32 = 1;\n    fn on_open(&self, id: &str, at: u32);\n    fn on_idle(&self) {}\n    #[cfg(windows)]\n    fn on_key(&self);\n}\n',
+    },
+    fits: ['src/desk.rs', 'use crate::watch::Watch;\n\npub struct Desk;\n\nimpl Watch for Desk {\n    type Id = u32;\n    fn on_open(&self, id: &str, at: u32) {}\n}\n\npub struct Made;\n\nimpl Watch for Made {\n    watch!(Made);\n}\n'],
+    breaks: ['src/desk.rs', 'use crate::watch::Watch;\n\npub struct Desk;\n\nimpl Watch for Desk {\n    fn on_open(&self, id: &str) {}\n    fn on_close(&self) {}\n}\n'],
+    said: [/`Watch\.on_close`/, /`Watch` without `Id`, `on_open\(self, id, at\)`, which/],
+  },
+};
+
+for (const [language, { files, his, fits, breaks, said }] of Object.entries(HEIRS)) {
+  test(`${language}: what a type now asks of those made on it is named, not what they have (#140)`, async (t) => {
+    const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+    await put(bob, his);
+    await sees(alice, his);
+    assert.equal(await propose(...fits), '');
+    const context = await propose(...breaks);
+    for (const name of said) assert.match(context, name);
+  });
+}
+
+test('Rust: a module that is gone takes its names with it, one that only moved or is passed on does not (#140)', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shed"\n',
+    'src/lib.rs': 'pub mod desk;\npub mod store;\npub mod till;\npub mod kit;\n',
+    'src/desk.rs': '\n',
+    'src/store.rs': 'mod level;\nmod page;\npub use level::Level;\npub use page::Page;\n',
+    'src/store/level.rs': 'pub struct Level;\n',
+    'src/store/page.rs': 'pub struct Page;\n',
+    'src/till.rs': 'pub fn open() {}\n',
+    'src/kit.rs': 'pub fn tidy() {}\n',
+  };
+  // `kit.rs` becomes `kit/mod.rs`, `Page` comes from another module, `till.rs` and `Level` are gone.
+  const his = { 'src/lib.rs': 'pub mod desk;\npub mod store;\npub mod kit;\n', 'src/store.rs': 'mod sheet;\npub use sheet::Page;\n', 'src/store/sheet.rs': 'pub struct Page;\n', 'src/store/level.rs': null, 'src/store/page.rs': null, 'src/till.rs': null, 'src/kit.rs': null, 'src/kit/mod.rs': 'pub fn tidy() {}\n' };
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  await put(bob, his);
+  await sees(alice, his);
+  assert.equal(await propose('src/desk.rs', 'use crate::{kit, store::Page};\n\npub fn desk(page: Page) { kit::tidy(); }\n'), '');
+  const uses = 'use crate::store::Level;\nuse crate::till::open;\n\npub fn desk(level: Level) { open(); }\n';
+  const context = await propose('src/desk.rs', uses);
+  for (const name of [/`Level`, which bob's unmerged src\/store\/level\.rs no longer has/, /`open`, which bob's unmerged src\/till\.rs no longer has/]) assert.match(context, name);
+  // The other side: his file is here, and uses a module that goes.
+  await put(alice, { 'src/kit.rs': null, 'src/lib.rs': files['src/lib.rs'].replace('pub mod kit;\n', '') });
+  await put(bob, { ...Object.fromEntries(Object.entries(files).filter(([path]) => path !== 'src/desk.rs')), 'src/kit/mod.rs': null, 'src/store/sheet.rs': null, 'src/desk.rs': 'pub fn desk() { crate::kit::tidy(); }\n' }, 90);
+  await waitFor(async () => (await alice.who()).peers.some((p) => p.lights.length === 1));
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /src\/desk\.rs uses `tidy`, which your src\/kit\.rs no longer has/);
+});
+
+/** Per language: functions that take fewer arguments in his version, or lose one of their forms; calls that still fit one, and calls that do not. */
+const FORMS = {
+  Java: {
+    files: { 'src/shed/Till.java': 'package shed;\n\npublic class Till {\n  public Till(String name, int size) { }\n  public int open(String id, int at) { return 1; }\n  public int open(String id) { return 1; }\n  public int close(int at, String... ids) { return 1; }\n  protected int count(int from) { return 1; }\n}\n\nclass Drawer {\n  Drawer(int size) { }\n}\n' },
+    his: { 'src/shed/Till.java': 'package shed;\n\npublic class Till {\n  public Till(String name) { }\n  public int open(String id) { return 1; }\n  public int open(String... ids) { return 1; }\n  public int close(int at) { return 1; }\n  protected int count() { return 1; }\n}\n\nclass Drawer {\n}\n' },
+    fits: ['src/shed/Desk.java', 'package shed;\n\nclass Desk extends Till {\n  Desk() { super("a"); }\n  Desk(int size) { this(); }\n  int f(Till till) { new Drawer(); return till.open("a") + till.open("a", "b") + till.close(1); }\n}\n'],
+    breaks: ['src/shed/Desk.java', 'package shed;\n\nclass Desk extends Till {\n  Desk() { super("a", 1); }\n  @Override protected int count(int from) { return 1; }\n  int f(Till till) { new Drawer(1); return till.close(1, "a"); }\n}\n'],
+    said: [/`Till\.Till\(name, size\)`/, /`Till\.count\(from\)`/, /`Drawer\.Drawer\(size\)`/, /`Till\.close\(at, \.\.\.\)`/],
+  },
+  'C#': {
+    files: { 'Till.cs': 'namespace Shed;\n\npublic class Till\n{\n    public Till(string name, int size) { }\n    public int Open(string id, int at = 1) => 1;\n    public int Open(int at) => 1;\n    public int Close(int at, params string[] ids) => 1;\n}\n\npublic class Drawer(int size) { }\n' },
+    his: { 'Till.cs': 'namespace Shed;\n\npublic class Till\n{\n    static Till() { }\n    public Till(string name) { }\n    public int Open(string id) => 1;\n    public int Close(int at, string id = "") => 1;\n}\n\npublic class Drawer { }\n' },
+    fits: ['Desk.cs', 'namespace Shed;\n\nclass Desk(string name) : Till(name)\n{\n    int F(Till till) { new Drawer(); return till.Open("a") + till.Close(1) + till.Close(1, "a"); }\n}\n'],
+    breaks: ['Desk.cs', 'namespace Shed;\n\nclass Desk : Till\n{\n    Desk() : base("a", 1) { }\n    int F(Till till) { new Drawer(1); return till.Open("a", 2) + till.Close(1, "a", "b"); }\n}\n'],
+    said: [/`Till\.Till\(name, size\)`/, /`Drawer\.Drawer\(size\)`/, /`Till\.Open\(id, at\)`/, /`Till\.Close\(at, \.\.\.\)`/],
+  },
+  Rust: {
+    files: { 'src/lib.rs': 'pub mod desk;\npub mod till;\n', 'src/desk.rs': '\n', 'src/till.rs': 'pub struct Till;\n\nimpl Till {\n    pub fn open(&self, id: &str, at: u32) {}\n    pub fn close(&self, at: u32) {}\n}\n\npub fn count(from: u32) {}\n' },
+    his: { 'src/till.rs': 'pub struct Till;\n\nimpl Till {\n    pub fn open(&self, id: &str) {}\n    pub fn close(&self, at: u32) {}\n}\n\npub fn count() {}\n' },
+    fits: ['src/desk.rs', 'use crate::till::{count, Till};\n\npub fn desk(till: &Till) { till.open("a"); till.close(1); Till::close(till, 1); count(); }\n'],
+    breaks: ['src/desk.rs', 'use crate::till::{count, Till};\n\npub fn desk(till: &Till) { till.open("a", 1); count(1); }\n'],
+    said: [/`Till\.open\(self, id, at\)`/, /`count\(from\)`/],
+  },
+};
+
+for (const [language, { files, his, fits, breaks, said }] of Object.entries(FORMS)) {
+  test(`${language}: a call that fits no form of a function any more is named (#140)`, async (t) => {
+    const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+    await put(bob, his);
+    await sees(alice, his);
+    assert.equal(await propose(...fits), '');
+    const context = await propose(...breaks);
+    for (const name of said) assert.match(context, name);
+  });
+}
+
+/** Per language: a member reached through what other declarations say, and in one of them that says another thing in his version; one a type has from the type it extends, which in his version it has itself. */
+const REACHED = {
+  Java: {
+    files: {
+      'src/shed/Shelf.java': 'package shed;\n\npublic class Shelf {\n  public Ledger ledger;\n  public Ledger find(String id) { return ledger; }\n  public Ledger last() { return ledger; }\n}\n',
+      'src/shed/Book.java': 'package shed;\n\npublic class Book {\n  public int pages;\n  public int size() { return 1; }\n  public int width() { return 1; }\n}\n',
+      'src/shed/Ledger.java': 'package shed;\n\npublic class Ledger extends Book {\n  public int reserved;\n}\n',
+    },
+    his: {
+      'src/shed/Shelf.java': 'package shed;\n\npublic class Shelf {\n  public Ledger ledger;\n  public Ledger find(String id) { return ledger; }\n  public Sheet last() { return null; }\n}\n',
+      'src/shed/Book.java': 'package shed;\n\npublic class Book {\n}\n',
+      'src/shed/Ledger.java': 'package shed;\n\npublic class Ledger extends Book {\n  public int size() { return 1; }\n}\n',
+      'src/shed/Sheet.java': 'package shed;\n\npublic class Sheet {\n  public int reserved;\n}\n',
+    },
+    fits: ['src/shed/Desk.java', 'package shed;\n\nclass Desk { int f(Shelf shelf, Ledger ledger) { return shelf.last().reserved + ledger.size() + shelf.find("a").size(); } }\n'],
+    breaks: ['src/shed/Desk.java', 'package shed;\n\nclass Desk { Shelf shelf() { return null; } int f() { var ledger = shelf().ledger; return ledger.reserved + shelf().find("a").pages + new Ledger().width(); } }\n'],
+    said: [/`Ledger\.reserved`/, /`Book\.pages`/, /`Book\.width`/],
+  },
+  'C#': {
+    files: {
+      'Shelf.cs': 'using System.Threading.Tasks;\nnamespace Shed;\n\npublic class Shelf\n{\n    public Ledger Ledger { get; }\n    public Task<Ledger> Find(string id) => null;\n    public Ledger Last() => null;\n}\n',
+      'Book.cs': 'namespace Shed;\n\npublic class Book\n{\n    public int Pages { get; set; }\n    public int Size => 1;\n}\n',
+      'Ledger.cs': 'namespace Shed;\n\npublic class Ledger : Book\n{\n    public int Reserved;\n    public int Held;\n}\n',
+    },
+    his: {
+      'Shelf.cs': 'using System.Threading.Tasks;\nnamespace Shed;\n\npublic class Shelf\n{\n    public Ledger Ledger { get; }\n    public Task<Ledger> Find(string id) => null;\n    public Sheet Last() => null;\n}\n\npublic class Sheet { public int Reserved; }\n',
+      'Book.cs': 'namespace Shed;\n\npublic class Book { }\n',
+      'Ledger.cs': 'namespace Shed;\n\npublic class Ledger : Book\n{\n    public int Size => 1;\n}\n',
+    },
+    fits: ['Desk.cs', 'namespace Shed;\n\nclass Desk { int F(Shelf shelf, Ledger ledger) => shelf.Last().Reserved + ledger.Size + shelf.Ledger.Size; }\n'],
+    breaks: ['Desk.cs', 'namespace Shed;\n\nclass Desk { async void F(Shelf shelf) { var ledger = await shelf.Find("a"); G(ledger.Reserved, shelf.Ledger.Pages, (await shelf.Find("b")).Held); } }\n'],
+    said: [/`Ledger\.Reserved`/, /`Book\.Pages`/, /`Ledger\.Held`/],
+  },
+  Rust: {
+    files: {
+      'src/lib.rs': 'pub mod desk;\npub mod ledger;\npub mod shelf;\n',
+      'src/desk.rs': '\n',
+      'src/ledger.rs': 'pub struct Ledger { pub reserved: u32, pub held: u32, pub pages: u32 }\n',
+      'src/shelf.rs': 'use crate::ledger::Ledger;\n\npub struct Shelf { pub ledger: Ledger }\n\nimpl Shelf {\n    pub fn new() -> Self { todo!() }\n    pub fn find(&self, id: &str) -> Option<&Ledger> { None }\n    pub fn last(&self) -> &Ledger { &self.ledger }\n}\n\npub fn open() -> std::io::Result<Shelf> { todo!() }\n',
+    },
+    his: {
+      'src/ledger.rs': 'pub struct Ledger { }\n\npub struct Sheet { pub reserved: u32 }\n',
+      'src/shelf.rs': 'use crate::ledger::{Ledger, Sheet};\n\npub struct Shelf { pub ledger: Ledger }\n\nimpl Shelf {\n    pub fn new() -> Self { todo!() }\n    pub fn find(&self, id: &str) -> Option<&Ledger> { None }\n    pub fn last(&self) -> &Sheet { todo!() }\n}\n\npub fn open() -> std::io::Result<Shelf> { todo!() }\n',
+    },
+    fits: ['src/desk.rs', 'use crate::shelf::Shelf;\n\npub fn desk(shelf: &Shelf) -> u32 { shelf.last().reserved }\n'],
+    breaks: ['src/desk.rs', 'use crate::shelf::{self, open, Shelf};\n\npub fn desk() -> std::io::Result<u32> {\n    let shelf = Shelf::new();\n    let ledger = shelf.find("a").unwrap();\n    Ok(ledger.reserved + open()?.ledger.held + shelf::open()?.ledger.pages)\n}\n'],
+    said: [/`Ledger\.reserved`/, /`Ledger\.held`/, /`Ledger\.pages`/],
+  },
+};
+
+test('Java, C#: what a type of the platform gives is known, so a member that is gone from one made on it is told (#140)', async (t) => {
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, {
+    'shed/Shelf.java': 'package shed;\n\npublic class Shelf implements AutoCloseable, Iterable<String> {\n  public int size() { return 1; }\n  public void close() { }\n}\n',
+    'Fault.cs': 'namespace Shed;\n\npublic class Fault : Exception\n{\n    public int Size => 1;\n    public override string Message => "";\n}\n',
+  });
+  const his = {
+    'shed/Shelf.java': 'package shed;\n\npublic abstract class Shelf implements AutoCloseable, Iterable<String> {\n}\n',
+    'Fault.cs': 'namespace Shed;\n\npublic class Fault : Exception\n{\n}\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.equal(await propose('shed/Desk.java', 'package shed;\n\nclass Desk { void f(Shelf shelf) { shelf.close(); } }\n'), '');
+  assert.equal(await propose('Desk.cs', 'namespace Shed;\n\nclass Desk { string F(Fault fault) => fault.Message; }\n'), '');
+  assert.match(await propose('shed/Desk.java', 'package shed;\n\nclass Desk { int f(Shelf shelf) { return shelf.size(); } }\n'), /`Shelf\.size`/);
+  assert.match(await propose('Desk.cs', 'namespace Shed;\n\nclass Desk { int F(Fault fault) => fault.Size; }\n'), /`Fault\.Size`/);
+});
+
+for (const [language, { files, his, fits, breaks, said }] of Object.entries(REACHED)) {
+  test(`${language}: a member is followed through the types that declarations say, as long as they say the same (#140)`, async (t) => {
+    const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+    await put(bob, his);
+    await sees(alice, his);
+    assert.equal(await propose(...fits), '');
+    const context = await propose(...breaks);
+    for (const name of said) assert.match(context, name);
+  });
+}
