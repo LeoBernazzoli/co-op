@@ -166,6 +166,26 @@ test('an access opens its repositories only, under its own name, with the secret
   assert.deepEqual(got, ['error']);
 });
 
+test('who has access to one repository reads and withdraws nothing of another', async (t) => {
+  const { invite, relay: start } = folder(t);
+  const [maya, zoe] = [await invite('maya', SHOP), await invite('zoe', DOCS)];
+  const relay = await start();
+  const a = await join1x(t, relay, { token: maya });
+  a.send(presence({ what: 'secret work' }));
+  a.send({ t: 'plan', title: 'secret plan', text: 'x', tasks: [], nodes: [], version: 1 });
+  a.send({ t: 'note', id: 'note-secret-1', to: '@all', about: '', text: 'secret note' });
+  a.send({ t: 'decide', id: 'decision-secret', node: 'a.ts', text: 'secret decision', commit: '' });
+  await a.settled();
+  const z = await join1x(t, relay, { token: zoe, repo: DOCS });
+  const { peers, plans, notes, decisions } = z.first;
+  assert.deepEqual({ peers, plans, notes, decisions }, { peers: [], plans: [], notes: [], decisions: [] });
+  z.send({ t: 'undecide', id: 'decision-secret' });
+  assert.equal((await z.next('decided')).error, 'no such decision');
+  // They are there, for the repository they belong to.
+  const { first } = await join1x(t, relay, { token: maya });
+  assert.deepEqual([first.peers.length, first.plans.length, first.notes.length, first.decisions.length], [1, 1, 1, 1]);
+});
+
 test('nobody takes over a checkout, reads its notes, or puts a name on work that is not theirs', async (t) => {
   const { invite, relay: start } = folder(t);
   const [maya, mallory, zoe] = [await invite('Élodie', SHOP), await invite('mallory', SHOP), await invite('zoe', SHOP)];
