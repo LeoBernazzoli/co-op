@@ -74,7 +74,7 @@ node ~/.coop/coop-server.cjs invite maya --repo github.com/acme/shop
 
 The first command starts the relay and prints the address your teammates reach it at; the second prints the line to give to Maya. `coop-server.cjs` is one file without dependencies: the one of a [release](https://github.com/LeoBernazzoli/co-op/releases) works too, without a clone or a build. More on both is [below](#the-relay-as-a-service). To run the relay by hand instead, `node packages/server/dist/coop-server.cjs --host 0.0.0.0` once someone is invited (with `--address`, see below).
 
-It listens on port 7667 (`--port`), which a firewall on that machine must let teammates reach (Fedora Server's, for one, refuses it by default), and keeps the board in one SQLite file (`~/.coop/server.db`, or `--db`). Without a certificate it speaks plain WebSocket: see [TLS](#tls).
+It listens on port 7667 (`--port`), which a firewall on that machine must let teammates reach (Fedora Server's, for one, refuses it by default), and keeps the board in one SQLite file (`~/.coop/server.db`, or `--db`). One file serves one relay: a second one started on it, at another address, marks as offline everyone who is connected to the first. Without a certificate it speaks plain WebSocket: see [TLS](#tls).
 
 Three commands say who may use the relay. Below, `coop-server` is short for `node ~/.coop/coop-server.cjs`, or for the path of your copy when you did not run `install`: there is no command of that name, except in the container. They work on its database, on its machine and as the user it runs as, whether it runs or not (with the same `--db`, if you gave one):
 
@@ -643,6 +643,7 @@ Limits worth knowing:
 - `.gitattributes` counts as it does for git: with `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`, and a file with `-merge` or `binary` conflicts as soon as both sides change it. A merge driver of your own is not run: the file is tried as text.
 - With git older than 2.44 a trial cannot line up two versions exactly as `git merge` does: where both sides moved or rewrote whole functions, it may miss a conflict.
 - A file checked out with CRLF is given to teammates with LF when git stores it so. A new file that gets its line ends only from `.gitattributes`, without `core.autocrlf`, is given as it is on disk.
+- Trials compare the text without its line ends. When a branch changes those of a whole file as git stores it, from LF to CRLF or back, a trial can say that it merges where `git merge` conflicts.
 - A lock file over 200 KB is compared, and taken by `coop adopt`, when it is at most 8 MB and what changed in it fits in 200 KB compressed, which is well over a thousand packages. Both checkouts and the relay need a co-op that knows this; with an older one the file is said not to be compared. An edit an agent makes in such a file by hand is tried after it is made, not before.
 - Whole files travel, at most when her copy changes, and a checkout may ask 3,000 times an hour. Her version of a file is asked for when an agent here reads that file, as well as when it edits it, so that over a slow link the trial is ready at the edit. A file she changed that no agent here opens is not asked for.
 
