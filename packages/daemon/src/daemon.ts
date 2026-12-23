@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, lstatSync, readFileSync, rmSync, statSync, 
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { basename, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import {
   LIMITS,
   PROTOCOL_VERSION,
@@ -979,6 +979,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       publish();
     } catch (error) {
       log(`rescan failed: ${String(error)}`);
+      // Removed (`git worktree remove`) or moved: there is no work here any more. A disk that is not mounted takes the folder around it too.
+      if (!existsSync(repo.root) && existsSync(dirname(repo.root))) {
+        own = { branch: own.branch, lights: [] };
+        ownPlan = null;
+        publish();
+        publishPlan();
+        shutdown(true);
+      }
     }
   };
 

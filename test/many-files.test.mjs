@@ -146,3 +146,29 @@ test('a daemon that cannot start costs a hook no wait, and the first one that ca
   assert.ok(existsSync(state));
   await waitFor(async () => (await alice.who()).connected, { what: 'the daemon to serve' });
 });
+
+test('a git worktree that is removed leaves the board; a daemon that only stops keeps its work on it', { skip: process.platform === 'win32' }, async (t) => {
+  const { world, relay, env, alice, bob } = await start(t, { 'a.txt': 'one\n' });
+  const tree = join(world.dir, 'tree');
+  await git(alice.clone, 'worktree', 'add', '-q', '-b', 'feat/tree', tree, 'main');
+  const second = developer('carol', tree, relay, 'tok', env);
+  const daemon = () => JSON.parse(readFileSync(join(alice.clone, '.git/worktrees/tree/coop/daemon.json'), 'utf8'));
+  const ask = ({ port, secret }, path) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { 'x-coop-secret': secret } }).catch(() => {});
+  const board = seesOf(bob, 'carol');
+  await second.hook('SessionStart');
+  writeFileSync(join(tree, 'a.txt'), 'two\n');
+  await waitFor(async () => (await second.who()).own.length === 1 && (await board()).length === 1, { what: 'the worktree on the board' });
+
+  await ask(daemon(), '/stop');
+  await waitFor(async () => (await bob.who()).peers.find((peer) => peer.user === 'carol')?.online === false, { what: 'it to be offline' });
+  assert.deepEqual(await board(), ['a.txt'], 'unmerged work of someone away');
+
+  await second.hook('SessionStart');
+  await waitFor(async () => (await second.who()).connected, { what: 'it to be back' });
+  const state = daemon();
+  await git(alice.clone, 'worktree', 'remove', '--force', tree);
+  // What its timer does every 20 seconds.
+  await ask(state, '/rescan');
+  await waitFor(async () => (await board()).length === 0, { what: 'the board without it' });
+  await waitFor(() => { try { return !process.kill(state.pid, 0); } catch { return true; } }, { what: 'its daemon to end' });
+});

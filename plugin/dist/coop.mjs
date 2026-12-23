@@ -1058,7 +1058,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+44448ea049" : "dev";
+var BUILD = true ? "1.4.0+1610efc3a9" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1278,7 +1278,7 @@ function symbolsAt(info, ranges, limit = 24) {
 import { createHash as createHash5, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync as existsSync3, lstatSync as lstatSync2, readFileSync as readFileSync7, rmSync as rmSync4, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { createServer } from "node:http";
-import { basename as basename2, extname, join as join9 } from "node:path";
+import { basename as basename2, dirname as dirname3, extname, join as join9 } from "node:path";
 
 // packages/graph/src/resolve.ts
 import { posix } from "node:path";
@@ -3763,6 +3763,13 @@ ${state2}`;
       publish();
     } catch (error) {
       log(`rescan failed: ${String(error)}`);
+      if (!existsSync3(repo.root) && existsSync3(dirname3(repo.root))) {
+        own = { branch: own.branch, lights: [] };
+        ownPlan = null;
+        publish();
+        publishPlan();
+        shutdown(true);
+      }
     }
   };
   const scheduleRescan = () => {
