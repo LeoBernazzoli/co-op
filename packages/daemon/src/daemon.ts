@@ -165,6 +165,10 @@ const CODE_TIMEOUT_MS = Number(process.env.COOP_CODE_TIMEOUT_MS) || 5_000;
 export const TRIAL_WAIT_MS = Number(process.env.COOP_TRIAL_WAIT_MS) || 1_200;
 /** How long after it came up the daemon lets an edit or `coop adopt` wait for the relay's first word. */
 const FIRST_BOARD_MS = 500;
+/** The same for a command: it has the time, and a wrong "nobody is here" is all it would say. */
+const COMMAND_BOARD_MS = 3_000;
+/** How long a daemon that is there and does not answer has before another takes its place. */
+const STALLED_MS = 5_000;
 /** A checkout that did not answer is not asked again for this long, unless it is heard from. */
 const QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
 /** How often a version that was not given is asked for again while their file stays as it is: after REFUSAL_MS, then twice as long each time. */
@@ -618,10 +622,24 @@ function readBody(req: IncomingMessage): Promise<string> {
  */
 const isSystemPrompt = (prompt: string): boolean => /^\s*<[a-z]+(-[a-z]+)+>/.test(prompt);
 
+function isAlive(pid: number | undefined): boolean {
+  try {
+    return pid !== undefined && process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   makeStateDir(repo);
   // A healthy daemon already serves this checkout (its lock is old, so the lock alone cannot tell).
-  if (await ping(repo, 500)) return;
+  const deadline = Date.now() + STALLED_MS;
+  for (;;) {
+    const asked = Date.now();
+    if (await ping(repo, 500)) return;
+    // One that is alive and silent may only be slow. Refused at once: its process id is another program's by now.
+    if (Date.now() - asked < 450 || Date.now() > deadline || !isAlive(readState(repo)?.pid)) break;
+  }
   if (!acquireLock(repo)) return;
   // One that fails before it serves leaves no lock behind: the next would take it for a daemon that is starting.
   const unlock = (): void => rmSync(lockPath(repo), { force: true });
@@ -647,6 +665,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const viewKey = randomBytes(18).toString('hex');
   const place = placeOf(repo);
   const clientId = loadClientId(repo, place);
+  const idFile = (): string | null => {
+    try {
+      return readFileSync(clientIdPath(repo), 'utf8');
+    } catch {
+      return null;
+    }
+  };
+  const idAtStart = idFile();
   const sessions = new Map<string, LocalSession>();
   const peers = new Map<string, Presence>();
   const plans = new Map<string, PeerPlan>();
@@ -909,8 +935,23 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       .then(([fork, at]) => readCommits(fork, at).then(() => fork))
       .finally(() => (readingCommits = null)));
 
+  /** Whether this process still is the daemon of the checkout it was started in. */
+  const isOurs = (): boolean => readState(repo)?.pid === process.pid;
+  /** Another daemon has this checkout, or it is gone. */
+  const leave = (): void => {
+    // Removed (`git worktree remove`) or moved, maybe with another in its place: there is no work of this one any more. A disk that is not mounted takes the folder around it too.
+    if (existsSync(dirname(repo.root)) && (!existsSync(repo.root) || (existsSync(repo.gitDir) && idFile() !== idAtStart))) {
+      own = { ...own, lights: [] };
+      ownPlan = null;
+      publish();
+      publishPlan();
+    }
+    shutdown(true);
+  };
+
   const scanOnce = async (): Promise<void> => {
     try {
+      if (!isOurs()) return leave();
       const asked = treeStatus(repo.root);
       const [{ branch, rebasing, head: at, untracked, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head))]);
       const fork = trunk?.base ?? null;
@@ -1030,14 +1071,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       publish();
     } catch (error) {
       log(`rescan failed: ${String(error)}`);
-      // Removed (`git worktree remove`) or moved: there is no work here any more. A disk that is not mounted takes the folder around it too.
-      if (!existsSync(repo.root) && existsSync(dirname(repo.root))) {
-        own = { ...own, lights: [] };
-        ownPlan = null;
-        publish();
-        publishPlan();
-        shutdown(true);
-      }
+      if (!isOurs()) leave();
     }
   };
 
@@ -1933,6 +1967,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (answer.ok) log(`code: sent ${request.path}${request.symbol ? `#${request.symbol}` : ''} (${request.want}) to ${user}`);
     };
     const me = config?.user ?? 'that developer';
+    // Its files are gone, or another branch's: they would pass for changes of this one.
+    if (!isOurs()) return send({ error: `${me}'s checkout is no longer where it was` });
     if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
     if (!own.lights.some((light) => light.kind === 'edit' && light.path === request.path)) return send({ error: `${me} has no unmerged change to ${request.path}` });
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
@@ -3932,6 +3968,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         {
           onMessage: onRelayMessage,
           onDown: () => {
+            // The relay takes one link per checkout: a daemon that took this one over has it now.
+            if (!isOurs()) return leave();
             // Without the relay we know nothing current about anyone: stay silent rather than act on stale lights.
             peers.clear();
             plans.clear();
