@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { lostInMerge } from '../packages/daemon/src/stack.ts';
+import { lostInMerge, tookOut } from '../packages/daemon/src/stack.ts';
 import { git } from './helpers.mjs';
 import { FLOW, setup } from './three.mjs';
 
@@ -107,6 +107,8 @@ for (const scanned of [true, false]) {
     if (!scanned) await bob.stop();
     await git(bob.clone, 'reset', '-q', '--hard');
     if (scanned) {
+      // A look while the file is exactly as it was: what is edited after it changes nothing.
+      await bob.who();
       await w.change(bob, A, LATER);
       await bob.who();
       await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -246,4 +248,93 @@ test('a branch made again from main has nothing of what was committed on the old
   assert.equal((await w.restack(bob)).status, 'done');
   assert.equal(w.read(bob, A), all(ADDS, LATER)(MAIN));
   assert.equal(w.read(bob, N), 'n1()\n');
+});
+
+test('who took a version out: git, a reset that may have, or a commit without it', () => {
+  const by = (...moves) => tookOut([{ what: '', text: 'old' }, ...moves.map(([what, text]) => ({ what, text }))], (text) => /new/.test(text))?.by ?? null;
+  assert.equal(by(['commit: b', 'new'], ['commit (amend): b', 'old, later']), 'hand');
+  assert.equal(by(['commit: b', 'new'], ['commit: c', 'old, later'], ['reset: moving to main', 'old']), 'hand', 'squashed');
+  assert.equal(by(['commit: b', 'new'], ['checkout: moving from x to y', 'old'], ['checkout: moving from y to x', 'new']), null);
+  assert.equal(by(['commit: b', 'new'], ['branch: Reset to origin/main', 'old'], ['checkout: moving from x to x', 'old']), 'git');
+  assert.equal(by(['checkout: moving from x to y', 'older']), null, 'taken along');
+  assert.equal(by(['reset: moving to HEAD', 'old'], ['commit: b', 'old, later']), 'reset');
+  assert.equal(by(['commit: b', 'new'], ['reset: moving to HEAD~1', 'old'], ['cherry-pick: c', 'old, later']), 'git');
+  assert.equal(by(['commit: b', 'old, later'], ['reset: moving to HEAD', 'old, later']), null, 'rewritten before it was committed');
+  assert.equal(by(['commit: other files', 'old'], ['reset: moving to HEAD', 'old']), 'reset');
+});
+
+const squash = async (dev, how) => {
+  if (how === 'amended') await git(dev.clone, 'commit', '-qa', '--amend', '--no-edit');
+  if (how !== 'squashed') return;
+  await git(dev.clone, 'commit', '-qam', 'decided');
+  await git(dev.clone, 'reset', '-q', '--soft', 'origin/main');
+  await git(dev.clone, 'commit', '-qm', 'all');
+};
+for (const how of ['amended', 'squashed', 'uncommitted']) {
+  for (const first of ['bob', 'alice']) {
+    test(`a line changed back on purpose, ${how}, never comes back without a word: ${first} lands first`, async (t) => {
+      const w = await world(t);
+      const { alice, bob } = w;
+      for (const file of [A, R]) await w.change(alice, file, V1);
+      await w.adopt(bob, '--all', '--from', 'alice');
+      for (const file of [A, R]) await w.change(bob, file, BOB);
+      await w.commit(bob);
+      await w.change(alice, A, ADDS);
+      await w.change(alice, R, REWRITES);
+      await w.adopt(bob, '--all', '--from', 'alice');
+      if (how !== 'uncommitted') await w.commit(bob);
+      await w.change(bob, A, all(swap('a10new()\n', ''), LATER));
+      await w.change(bob, R, all(swap('a10w()', 'm10()'), LATER));
+      await squash(bob, how);
+      for (const dev of [alice, bob]) await dev.who();
+      const [one, other] = first === 'bob' ? [bob, alice] : [alice, bob];
+      await w.lands(one, other);
+      const result = await w.restack(other);
+      assert.equal(result.status, 'done', JSON.stringify(result));
+      assert.deepEqual([...new Set(result.undone.map((file) => file.path))].sort(), [A, R], JSON.stringify(result));
+      assert.doesNotMatch(w.read(other, A), /a10new/);
+      if (first === 'bob') assert.equal(w.read(other, R), all(V1, BOB, LATER)(MAIN));
+    });
+  }
+}
+
+test('lines rewritten in the place of a teammate’s merge, whatever git did next: switched away and back, unstaged, or adopted right after a switch', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.write(alice, A, all(ADDS)(MAIN));
+  await git(bob.clone, 'checkout', '-q', '--detach', 'HEAD~1');
+  await git(bob.clone, 'checkout', '-q', '-b', 'feat/again', 'origin/main');
+  await w.adopt(bob, A, '--from', 'alice');
+  await w.change(bob, A, swap('a10new()', 'b10new()'));
+  await git(bob.clone, 'add', '-A');
+  await git(bob.clone, 'reset', '-q');
+  await w.commit(bob);
+  await git(bob.clone, 'checkout', '-q', '--detach', 'HEAD~1');
+  await git(bob.clone, 'checkout', '-q', '-');
+  await w.lands(alice, bob);
+  const result = await w.restack(bob);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(bob, A), all(ADDS, swap('a10new()', 'b10new()'))(MAIN));
+});
+
+test('a branch made again under its own name went back, and so did what it had given on', async (t) => {
+  const w = await world(t);
+  const { alice, bob, carol } = w;
+  await w.change(alice, A, V1);
+  await w.adopt(bob, A, '--from', 'alice');
+  await w.change(bob, A, BOB);
+  await w.commit(bob);
+  const first = (await git(bob.clone, 'rev-parse', 'HEAD')).trim();
+  await w.change(alice, A, ADDS);
+  await w.adopt(bob, A, '--from', 'alice');
+  await w.commit(bob);
+  await w.adopt(carol, A, '--from', 'bob');
+  await w.change(carol, A, swap('m18()', 'c18()'));
+  await git(bob.clone, 'checkout', '-q', '-B', 'feat/bob', 'origin/main');
+  await git(bob.clone, 'cherry-pick', first);
+  await w.change(bob, A, LATER);
+  await w.lands(carol, bob);
+  const result = await w.restack(bob);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(bob, A), all(V1, ADDS, BOB, LATER, swap('m18()', 'c18()'))(MAIN));
 });

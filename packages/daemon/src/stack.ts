@@ -64,6 +64,10 @@ export interface Adopted {
   before: Adopted[];
   /** The hash of the file as it was before this was taken, with this checkout's changes: git may bring that back. Empty when nothing was written, or unknown. */
   was: string;
+  /** HEAD's newest reflog entry when it was taken (see `headMark`); null when unknown. */
+  mark: string | null;
+  /** The `baseHash` of the version in `before` that a scan has seen git put back; empty when none was seen. */
+  seen: string;
 }
 
 /** A version of a file of this branch that a teammate took to build on. */
@@ -104,6 +108,8 @@ export class Stack {
   private readonly undone = new Map<string, ReadonlySet<string>>();
   /** By branch, the entries whose file is at a version taken earlier, with that one. */
   private readonly back = new Map<string, ReadonlyMap<Adopted, Adopted>>();
+  /** By branch, the files of which nothing but their text says that they went back. */
+  private readonly guessed = new Map<string, ReadonlySet<string>>();
   /** The base commit last written for each branch, and what it was made of. */
   private bases = new Map<string, { key: string; commit: string }>();
   private readonly cleared = new Set<string>();
@@ -148,6 +154,8 @@ export class Stack {
               branch: typeof r.branch === 'string' ? r.branch : '',
               before: read(r.before),
               was: isSnapshotHash(r.was) ? r.was : '',
+              mark: typeof r.mark === 'string' ? r.mark : null,
+              seen: isSnapshotHash(r.seen) ? r.seen : '',
             };
           });
         const adopted = read(raw.adopted);
@@ -296,9 +304,26 @@ export class Stack {
    * a version taken earlier. For as long as they are, this branch is not built on them, or on that one. The record
    * stays, because `git stash pop` brings them back.
    */
-  setUndone(branch: string, paths: ReadonlySet<string>, back: ReadonlyMap<Adopted, Adopted>): void {
+  setUndone(branch: string, paths: ReadonlySet<string>, back: ReadonlyMap<Adopted, Adopted>, guessed: ReadonlySet<string>): void {
     this.undone.set(branch, paths);
     this.back.set(branch, back);
+    this.guessed.set(branch, guessed);
+  }
+
+  isGuess(branch: string, path: string): boolean {
+    return this.guessed.get(branch)?.has(path) ?? false;
+  }
+
+  /** What teammates are told: a version that may only look as if it was undone counts as built on, so that they are told which lines of theirs are missing. */
+  told(branch: string): readonly Adopted[] {
+    return this.adopted(branch).map((item) => (this.isGuess(branch, item.path) && this.recorded(branch).find((entry) => entry.path === item.path && entry.from === item.from)) || item);
+  }
+
+  /** What a scan saw: the file exactly as at a version taken earlier (its `baseHash`), or, with '', no more so. */
+  saw(item: Adopted, version: string): void {
+    if (item.seen === version) return;
+    item.seen = version;
+    this.save();
   }
 
   /**
@@ -306,7 +331,7 @@ export class Stack {
    * `text` null leaves the file as it is; `remove` deletes it (their version has no such file: `snapshot` is GONE).
    * `beside`: of a file deleted here, what was taken from others stays: a deletion can be built on several.
    */
-  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean; beside?: boolean; original?: string | null }[], theirBranch = ''): void {
+  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean; beside?: boolean; original?: string | null }[], theirBranch = '', mark: string | null = null): void {
     const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
     const changes: FileWrite[] = [];
     for (const { path, text, remove } of files) {
@@ -324,7 +349,7 @@ export class Stack {
       // The one that stood here last: where git had put an earlier one back, that one.
       const old = entry.adopted.filter((item) => item.path === path && !stays(item)).flatMap((item) => [...item.before, { ...item, before: [] }, ...(back?.has(item) ? [back.get(item) as Adopted] : [])]);
       const before = old.filter((item, i) => item.baseHash !== baseHash && old.findLastIndex((other) => other.baseHash === item.baseHash) === i);
-      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => (i || before.length <= MAX_REPLACED ? item : { ...item, was: '' })), was };
+      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => (i || before.length <= MAX_REPLACED ? item : { ...item, was: '' })), was, mark, seen: '' };
     });
     const adopted = [...taken, ...entry.adopted.filter(stays)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
@@ -336,7 +361,8 @@ export class Stack {
     for (const { path, from, hash, text, under, before } of files) {
       const is = (item?: Adopted): boolean => item?.path === path && item.from === from && item.hash === hash;
       const item = this.branches.get(branch)?.adopted.find((entry) => is(entry) || is(back?.get(entry)));
-      if (item) Object.assign(item, is(item) ? {} : back?.get(item), { before: item.before.map((old, i) => (before[i] == null ? old : { ...old, fork, baseHash: this.keep(before[i]) })), fork, baseHash: this.keep(text), under: under.map((version) => this.keep(version)) });
+      const seen = item?.before.findIndex((old) => old.baseHash === item.seen) ?? -1;
+      if (item) Object.assign(item, is(item) ? {} : back?.get(item), { ...(before[seen] == null ? {} : { seen: this.keep(before[seen]) }), before: item.before.map((old, i) => (before[i] == null ? old : { ...old, fork, baseHash: this.keep(before[i]) })), fork, baseHash: this.keep(text), under: under.map((version) => this.keep(version)) });
     }
     this.save();
   }
@@ -543,6 +569,29 @@ export function holds(before: string | null, taken: string, text: string | null)
   if (text === null || taken === GONE) return false;
   const { replaced, back, kept } = remains(before ?? '', taken, text);
   return kept > 0 || (back < replaced && size(more(lineCounts(before), lineCounts(taken))) === 0);
+}
+
+/**
+ * Who took a version out of a file, by what HEAD's reflog lists since it was taken (see `headMoves`): `git` when HEAD was moved
+ * from a commit that has it to one that does not; `reset` when that was a reset, or it was in no commit yet: the files may have
+ * gone back or not (`--soft`, unstaging); `hand` when a commit was made without it after one that has it. Null when nothing tells.
+ */
+export function tookOut(moves: readonly { what: string; text: string | null }[], has: (text: string | null) => boolean): { by: 'git' | 'reset' | 'hand'; text: string | null } | null {
+  let at: 'disk' | 'commit' | 'gone' = 'disk';
+  let out: ReturnType<typeof tookOut> = null;
+  for (const [i, { what, text }] of moves.entries()) {
+    if (has(text)) [at, out] = ['commit', null];
+    // The first says where HEAD was.
+    // A commit brought over needs the file as HEAD has it, so that reset did put it back.
+    else if (out?.by === 'reset' && /^(cherry-pick|merge|revert)/.test(what) && text !== moves[i - 1]?.text) out = { by: 'git', text };
+    else if (!i || at === 'gone' || out) continue;
+    else if (/^reset:/.test(what)) out = { by: 'reset', text };
+    // What is in no commit is taken along to the other branch.
+    else if (/^(checkout:|branch: Reset to )/.test(what)) out = at === 'commit' ? { by: 'git', text } : null;
+    else if (at === 'commit') [at, out] = ['gone', { by: 'hand', text }];
+    else if (/^commit/.test(what) && text !== moves[i - 1]?.text) at = 'gone';
+  }
+  return out;
 }
 
 /** The lines that `side` added to `fork` and `result` lacks. */
