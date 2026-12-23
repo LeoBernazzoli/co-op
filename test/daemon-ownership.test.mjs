@@ -1,0 +1,212 @@
+// Which daemon speaks for a checkout, and what it does while nobody needs it (#216).
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { findRepo } from '../packages/daemon/src/repo.ts';
+import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+
+const posix = { skip: process.platform === 'win32' };
+const FILE = 'src/a.ts';
+const TEXT = 'export const a = 1;\nexport const b = 1;\nexport const c = 1;\nexport const d = 1;\nexport const e = 1;\n';
+const edit = (from, to) => ({ tool: 'Edit', file: FILE, toolInput: { old_string: from, new_string: to } });
+const denied = ({ json }) => json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+const context = ({ json }) => json?.hookSpecificOutput?.additionalContext ?? '';
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const alive = (pid) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+
+async function start(t, names = ['alice', 'bob']) {
+  const world = await makeWorld({ [FILE]: TEXT }, names);
+  const relay = await startRelay(world.dir, 'tok');
+  const devs = [];
+  const dev = (name, clone = world.clones[name], url = relay.url, env = {}) => {
+    const one = developer(name, clone, { url }, 'tok', { COOP_SHARE_CODE: 'true', ...env });
+    devs.push(one);
+    return one;
+  };
+  t.after(async () => {
+    for (const one of devs) await one.stop();
+    await relay.stop();
+    world.cleanup();
+  });
+  return { world, relay, dev };
+}
+const stateIn = (gitDir) => JSON.parse(readFileSync(join(gitDir, 'coop/daemon.json'), 'utf8'));
+const ask = ({ port, secret }, path, method = 'POST') => fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { 'x-coop-secret': secret } }).then((res) => res.json()).catch(() => null);
+
+test('a worktree made again where one was removed: the old one leaves the board, and answers nobody', posix, async (t) => {
+  const { world, dev } = await start(t);
+  const bob = dev('bob');
+  await bob.hook('SessionStart');
+  const tree = join(world.dir, 'tree');
+  const gitDir = join(world.clones.alice, '.git/worktrees/tree');
+  const alice = dev('alice', tree);
+  const hers = async () => (await bob.who()).peers.filter((peer) => peer.user === 'alice');
+  await git(world.clones.alice, 'worktree', 'add', '-q', '-b', 'one', tree, 'main');
+  await alice.hook('SessionStart');
+  writeFileSync(join(tree, FILE), TEXT.replace('a = 1', 'a = 2'));
+  await git(tree, '-c', 'user.name=a', '-c', 'user.email=a@example.invalid', 'commit', '-qam', 'one');
+  await waitFor(async () => (await alice.who()).own.length === 1 && (await hers())[0]?.lights.length === 1, { what: 'her change on the board' });
+  const old = stateIn(gitDir);
+  await git(world.clones.alice, 'worktree', 'remove', '--force', tree);
+
+  await git(world.clones.alice, 'worktree', 'add', '-q', '-b', 'two', tree, 'main');
+
+  // Before her daemon noticed: what is on disk is not the branch it speaks for.
+  rmSync(join(tree, FILE));
+  const first = await bob.hook('PreToolUse', edit('e = 1', 'e = 2'));
+  assert.equal(denied(first), '');
+  assert.match(context(first), /alice/);
+  await alice.hook('SessionStart', { session: 'again' });
+  assert.notEqual(stateIn(gitDir).pid, old.pid);
+  writeFileSync(join(tree, FILE), TEXT.replace('a = 1', 'a = 5'));
+  // What the old daemon's timer does every 20 seconds.
+  await ask(old, '/rescan');
+  await waitFor(() => !alive(old.pid), { what: 'the old daemon to end' });
+  await waitFor(async () => (await alice.who()).own.length === 1 && (await hers()).some((peer) => peer.branch === 'two' && peer.lights.length), { what: 'the new worktree on the board' });
+  assert.deepEqual((await hers()).filter((peer) => peer.lights.length).map((peer) => peer.branch), ['two']);
+  assert.equal(denied(await alice.hook('PreToolUse', { ...edit('a = 5', 'a = 6'), session: 'again' })), '', 'not stopped by herself');
+});
+
+test('a daemon that stalls is given time; one that is stuck is replaced, and lets go when it wakes', posix, async (t) => {
+  const { dev } = await start(t);
+  const [alice, bob] = [dev('alice'), dev('bob')];
+  for (const one of [alice, bob]) await one.hook('SessionStart');
+  writeFileSync(join(bob.clone, FILE), TEXT.replace('a = 1', 'a = 2'));
+  await bob.hook('PostToolUse', edit('a = 1', 'a = 2'));
+  const clash = async (session) => /bob/.test(denied(await alice.hook('PreToolUse', { ...edit('a = 1', 'a = 3'), session })));
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 1, { what: "bob's change" });
+  const gitDir = join(alice.clone, '.git');
+  const { pid } = stateIn(gitDir);
+  // Its lock is from then on no sign that it is starting.
+  await sleep(5_000);
+
+  process.kill(pid, 'SIGSTOP');
+  try {
+    const from = Date.now();
+    const stalled = alice.hook('PostToolUse', { tool: 'Bash' });
+    await sleep(2_000);
+    process.kill(pid, 'SIGCONT');
+    await stalled;
+    assert.ok(Date.now() - from < 5_000);
+    // A process that was started meanwhile would be done by now.
+    await sleep(1_500);
+    assert.equal(stateIn(gitDir).pid, pid, 'the same daemon');
+
+    process.kill(pid, 'SIGSTOP');
+    await alice.hook('PostToolUse', { tool: 'Bash' });
+    await waitFor(() => stateIn(gitDir).pid !== pid, { timeoutMs: 15_000, what: 'another daemon' });
+    await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 1, { what: 'its board' });
+  } finally {
+    process.kill(pid, 'SIGCONT');
+  }
+  const next = stateIn(gitDir).pid;
+  await waitFor(() => !alive(pid), { timeoutMs: 3_000, what: 'the first daemon to end' });
+  for (let i = 0; i < 5; i++) assert.ok(await clash(`s${i}`), `clash ${i}`);
+  assert.equal(stateIn(gitDir).pid, next);
+});
+
+test('a command that starts the daemon has the board, over a slow link too; without a relay it does not wait', async (t) => {
+  const { relay, dev } = await start(t);
+  const bob = dev('bob');
+  await bob.hook('SessionStart');
+  assert.equal((await bob.coop('decide', FILE, 'keep', 'it')).code, 0);
+  const sockets = new Set();
+  const slow = net.createServer((client) => {
+    const upstream = net.connect(relay.port, '127.0.0.1');
+    for (const [from, to] of [[client, upstream], [upstream, client]]) {
+      sockets.add(from.on('error', () => {}));
+      from.on('data', (chunk) => setTimeout(() => to.write(chunk), 200));
+      from.on('close', () => to.destroy());
+    }
+  });
+  await new Promise((resolve) => slow.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    slow.close();
+  });
+  const alice = dev('alice', undefined, `ws://127.0.0.1:${slow.address().port}`);
+  assert.match((await alice.coop('decisions')).stdout, /keep it/);
+  await alice.stop();
+  const sent = await alice.coop('msg', 'send', 'bob', 'hello');
+  assert.match(sent.stdout, /delivered to 1/, sent.stderr);
+  await alice.stop();
+
+  // Nobody listens on port 1.
+  for (const url of ['', 'ws://127.0.0.1:1']) {
+    const alone = dev('alice', undefined, url);
+    const from = Date.now();
+    await alone.coop('decisions');
+    assert.ok(Date.now() - from < 2_500, `${url || 'no relay'}: ${Date.now() - from} ms`);
+    await alone.stop();
+  }
+});
+
+test('the code is read once a relay or a command needs it, and not after a tool that writes nothing', async (t) => {
+  const { dev, world } = await start(t);
+  const trace = join(world.dir, 'trace');
+  const alone = dev('alice', undefined, '', { GIT_TRACE2: trace });
+  await alone.hook('SessionStart');
+  const state = stateIn(join(alone.clone, '.git'));
+  const lines = () => (existsSync(trace) ? readFileSync(trace, 'utf8') : '');
+  await waitFor(() => /git.* status /.test(lines()), { what: 'the first scan' });
+  await sleep(1_000);
+  assert.doesNotMatch(lines(), / ls-files /, 'the code graph lists the files first');
+  const scans = () => lines().split('\n').filter((line) => / start .* status /.test(line)).length;
+  const before = scans();
+  await alone.hook('PostToolUse', { tool: 'Read', file: FILE });
+  await sleep(700);
+  assert.equal(scans(), before);
+  await alone.hook('PostToolUse', { tool: 'Bash' });
+  await waitFor(() => scans() > before, { what: 'a scan after a command' });
+
+  const { key } = await ask(state, '/view/key', 'GET');
+  const view = () => fetch(`http://127.0.0.1:${state.port}/view/state`, { headers: { 'x-coop-secret': key } }).then((res) => res.json());
+  assert.equal((await view()).graph.loading, true);
+  await waitFor(async () => (await view()).graph.indexed === 1, { what: 'the code graph' });
+
+  const bob = dev('bob');
+  await bob.hook('SessionStart');
+  writeFileSync(join(bob.clone, FILE), TEXT.replace('b = 1', 'b = 2'));
+  const alice = dev('alice', world.dir + '/seed');
+  await alice.hook('SessionStart');
+  await bob.hook('PostToolUse', edit('b = 1', 'b = 2'));
+  await waitFor(async () => (await alice.who()).peers[0]?.lights[0]?.symbols?.[0] === 'b', { what: 'the names of what changed' });
+});
+
+test('the relay shows the branch of a checkout that has only said hello', async (t) => {
+  const { relay } = await start(t, []);
+  const open = async (clientId, branch) => {
+    const ws = new WebSocket(relay.url);
+    const got = [];
+    ws.addEventListener('message', ({ data }) => got.push(JSON.parse(data)));
+    await new Promise((resolve) => ws.addEventListener('open', resolve));
+    t.after(() => ws.close());
+    ws.send(JSON.stringify({ t: 'hello', v: 1, room: 'a'.repeat(32), token: 'tok', clientId, user: clientId, branch }));
+    await waitFor(() => got.some((message) => message.t === 'welcome'), { what: 'the welcome' });
+    return got;
+  };
+  const first = await open('client-0001');
+  await open('client-0002', 'feat/\u0000two');
+  const { peer } = await waitFor(() => first.find((message) => message.t === 'presence'), { what: 'the newcomer' });
+  assert.equal(peer.branch, 'feat/ two');
+});
+
+test('a worktree whose main clone was renamed is no checkout, and does not make its folder again', async (t) => {
+  const { world, dev } = await start(t, ['alice']);
+  const tree = join(world.dir, 'tree');
+  await git(world.clones.alice, 'worktree', 'add', '-q', '-b', 'one', tree, 'main');
+  assert.equal(findRepo(tree)?.root, tree);
+  renameSync(world.clones.alice, join(world.dir, 'renamed'));
+  assert.equal(findRepo(join(tree, 'src')), null);
+  await dev('alice', tree).hook('PostToolUse', { tool: 'Bash' });
+  assert.equal(existsSync(world.clones.alice), false);
+  rmSync(tree, { recursive: true });
+});

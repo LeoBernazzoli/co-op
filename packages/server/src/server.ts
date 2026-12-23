@@ -14,6 +14,7 @@ import {
   sanitizePlanUpdate,
   sanitizePresenceUpdate,
   sanitizeUser,
+  text,
   type ClientMessage,
   type BuiltOn,
   type Decision,
@@ -515,7 +516,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       const presence: Presence = {
         clientId: member.clientId,
         user,
-        branch: previous?.branch ?? '',
+        branch: previous?.branch || text(msg.branch, LIMITS.maxBranchLength),
         what: previous?.what ?? '',
         lights: previous?.lights ?? [],
         ...(previous?.code ? { code: true } : {}),
