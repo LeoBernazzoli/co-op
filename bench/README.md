@@ -252,6 +252,8 @@ Results on 2026-12-23 after #149 and #150, Apple M2 Pro, 12 cores, 16 GB, Node.j
 
 Before #149 and #150, on the same machine and day: with 6 / 1 / 4, 137 / 147 ms for an edit of the shared file, 292 / 318 after it, 161 / 162 at the end of a turn, and 157 / 188 at the end of a turn `apart`; with 50 / 1 / 48, 133 / 141, 285 / 292, 163 / 167 and 158 / 164. The code graph is loaded once: that wait of about 60 ms was in the first edit, and is now in the first prompt.
 
+Since then a hook no longer loads `node:http`: 40 calls each in turns on that machine, a read with nothing to say took 44 ms (median; 42 the fastest) instead of 54 (52), an empty process 24 (23).
+
 After #151, against the same commit without it, one after the other on the same day:
 
 | 50 people | before | after |

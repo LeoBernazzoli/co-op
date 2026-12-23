@@ -10,7 +10,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, lstatSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { basename, dirname, extname, join } from 'node:path';
 import {
@@ -3726,6 +3726,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return joining;
   };
 
+  // Loaded here and not at the top: every hook reads this file, and none needs it.
+  const { createServer } = await import('node:http');
   const http = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const route = `${req.method} ${url.pathname}`;
