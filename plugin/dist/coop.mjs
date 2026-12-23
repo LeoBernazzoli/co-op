@@ -177,7 +177,7 @@ function sanitizeCodeReply(raw) {
 // packages/daemon/src/client.ts
 import { spawn } from "node:child_process";
 import { closeSync, openSync, readFileSync as readFileSync4 } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { connect as connect2 } from "node:net";
 
 // packages/daemon/src/config.ts
 import { createHash as createHash2 } from "node:crypto";
@@ -1083,7 +1083,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+6f5c039f04" : "dev";
+var BUILD = true ? "1.4.1+929404467d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1164,35 +1164,31 @@ function readState(repo) {
 }
 function request(state, method, path, body, timeoutMs) {
   return new Promise((resolve5, reject) => {
-    const payload = body === void 0 ? void 0 : JSON.stringify(body);
-    const req = httpRequest(
-      {
-        host: "127.0.0.1",
-        port: state.port,
-        method,
-        path,
-        timeout: timeoutMs,
-        headers: {
-          "x-coop-secret": state.secret,
-          ...payload ? { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } : {}
-        }
-      },
-      (res) => {
-        const chunks = [];
-        res.on("data", (chunk) => chunks.push(chunk));
-        res.on("end", () => {
-          if (res.statusCode !== 200) return reject(new Error(`daemon answered ${res.statusCode}`));
-          try {
-            resolve5(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-          } catch (error) {
-            reject(error);
-          }
-        });
+    const payload = body === void 0 ? "" : JSON.stringify(body);
+    const socket = connect2({ host: "127.0.0.1", port: state.port, timeout: timeoutMs });
+    const chunks = [];
+    socket.on("data", (chunk) => chunks.push(chunk));
+    socket.on("end", () => {
+      const answer = Buffer.concat(chunks).toString("utf8");
+      const status3 = /^HTTP\/1\.\d (\d+)/.exec(answer)?.[1];
+      if (status3 !== "200") return reject(new Error(`daemon answered ${status3 ?? "nothing"}`));
+      try {
+        resolve5(JSON.parse(answer.slice(answer.indexOf("\r\n\r\n"))));
+      } catch (error) {
+        reject(error);
       }
+    });
+    socket.on("timeout", () => socket.destroy(new Error("daemon timed out")));
+    socket.on("error", reject);
+    socket.write(
+      `${method} ${path} HTTP/1.0\r
+host: 127.0.0.1:${state.port}\r
+x-coop-secret: ${state.secret}\r
+content-type: application/json\r
+content-length: ${Buffer.byteLength(payload)}\r
+\r
+${payload}`
     );
-    req.on("timeout", () => req.destroy(new Error("daemon timed out")));
-    req.on("error", reject);
-    req.end(payload);
   });
 }
 var ORIGINS = ["start", "hook", "command"];
@@ -1303,7 +1299,6 @@ function symbolsAt(info, ranges, limit = 24) {
 // packages/daemon/src/daemon.ts
 import { createHash as createHash5, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync as existsSync3, lstatSync as lstatSync2, readFileSync as readFileSync7, rmSync as rmSync4, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
-import { createServer } from "node:http";
 import { basename as basename2, dirname as dirname3, extname, join as join9 } from "node:path";
 
 // packages/graph/src/resolve.ts
@@ -3934,7 +3929,7 @@ async function runDaemon(repo, origin) {
   let graphSyncedAt = 0;
   let planVersion = 0;
   let lastPlanPublished = "";
-  let lastActivity = Date.now();
+  let idleMinutes = 0;
   const serverNow = () => Date.now() + clockOffset;
   const memoryPath = join9(stateDir(repo), "memory.json");
   const remember = () => {
@@ -4001,8 +3996,8 @@ async function runDaemon(repo, origin) {
     if (relay.send({ t: "presence", ...update, version: ++version })) lastPublished = body;
   };
   const publishPlan = () => {
-    if (!relay?.connected || !config?.sharePlan) return;
-    const update = ownPlan ? { title: ownPlan.title || (ownPlan.tasks.length ? "Task list" : ""), text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : { title: "", text: "", tasks: [], nodes: [] };
+    if (!relay?.connected) return;
+    const update = ownPlan && config?.sharePlan ? { title: ownPlan.title || (ownPlan.tasks.length ? "Task list" : ""), text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : { title: "", text: "", tasks: [], nodes: [] };
     const body = JSON.stringify(update);
     if (body === lastPlanPublished) return;
     if (relay.send({ t: "plan", ...update, version: ++planVersion })) lastPlanPublished = body;
@@ -6220,7 +6215,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     relayProblem: relayProblem(),
     now: serverNow(),
     own: own.lights,
-    ownPlan: ownPlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
+    ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
     peers: [...peers.values()],
     plans: [...plans.values()],
     notes: noteHistory,
@@ -6352,6 +6347,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     });
     return joining;
   };
+  const { createServer } = await import("node:http");
   const http = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const route = `${req.method} ${url.pathname}`;
@@ -6380,7 +6376,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       res.writeHead(403).end();
       return;
     }
-    lastActivity = Date.now();
+    if (key3 === secret) idleMinutes = 0;
     void (async () => {
       try {
         if (route === "GET /ping") reply(res, { ok: true, build: BUILD, settings: settings2, origin });
@@ -6479,7 +6475,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   setInterval(() => {
     const owner = readState(repo);
     if (owner?.pid !== process.pid) shutdown(true);
-    else if (Date.now() - lastActivity > IDLE_EXIT_MS) shutdown();
+    else if (++idleMinutes > IDLE_EXIT_MS / 6e4) shutdown();
   }, 6e4);
 }
 
