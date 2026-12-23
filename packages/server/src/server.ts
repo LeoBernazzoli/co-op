@@ -66,7 +66,7 @@ const LIVENESS_MS = 30_000;
 const REMOVED_MS = 1_000;
 const SWEEP_MS = 5 * 60_000;
 const HOUR_MS = 3_600_000;
-/** A checkout the relay has not seen gets the notes to everyone of this long; the ones to its user, all that are kept. */
+/** A checkout the relay does not know gets the notes to everyone of this long; the ones to its user, all that are kept. */
 const NEWCOMER_NOTES_MS = 24 * HOUR_MS;
 /** What may wait for a client that reads too slowly, or not at all. Past it the client is dropped: it comes back to a fresh board. */
 const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
@@ -178,6 +178,13 @@ class Store {
         client_id TEXT NOT NULL,
         PRIMARY KEY (note_id, client_id)
       );
+      -- Checkouts taken off the board, by when: one that is back is not new for as long as notes are kept.
+      CREATE TABLE IF NOT EXISTS left_board (
+        room TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (room, client_id)
+      );
       CREATE TABLE IF NOT EXISTS decision (
         id TEXT PRIMARY KEY,
         room TEXT NOT NULL,
@@ -227,6 +234,7 @@ class Store {
   expirePresence(cutoff: number): { room: string; clientId: string }[] {
     const rows = this.db.prepare('SELECT room, client_id FROM presence WHERE online = 0 AND updated_at < ?').all(cutoff);
     for (const row of rows) {
+      this.db.prepare('INSERT OR REPLACE INTO left_board (room, client_id, at) VALUES (?, ?, ?)').run(row.room as string, row.client_id as string, Date.now());
       this.db.prepare('DELETE FROM presence WHERE room = ? AND client_id = ?').run(row.room as string, row.client_id as string);
       this.db.prepare('DELETE FROM plan WHERE room = ? AND client_id = ?').run(row.room as string, row.client_id as string);
     }
@@ -275,6 +283,15 @@ class Store {
       .map(noteFromRow);
   }
 
+  /** Whether a checkout that is not on the board was here before. By its notes too: older relays did not keep who left. */
+  wasHere(room: string, clientId: string): boolean {
+    return (
+      this.db
+        .prepare('SELECT 1 FROM left_board WHERE room = ? AND client_id = ? UNION ALL SELECT 1 FROM delivery d JOIN note n ON n.id = d.note_id WHERE n.room = ? AND d.client_id = ? LIMIT 1')
+        .get(room, clientId, room, clientId) !== undefined
+    );
+  }
+
   /** Notes to everyone from before `cutoff` are not news to this checkout. */
   skipOldNotes(room: string, clientId: string, cutoff: number): void {
     this.db.prepare("INSERT OR IGNORE INTO delivery (note_id, client_id) SELECT id, ? FROM note WHERE room = ? AND to_user = '@all' AND at < ?").run(clientId, room, cutoff);
@@ -288,6 +305,7 @@ class Store {
   expireNotes(cutoff: number): void {
     this.db.prepare('DELETE FROM delivery WHERE note_id IN (SELECT id FROM note WHERE at < ?)').run(cutoff);
     this.db.prepare('DELETE FROM note WHERE at < ?').run(cutoff);
+    this.db.prepare('DELETE FROM left_board WHERE at < ?').run(cutoff);
   }
 
   listDecisions(room: string): Decision[] {
@@ -453,7 +471,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         online: true,
         updatedAt: now,
       };
-      if (!previous) store.skipOldNotes(member.room, member.clientId, now - NEWCOMER_NOTES_MS);
+      if (!previous && !store.wasHere(member.room, member.clientId)) store.skipOldNotes(member.room, member.clientId, now - NEWCOMER_NOTES_MS);
       tellPresence(member.room, presence, previous);
       send(ws, {
         t: 'welcome',

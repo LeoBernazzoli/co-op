@@ -10,6 +10,7 @@ import WebSocketClient from 'ws';
 import { repoKey, roomFor } from '../packages/daemon/src/git.ts';
 import { describeNotes, gateEdit, gatePlan, hitsOn, newSessionState, noteRead } from '../packages/daemon/src/policy.ts';
 import { Relay } from '../packages/daemon/src/relay.ts';
+import { startServer } from '../packages/server/src/server.ts';
 import { LIMITS, PROTOCOL_VERSION } from '../packages/protocol/src/index.ts';
 import { developer, git, makeWorld, removeTree, startRelay, waitFor } from './helpers.mjs';
 
@@ -305,6 +306,44 @@ test('a new checkout gets the last day of notes to everyone, and past 2,000 deci
   const kept = (await speak(again, 'carol')).welcome.decisions;
   assert.equal(kept.length, LIMITS.maxDecisionsPerRoom);
   assert.equal(kept.at(-1).id, 'decision-new');
+});
+
+test('a checkout back after its lights expired is not a new one: it gets the notes to everyone it missed', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const dir = mkdtempSync(join(tmpdir(), 'coop-test-'));
+  const dbPath = join(dir, 'relay.db');
+  const start = async () => {
+    const server = await startServer({ port: 0, host: '127.0.0.1', token: TOKEN, dbPath, offlineTtlMs: 1 });
+    return { url: `ws://127.0.0.1:${server.port}`, close: server.close };
+  };
+  const change = (act) => {
+    const db = new DatabaseSync(dbPath);
+    const result = act(db);
+    db.close();
+    return result;
+  };
+  const sweep = () => t.mock.timers.tick(5 * 60_000);
+  const rows = (table) => change((db) => db.prepare(`SELECT client_id FROM ${table} ORDER BY client_id`).all().map((row) => row.client_id));
+  let relay = await start();
+  t.after(async () => (await relay.close(), removeTree(dir)));
+  for (const user of ['amy', 'ann', 'old']) (await speak(relay, user)).ws.close();
+  await waitFor(() => (sweep(), rows('presence').length === 0), { what: 'the three to be off the board' });
+  await relay.close();
+
+  change((db) => {
+    const note = db.prepare("INSERT INTO note (id, room, from_user, from_client, to_user, about, text, at) VALUES (?, ?, 'bob', 'client-bob', '@all', '', 'text', ?)");
+    for (const [id, hours] of [['told', 72], ['friday', 48]]) note.run(id, 'c'.repeat(32), Date.now() - hours * 3_600_000);
+    // Ann as a relay from before left her: known only by a note she was told.
+    db.exec("DELETE FROM left_board WHERE client_id = 'client-ann'; INSERT INTO delivery VALUES ('told', 'client-ann')");
+    db.prepare("UPDATE left_board SET at = ? WHERE client_id = 'client-old'").run(Date.now() - LIMITS.noteTtlMs - 1);
+  });
+  relay = await start();
+  sweep();
+  assert.deepEqual(rows('left_board'), ['client-amy'], 'kept no longer than notes are');
+  const notes = async (user) => (await speak(relay, user)).welcome.notes.map(({ id }) => id);
+  assert.deepEqual(await notes('amy'), ['told', 'friday']);
+  assert.deepEqual(await notes('ann'), ['friday']);
+  assert.deepEqual(await notes('new'), []);
 });
 
 test('a checkout that takes changes is sent only what changed, and one from before it the whole board', async (t) => {
