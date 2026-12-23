@@ -568,7 +568,7 @@ test('tsconfig: a relative extends is followed, the child wins, and a file takes
     writeFileSync(join(root, path), text);
   }
   const aliases = loadAliases(root, Object.keys(configs));
-  assert.deepEqual({ ...aliases, nested: undefined, modules: undefined }, { baseUrl: '.', paths: [{ prefix: '@/', suffix: '', exact: false, targets: ['src/*'] }], nested: undefined, modules: undefined });
+  assert.deepEqual({ ...aliases, nested: undefined, packages: undefined, modules: undefined }, { baseUrl: '.', paths: [{ prefix: '@/', suffix: '', exact: false, targets: ['src/*'] }], nested: undefined, packages: undefined, modules: undefined });
   assert.deepEqual(aliases.nested.map(([dir]) => dir), ['packages/api', 'packages/ui']);
 
   const code = new CodeGraph();
@@ -601,6 +601,45 @@ test('tsconfig: one that only references others takes the paths of the first bes
   assert.equal(money({ ...app, 'web/tsconfig.json': `{ "files": [], ${references} }` }), 'web/src/money.ts');
   assert.equal(money({ ...app, 'web/tsconfig.json': `{ "compilerOptions": { "baseUrl": "." }, ${references} }` }), null, 'its own come first');
   assert.equal(money({ ...app, 'web/tsconfig.json': '{ "references": [{ "path": "../lib/tsconfig.json" }] }', 'lib/tsconfig.json': `{ ${paths} }` }), null, 'one of another folder is for the files there');
+});
+
+test('an import by the name of a package of the repository leads to its sources (#217)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = {
+    'package.json': '{ "name": "acme", "main": "index.js" }',
+    'index.js': '',
+    'packages/ui/package.json': '{ "name": "@acme/ui", "exports": { ".": { "types": "./dist/index.d.ts", "import": "./src/main.ts" }, "./theme": "./src/styles/theme.ts", "./icons/*": "./src/svg/*.tsx" } }',
+    'packages/ui/src/main.ts': '',
+    'packages/ui/src/index.ts': '',
+    'packages/ui/src/button.tsx': '',
+    'packages/ui/src/styles/theme.ts': '',
+    'packages/ui/src/svg/plus.tsx': '',
+    'packages/built/package.json': '{ "name": "built", "main": "dist/index.js", "exports": "./dist/index.js" }',
+    'packages/built/src/index.ts': '',
+    'packages/plain/package.json': '{ "name": "@acme/plain" }',
+    'packages/plain/index.js': '',
+    'packages/odd/package.json': '{ "name": 3, "exports": null }',
+    'packages/broken/package.json': '{{ name }}',
+    'examples/deep/ui/package.json': '{ "name": "@acme/ui" }',
+    'examples/deep/ui/index.ts': '',
+    'apps/web/tsconfig.json': '{ "compilerOptions": { "paths": { "built": ["./src/mine.ts"] } } }',
+    'apps/web/src/mine.ts': '',
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  const aliases = loadAliases(root, Object.keys(files));
+  const resolve = (specifier, from = 'apps/web/src/a.ts') => resolveAmong(from, specifier, new Set(Object.keys(files)), aliases);
+  assert.equal(resolve('@acme/ui'), 'packages/ui/src/main.ts');
+  assert.equal(resolve('@acme/ui/button'), 'packages/ui/src/button.tsx');
+  assert.equal(resolve('@acme/ui/theme'), 'packages/ui/src/styles/theme.ts');
+  assert.equal(resolve('@acme/ui/icons/plus'), 'packages/ui/src/svg/plus.tsx');
+  assert.equal(resolve('@acme/plain'), 'packages/plain/index.js');
+  assert.equal(resolve('built', 'packages/ui/src/main.ts'), 'packages/built/src/index.ts', 'dist is not in git');
+  assert.equal(resolve('built'), 'apps/web/src/mine.ts', 'the paths of a tsconfig come first');
+  for (const other of ['@acme/ui-kit', '@acme', 'acme', 'react', 'constructor', '3']) assert.equal(resolve(other), null, other);
 });
 
 const GO = {
