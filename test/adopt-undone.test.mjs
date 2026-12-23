@@ -1,7 +1,7 @@
 // The record of what a branch took from a teammate stays true (#187): when git undoes it, when the branch gets
 // another name, during a rebase, and when the teammate is on another branch for a moment.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { GONE, isUndone, movedAway, undonePart } from '../packages/daemon/src/stack.ts';
@@ -370,4 +370,31 @@ test('a second adoption that git undid leaves the first one, and nothing of the 
   assert.equal(result.status, 'done', JSON.stringify(result));
   assert.equal(w.read(bob, LIST), last.replace('  second,\n', '  secondOfBob,\n'));
   assert.deepEqual(await w.stack(bob), {});
+});
+
+test('two branches with a commit in common are merged from there, as coop merge-check does (#200)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  // Bob goes on from a commit that alice pushed, and each adds a line next to a line of it.
+  const common = FILES[LIST].replace('  second,\n', '  secondOfAll,\n').replace('  fourth,\n', '  fourthOfAll,\n');
+  await w.write(alice, LIST, common);
+  await w.commit(alice);
+  await git(alice.clone, 'push', '-q', 'origin', 'HEAD:shared');
+  await g('fetch', '-q');
+  await g('reset', '-q', '--hard', 'origin/shared');
+  const hers = common.replace('  first,\n', '  firstOfAlice,\n');
+  await w.write(bob, LIST, common.replace('  fifth,\n', '  fifthOfBob,\n'));
+  await w.write(alice, LIST, hers);
+  await waitFor(async () => (await bob.who()).peers.find((peer) => peer.user === 'alice')?.commits?.length === 1, { what: "alice's commit on the board" });
+  assert.match((await bob.coop('merge-check', LIST)).stdout, /merges cleanly/);
+  // A version of the file that cannot be read is not a file that was not there.
+  const blob = (await g('rev-parse', `HEAD:${LIST}`)).trim();
+  const object = join(bob.clone, '.git/objects', blob.slice(0, 2), blob.slice(2));
+  renameSync(object, `${object}.away`);
+  assert.match((await bob.coop('adopt', LIST, '--from', 'alice')).stderr, /cannot read src\/list\.ts at [0-9a-f]{10}/);
+  renameSync(`${object}.away`, object);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  assert.equal(w.read(bob, LIST), hers.replace('  fifth,\n', '  fifthOfBob,\n'));
+  assert.deepEqual(await w.own(bob), ['-  fifth,', '+  fifthOfBob,']);
 });

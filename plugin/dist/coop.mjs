@@ -1083,7 +1083,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+65f3b89bf5" : "dev";
+var BUILD = true ? "1.4.0+8c41e2d54a" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5481,7 +5481,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const before = stack.adopted(branch).find((item) => item.path === path);
         const previous = before ? stack.snapshot(before.baseHash) : null;
         if (before && previous === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who3);
-        const base = before ? asFile(previous) : atFork;
+        const shared2 = before ? void 0 : sharedCommit(peer);
+        const atShared = shared2 ? await adoptionFile(shared2, path) : atFork;
+        if (atShared === void 0) return fail(`cannot read ${path} at ${shared2.slice(0, 10)}, a commit both branches have: nothing was taken`, who3);
+        let base = before ? asFile(previous) : atShared;
+        if (shared2 && atFork !== ancestor && atFork !== null && ancestor !== null && atShared !== null) {
+          const aligned = await mergeFile(atFork, ancestor, atShared);
+          if (!aligned.conflicts) base = aligned.merged;
+        }
         const under = [...reply2.under ?? []];
         if (common === fork && peerFork !== fork) {
           const atTheirs = await adoptionFile(peerFork, path);
