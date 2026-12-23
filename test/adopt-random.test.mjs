@@ -27,6 +27,7 @@ test('random stories of adopting, undoing, landing and restacking lose and doubl
   const count = {};
   const seen = (what) => (count[what] = (count[what] ?? 0) + 1);
   for (let round = 0; round === 0 || Date.now() < until; round++) {
+    seen('stories');
     const roundSeed = SEED + round;
     await story(w, seed, round, random(roundSeed), seen, `seed ${roundSeed}`);
   }
