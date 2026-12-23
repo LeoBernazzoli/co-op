@@ -37,7 +37,7 @@ import {
 import { ping, readState, type Origin } from './client.ts';
 import { BUILD, resolveConfig, settingsDigest, type Config } from './config.ts';
 import { TOP_LEVEL, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap, type ImportInfo } from '@coop/graph/model';
-import { byNamespace, movesFreely, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
+import { byNamespace, holdsModule, movesFreely, packageFolder, resolveAmong, rewrites } from '@coop/graph/resolve';
 import { LocalGraph, loadAliases } from './codegraph.ts';
 import {
   baseCommit,
@@ -2340,7 +2340,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const misfit = async (graph: LocalGraph, file: { path: string; text: string }, source: string, was: string, now: string, uses: ImportInfo[], peer?: Presence, deadline?: Promise<void>): Promise<{ missing: string[]; gained: Map<string, string[]> }> => {
     const missing = graph.removed(source, was, now, uses);
     const gained = graph.gained(source, was, now, uses);
-    if (!(movesFreely(source) || source.endsWith('.rs')) || (!missing.length && !gained.size)) return { missing, gained };
+    if (!movesFreely(source) || (!missing.length && !gained.size)) return { missing, gained };
     const theirs = new Map<string, string | null>();
     const hit = uses.filter((item) => missing.includes(item.imported) || gained.has(item.imported));
     const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name), ...(item.heir?.bases ?? [])]).map(rootSymbol));
@@ -2353,6 +2353,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const anywhere = !source.endsWith('.go');
     const asked = (peer?.lights ?? []).filter((light) => {
       if (light.kind !== 'edit' || (extname(light.path) !== extname(source) && !rewrites(light.path, source)) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
+      // Rust: the modules a path goes through say what is in them.
+      if (source.endsWith('.rs') && (holdsModule(light.path, source) || hit.some((item) => graph.code.resolve(file.path, item.from) === light.path))) return true;
       return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || (anywhere && lasts.has(lastOf(name))) || (hidden && !name.includes('.') && !graph.code.has(light.path)));
     });
     const unknown = { missing: [], gained: new Map<string, string[]>() };

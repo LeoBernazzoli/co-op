@@ -27,13 +27,19 @@ export interface GoModule {
 /** Java and C# name a namespace, which no path tells: see `declarers` in graph.ts. */
 export const byNamespace = (path: string): boolean => /\.(java|cs)$/.test(path);
 /** What a file no longer has may be in another one, with nothing to change where it is used. */
-export const movesFreely = (path: string): boolean => path.endsWith('.go') || byNamespace(path);
+export const movesFreely = (path: string): boolean => /\.(go|rs)$/.test(path) || byNamespace(path);
 
 /** Languages the graph does not read whose types Java and C# use as their own. */
 const SAME_PLATFORM: Record<string, RegExp> = { '.java': /\.(kt|scala|groovy)$/, '.cs': /\.razor$/ };
 /** Whether `path` may be the Java or C# file `source` written again in such a language, in any folder. `Level.razor.cs` is a part of `Level.razor`. */
 export const rewrites = (path: string, source: string): boolean =>
   SAME_PLATFORM[posix.extname(source)]?.test(path) === true && posix.basename(path).split('.')[0] === posix.basename(source).split('.')[0];
+
+/** Rust: whether `path` may be the module that `source` is, or one around it: `a.rs` and `a/mod.rs` for `a/b.rs`. */
+export const holdsModule = (path: string, source: string): boolean => {
+  const module = (file: string) => file.replace(/(^|\/)(mod|lib|main)\.rs$|\.rs$/, '/').replace(/^\//, '');
+  return module(source).startsWith(module(path));
+};
 
 /** The folder of a file, as the graph writes the package that a folder is: `internal/stock/`, `./` for the root. */
 export const packageFolder = (path: string): string => posix.join(posix.dirname(path), '/');

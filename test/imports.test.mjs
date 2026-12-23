@@ -622,3 +622,30 @@ for (const [language, { files, his, fits, breaks, said }] of Object.entries(HEIR
     for (const name of said) assert.match(context, name);
   });
 }
+
+test('Rust: a module that is gone takes its names with it, one that only moved or is passed on does not (#140)', async (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "shed"\n',
+    'src/lib.rs': 'pub mod desk;\npub mod store;\npub mod till;\npub mod kit;\n',
+    'src/desk.rs': '\n',
+    'src/store.rs': 'mod level;\nmod page;\npub use level::Level;\npub use page::Page;\n',
+    'src/store/level.rs': 'pub struct Level;\n',
+    'src/store/page.rs': 'pub struct Page;\n',
+    'src/till.rs': 'pub fn open() {}\n',
+    'src/kit.rs': 'pub fn tidy() {}\n',
+  };
+  // `kit.rs` becomes `kit/mod.rs`, `Page` comes from another module, `till.rs` and `Level` are gone.
+  const his = { 'src/lib.rs': 'pub mod desk;\npub mod store;\npub mod kit;\n', 'src/store.rs': 'mod sheet;\npub use sheet::Page;\n', 'src/store/sheet.rs': 'pub struct Page;\n', 'src/store/level.rs': null, 'src/store/page.rs': null, 'src/till.rs': null, 'src/kit.rs': null, 'src/kit/mod.rs': 'pub fn tidy() {}\n' };
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  await put(bob, his);
+  await sees(alice, his);
+  assert.equal(await propose('src/desk.rs', 'use crate::{kit, store::Page};\n\npub fn desk(page: Page) { kit::tidy(); }\n'), '');
+  const uses = 'use crate::store::Level;\nuse crate::till::open;\n\npub fn desk(level: Level) { open(); }\n';
+  const context = await propose('src/desk.rs', uses);
+  for (const name of [/`Level`, which bob's unmerged src\/store\/level\.rs no longer has/, /`open`, which bob's unmerged src\/till\.rs no longer has/]) assert.match(context, name);
+  // The other side: his file is here, and uses a module that goes.
+  await put(alice, { 'src/kit.rs': null, 'src/lib.rs': files['src/lib.rs'].replace('pub mod kit;\n', '') });
+  await put(bob, { ...Object.fromEntries(Object.entries(files).filter(([path]) => path !== 'src/desk.rs')), 'src/kit/mod.rs': null, 'src/store/sheet.rs': null, 'src/desk.rs': 'pub fn desk() { crate::kit::tidy(); }\n' }, 90);
+  await waitFor(async () => (await alice.who()).peers.some((p) => p.lights.length === 1));
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /src\/desk\.rs uses `tidy`, which your src\/kit\.rs no longer has/);
+});

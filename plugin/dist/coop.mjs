@@ -872,7 +872,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+12c060897e" : "dev";
+var BUILD = true ? "1.4.0+87edb22445" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1139,9 +1139,13 @@ import { basename as basename2, extname, join as join9 } from "node:path";
 // packages/graph/src/resolve.ts
 import { posix } from "node:path";
 var byNamespace = (path) => /\.(java|cs)$/.test(path);
-var movesFreely = (path) => path.endsWith(".go") || byNamespace(path);
+var movesFreely = (path) => /\.(go|rs)$/.test(path) || byNamespace(path);
 var SAME_PLATFORM = { ".java": /\.(kt|scala|groovy)$/, ".cs": /\.razor$/ };
 var rewrites = (path, source) => SAME_PLATFORM[posix.extname(source)]?.test(path) === true && posix.basename(path).split(".")[0] === posix.basename(source).split(".")[0];
+var holdsModule = (path, source) => {
+  const module = (file) => file.replace(/(^|\/)(mod|lib|main)\.rs$|\.rs$/, "/").replace(/^\//, "");
+  return module(source).startsWith(module(path));
+};
 var packageFolder = (path) => posix.join(posix.dirname(path), "/");
 function goPackage(from, specifier, modules = []) {
   const moduleOf = (path) => modules.find(({ dir }) => dir === "." || path.startsWith(`${dir}/`));
@@ -1569,7 +1573,7 @@ var LocalGraph = class _LocalGraph {
   imports(path, text2, also = []) {
     if (path.endsWith(".go")) return this.goImports(path, text2, also);
     if (byNamespace(path)) return this.typeImports(path, text2, also);
-    if (path.endsWith(".rs")) return this.rustImports(path, text2);
+    if (path.endsWith(".rs")) return this.rustImports(path, text2, also);
     const result = /* @__PURE__ */ new Map();
     const add = (source, item) => {
       if (!result.has(source)) result.set(source, []);
@@ -1587,11 +1591,13 @@ var LocalGraph = class _LocalGraph {
     return result;
   }
   /** Rust: the same; a name that a module only passes on (`pub use store::Loan`) is asked of the file that declares it. */
-  rustImports(path, text2) {
+  rustImports(path, text2, also) {
     const result = /* @__PURE__ */ new Map();
+    const before = [...also].filter((file) => file.endsWith(".rs") && !this.graph.has(file));
+    const among = before.length ? /* @__PURE__ */ new Set([...this.known, ...before]) : void 0;
     for (const item of this.inspect(path, text2, "imports")?.imports ?? []) {
-      const source = this.graph.resolve(path, item.from);
-      if (!source || this.graph.resolve(path, `${item.from}::${item.imported}`)) continue;
+      const source = this.graph.resolve(path, item.from, among);
+      if (!source || this.graph.resolve(path, `${item.from}::${item.imported}`, among)) continue;
       const root = rootSymbol(item.imported);
       const origin = this.graph.origin(source, root);
       const at = origin.symbol ? origin.path : source;
@@ -1720,7 +1726,23 @@ var LocalGraph = class _LocalGraph {
         const all = [.../* @__PURE__ */ new Set([source, ...theirs.keys()])].filter((file) => file.endsWith(".rs") && file !== path).map((file) => ({ file, one: versionsOf(file) }));
         if (all.some(({ one }) => one.includes(null))) return [];
         const read = all.flatMap(({ file, one }) => one.map((each) => ({ file, one: each })));
-        return asks ? names : names.filter((name) => this.rustSettled(name, path, source, uses, read));
+        const before = /* @__PURE__ */ new Set([...this.known, source]);
+        const isHere = (file) => theirs.get(file) != null || (!theirs.has(file) || changed.has(file)) && existsSync2(join5(this.repo.root, file));
+        const now = new Set(before);
+        for (const file of [source, ...changed, ...theirs.keys()]) isHere(file) ? now.add(file) : now.delete(file);
+        const stands = (at, from, name, depth = 0) => {
+          const found = this.graph.resolve(at, from, now);
+          if (found && now.has(found)) {
+            const text3 = theirs.get(found) ?? readFileSync4(join5(this.repo.root, found), "utf8");
+            const one = this.inspect(found, text3, "exports");
+            if (!one || one.broken || one.namedExports?.has("*") || one.symbols.some((symbol) => symbol.name === name)) return true;
+            return one.imports.some((item) => item.local === name && (item.imported === "*" || depth > 5 || stands(found, item.from, item.imported, depth + 1)));
+          }
+          if (!this.graph.resolve(at, from, before)) return true;
+          const cut = from.lastIndexOf("::");
+          return cut > 0 && depth <= 5 && stands(at, from.slice(0, cut), from.slice(cut + 2), depth + 1);
+        };
+        return asks ? names : names.filter((name) => this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported)));
       }
       if (types) {
         const again = asks || versionsOf(source).length ? [] : [.../* @__PURE__ */ new Set([...this.known, ...changed, ...theirs.keys()])].filter((file) => rewrites(file, source)).flatMap((file) => {
@@ -1754,11 +1776,11 @@ var LocalGraph = class _LocalGraph {
     }
   }
   /** Rust: the same for one name. What a path names is in that file or nowhere; but a type may have a function from an `impl` in another file, or a member through a trait, a `Deref` or a macro. */
-  rustSettled(name, path, source, uses, versions) {
+  rustSettled(name, source, uses, versions, stands) {
     if (uses.some((item) => item.imported === name && item.heir && name.includes("."))) return versions.some(({ file, one }) => file === source && one.symbols.some((symbol) => symbol.name === rootSymbol(name) && symbol.kind === "interface"));
     const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf(".") + 1)];
     const has = (one, name2) => one.symbols.some((symbol) => symbol.name === name2);
-    if (type === name) return uses.some((item) => item.imported === name && this.graph.resolve(path, item.from) === source) || !versions.some(({ file, one }) => file !== source && has(one, name));
+    if (type === name) return uses.some((item) => item.imported === name && !stands(item));
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
     if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) || one.symbols.some((owner) => owner.kind === "interface" && has(one, `${owner.name}.${last}`)))) return false;
     const traits = versions.flatMap(({ one }) => one.bases?.[type] ?? []).filter((trait) => !PLAIN_TRAITS.test(trait));
@@ -4482,7 +4504,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const misfit2 = async (graph2, file, source, was, now, uses, peer, deadline) => {
     const missing = graph2.removed(source, was, now, uses);
     const gained = graph2.gained(source, was, now, uses);
-    if (!(movesFreely(source) || source.endsWith(".rs")) || !missing.length && !gained.size) return { missing, gained };
+    if (!movesFreely(source) || !missing.length && !gained.size) return { missing, gained };
     const theirs = /* @__PURE__ */ new Map();
     const hit = uses.filter((item) => missing.includes(item.imported) || gained.has(item.imported));
     const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name), ...item.heir?.bases ?? []]).map(rootSymbol));
@@ -4493,6 +4515,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const anywhere = !source.endsWith(".go");
     const asked = (peer?.lights ?? []).filter((light) => {
       if (light.kind !== "edit" || extname(light.path) !== extname(source) && !rewrites(light.path, source) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
+      if (source.endsWith(".rs") && (holdsModule(light.path, source) || hit.some((item) => graph2.code.resolve(file.path, item.from) === light.path))) return true;
       return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || anywhere && lasts.has(lastOf(name)) || hidden && !name.includes(".") && !graph2.code.has(light.path));
     });
     const unknown = { missing: [], gained: /* @__PURE__ */ new Map() };

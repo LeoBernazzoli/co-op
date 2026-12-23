@@ -292,7 +292,7 @@ export class LocalGraph {
   imports(path: string, text: string, also: Iterable<string> = []): Map<string, ImportInfo[]> {
     if (path.endsWith('.go')) return this.goImports(path, text, also);
     if (byNamespace(path)) return this.typeImports(path, text, also);
-    if (path.endsWith('.rs')) return this.rustImports(path, text);
+    if (path.endsWith('.rs')) return this.rustImports(path, text, also);
     const result = new Map<string, ImportInfo[]>();
     const add = (source: string, item: ImportInfo) => {
       if (!result.has(source)) result.set(source, []);
@@ -313,11 +313,13 @@ export class LocalGraph {
   }
 
   /** Rust: the same; a name that a module only passes on (`pub use store::Loan`) is asked of the file that declares it. */
-  private rustImports(path: string, text: string): Map<string, ImportInfo[]> {
+  private rustImports(path: string, text: string, also: Iterable<string>): Map<string, ImportInfo[]> {
     const result = new Map<string, ImportInfo[]>();
+    const before = [...also].filter((file) => file.endsWith('.rs') && !this.graph.has(file));
+    const among = before.length ? new Set([...this.known, ...before]) : undefined;
     for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
-      const source = this.graph.resolve(path, item.from);
-      if (!source || this.graph.resolve(path, `${item.from}::${item.imported}`)) continue;
+      const source = this.graph.resolve(path, item.from, among);
+      if (!source || this.graph.resolve(path, `${item.from}::${item.imported}`, among)) continue;
       const root = rootSymbol(item.imported);
       const origin = this.graph.origin(source, root);
       const at = origin.symbol ? origin.path : source;
@@ -458,7 +460,24 @@ export class LocalGraph {
         const all = [...new Set([source, ...theirs.keys()])].filter((file) => file.endsWith('.rs') && file !== path).map((file) => ({ file, one: versionsOf(file) }));
         if (all.some(({ one }) => one.includes(null))) return [];
         const read = all.flatMap(({ file, one }) => one.map((each) => ({ file, one: each as FileInfo })));
-        return asks ? names : names.filter((name) => this.rustSettled(name, path, source, uses, read));
+        const before = new Set([...this.known, source]);
+        const isHere = (file: string) => theirs.get(file) != null || ((!theirs.has(file) || changed.has(file)) && existsSync(join(this.repo.root, file)));
+        const now = new Set(before);
+        for (const file of [source, ...changed, ...theirs.keys()]) isHere(file) ? now.add(file) : now.delete(file);
+        const stands = (at: string, from: string, name: string, depth = 0): boolean => {
+          const found = this.graph.resolve(at, from, now);
+          if (found && now.has(found)) {
+            const text = theirs.get(found) ?? readFileSync(join(this.repo.root, found), 'utf8');
+            const one = this.inspect(found, text, 'exports');
+            if (!one || one.broken || one.namedExports?.has('*') || one.symbols.some((symbol) => symbol.name === name)) return true;
+            return one.imports.some((item) => item.local === name && (item.imported === '*' || depth > 5 || stands(found, item.from, item.imported, depth + 1)));
+          }
+          // A path that never led anywhere here is of another crate, or of a module that a macro declares.
+          if (!this.graph.resolve(at, from, before)) return true;
+          const cut = from.lastIndexOf('::');
+          return cut > 0 && depth <= 5 && stands(at, from.slice(0, cut), from.slice(cut + 2), depth + 1);
+        };
+        return asks ? names : names.filter((name) => this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported)));
       }
       if (types) {
         // The file is gone, but may have been written again in a language that is not read (#169).
@@ -495,13 +514,12 @@ export class LocalGraph {
   }
 
   /** Rust: the same for one name. What a path names is in that file or nowhere; but a type may have a function from an `impl` in another file, or a member through a trait, a `Deref` or a macro. */
-  private rustSettled(name: string, path: string, source: string, uses: ImportInfo[], versions: { file: string; one: FileInfo }[]): boolean {
+  private rustSettled(name: string, source: string, uses: ImportInfo[], versions: { file: string; one: FileInfo }[], stands: (item: ImportInfo) => boolean): boolean {
     // An `impl` writes what its trait declares and nothing else.
     if (uses.some((item) => item.imported === name && item.heir && name.includes('.'))) return versions.some(({ file, one }) => file === source && one.symbols.some((symbol) => symbol.name === rootSymbol(name) && symbol.kind === 'interface'));
     const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf('.') + 1)];
     const has = (one: FileInfo, name: string) => one.symbols.some((symbol) => symbol.name === name);
-    // Passed on by another module, which may take it from another file by now.
-    if (type === name) return uses.some((item) => item.imported === name && this.graph.resolve(path, item.from) === source) || !versions.some(({ file, one }) => file !== source && has(one, name));
+    if (type === name) return uses.some((item) => item.imported === name && !stands(item));
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
     if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) || one.symbols.some((owner) => owner.kind === 'interface' && has(one, `${owner.name}.${last}`)))) return false;
     // A trait gives more functions than an `impl` of it writes: those of one of this repository are known by name, of another (`Iterator`) not.
