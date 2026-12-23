@@ -149,6 +149,8 @@ const FOREWARNED_MS = 2 * 60_000;
 /** How long the end of a turn may wait for trial merges against teammates' versions as they are then. */
 const STOP_WAIT_MS = 3_500;
 const MAX_STOP_TRIALS = 12;
+/** How far two machines' clocks, both set by the relay's, can be apart for a file still to count as older than the moment it was taken. */
+const CLOCK_MARGIN_MS = 5_000;
 /** A teammate who changed no file for this long is taken to be done: until then, their own end of turn is where what does not fit is told. */
 const DONE_AFTER_MS = 60_000;
 /** How many files of each side `coop restack` reads to see whether the merged result fits together. */
@@ -2279,6 +2281,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const mayUse = (path: string): boolean => {
       return !graph?.code.file(path) || graph.code.reaches(path, mine);
     };
+    /** Nothing to compare: it is here as they have it, not touched since it was taken, or here from another teammate, and whether the two fit is between those branches. */
+    const settled = (peer: Presence, light: Light): boolean => {
+      const items = taken.filter((item) => item.path === light.path);
+      const item = items.find(({ from }) => from === peer.clientId);
+      return item ? light.touchedAt + CLOCK_MARGIN_MS < item.at + clockOffset : items.length > 0;
+    };
     // Only so many files are read: those of the branch this one is built on first, then those that may matter, whoever's they are.
     const files: { peer: Presence; light: Light; apart: boolean; rank: number }[] = [];
     for (const peer of peers.values()) {
@@ -2286,7 +2294,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const apart = isApart(peer);
       if (apart && (!mine.size || peer.lights.some((light) => light.kind === 'edit' && light.touchedAt > serverNow() - DONE_AFTER_MS))) continue;
       for (const light of peer.lights) {
-        if (light.kind !== 'edit' || (apart && !graph?.isSupported(light.path))) continue;
+        if (light.kind !== 'edit' || (apart && !graph?.isSupported(light.path)) || settled(peer, light)) continue;
         files.push({ peer, light, apart, rank: !apart ? 0 : mayUse(light.path) ? 1 : 2 });
       }
     }
@@ -2298,9 +2306,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         Promise.race([theirVersion(peer, light), deadline]).then(async (reply) => {
           const { hits } = found;
           if (!reply?.ok || reply.truncated || reply.path !== light.path) return;
-          const item = taken.find((entry) => entry.path === light.path);
-          // A file that is here from another teammate: whether the two fit is between those branches.
-          if (item && item.from !== peer.clientId) return;
+          const item = taken.find((entry) => entry.path === light.path && entry.from === peer.clientId);
           let text = reply.text;
           if (item?.hash !== (reply.status === 'deleted' ? GONE_HASH : snapshotHash(reply.text))) {
             const here = readOwn(light.path);

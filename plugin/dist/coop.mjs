@@ -934,7 +934,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+90d54a8516" : "dev";
+var BUILD = true ? "1.4.0+47bbdd6b99" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3283,6 +3283,7 @@ var TRIAL_DEBOUNCE_MS = 400;
 var FOREWARNED_MS = 2 * 6e4;
 var STOP_WAIT_MS = 3500;
 var MAX_STOP_TRIALS = 12;
+var CLOCK_MARGIN_MS = 5e3;
 var DONE_AFTER_MS = 6e4;
 var MAX_MERGED_READ = 300;
 var MAX_STOP_HOLDS = 3;
@@ -4706,13 +4707,18 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const mayUse = (path) => {
       return !graph2?.code.file(path) || graph2.code.reaches(path, mine);
     };
+    const settled = (peer, light) => {
+      const items = taken.filter((item2) => item2.path === light.path);
+      const item = items.find(({ from }) => from === peer.clientId);
+      return item ? light.touchedAt + CLOCK_MARGIN_MS < item.at + clockOffset : items.length > 0;
+    };
     const files = [];
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
       const apart = isApart(peer);
       if (apart && (!mine.size || peer.lights.some((light) => light.kind === "edit" && light.touchedAt > serverNow() - DONE_AFTER_MS))) continue;
       for (const light of peer.lights) {
-        if (light.kind !== "edit" || apart && !graph2?.isSupported(light.path)) continue;
+        if (light.kind !== "edit" || apart && !graph2?.isSupported(light.path) || settled(peer, light)) continue;
         files.push({ peer, light, apart, rank: !apart ? 0 : mayUse(light.path) ? 1 : 2 });
       }
     }
@@ -4723,8 +4729,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         Promise.race([theirVersion(peer, light), deadline]).then(async (reply2) => {
           const { hits } = found;
           if (!reply2?.ok || reply2.truncated || reply2.path !== light.path) return;
-          const item = taken.find((entry) => entry.path === light.path);
-          if (item && item.from !== peer.clientId) return;
+          const item = taken.find((entry) => entry.path === light.path && entry.from === peer.clientId);
           let text2 = reply2.text;
           if (item?.hash !== (reply2.status === "deleted" ? GONE_HASH : snapshotHash(reply2.text))) {
             const here = readOwn(light.path);

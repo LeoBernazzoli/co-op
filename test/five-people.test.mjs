@@ -92,7 +92,7 @@ test('of a file deleted here, main has only what was taken: in any order, and no
   assert.equal(madeOf(LINES, [bob, cleo], null), false);
 });
 
-test('the end of a turn on top of a teammate who changed many files: a third one whose new file no longer fits is still named', { todo: 'only 12 files are read (MAX_STOP_TRIALS), those of the branches this one is built on first, so with five people the others are never looked at' }, async () => {
+test('the end of a turn on top of a teammate who changed many files: a third one whose new file no longer fits is still named', async () => {
   const fee = 'export function fee(days: number): number {\n  return days * 2;\n}\n';
   const many = Array.from({ length: 12 }, (_, i) => `src/part${i}.ts`);
   await team({ 'src/fee.ts': fee, ...Object.fromEntries(many.map((path) => [path, LINES])) }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
