@@ -129,12 +129,14 @@ const STALE_AFTER_COMMITS = 30;
 /** How many candidate decisions are checked against git at one tool call. */
 const MAX_DECISIONS_CHECKED = 6;
 
-/** How long a teammate's checkout has to answer a request for its code. */
-const CODE_TIMEOUT_MS = 5_000;
+/** How long a teammate's checkout has to answer a request for its code. The tests wait less. */
+const CODE_TIMEOUT_MS = Number(process.env.COOP_CODE_TIMEOUT_MS) || 5_000;
 /** How long a tool call waits for a trial merge. A slower answer is not lost: it is said at the next call. The tests give slow machines longer. */
 export const TRIAL_WAIT_MS = Number(process.env.COOP_TRIAL_WAIT_MS) || 1_200;
-/** A checkout that did not answer is not asked again for this long. */
-const QUIET_AFTER_TIMEOUT_MS = 30_000;
+/** A checkout that did not answer is not asked again for this long, unless it is heard from. */
+const QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
+/** How often a version that was not given is asked for again while their file stays as it is: after REFUSAL_MS, then twice as long each time. */
+const MAX_ASKED_AGAIN = 5;
 const TRIAL_DEBOUNCE_MS = 400;
 /** What a stop said about an edit counts as said for the edit that follows it within this long. */
 const FOREWARNED_MS = 2 * 60_000;
@@ -566,6 +568,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const theirVersions = new Map<string, { touchedAt: number; reply: CodeReply; at: number }>();
   const fetching = new Map<string, Promise<CodeReply>>();
   const quietUntil = new Map<string, number>();
+  /** Files whose version was asked for and not given, by clientId, then path. `again`: how often they were asked for again. */
+  const missed = new Map<string, Map<string, { touchedAt: number; again: number }>>();
+  const askAgainTimers = new Map<string, NodeJS.Timeout>();
+  const askingAgain = new Set<string>();
   /** How many conflicts the agents here were last told about, by `clientId|path`. */
   const toldTrial = new Map<string, number>();
   /** What a stop said an edit would lead to, by `clientId|path`: not repeated when that edit lands. */
@@ -832,7 +838,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const path of deletedAt.keys()) if (!files.includes(path)) deletedAt.delete(path);
       // A file changed here by any means (a shell command, the developer's editor) is tried against teammates' versions.
       for (const light of lights) {
-        if (ownTouched.get(light.path) !== light.touchedAt && ownTouched.has(light.path)) queueTrial(light.path);
+        // Also one that is new here: they may have changed it first, and then no word of theirs is coming.
+        if (ownTouched.get(light.path) !== light.touchedAt) queueTrial(light.path);
         ownTouched.set(light.path, light.touchedAt);
       }
       for (const path of ownTouched.keys()) if (!files.includes(path)) ownTouched.delete(path);
@@ -900,6 +907,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const before = previous?.lights.find((l) => l.kind === 'edit' && l.path === light.path)?.touchedAt;
         if (before !== theirs.get(light.path) || !previous?.code) queueTrial(light.path);
       }
+    }
+    if (peer.online) {
+      // Back: what changed here while they were away was not tried.
+      const back = previous?.online === false;
+      if (back) missed.set(peer.clientId, new Map([...theirs].map(([path, touchedAt]) => [path, { touchedAt, again: 0 }])));
+      heardFrom(peer.clientId, back);
     }
     // What was said about a file they no longer have changes in no longer holds.
     for (const key of toldTrial.keys()) {
@@ -1037,6 +1050,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const waiting = answer ? awaitingCode.get(answer.id) : undefined;
         // Only the checkout that was asked may answer.
         if (answer && waiting && waiting.from === message.from) waiting.done(answer);
+        // Too late for whoever asked, but they answer again.
+        else if (answer && !waiting) heardFrom(message.from);
         break;
       }
       case 'welcome':
@@ -1059,6 +1074,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       case 'gone':
         peers.delete(message.clientId);
         plans.delete(message.clientId);
+        missed.delete(message.clientId);
         break;
       case 'plan':
         acceptPlan(message.plan);
@@ -1637,6 +1653,43 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     });
   };
 
+  const toAskAgain = (id: string) => [...(missed.get(id) ?? [])].filter(([, file]) => file.again < MAX_ASKED_AGAIN);
+
+  const askAgainLater = (id: string): void => {
+    const files = toAskAgain(id);
+    if (!files.length || askAgainTimers.has(id) || askingAgain.has(id)) return;
+    const wait = REFUSAL_MS * 2 ** Math.min(...files.map(([, file]) => file.again));
+    askAgainTimers.set(id, setTimeout(() => void askAgain(id), Math.max(wait, (quietUntil.get(id) ?? 0) - Date.now())));
+  };
+
+  /**
+   * What an agent would have been told, had this teammate's checkout given its version when it was asked for (#153).
+   * One file after another, and no further once they are silent: a checkout that never answers costs one request a round.
+   */
+  const askAgain = async (id: string): Promise<void> => {
+    if (askingAgain.has(id)) return;
+    clearTimeout(askAgainTimers.get(id));
+    askAgainTimers.delete(id);
+    askingAgain.add(id);
+    const files = toAskAgain(id);
+    for (const [, file] of files) file.again++;
+    for (const [path] of files) {
+      if ((quietUntil.get(id) ?? 0) > Date.now()) break;
+      const adopted = stack.adopted(own.branch).some((item) => item.from === id && item.path === path);
+      // Nothing of this checkout's to try: whoever wanted to read it asks when they need it.
+      if (!adopted && !own.lights.some((light) => light.kind === 'edit' && light.path === path)) missed.get(id)?.delete(path);
+      else await trialsFor(path);
+      if (adopted) await checkAdopted(id, path).catch((error) => log(`could not compare ${path} with the version it was taken from: ${String(error)}`));
+    }
+    askingAgain.delete(id);
+    askAgainLater(id);
+  };
+
+  /** A word from a checkout that had stopped answering: it is asked again now, not when its quiet time is over. */
+  const heardFrom = (id: string, back = false): void => {
+    if (quietUntil.delete(id) || back) void askAgain(id);
+  };
+
   /** Their whole file as it is now, asked for only when their light says it changed since the last time. */
   const theirVersion = async (peer: Presence, light: Light): Promise<CodeReply> => {
     const key = `${peer.clientId}|${light.path}`;
@@ -1649,6 +1702,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (asked) return asked;
     const asking = askCode(peer, light.path, '', 'text').then((answer) => {
       fetching.delete(flight);
+      if (answer.ok) missed.get(peer.clientId)?.delete(light.path);
+      else {
+        const files = missed.get(peer.clientId) ?? new Map();
+        missed.set(peer.clientId, files);
+        if (files.get(light.path)?.touchedAt !== light.touchedAt) files.set(light.path, { touchedAt: light.touchedAt, again: 0 });
+        askAgainLater(peer.clientId);
+      }
       if (!answer.ok && answer.error.startsWith('limit reached') && Date.now() - limitSaidAt > LIMIT_SAID_MS) {
         limitSaidAt = Date.now();
         log(`the relay refused a request for ${peer.user}'s ${light.path}: ${answer.error}`);

@@ -20,10 +20,10 @@ const crowd = (size) => Array.from({ length: size }, (_, i) => ({
 }));
 
 /** Alice's real checkout, and teammates who answer for theirs: each changed its files an hour ago, so that only a trial merge can tell. */
-async function setup(t, files) {
+async function setup(t, files, env = {}) {
   const world = await makeWorld(files, ['alice']);
   const relay = await startRelay(world.dir, TOKEN);
-  const alice = developer('alice', world.clones.alice, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
+  const alice = developer('alice', world.clones.alice, relay, TOKEN, { COOP_SHARE_CODE: 'true', ...env });
   const links = [];
   t.after(async () => {
     for (const link of links) link.stop();
@@ -34,23 +34,24 @@ async function setup(t, files) {
   const room = roomFor(await repoKey(alice.clone));
   const base = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
   await alice.hook('SessionStart');
-  /** `answer`: what their checkout replies to a request for code instead of its version, null for never. */
-  const teammate = (user, texts, { delay = 0, answer } = {}) => {
-    const lights = Object.keys(texts).map((path) => ({ nodeId: path, path, kind: 'edit', areas: [], touchedAt: Date.now() - 60 * 60_000 }));
+  /** `answer`: what their checkout replies to a request for code instead of its version, null for never, or a function of the request that says so. */
+  const teammate = (user, texts, { delay = 0, answer, touchedAt = Date.now() - 60 * 60_000 } = {}) => {
+    const lights = Object.keys(texts).map((path) => ({ nodeId: path, path, kind: 'edit', areas: [], touchedAt }));
     const link = new Relay(relay.url, { t: 'hello', v: PROTOCOL_VERSION, room, token: TOKEN, clientId: `client-${user}`, user }, {
       log: () => {},
       onDown: () => {},
       onMessage: (message) => {
         if (message.t === 'welcome') link.send({ t: 'presence', branch: `feat/${user}`, what: '', code: true, version: 1, lights });
-        if (message.t === 'code-request' && answer !== null) {
-          const reply = { t: 'code-reply', to: message.from, id: message.id, ok: true, error: '', path: message.path, symbol: '', status: files[message.path] ? 'modified' : 'added', base, text: texts[message.path], lines: null, truncated: false, ...answer };
+        const given = message.t === 'code-request' && (typeof answer === 'function' ? answer(message) : answer);
+        if (message.t === 'code-request' && given !== null) {
+          const reply = { t: 'code-reply', to: message.from, id: message.id, ok: true, error: '', path: message.path, symbol: '', status: files[message.path] ? 'modified' : 'added', base, text: texts[message.path], lines: null, truncated: false, ...given };
           setTimeout(() => link.send(reply), delay);
         }
       },
     });
     link.start();
     links.push(link);
-    return waitFor(async () => (await alice.who()).peers.some((peer) => peer.user === user && peer.lights.length), { what: `${user} on the board` });
+    return waitFor(async () => (await alice.who()).peers.some((peer) => peer.user === user && peer.online && peer.lights.length) && link, { what: `${user} on the board` });
   };
   return { alice, teammate, relay, room };
 }
@@ -155,4 +156,41 @@ test('when the relay refuses more code requests, the agent is told once that edi
   writeFileSync(join(alice.clone, FILE), START.replace('  row10,', '  mine,'));
   const told = JSON.stringify([(await alice.hook('PostToolUse', { tool: 'Edit', file: FILE })).json, (await alice.hook('PreToolUse', { tool: 'Read', file: FILE })).json]);
   assert.equal(told.split('hourly limit').length, 2, told);
+});
+
+test('a refusal that ends by itself is asked about again, though nobody changes the file', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  let asked = 0;
+  await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,') }, { answer: () => (++asked <= 2 ? { ok: false, error: `bob is resolving merge conflicts in ${FILE}`, text: '' } : undefined) });
+  writeFileSync(join(alice.clone, FILE), START.replace('  row10,', '  mine,'));
+  await alice.hook('PostToolUse', { tool: 'Edit', file: FILE });
+  assert.equal(asked, 1);
+  await waitFor(async () => /would not merge/.test(JSON.stringify((await alice.hook('PostToolUse', { tool: 'Bash' })).json)), { what: 'alice to hear of the conflict' });
+  assert.equal(asked, 3);
+});
+
+test('a teammate who never answers is asked a bounded number of times, however many files were missed', async (t) => {
+  const files = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`src/f${i}.ts`, START]));
+  const { alice, teammate } = await setup(t, files, { COOP_CODE_TIMEOUT_MS: '100', COOP_REFUSAL_MS: '50' });
+  const asked = [];
+  await teammate('mute', files, { answer: () => (asked.push(Date.now()), null) });
+  for (const path of Object.keys(files)) writeFileSync(join(alice.clone, path), START.replace('  row10,', '  mine,'));
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  // One request a file at first, then one a round.
+  await waitFor(() => asked.length > 6 && Date.now() - asked.at(-1) > 2500, { timeoutMs: 20_000, what: 'the requests to stop' });
+  assert.ok(asked.length <= 6 + 5, `${asked.length} requests`);
+});
+
+test('what changed here while a teammate was offline is tried when they are back', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  const theirs = { [FILE]: START.replace('  row10,', '  theirs,') };
+  const touchedAt = Date.now() - 60 * 60_000;
+  const bob = await teammate('bob', theirs, { touchedAt });
+  bob.stop();
+  await waitFor(async () => (await alice.who()).peers.every((peer) => !peer.online), { what: 'bob to be offline' });
+  writeFileSync(join(alice.clone, FILE), START.replace('  row10,', '  mine,'));
+  await alice.hook('PostToolUse', { tool: 'Edit', file: FILE });
+  await alice.who();
+  await teammate('bob', theirs, { touchedAt });
+  await waitFor(async () => /would not merge/.test(JSON.stringify((await alice.hook('PostToolUse', { tool: 'Bash' })).json)), { what: 'alice to hear of the conflict' });
 });

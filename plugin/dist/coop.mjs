@@ -617,7 +617,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+fcf40e4781" : "dev";
+var BUILD = true ? "1.3.0+f07586295c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2719,9 +2719,10 @@ var GRAPH_SYNC_MS = 5 * 6e4;
 var MAX_GRAPH_LIST = 40;
 var STALE_AFTER_COMMITS = 30;
 var MAX_DECISIONS_CHECKED = 6;
-var CODE_TIMEOUT_MS = 5e3;
+var CODE_TIMEOUT_MS = Number(process.env.COOP_CODE_TIMEOUT_MS) || 5e3;
 var TRIAL_WAIT_MS = Number(process.env.COOP_TRIAL_WAIT_MS) || 1200;
-var QUIET_AFTER_TIMEOUT_MS = 3e4;
+var QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
+var MAX_ASKED_AGAIN = 5;
 var TRIAL_DEBOUNCE_MS = 400;
 var FOREWARNED_MS = 2 * 6e4;
 var STOP_WAIT_MS = 3500;
@@ -2825,6 +2826,9 @@ async function runDaemon(repo, origin) {
   const theirVersions = /* @__PURE__ */ new Map();
   const fetching = /* @__PURE__ */ new Map();
   const quietUntil = /* @__PURE__ */ new Map();
+  const missed = /* @__PURE__ */ new Map();
+  const askAgainTimers = /* @__PURE__ */ new Map();
+  const askingAgain = /* @__PURE__ */ new Set();
   const toldTrial = /* @__PURE__ */ new Map();
   const forewarned = /* @__PURE__ */ new Map();
   const triedAt = /* @__PURE__ */ new Map();
@@ -3026,7 +3030,7 @@ ${state2}`;
       });
       for (const path of deletedAt.keys()) if (!files.includes(path)) deletedAt.delete(path);
       for (const light of lights) {
-        if (ownTouched.get(light.path) !== light.touchedAt && ownTouched.has(light.path)) queueTrial(light.path);
+        if (ownTouched.get(light.path) !== light.touchedAt) queueTrial(light.path);
         ownTouched.set(light.path, light.touchedAt);
       }
       for (const path of ownTouched.keys()) if (!files.includes(path)) ownTouched.delete(path);
@@ -3080,6 +3084,11 @@ ${state2}`;
         const before = previous?.lights.find((l) => l.kind === "edit" && l.path === light.path)?.touchedAt;
         if (before !== theirs.get(light.path) || !previous?.code) queueTrial(light.path);
       }
+    }
+    if (peer.online) {
+      const back = previous?.online === false;
+      if (back) missed.set(peer.clientId, new Map([...theirs].map(([path, touchedAt]) => [path, { touchedAt, again: 0 }])));
+      heardFrom(peer.clientId, back);
     }
     for (const key3 of toldTrial.keys()) {
       const [id, ...rest] = key3.split("|");
@@ -3192,6 +3201,7 @@ ${state2}`;
         const answer = sanitizeCodeReply(message);
         const waiting2 = answer ? awaitingCode.get(answer.id) : void 0;
         if (answer && waiting2 && waiting2.from === message.from) waiting2.done(answer);
+        else if (answer && !waiting2) heardFrom(message.from);
         break;
       }
       case "welcome":
@@ -3214,6 +3224,7 @@ ${state2}`;
       case "gone":
         peers.delete(message.clientId);
         plans.delete(message.clientId);
+        missed.delete(message.clientId);
         break;
       case "plan":
         acceptPlan(message.plan);
@@ -3676,6 +3687,33 @@ If it changes what you are about to hand over, deal with it now or say so in you
       });
     });
   };
+  const toAskAgain = (id) => [...missed.get(id) ?? []].filter(([, file]) => file.again < MAX_ASKED_AGAIN);
+  const askAgainLater = (id) => {
+    const files = toAskAgain(id);
+    if (!files.length || askAgainTimers.has(id) || askingAgain.has(id)) return;
+    const wait = REFUSAL_MS * 2 ** Math.min(...files.map(([, file]) => file.again));
+    askAgainTimers.set(id, setTimeout(() => void askAgain(id), Math.max(wait, (quietUntil.get(id) ?? 0) - Date.now())));
+  };
+  const askAgain = async (id) => {
+    if (askingAgain.has(id)) return;
+    clearTimeout(askAgainTimers.get(id));
+    askAgainTimers.delete(id);
+    askingAgain.add(id);
+    const files = toAskAgain(id);
+    for (const [, file] of files) file.again++;
+    for (const [path] of files) {
+      if ((quietUntil.get(id) ?? 0) > Date.now()) break;
+      const adopted = stack.adopted(own.branch).some((item) => item.from === id && item.path === path);
+      if (!adopted && !own.lights.some((light) => light.kind === "edit" && light.path === path)) missed.get(id)?.delete(path);
+      else await trialsFor(path);
+      if (adopted) await checkAdopted(id, path).catch((error) => log(`could not compare ${path} with the version it was taken from: ${String(error)}`));
+    }
+    askingAgain.delete(id);
+    askAgainLater(id);
+  };
+  const heardFrom = (id, back = false) => {
+    if (quietUntil.delete(id) || back) void askAgain(id);
+  };
   const theirVersion = async (peer, light) => {
     const key3 = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key3);
@@ -3685,6 +3723,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (asked) return asked;
     const asking = askCode(peer, light.path, "", "text").then((answer) => {
       fetching.delete(flight);
+      if (answer.ok) missed.get(peer.clientId)?.delete(light.path);
+      else {
+        const files = missed.get(peer.clientId) ?? /* @__PURE__ */ new Map();
+        missed.set(peer.clientId, files);
+        if (files.get(light.path)?.touchedAt !== light.touchedAt) files.set(light.path, { touchedAt: light.touchedAt, again: 0 });
+        askAgainLater(peer.clientId);
+      }
       if (!answer.ok && answer.error.startsWith("limit reached") && Date.now() - limitSaidAt > LIMIT_SAID_MS) {
         limitSaidAt = Date.now();
         log(`the relay refused a request for ${peer.user}'s ${light.path}: ${answer.error}`);

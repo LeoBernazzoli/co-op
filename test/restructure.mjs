@@ -25,12 +25,12 @@ export const put = (clone, path, text) => {
   writeFileSync(join(clone, path), text);
 };
 
-export async function setup(t, more = {}) {
+export async function setup(t, more = {}, env = {}) {
   const world = await makeWorld({ ...world0, ...more }, ['alice', 'bob']);
   const token = 'restructure';
   const relay = await startRelay(world.dir, token);
-  const alice = developer('alice', world.clones.alice, relay, token, { COOP_SHARE_CODE: 'true' });
-  const bob = developer('bob', world.clones.bob, relay, token, { COOP_SHARE_CODE: 'true' });
+  const alice = developer('alice', world.clones.alice, relay, token, { COOP_SHARE_CODE: 'true', ...env });
+  const bob = developer('bob', world.clones.bob, relay, token, { COOP_SHARE_CODE: 'true', ...env });
   t.after(async () => {
     await Promise.allSettled([alice.stop(), bob.stop()]);
     await relay.stop();
