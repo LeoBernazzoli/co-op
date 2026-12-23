@@ -259,7 +259,8 @@ export type ServerMessage =
   | ({ t: 'code-reply'; from: string; user: string } & CodeReply)
   /** Answer to `ping`. */
   | { t: 'pong' }
-  | { t: 'error'; code: string; message: string };
+  /** `reason`: with the code `auth`, on a relay with invites: `unknown` or `removed`. */
+  | { t: 'error'; code: string; message: string; reason?: string };
 
 function text(value: unknown, max: number): string {
   // Control characters are stripped: this text ends up inside another agent's context.

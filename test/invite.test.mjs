@@ -1,0 +1,158 @@
+// An invite as the one setting (#139): its line goes in the token's place, its secret to its own relay only,
+// and a line pasted where an address goes is refused without being shown anywhere.
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { WebSocketServer } from 'ws';
+import { SERVER, developer, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+
+let world;
+let relay;
+let line;
+let secret;
+/** A relay that is not the invite's: everything it is sent. */
+let other;
+const heard = [];
+const devs = [];
+
+before(async () => {
+  world = await makeWorld({ 'a.txt': 'a\n' }, ['maya', 'zoe']);
+  const command = (name, address) =>
+    run(process.execPath, [SERVER, 'invite', name, '--repo', join(world.dir, 'origin.git'), '--address', address, '--db', join(world.dir, 'relay.db')]);
+  const first = await command('someone', 'ws://127.0.0.1:1');
+  assert.equal(first.code, 0, first.stderr);
+  relay = await startRelay(world.dir, '');
+  line = (await command('maya', relay.url)).stdout.trim();
+  secret = line.split('#')[1];
+  other = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise((resolve) => other.once('listening', resolve));
+  other.on('connection', (ws, req) => {
+    heard.push(req.url);
+    ws.on('message', (data) => heard.push(String(data)));
+  });
+});
+
+after(async () => {
+  for (const dev of devs) await dev.stop();
+  await relay?.stop();
+  await new Promise((resolve) => (other ? other.close(resolve) : resolve()));
+  world?.cleanup();
+});
+
+const elsewhere = () => `ws://127.0.0.1:${other.address().port}`;
+const EMPTY = { COOP_SERVER: '', COOP_TOKEN: '', COOP_USER: '', CLAUDE_PLUGIN_OPTION_SERVER_URL: '', CLAUDE_PLUGIN_OPTION_TEAM_TOKEN: '', CODEX_THREAD_ID: '' };
+
+/** A checkout with these settings and no others, in a session that has just started. */
+async function session({ env = {}, file, shared }) {
+  const home = mkdtempSync(join(world.dir, 'home-'));
+  if (file) {
+    mkdirSync(join(home, '.coop'));
+    writeFileSync(join(home, '.coop', 'config.json'), JSON.stringify(file));
+  }
+  const clone = world.clones.maya;
+  if (shared) writeFileSync(join(clone, '.coop.json'), JSON.stringify(shared));
+  else rmSync(join(clone, '.coop.json'), { force: true });
+  const dev = developer('maya', clone, relay, '', { ...EMPTY, HOME: home, USERPROFILE: home, COOP_TRACE: join(home, 'trace'), COOP_DEBUG: '1', ...env });
+  devs.push(dev);
+  await dev.stop();
+  const started = await dev.hook('SessionStart');
+  return { dev, home, started };
+}
+const relayLine = async (dev) => /^relay: +(.*)$/m.exec((await dev.coop('status')).stdout)?.[1] ?? '';
+
+test('the line alone connects, from each place a setting comes from, and goes to its own relay only', async () => {
+  const given = {
+    'the plugin option': { env: { CLAUDE_PLUGIN_OPTION_TEAM_TOKEN: line } },
+    'the environment': { env: { COOP_TOKEN: line } },
+    "the user's own file": { file: { team_token: line } },
+    'an old address left in the option': { env: { CLAUDE_PLUGIN_OPTION_SERVER_URL: elsewhere(), CLAUDE_PLUGIN_OPTION_TEAM_TOKEN: line } },
+    'an old address left in the file': { file: { server_url: elsewhere(), team_token: line } },
+    'the address and the line, as before': { env: { COOP_SERVER: relay.url, COOP_TOKEN: line } },
+  };
+  for (const [name, settings] of Object.entries(given)) {
+    for (const shared of [undefined, { server: elsewhere() }]) {
+      const { dev } = await session({ ...settings, shared });
+      await waitFor(async () => (await relayLine(dev)) === `connected to ${relay.url}`, { what: `${name} to connect` });
+    }
+  }
+  assert.deepEqual(heard, []);
+
+  // Another relay named on purpose: the file's invite is not for it.
+  const { dev } = await session({ env: { COOP_SERVER: elsewhere() }, file: { team_token: line } });
+  await waitFor(() => heard.some((text) => text.includes('hello')), { what: 'the other relay to be asked' });
+  assert.ok(!heard.join('\n').includes(secret));
+  await dev.stop();
+  heard.length = 0;
+  // Nor is the address of a repository, when the invite lost the start of its own.
+  const broken = await session({ env: { COOP_TOKEN: line.replace('ws://', '') }, shared: { server: elsewhere() } });
+  await waitFor(async () => /its address is not valid/.test(await relayLine(broken.dev)), { what: 'the broken address' });
+  assert.deepEqual(heard, []);
+});
+
+/** Every text co-op leaves or says about a checkout. */
+async function everything({ dev, home, started }) {
+  const said = [started.stdout];
+  said.push((await dev.hook('UserPromptSubmit', { prompt: 'hello' })).stdout, (await dev.hook('PreToolUse', { tool: 'Edit', file: 'a.txt', toolInput: { old_string: 'a', new_string: 'b' } })).stdout, (await dev.hook('Stop')).stdout);
+  for (const args of [['status'], ['who'], ['who', '--json'], ['view', '--no-open'], ['msg', 'send', '@all', 'x'], ['decide', 'a.txt', 'x'], ['show', 'a.txt'], ['stack', '--json']]) {
+    const { stdout, stderr } = await dev.coop(...args);
+    said.push(stdout, stderr);
+    if (args[0] === 'view') {
+      const url = new URL(/http:\S+/.exec(stdout)[0]);
+      const key = url.hash.slice(1);
+      const state = await fetch(new URL('/view/state', url), { headers: { 'x-coop-secret': key } });
+      assert.equal(state.status, 200);
+      said.push(await state.text());
+    }
+  }
+  const walk = (dir) => readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? walk(join(dir, name)) : [join(dir, name)]));
+  for (const path of [...walk(join(dev.clone, '.git', 'coop')), join(home, 'trace')]) said.push(readFileSync(path, 'latin1'));
+  return said.join('\n');
+}
+
+test('a line pasted where an address goes is refused with what to do, contacts nobody, and is shown nowhere', async () => {
+  for (const wrong of [`${elsewhere()}#${secret}`, ` #${secret}`]) {
+    const places = [
+      { env: { COOP_SERVER: wrong } },
+      { env: { CLAUDE_PLUGIN_OPTION_SERVER_URL: wrong, CLAUDE_PLUGIN_OPTION_TEAM_TOKEN: 'a-token' } },
+      { file: { server_url: wrong, team_token: 'a-token' }, env: { CODEX_THREAD_ID: 'x' } },
+      { shared: { server: wrong } },
+    ];
+    for (const place of places) {
+      const made = await session(place);
+      const status = await waitFor(async () => ((text) => (/^NOT connected to .*secret/.test(text) ? text : null))(await relayLine(made.dev)), { what: `the refusal of ${JSON.stringify(place)}` });
+      assert.match(status, place.shared ? /\.coop\.json holds a secret.*remove that person and invite them again/ : /put the whole invite in the team token instead, and leave the address empty/);
+      assert.doesNotMatch(status, /retrying/);
+      assert.ok(!(await everything(made)).includes(secret), JSON.stringify(place));
+    }
+  }
+  // Only the secret, without anything that tells what it is.
+  const bare = await session({ env: { COOP_SERVER: secret } });
+  await waitFor(async () => /^NOT connected to \(not shown.*its address is not valid/.test(await relayLine(bare.dev)), { what: 'the refusal' });
+  assert.ok(!(await everything(bare)).includes(secret));
+  assert.deepEqual(heard, []);
+});
+
+test('in its right place the secret is shown nowhere either, and one pasted into a prompt does not reach the team', async () => {
+  const made = await session({ env: { COOP_TOKEN: line } });
+  await waitFor(async () => /^connected/.test(await relayLine(made.dev)), { what: 'maya to connect' });
+  assert.ok(!(await everything(made)).includes(secret));
+  await made.dev.hook('UserPromptSubmit', { prompt: `connect me with ${line} please` });
+  await waitFor(async () => /connect me with/.test(readFileSync(join(world.dir, 'relay.db-wal'), 'latin1')), { what: 'the prompt on the board' });
+  assert.ok(!readFileSync(join(world.dir, 'relay.db-wal'), 'latin1').includes(secret));
+});
+
+test('coop status tells what to do about each refusal', async () => {
+  const says = async (env, pattern) => {
+    const { dev } = await session({ env });
+    await waitFor(async () => pattern.test(await relayLine(dev)), { what: `${pattern}` });
+  };
+  await says({ COOP_SERVER: relay.url }, /no invite or team token is set \(retrying; set it with \/plugin configure/);
+  await says({ COOP_TOKEN: `${line.slice(0, -4)}aaaa` }, /it does not know your invite \(retrying; ask whoever runs the relay for a new invite, set it/);
+  const team = await startRelay(mkdtempSync(join(world.dir, 'team-')), 'team-token');
+  try {
+    await says({ COOP_TOKEN: `${team.url}#${secret}` }, /wrong team token \(it was started with one, and takes no invites\) \(retrying; ask whoever runs the relay for the team token/);
+  } finally {
+    await team.stop();
+  }
+});

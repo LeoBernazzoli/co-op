@@ -360,8 +360,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     ws.on('pong', () => alive.add(ws));
     const helloTimer = setTimeout(() => ws.close(4001, 'hello timeout'), HELLO_TIMEOUT_MS);
 
-    const fail = (code: string, message: string) => {
-      send(ws, { t: 'error', code, message });
+    const fail = (code: string, message: string, reason?: string) => {
+      send(ws, { t: 'error', code, message, reason });
       ws.close(4000, code);
     };
 
@@ -601,7 +601,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       for (const { ws, access } of peers.values()) {
         const refused = refusal(access ? people.find(access) : null, room);
         if (!refused) continue;
-        send(ws, { t: 'error', code: refused[0], message: refused[1] });
+        send(ws, { t: 'error', code: refused[0], message: refused[1], reason: refused[2] });
         ws.close(4003, 'access removed');
         // One that does not answer the close is not left on the board as connected.
         setTimeout(() => ws.terminate(), 1_000).unref();

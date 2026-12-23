@@ -70,7 +70,8 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
         `${made.name} can now use the relay on ${dbPath}, on:\n${made.repos.map((repo) => `  ${repo}\n`).join('')}` +
           `This must be what \`coop status\` shows there after "board:".\n\n` +
           `The next line is a SECRET: whoever has it is ${made.name}. Hand it over privately, never in a prompt or a repository;\n` +
-          `it is not shown again. In the plugin, server_url is the part before the #, and team_token the whole line.\n`,
+          `it is not shown again. In Claude Code: /plugin configure coop@coop, the whole line as the invite, the address left empty.\n` +
+          `In Codex: the whole line as team_token in ~/.coop/config.json.\n`,
       );
       console.log(`${address}#${made.secret}`);
     } else if (command === 'people') {

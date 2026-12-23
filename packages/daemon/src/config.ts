@@ -4,6 +4,7 @@ import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { sanitizeUser } from '@coop/protocol';
 import { gitUserName } from './git.ts';
+import { SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY } from './relay.ts';
 import type { Repo } from './repo.ts';
 
 declare const __COOP_BUILD__: string | undefined;
@@ -11,9 +12,11 @@ declare const __COOP_BUILD__: string | undefined;
 export const BUILD: string = typeof __COOP_BUILD__ === 'string' ? __COOP_BUILD__ : 'dev';
 
 export interface Config {
-  /** WebSocket URL of the team's relay, or null when none is configured (the daemon then stays local). */
+  /** WebSocket URL of the team's relay, or null when none is configured (the daemon then stays local). Safe to show. */
   server: string | null;
-  /** Team token. Read from the environment, or from the file the user keeps it in (see ownFile): it is never written to disk by coop. */
+  /** Why that address must not be used: a secret was put in it. */
+  serverProblem: string | null;
+  /** The secret of a personal invite, or the team token. Read from the environment, or from the file the user keeps it in (see ownFile): it is never written to disk by coop. */
   token: string;
   /** How teammates' agents see this developer. */
   user: string;
@@ -56,26 +59,47 @@ function readJson(path: string): Record<string, unknown> {
 }
 
 /**
+ * The two halves of the line `coop-server invite` prints, `<address>#<secret>`; null for a team token, which may hold a #.
+ * An address without its ws:// is still one: the secret must not go anywhere else.
+ */
+function inviteOf(token: string | undefined): { address: string; secret: string } | null {
+  const [, address, secret] = /^(.+)#([^#]*)$/s.exec(token ?? '') ?? [];
+  return address !== undefined && secret !== undefined && (address.includes('://') || /^[\w-]{43}$/.test(secret)) ? { address: address.trim(), secret: secret.trim() } : null;
+}
+
+/** An address as it may be shown: without what follows a #, and not at all when it is something else, such as a token. */
+function shownAddress(raw: string): string {
+  const address = raw.split('#')[0]!.trim();
+  return !raw || /[.:/]/.test(address) ? address : '(not shown: it does not look like an address)';
+}
+
+/**
  * `~/.coop/config.json`, which a user of an agent without plugin options (Codex) makes: the same
- * keys. It counts for the relay it names and no other, so that its token never reaches the address
+ * keys. It counts for the relay it names, in its invite or else its `server_url`, and no other, so that its token never reaches the address
  * a repository's `.coop.json` gives.
  */
 function ownFile(server: string | undefined): (key: string) => string | undefined {
   const file = readJson(join(homedir(), '.coop', 'config.json'));
   const own = (key: string) => String(file[key] ?? '').trim() || undefined;
-  return own('server_url') && (!server || server === own('server_url')) ? own : () => undefined;
+  const named = inviteOf(own('team_token'))?.address ?? own('server_url');
+  return named && (!server || server === named) ? own : () => undefined;
 }
 
 /**
  * Precedence: COOP_* environment, then the plugin's options, then the user's own file, then `.coop.json`
  * committed at the repo root (the server URL, `shareCode` and `adopt`, so a team shares them by cloning).
+ * An invite names its own relay: its secret goes there, whatever address is given elsewhere.
  */
 export async function resolveConfig(repo: Repo): Promise<Config> {
   const shared = readJson(join(repo.root, '.coop.json'));
   const named = env('COOP_SERVER') ?? option('server_url');
-  const own = ownFile(named);
+  const given = env('COOP_TOKEN') ?? option('team_token');
+  const own = ownFile(inviteOf(given)?.address ?? named);
   const setting = (key: string) => option(key) ?? own(key);
-  const server = named ?? own('server_url') ?? (typeof shared.server === 'string' ? shared.server.trim() : '');
+  const token = given ?? own('team_token') ?? '';
+  const invite = inviteOf(token);
+  const personal = invite?.address ?? named ?? own('server_url');
+  const address = personal ?? (typeof shared.server === 'string' ? shared.server.trim() : '');
   const user =
     sanitizeUser(env('COOP_USER') ?? setting('display_name') ?? (await gitUserName(repo.root)) ?? '') ||
     sanitizeUser(userInfo().username) ||
@@ -84,8 +108,9 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
   const asked = (value: string | undefined) => ['true', '1', 'yes', 'on'].includes((value ?? '').toLowerCase());
   const share = env('COOP_SHARE_CODE') ?? setting('share_code');
   return {
-    server: server || null,
-    token: env('COOP_TOKEN') ?? setting('team_token') ?? '',
+    server: shownAddress(address) || null,
+    serverProblem: !address.includes('#') ? null : personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY,
+    token: invite?.secret ?? token,
     user,
     sharePrompt: enabled(env('COOP_SHARE_PROMPT') ?? option('share_prompt')),
     sharePlan: enabled(env('COOP_SHARE_PLAN') ?? option('share_plan')),

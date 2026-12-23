@@ -15,17 +15,17 @@
     "coordination"
   ],
   "userConfig": {
-    "server_url": {
-      "type": "string",
-      "title": "Relay server URL",
-      "description": "WebSocket URL of your team's coop-server, for example wss://relay.example.com:7667, or ws://192.168.1.20:7667 inside a VPN. Leave empty to read it from .coop.json in the repository.",
-      "required": false
-    },
     "team_token": {
       "type": "string",
-      "title": "Team token",
-      "description": "The secret your team's coop-server was started with.",
+      "title": "Your invite",
+      "description": "The whole line you were given (ws://...#... or wss://...#...): it holds the relay's address and your secret. If your team uses one team token instead, put that here and the address below.",
       "sensitive": true,
+      "required": false
+    },
+    "server_url": {
+      "type": "string",
+      "title": "Relay address (leave empty with an invite)",
+      "description": "Only with a team token: the WebSocket URL of your team's coop-server, for example wss://relay.example.com:7667, or ws://192.168.1.20:7667 inside a VPN. Never put an invite here: this field is not kept secret. Left empty, it comes from the invite, or from .coop.json in the repository.",
       "required": false
     },
     "display_name": {
