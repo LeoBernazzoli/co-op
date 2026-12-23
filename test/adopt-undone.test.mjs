@@ -372,6 +372,24 @@ test('a second adoption that git undid leaves the first one, and nothing of the 
   assert.deepEqual(await w.stack(bob), {});
 });
 
+test('who went back to the first version merged that one: what the other added in between stays theirs', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  await w.write(alice, LIST, TWO);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  const next = TWO.replace('  third,\n', '  thirdOfAll,\n');
+  await w.write(alice, LIST, next);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  // No scan in between: his board never says that he went back.
+  await git(bob.clone, 'reset', '-q', '--hard');
+  await w.land(bob);
+  await w.commit(alice);
+  const result = await w.restack(alice);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(alice, LIST), next);
+});
+
 test('two branches with a commit in common are merged from there, as coop merge-check does (#200)', async (t) => {
   const w = await setup(t);
   const { alice, bob } = w;
