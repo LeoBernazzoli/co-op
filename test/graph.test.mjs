@@ -298,7 +298,7 @@ test('what a function requires of its callers, and what each use of an import gi
   assert.deepEqual(api.get('Toolbar'), { params: ['argument 1'], props: new Set(['title', 'onExport']) });
   assert.deepEqual(api.get('Row'), { params: ['argument 1', 'key'], props: new Set(['title']) });
   assert.deepEqual(api.get('Loose'), { params: ['props'], props: null });
-  assert(!api.has('hidden') && !api.has('Wrapped') && !api.has('Props'));
+  assert(!api.has('hidden') && !api.has('Wrapped') && api.get('Props').shape && !api.get('Props').props);
   const uses = extract('use.tsx', `import { Toolbar, format, Other } from './Toolbar';
     const a = <Toolbar title="a" onExport={go} />;
     const b = <Toolbar><i /></Toolbar>;
@@ -687,7 +687,7 @@ test('Go: what a file uses, by scope and by type; silent where the syntax does n
 
   const api = extract('a.go', 'package a\ntype T struct { A, B int }\nfunc F(a, b int, _ string, rest ...int) {}\nfunc (t T) M(x int) {}\nfunc G(int, string) {}\n', 'exports');
   assert.deepEqual([...api.namedExports.keys()], ['T', 'T.A', 'T.B', 'F', 'T.M', 'G']);
-  assert.deepEqual([...api.signatures].map(([name, { params }]) => [name, params]), [['F', ['a', 'b', 'argument 3']], ['T.M', ['x']], ['G', ['argument 1', 'argument 2']]]);
+  assert.deepEqual([...api.signatures].map(([name, { params, shape }]) => [name, shape ? [...shape.required] : params]), [['T', ['A', 'B']], ['F', ['a', 'b', 'argument 3']], ['T.M', ['x']], ['G', ['argument 1', 'argument 2']]]);
   assert.deepEqual(extract('a.go', 'package a\ntype A struct { io.Reader }\ntype B = C\ntype D C\ntype E interface { F; G() }\ntype H int\ntype I []C\n').open, ['A', 'B', 'D', 'E']);
 });
 

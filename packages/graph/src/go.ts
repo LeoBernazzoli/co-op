@@ -3,7 +3,7 @@
  * file next to it: what is recorded is every name no scope of this file binds, and graph.ts looks for it.
  */
 import type { Node } from 'web-tree-sitter';
-import type { FileInfo, SymbolInfo, SymbolKind, Use } from './model.ts';
+import type { FileInfo, Literal, SymbolInfo, SymbolKind, Use } from './model.ts';
 import { MAX_REFS, emptyInfo, field, named } from './syntax.ts';
 
 /** Always there: a name of these that goes away from a package may still mean something. */
@@ -61,11 +61,12 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
   };
   const free = (name: string): boolean => !PREDECLARED.has(name) && lookup(name) === undefined;
 
-  const use = (item: Use, calls?: number): void => {
+  const use = (item: Use, calls?: number, literal?: Literal): void => {
     if (!info.uses) return;
     const key = [item.of, item.name, item.held, ...(item.steps ?? [])].join('\n');
     if (!uses.has(key)) uses.set(key, item), info.uses.push(item);
     if (calls !== undefined) (uses.get(key)!.calls ??= []).push(calls);
+    if (literal) (uses.get(key)!.literals ??= []).push(literal);
   };
   const plain = (name: string, calls?: number): void => {
     if (!free(name)) return;
@@ -153,7 +154,9 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
   };
   /** `{A: 1}` of a type: a bare key is a field of a struct, or a constant of a map or an array. */
   const literal = (body: Node | null, value: Value | null, indexed: boolean): void => {
-    for (const item of named(body)) {
+    const items = named(body);
+    if (value && !value.many && !value.held && !indexed && items.length && items.every((item) => item.type !== 'keyed_element')) use({ of: value.of, name: value.name }, undefined, { at: [], gives: items.length });
+    for (const item of items) {
       const key = item.type === 'keyed_element' ? named(item.childForFieldName('key'))[0] : null;
       const element = named(item.type === 'keyed_element' ? item.childForFieldName('value') : item)[0];
       if (key?.type === 'literal_value') literal(key, null, false);
@@ -309,6 +312,11 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       }
     }
     if (open) info.open?.push(name);
+    if (check === 'exports' && type.type === 'struct_type') {
+      const fields = named(named(type)[0]).flatMap((member) => (field(member, 'name').length ? field(member, 'name').map((id) => id.text) : [goType(member.childForFieldName('type')?.text ?? '')?.name ?? '_']));
+      // Two fields may be `_`: with one name for both they cannot be counted.
+      if (new Set(fields).size === fields.length) (info.signatures ??= new Map()).set(name, { params: [], props: null, shape: { required: new Set(fields) } });
+    }
   };
   /** `type`, unless it is, or is made of, a type parameter of `node`. */
   const own = (node: Node, type: string | undefined): string | undefined => {

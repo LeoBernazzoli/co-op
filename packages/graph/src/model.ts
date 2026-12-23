@@ -35,6 +35,7 @@ export interface Use {
    */
   steps?: string[];
   held?: true;
+  literals?: Literal[];
   /** C#: its first name may be a property as well as a type; only that of an enum is surely one. */
   bare?: true;
   heir?: Heir;
@@ -62,6 +63,7 @@ export interface ImportInfo {
   /** Only for an import check. The attribute names of each `<Name ... />`, with `children` when it has any, and the argument count of each `name(...)`; none for a use with a spread. */
   jsx?: string[][];
   calls?: number[];
+  literals?: Literal[];
   /** Only its fields and calls are compared: that the name is not there says nothing, it may come from elsewhere. */
   indirect?: true;
   /** Java, C#: the namespaces it can be in for this file. */
@@ -75,12 +77,22 @@ export interface ImportInfo {
   via?: { path: string; name: string; result: string }[];
 }
 
-/** What an exported function asks of its callers. */
+/** Only for an import check: a value of an imported type written out whole, with no spread. */
+export interface Literal {
+  /** TypeScript: the fields that lead to it from a value of the type, `[]` for an element: `['quote', 'lines', '[]']`. */
+  at: string[];
+  /** The fields it gives; in Go how many, when they are given without their names. */
+  gives: string[] | number;
+}
+
+/** What an exported function asks of its callers, or an exported type of its values. */
 export interface Signature {
   /** Its leading required parameters, by name. */
   params: string[];
   /** The required fields of its first parameter (a component's props), when that is a closed object shape of the same file. */
   props: Set<string> | null;
+  /** Of a type: the fields every value written out has to give (Go: all of them, in order). TypeScript: `types` has the text of each field's type. */
+  shape?: { required: Set<string>; types?: Map<string, string> };
 }
 
 /** One of the functions of a name: its parameters, and how many arguments a call of it can have. */

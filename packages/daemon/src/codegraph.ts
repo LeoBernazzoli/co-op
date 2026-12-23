@@ -315,8 +315,33 @@ export class LocalGraph {
       // `from models import Loan`, where models/__init__.py has it from models/loan.py: its fields are declared there.
       const origin = this.graph.origin(source, item.imported);
       if (origin.symbol && origin.path !== source && origin.path !== path) add(origin.path, { ...item, imported: origin.symbol, indirect: true });
+      for (const { at, gives } of item.literals ?? []) {
+        const type = at.length ? this.typeAt(origin, at) : null;
+        if (type?.symbol && type.path !== path) add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, literals: [{ at: [], gives }] });
+      }
     }
     return result;
+  }
+
+  /** TypeScript: the type of what is inside a value of the type `at`, by what the types on the way are declared with here. */
+  private typeAt(at: { path: string; symbol: string }, steps: string[]): { path: string; symbol: string } | null {
+    let many = false;
+    for (const step of steps) {
+      if (step === '[]') {
+        if (!many) return null;
+        many = false;
+        continue;
+      }
+      if (many || !at.symbol || !existsSync(join(this.repo.root, at.path))) return null;
+      const info = this.inspect(at.path, readFileSync(join(this.repo.root, at.path), 'utf8'), 'exports');
+      const [, name = '', array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? '') ?? [];
+      const from = info?.imports.find((item) => item.local === name);
+      const file = from ? this.graph.resolve(at.path, from.from) : at.path;
+      if (!name || !file || (!from && !info?.symbols.some((symbol) => symbol.name === name))) return null;
+      at = from ? this.graph.origin(file, from.imported) : { path: file, symbol: name };
+      many = array !== undefined;
+    }
+    return many ? null : at;
   }
 
   /** Rust: the same; a name that a module only passes on (`pub use store::Loan`) is asked of the file that declares it. */
@@ -452,17 +477,17 @@ export class LocalGraph {
     };
     // By folder, and apart what is used as a name of the file's own package (`local` is empty) and through an import.
     const wanted = new Map<string, { folder: string; own: boolean; items: ImportInfo[] }>();
-    const want = (folder: string, own: boolean, item: Pick<ImportInfo, 'imported' | 'calls' | 'via'>) => {
+    const want = (folder: string, own: boolean, item: Pick<ImportInfo, 'imported' | 'calls' | 'literals' | 'via'>) => {
       if (own && (declared.has(item.imported) || info.open?.includes(rootSymbol(item.imported)))) return;
       const key = `${folder}${own}`;
       if (!wanted.has(key)) wanted.set(key, { folder, own, items: [] });
       wanted.get(key)!.items.push({ local: own ? '' : folder, from: folder, ...item });
     };
     const dots = info.imports.filter((item) => item.local === '.').flatMap((item) => this.graph.resolve(path, item.from) ?? []);
-    for (const { of, name, calls, held, steps = [] } of info.uses) {
+    for (const { of, name, calls, literals, held, steps = [] } of info.uses) {
       const folder = folderOf(of);
-      if (!of && !held && !steps.length) for (const dot of dots) want(dot, false, { imported: name, calls });
-      if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls });
+      if (!of && !held && !steps.length) for (const dot of dots) want(dot, false, { imported: name, calls, literals });
+      if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls, literals });
       else if (folder) this.followGo(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
       else {
         // Not an import of this repository: `Type.Method`, or a member of `Default`, a variable of the package.
@@ -592,7 +617,7 @@ export class LocalGraph {
       const there = existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.go')).map((file) => posix.join(folder, file)) : [];
       const files = [...new Set([...there, ...[...theirs.keys()].filter((file) => packageFolder(file) === folder)])].filter((file) => file !== path);
       return names.filter((name) => {
-        const items = uses.filter((item) => item.imported === name);
+        const items = uses.filter((item) => item.imported === name || (item.literals && item.imported === rootSymbol(name)));
         const own = items.some((item) => !item.local);
         const seen = files.map((file) => versionsOf(file).filter((one) => this.visible(path, info, file, one, own))).filter((all) => all.length);
         if (seen.some((all) => all.includes(null))) return false;
@@ -721,15 +746,17 @@ export class LocalGraph {
         missing.add(`${imported}(${old.params.join(', ')})`);
       }
     }
-    for (const { imported, fields, indirect, spaces } of imports) {
+    for (const { imported, fields = [], literals = [], indirect, spaces } of imports) {
       if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect) missing.add(imported);
       } else {
+        const [had, has] = [was?.signatures?.get(imported)?.shape?.required, now?.signatures?.get(imported)?.shape?.required];
+        for (const { gives } of literals) if (had && has && gives === had.size && has.size < gives) for (const name of had) if (!has.has(name)) missing.add(`${imported}.${name}`);
         const oldFields = before.get(imported);
         const newFields = after.get(imported);
         if (!oldFields || !newFields) continue;
-        for (const key of fields ?? []) if (oldFields.has(key) && !newFields.has(key) && !newFields.has(`${key}()`)) missing.add(`${imported}.${key}`);
+        for (const key of [...fields, ...literals.flatMap(({ at, gives }) => (at.length || typeof gives === 'number' ? [] : gives))]) if (oldFields.has(key) && !newFields.has(key) && !newFields.has(`${key}()`)) missing.add(`${imported}.${key}`);
       }
     }
     return [...missing];
@@ -737,7 +764,7 @@ export class LocalGraph {
 
   /**
    * What an imported function asks for in `now` and not in `was`, and a use in the importing file does not give:
-   * required props missing from a `<Name />`, required parameters past the arguments of a call that `was` accepted.
+   * required props missing from a `<Name />`, required fields missing from a value of an imported type, required parameters past the arguments of a call that `was` accepted.
    * By imported name. Not for JavaScript, where a missing argument still runs.
    */
   gained(path: string, was: string, now: string, imports: ImportInfo[]): Map<string, string[]> {
@@ -746,7 +773,7 @@ export class LocalGraph {
     const before = from?.signatures;
     const after = before && this.inspect(path, now, 'exports')?.signatures;
     if (!before || !after) return found;
-    for (const { imported, jsx = [], calls = [], spaces, heir } of imports) {
+    for (const { imported, jsx = [], calls = [], literals = [], spaces, heir } of imports) {
       if (!inSpaces(from, imported, spaces)) continue;
       const needed = heir && from?.needs?.get(imported);
       if (needed) {
@@ -759,6 +786,14 @@ export class LocalGraph {
       if (!old || !next || heir) continue;
       const parts = new Set<string>();
       if (old.props && next.props) for (const given of jsx) for (const prop of next.props) if (!old.props.has(prop) && !given.includes(prop)) parts.add(prop);
+      if (old.shape && next.shape) {
+        const fresh = [...next.shape.required].filter((name) => !old.shape!.required.has(name));
+        for (const { at, gives } of literals) {
+          if (at.length) continue;
+          // Without names it has to give every field: only one that was right before is told.
+          for (const name of fresh) if (typeof gives === 'number' ? gives === old.shape.required.size && gives < next.shape.required.size : !gives.includes(name)) parts.add(name);
+        }
+      }
       // A parameter put in the middle: the new ones by name, not the last ones.
       const added = next.params.filter((param) => !old.params.includes(param));
       for (const count of calls) {

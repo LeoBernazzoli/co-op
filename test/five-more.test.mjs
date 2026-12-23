@@ -80,7 +80,7 @@ test('TypeScript: two people add the same function at two places of one file, wh
 
 const LINE = 'export interface Line {\n  sku: string;\n  total: number;\n}\n';
 
-test('TypeScript: a type gains a required field while a teammate writes a value of it by hand', { todo: 'gained() knows the parameters of a function and the props of a component, not the fields of an object literal' }, async () => {
+test('TypeScript: a type gains a required field while a teammate writes a value of it by hand', async () => {
   await team({ 'src/line.ts': LINE }, ['ann', 'bob'], async ([ann, bob]) => {
     await wrote(ann, { 'src/line.ts': LINE.replace('  total', '  origin: string;\n  total') }, [bob]);
     assert.match(await writes(bob, 'src/sample.ts', "import type { Line } from './line';\n\nexport const sample: Line = { sku: 'a', total: 1 };\n"), /`origin`/);
@@ -89,7 +89,7 @@ test('TypeScript: a type gains a required field while a teammate writes a value 
 
 const ROW = 'package report\n\n// Row is a line of the report.\ntype Row struct {\n\tSKU   string\n\tTotal int\n}\n';
 
-test('Go: a struct gains a field while a teammate writes a value of it without field names', { todo: 'the same, for Row{"a", 1}' }, async () => {
+test('Go: a struct gains a field while a teammate writes a value of it without field names', async () => {
   await team({ 'go.mod': GO['go.mod'], 'report/row.go': ROW }, ['ann', 'bob'], async ([ann, bob]) => {
     await wrote(ann, { 'report/row.go': ROW.replace('Total int\n', 'Total int\n\tSupplier string\n') }, [bob]);
     assert.match(await writes(bob, 'report/sample.go', 'package report\n\n// Sample is a line for the tests.\nvar Sample = Row{"a", 1}\n'), /`?Supplier`?/);

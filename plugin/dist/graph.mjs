@@ -4095,6 +4095,11 @@ function signatures(root, shapes) {
     const props = type?.type === "object_type" ? requiredFields(type) : type?.type === "type_identifier" ? requiredFields(bodies.get(type.text)) : null;
     found.set(name2, { params, props });
   }
+  for (const [name2, body2] of bodies) {
+    const required = requiredFields(body2);
+    const types = new Map(body2.namedChildren.map((member) => [member?.childForFieldName("name")?.text ?? "", member?.childForFieldName("type")?.firstNamedChild?.text ?? ""]));
+    if (required) found.set(name2, { ...found.get(name2) ?? { params: [], props: null }, shape: { required, types } });
+  }
   return found;
 }
 function importedFields(root, imports) {
@@ -4118,26 +4123,59 @@ function importedFields(root, imports) {
     const list = receiver?.type === "identifier" ? bindings.get(receiver.text) : null;
     return list?.array ? { item: list.item, array: false } : null;
   };
+  const typeOf = (annotation) => {
+    let type = annotation?.firstNamedChild;
+    if (type?.type === "readonly_type") type = type.firstNamedChild;
+    const array = type?.type === "array_type";
+    if (array) type = type?.firstNamedChild;
+    const item = type?.type === "type_identifier" ? byName.get(type.text) : null;
+    return item ? { item, array } : null;
+  };
+  const written = (value, item, at = []) => {
+    if (value?.type === "parenthesized_expression") written(value.firstNamedChild, item, at);
+    else if (value?.type === "array") for (const element2 of value.namedChildren) written(element2, item, [...at, "[]"]);
+    else if (value?.type === "object") {
+      const gives = [];
+      let whole = true;
+      for (const member of value.namedChildren) {
+        if (!member || member.type === "comment") continue;
+        const key = member.type === "shorthand_property_identifier" ? member : member.childForFieldName("key") ?? (member.type === "method_definition" ? member.childForFieldName("name") : null);
+        const name2 = key && /^(shorthand_property_identifier|property_identifier|string)$/.test(key.type) ? key.text.replace(/^(["'])(.*)\1$/, "$2") : null;
+        if (name2 === null) whole = false;
+        else gives.push(name2), written(member.childForFieldName("value"), item, [...at, name2]);
+      }
+      if (whole) (item.literals ??= []).push({ at, gives });
+    }
+  };
+  const checked = (value, type) => {
+    if (type?.array && value?.type === "array") for (const element2 of value.namedChildren) written(element2, type.item);
+    else if (type && !type.array) written(value, type.item);
+  };
+  const returns = [];
   const cursor = root.walk();
   let depth = 0;
   const scoped = /* @__PURE__ */ new Set(["program", "statement_block", "function_declaration", "function_expression", "arrow_function", "method_definition", "for_in_statement"]);
   walk: for (; ; ) {
     const kind = cursor.nodeType;
-    if (scoped.has(kind)) scopes.push(/* @__PURE__ */ new Map());
+    if (scoped.has(kind)) {
+      scopes.push(/* @__PURE__ */ new Map());
+      returns.push(/^(function|arrow|method)_/.test(kind) ? typeOf(cursor.currentNode.childForFieldName("return_type")) : returns.at(-1) ?? null);
+    }
     if (kind === "required_parameter" || kind === "optional_parameter" || kind === "variable_declarator") {
       const node = cursor.currentNode;
-      let type = node.childForFieldName("type")?.firstNamedChild;
-      if (type?.type === "readonly_type") type = type.firstNamedChild;
-      const array = type?.type === "array_type";
-      if (array) type = type?.firstNamedChild;
-      const item = type?.type === "type_identifier" ? byName.get(type.text) : null;
+      const type = node.childForFieldName("type");
+      const binding = typeOf(type);
       const params = !type && kind === "required_parameter" ? node.parent : null;
       const inferred = params?.firstNamedChild?.id === node.id ? element(params.parent) : null;
-      bind(node.childForFieldName("pattern") ?? node.childForFieldName("name"), item ? { item, array } : inferred);
+      bind(node.childForFieldName("pattern") ?? node.childForFieldName("name"), binding ?? inferred);
+      checked(node.childForFieldName("value"), binding);
+    } else if (kind === "return_statement") {
+      checked(cursor.currentNode.firstNamedChild, returns.at(-1));
     } else if (kind === "arrow_function") {
       const arrow = cursor.currentNode;
       const parameter = arrow.childForFieldName("parameter");
       if (parameter) bind(parameter, element(arrow));
+      checked(arrow.childForFieldName("body"), returns.at(-1));
     } else if (kind === "for_in_statement") {
       const node = cursor.currentNode;
       const right = node.childForFieldName("right");
@@ -4165,7 +4203,10 @@ function importedFields(root, imports) {
       continue;
     }
     for (; ; ) {
-      if (scoped.has(cursor.nodeType)) for (const [id, previous] of scopes.pop()) bindings.set(id, previous);
+      if (scoped.has(cursor.nodeType)) {
+        for (const [id, previous] of scopes.pop()) bindings.set(id, previous);
+        returns.pop();
+      }
       if (depth === 0) break walk;
       if (cursor.gotoNextSibling()) break;
       cursor.gotoParent();
@@ -4413,11 +4454,12 @@ function extractGo(root, check) {
     if (name2 && scope && !scope.has(name2)) scope.set(name2, value);
   };
   const free = (name2) => !PREDECLARED.has(name2) && lookup(name2) === void 0;
-  const use = (item, calls) => {
+  const use = (item, calls, literal2) => {
     if (!info2.uses) return;
     const key = [item.of, item.name, item.held, ...item.steps ?? []].join("\n");
     if (!uses.has(key)) uses.set(key, item), info2.uses.push(item);
     if (calls !== void 0) (uses.get(key).calls ??= []).push(calls);
+    if (literal2) (uses.get(key).literals ??= []).push(literal2);
   };
   const plain2 = (name2, calls) => {
     if (!free(name2)) return;
@@ -4499,7 +4541,9 @@ function extractGo(root, check) {
     if (receiver) for (const args2 of receiver.descendantsOfType("type_arguments")) for (const id of args2?.descendantsOfType("type_identifier") ?? []) bind(id?.text);
   };
   const literal = (body2, value, indexed) => {
-    for (const item of named(body2)) {
+    const items = named(body2);
+    if (value && !value.many && !value.held && !indexed && items.length && items.every((item) => item.type !== "keyed_element")) use({ of: value.of, name: value.name }, void 0, { at: [], gives: items.length });
+    for (const item of items) {
       const key = item.type === "keyed_element" ? named(item.childForFieldName("key"))[0] : null;
       const element = named(item.type === "keyed_element" ? item.childForFieldName("value") : item)[0];
       if (key?.type === "literal_value") literal(key, null, false);
@@ -4648,6 +4692,10 @@ function extractGo(root, check) {
       }
     }
     if (open) info2.open?.push(name2);
+    if (check === "exports" && type.type === "struct_type") {
+      const fields = named(named(type)[0]).flatMap((member) => field(member, "name").length ? field(member, "name").map((id) => id.text) : [goType(member.childForFieldName("type")?.text ?? "")?.name ?? "_"]);
+      if (new Set(fields).size === fields.length) (info2.signatures ??= /* @__PURE__ */ new Map()).set(name2, { params: [], props: null, shape: { required: new Set(fields) } });
+    }
   };
   const own = (node, type) => {
     const found = type ? goType(type) : null;
