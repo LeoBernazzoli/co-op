@@ -177,7 +177,7 @@ function sanitizeCodeReply(raw) {
 // packages/daemon/src/client.ts
 import { spawn } from "node:child_process";
 import { closeSync, openSync, readFileSync as readFileSync4 } from "node:fs";
-import { connect as connect2 } from "node:net";
+import { request as httpRequest } from "node:http";
 
 // packages/daemon/src/config.ts
 import { createHash as createHash2 } from "node:crypto";
@@ -1083,7 +1083,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+fca2791a83" : "dev";
+var BUILD = true ? "1.4.1+6f5c039f04" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1164,31 +1164,35 @@ function readState(repo) {
 }
 function request(state, method, path, body, timeoutMs) {
   return new Promise((resolve5, reject) => {
-    const payload = body === void 0 ? "" : JSON.stringify(body);
-    const socket = connect2({ host: "127.0.0.1", port: state.port, timeout: timeoutMs });
-    const chunks = [];
-    socket.on("data", (chunk) => chunks.push(chunk));
-    socket.on("end", () => {
-      const answer = Buffer.concat(chunks).toString("utf8");
-      const status3 = /^HTTP\/1\.\d (\d+)/.exec(answer)?.[1];
-      if (status3 !== "200") return reject(new Error(`daemon answered ${status3 ?? "nothing"}`));
-      try {
-        resolve5(JSON.parse(answer.slice(answer.indexOf("\r\n\r\n"))));
-      } catch (error) {
-        reject(error);
+    const payload = body === void 0 ? void 0 : JSON.stringify(body);
+    const req = httpRequest(
+      {
+        host: "127.0.0.1",
+        port: state.port,
+        method,
+        path,
+        timeout: timeoutMs,
+        headers: {
+          "x-coop-secret": state.secret,
+          ...payload ? { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } : {}
+        }
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          if (res.statusCode !== 200) return reject(new Error(`daemon answered ${res.statusCode}`));
+          try {
+            resolve5(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          } catch (error) {
+            reject(error);
+          }
+        });
       }
-    });
-    socket.on("timeout", () => socket.destroy(new Error("daemon timed out")));
-    socket.on("error", reject);
-    socket.write(
-      `${method} ${path} HTTP/1.0\r
-host: 127.0.0.1:${state.port}\r
-x-coop-secret: ${state.secret}\r
-content-type: application/json\r
-content-length: ${Buffer.byteLength(payload)}\r
-\r
-${payload}`
     );
+    req.on("timeout", () => req.destroy(new Error("daemon timed out")));
+    req.on("error", reject);
+    req.end(payload);
   });
 }
 var ORIGINS = ["start", "hook", "command"];
@@ -1299,6 +1303,7 @@ function symbolsAt(info, ranges, limit = 24) {
 // packages/daemon/src/daemon.ts
 import { createHash as createHash5, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync as existsSync3, lstatSync as lstatSync2, readFileSync as readFileSync7, rmSync as rmSync4, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { createServer } from "node:http";
 import { basename as basename2, dirname as dirname3, extname, join as join9 } from "node:path";
 
 // packages/graph/src/resolve.ts
@@ -1353,7 +1358,7 @@ function pythonModule(name) {
   const [, dots = "", rest = ""] = /^(\.*)(.*)$/.exec(name.replace(/[\s\\]/g, "")) ?? [];
   return (dots.length > 1 ? "../".repeat(dots.length - 1) : dots && "./") + rest.replaceAll(".", "/");
 }
-function resolveAmong(from, specifier, candidates, aliases) {
+function resolveAmong(from, specifier, candidates, aliases, known = candidates) {
   if (from.endsWith(".go")) return goPackage(from, specifier, aliases.modules);
   if (from.endsWith(".rs")) return rustModule(from, specifier, candidates, aliases.crates);
   if (byNamespace(from)) return null;
@@ -1362,16 +1367,25 @@ function resolveAmong(from, specifier, candidates, aliases) {
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
     bases.push(posix.join(posix.dirname(from), specifier));
   } else if (python) {
-    bases.push(specifier, `src/${specifier}`, posix.join(posix.dirname(from), specifier));
+    const own = posix.dirname(from);
+    const dirs = ["."];
+    for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
+    if (dirs[0] === own) dirs.push(dirs.shift());
+    bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, "src", specifier)]));
   } else {
-    aliases = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
-    for (const alias of aliases.paths) {
-      if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
-      if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
-      const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
-      for (const target of alias.targets) bases.push(posix.normalize(target.replace("*", star)));
-    }
-    if (aliases.baseUrl !== null) bases.push(posix.join(aliases.baseUrl, specifier));
+    const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
+    const follow = (among) => {
+      for (const alias of among) {
+        if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
+        if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
+        const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
+        for (const target of alias.targets) bases.push(posix.normalize(target.replace("*", star)));
+      }
+    };
+    follow(paths);
+    if (baseUrl !== null) bases.push(posix.join(baseUrl, specifier));
+    const name = /^(@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? "";
+    if (aliases.packages && Object.hasOwn(aliases.packages, name)) follow(aliases.packages[name]);
   }
   for (const base of bases) {
     const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
@@ -1581,28 +1595,52 @@ function readOptions(root, file, depth = 0) {
   const options = config.compilerOptions ?? {};
   if (typeof options.baseUrl === "string") merged.baseUrl = posix2.join(dir, options.baseUrl.replace(/\\/g, "/"));
   if (options.paths && typeof options.paths === "object") Object.assign(merged, { paths: options.paths, pathsDir: dir });
+  merged.references = [config.references].flat().flatMap((item) => typeof item?.path === "string" ? posix2.join(dir, item.path) : []);
   return merged;
 }
+function aliasOf(pattern, targets) {
+  const star = pattern.indexOf("*");
+  return { prefix: star < 0 ? pattern : pattern.slice(0, star), suffix: star < 0 ? "" : pattern.slice(star + 1), exact: star < 0, targets };
+}
 function aliasesIn(root, dir) {
+  const says = (options) => options.paths !== void 0 || options.baseUrl !== void 0;
   for (const name of ["tsconfig.json", "jsconfig.json"]) {
     try {
-      const options = readOptions(root, posix2.join(dir, name));
+      let options = readOptions(root, posix2.join(dir, name));
+      for (const file of says(options) ? [] : options.references ?? []) {
+        if (!file.endsWith(".json") || posix2.dirname(file) !== posix2.normalize(dir) || !existsSync2(join5(root, file))) continue;
+        const beside = readOptions(root, file);
+        if (!says(beside)) continue;
+        options = beside;
+        break;
+      }
       const paths = [];
       for (const [pattern, targets] of Object.entries(options.paths ?? {})) {
         if (!Array.isArray(targets)) continue;
-        const star = pattern.indexOf("*");
-        paths.push({
-          prefix: star < 0 ? pattern : pattern.slice(0, star),
-          suffix: star < 0 ? "" : pattern.slice(star + 1),
-          exact: star < 0,
-          targets: targets.filter((t) => typeof t === "string").map((t) => posix2.join(options.baseUrl ?? options.pathsDir ?? ".", t.replace(/\\/g, "/")))
-        });
+        paths.push(aliasOf(pattern, targets.filter((t) => typeof t === "string").map((t) => posix2.join(options.baseUrl ?? options.pathsDir ?? ".", t.replace(/\\/g, "/")))));
       }
       return { baseUrl: options.baseUrl ?? null, paths };
     } catch {
     }
   }
   return null;
+}
+function packages(root, files) {
+  const found = {};
+  for (const file of files.filter((file2) => /\/package\.json$/.test(file2)).sort((a, b) => a.split("/").length - b.split("/").length)) {
+    let config = null;
+    try {
+      config = JSON.parse(readFileSync5(join5(root, file), "utf8"));
+    } catch {
+    }
+    const name = config?.name;
+    if (!config || typeof name !== "string" || !name || Object.hasOwn(found, name)) continue;
+    const targets = (value) => typeof value === "string" ? [posix2.join(posix2.dirname(file), value)] : value && typeof value === "object" ? Object.values(value).flatMap(targets) : [];
+    const { exports } = config;
+    const parts = exports && typeof exports === "object" && Object.keys(exports).some((key2) => key2.startsWith(".")) ? Object.entries(exports) : [[".", exports]];
+    found[name] = [...parts.map(([key2, value]) => aliasOf(posix2.join(name, key2), targets(value))), aliasOf(name, targets([config.types, config.main, "src/index", "index"])), aliasOf(`${name}/*`, targets(["*", "src/*"]))];
+  }
+  return found;
 }
 function goModules(root, files) {
   const read = (file) => {
@@ -1661,7 +1699,7 @@ function loadAliases(root, files = []) {
     if (aliases) nested.push([dir, aliases]);
   }
   const rust = crates(root, files);
-  return { ...aliasesIn(root, ".") ?? { baseUrl: null, paths: [] }, nested, modules: goModules(root, files), ...rust.length && { crates: rust } };
+  return { ...aliasesIn(root, ".") ?? { baseUrl: null, paths: [] }, nested, packages: packages(root, files), modules: goModules(root, files), ...rust.length && { crates: rust } };
 }
 var TRAIT_NAMES = new Set("default clone clone_from clone_into eq ne lt le gt ge cmp max min clamp partial_cmp hash fmt type_id borrow_mut from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description".split(" "));
 var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(Try)?(From|Into)|FromStr|ToString|ToOwned|As(Ref|Mut)|Borrow(Mut)?|Deref(Mut)?|Drop|Index(Mut)?|(Add|Sub|Mul|Div|Rem|Bit(And|Or|Xor)|Sh[lr])(Assign)?|Neg|Not|FromIterator|IntoIterator|Extend|Sum|Product|Send|Sync|Unpin|Error|Serialize|Deserialize)$/;
@@ -2173,16 +2211,13 @@ var LocalGraph = class _LocalGraph {
   lost(path, text2, gone) {
     const found = /* @__PURE__ */ new Set();
     if (!gone.size) return found;
-    const dir = posix2.dirname(path);
-    const inPackage = path.endsWith(".py") && this.graph.resolve("x.py", dir) === `${dir}/__init__.py`;
     for (const { from, names } of this.inspect(path, text2, "imports")?.modules ?? []) {
-      const at = inPackage && !from.startsWith(".") ? "x.py" : path;
-      const now = this.graph.resolve(at, from);
-      const whole = now ? null : this.graph.resolve(at, from, gone);
+      const now = this.graph.resolve(path, from);
+      const whole = now ? null : this.graph.resolve(path, from, gone);
       if (whole && !names.length) found.add(whole);
       for (const name of names) {
-        if (this.graph.resolve(at, `${from}/${name}`)) continue;
-        const source = this.graph.resolve(at, `${from}/${name}`, gone) ?? whole;
+        if (this.graph.resolve(path, `${from}/${name}`)) continue;
+        const source = this.graph.resolve(path, `${from}/${name}`, gone) ?? whole;
         if (source && !(now && this.mayExport(now, name))) found.add(source);
       }
     }
@@ -3528,10 +3563,10 @@ function goNeeds(path, text2, lights, aliases) {
 }
 function typeNeeds(path, text2, lights) {
   const words = new Set(text2.match(/[\p{L}_][\p{L}\p{N}_]*/gu));
-  const packages = path.endsWith(".java") ? [...text2.matchAll(/^[ \t]*(?:package|import(?:[ \t]+static)?)[ \t]+([\p{L}\p{N}_.]+)/gmu)].map((match) => `/${match[1].replace(new RegExp("\\.(\\p{Lu}.*)?$", "u"), "").replaceAll(".", "/")}`) : null;
+  const packages2 = path.endsWith(".java") ? [...text2.matchAll(/^[ \t]*(?:package|import(?:[ \t]+static)?)[ \t]+([\p{L}\p{N}_.]+)/gmu)].map((match) => `/${match[1].replace(new RegExp("\\.(\\p{Lu}.*)?$", "u"), "").replaceAll(".", "/")}`) : null;
   return lights.filter((light) => {
     if (light.kind !== "edit" || light.path === path || posix3.extname(light.path) !== posix3.extname(path)) return false;
-    if (packages && !packages.some((folder) => `/${posix3.dirname(light.path)}`.endsWith(folder))) return false;
+    if (packages2 && !packages2.some((folder) => `/${posix3.dirname(light.path)}`.endsWith(folder))) return false;
     return [posix3.basename(light.path).split(".", 1)[0], ...(light.symbols ?? []).map(rootSymbol)].some((name) => words.has(name));
   }).map((light) => light.path);
 }
@@ -3899,7 +3934,7 @@ async function runDaemon(repo, origin) {
   let graphSyncedAt = 0;
   let planVersion = 0;
   let lastPlanPublished = "";
-  let idleMinutes = 0;
+  let lastActivity = Date.now();
   const serverNow = () => Date.now() + clockOffset;
   const memoryPath = join9(stateDir(repo), "memory.json");
   const remember = () => {
@@ -3966,8 +4001,8 @@ async function runDaemon(repo, origin) {
     if (relay.send({ t: "presence", ...update, version: ++version })) lastPublished = body;
   };
   const publishPlan = () => {
-    if (!relay?.connected) return;
-    const update = ownPlan && config?.sharePlan ? { title: ownPlan.title || (ownPlan.tasks.length ? "Task list" : ""), text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : { title: "", text: "", tasks: [], nodes: [] };
+    if (!relay?.connected || !config?.sharePlan) return;
+    const update = ownPlan ? { title: ownPlan.title || (ownPlan.tasks.length ? "Task list" : ""), text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : { title: "", text: "", tasks: [], nodes: [] };
     const body = JSON.stringify(update);
     if (body === lastPlanPublished) return;
     if (relay.send({ t: "plan", ...update, version: ++planVersion })) lastPlanPublished = body;
@@ -6185,7 +6220,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     relayProblem: relayProblem(),
     now: serverNow(),
     own: own.lights,
-    ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
+    ownPlan: ownPlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
     peers: [...peers.values()],
     plans: [...plans.values()],
     notes: noteHistory,
@@ -6317,7 +6352,6 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     });
     return joining;
   };
-  const { createServer } = await import("node:http");
   const http = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const route = `${req.method} ${url.pathname}`;
@@ -6346,7 +6380,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       res.writeHead(403).end();
       return;
     }
-    if (key3 === secret) idleMinutes = 0;
+    lastActivity = Date.now();
     void (async () => {
       try {
         if (route === "GET /ping") reply(res, { ok: true, build: BUILD, settings: settings2, origin });
@@ -6445,7 +6479,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   setInterval(() => {
     const owner = readState(repo);
     if (owner?.pid !== process.pid) shutdown(true);
-    else if (++idleMinutes > IDLE_EXIT_MS / 6e4) shutdown();
+    else if (Date.now() - lastActivity > IDLE_EXIT_MS) shutdown();
   }, 6e4);
 }
 
