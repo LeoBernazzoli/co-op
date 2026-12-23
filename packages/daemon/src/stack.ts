@@ -80,6 +80,8 @@ export interface Served {
   at: number;
   /** When their own board said their branch is built on this very version; 0 until it does. */
   confirmedAt: number;
+  /** The branch of theirs that was so. Empty until then, or unknown. */
+  branch: string;
   /** The versions below it that this branch had taken from others: see `Adopted.under`. */
   under: string[];
   /** The commit this branch had left main at when the file was given. Empty when unknown. */
@@ -176,7 +178,7 @@ export class Stack {
           });
         const readServed = (value: unknown): Served[] => (Array.isArray(value) ? value : []).flatMap((item) => {
           const r = entry(item);
-          return r && typeof r.to === 'string' ? [{ path: r.path as string, hash: r.hash as string, to: r.to, user: personName(r.user as string), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, under: hashes(r.under), fork: typeof r.fork === 'string' ? r.fork : '' }] : [];
+          return r && typeof r.to === 'string' ? [{ path: r.path as string, hash: r.hash as string, to: r.to, user: personName(r.user as string), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, branch: typeof r.branch === 'string' ? r.branch : '', under: hashes(r.under), fork: typeof r.fork === 'string' ? r.fork : '' }] : [];
         });
         const adopted = read(raw.adopted);
         const served = readServed(raw.served);
@@ -369,11 +371,14 @@ export class Stack {
     const taken = files.map(({ path, text, remove, snapshot, onFork, under = [], added, original }) => {
       const hash = this.keep(snapshot, changes);
       const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
-      const was = original == null || original === text || (text === null && !remove) ? '' : textHash(original);
+      const written = remove || (text !== null && (original == null || textHash(original) !== textHash(text)));
+      const was = original == null || !written ? '' : textHash(original);
       // The one that stood here last: where git had put an earlier one back, that one.
       const old = entry.adopted.filter((item) => item.path === path && !stays(item)).flatMap((item) => [...item.before, { ...item, before: [] }, ...(back?.has(item) ? [back.get(item) as Adopted] : [])]);
+      // Nothing came into the file: what git did to it since the version before was taken still counts.
+      const since = old.findLast((item) => item.from === from);
       const before = old.filter((item, i) => item.baseHash !== baseHash && old.findLastIndex((other) => other.baseHash === item.baseHash) === i);
-      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => (i || before.length <= MAX_REPLACED ? item : { ...item, was: '' })), was, mark, seen: '' };
+      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => (i || before.length <= MAX_REPLACED ? item : { ...item, was: '' })), was, mark: written ? mark : (since?.mark ?? mark), seen: '' };
     });
     const adopted = [...taken, ...entry.adopted.filter(stays)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
@@ -415,7 +420,7 @@ export class Stack {
     const hash = this.keep(text);
     const same = entry.served.find((item) => item.to === to && item.path === path && item.hash === hash);
     if (same) Object.assign(same, { at: Date.now(), under, fork });
-    else entry.served.push({ path, hash, to, user, at: Date.now(), confirmedAt: 0, under, fork });
+    else entry.served.push({ path, hash, to, user, at: Date.now(), confirmedAt: 0, branch: '', under, fork });
     // Only the latest few versions given to that teammate for that file are worth keeping.
     const versions = entry.served.filter((item) => item.to === to && item.path === path).sort((a, b) => b.at - a.at);
     for (const old of versions.slice(MAX_SERVED_VERSIONS)) entry.served.splice(entry.served.indexOf(old), 1);
@@ -427,19 +432,21 @@ export class Stack {
    * Their board says their branch is built on these versions. Returns the files
    * for which that is news; a version this checkout never gave is ignored.
    */
-  confirm(branch: string, to: string, files: readonly { path: string; hash: string }[]): string[] {
+  confirm(branch: string, to: string, files: readonly { path: string; hash: string }[], theirBranch: string): string[] {
     const entry = this.branches.get(branch);
     if (!entry) return [];
     const news: string[] = [];
+    let changed = false;
     for (const file of files) {
       const given = entry.served.find((item) => item.to === to && item.path === file.path && item.hash === file.hash);
       if (!given) continue;
       const latest = entry.served.filter((item) => item.to === to && item.path === file.path).sort((a, b) => b.confirmedAt - a.confirmedAt)[0];
-      if (latest === given && given.confirmedAt > 0) continue;
-      given.confirmedAt = Date.now();
-      news.push(file.path);
+      if (latest === given && given.confirmedAt > 0 && given.branch === theirBranch) continue;
+      if (latest !== given || given.confirmedAt === 0) news.push(file.path);
+      Object.assign(given, { confirmedAt: Date.now(), branch: theirBranch });
+      changed = true;
     }
-    if (news.length) this.save();
+    if (changed) this.save();
     return news;
   }
 

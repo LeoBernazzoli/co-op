@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { droppedByBase, lostInMerge, snapshotHash, tookOut } from '../packages/daemon/src/stack.ts';
-import { git } from './helpers.mjs';
+import { git, waitFor } from './helpers.mjs';
 import { FLOW, setup } from './three.mjs';
 
 const lines = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `m${from + i}()`);
@@ -524,29 +524,95 @@ test('a line of a teammate rewritten after a stash, a merge of main and its pop:
   assert.deepEqual(named(result, false), [A]);
 });
 
-test('a teammate took out the only line he had taken and merged: his author is told how to keep it out, and that does', async (t) => {
-  const w = await world(t);
-  const { alice, bob } = w;
-  for (const file of [A, R]) await w.change(alice, file, REWRITES);
-  await w.commit(alice);
-  await w.adopt(bob, '--all', '--from', 'alice');
-  for (const file of [A, R]) await w.change(bob, file, all(swap('a10w()', 'm10()'), BOB));
-  await w.lands(bob, alice);
-  const { stderr } = await alice.coop('restack');
-  assert.match(stderr, /src\/adds\.ts: origin\/main has changed it since .* coop restack --landed bob\./);
-  assert.equal((await alice.coop('restack', '--landed', 'bob')).code, 0);
-  for (const file of [A, R]) assert.equal(w.read(alice, file), BOB(MAIN));
-});
+/** `file` alone goes to main, as `dev` committed it: a pull request of its own. */
+const landsOnly = async (w, dev, file) => {
+  await git(w.seed, 'fetch', '-q', dev.clone, 'HEAD');
+  await git(w.seed, 'checkout', 'FETCH_HEAD', '--', file);
+  await git(w.seed, 'commit', '-qm', `${file} of ${dev.name}`);
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+};
+const onMain = async (w, file, how) => {
+  writeFileSync(join(w.seed, file), how(w.read({ clone: w.seed }, file)));
+  await git(w.seed, 'commit', '-qam', 'somebody');
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+};
+const silent = async (w, dev, ...changes) => {
+  await git(dev.clone, 'fetch', '-q');
+  const result = await w.restack(dev);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.deepEqual(result.undone, []);
+  for (const [file, ...how] of changes) assert.equal(w.read(dev, file), all(...how)(MAIN));
+};
 
-test('a file of two is merged by a teammate without the line he had taken: it is named', async (t) => {
+test('a version that a teammate asked for and could not take says nothing of what he merged', async (t) => {
   const w = await world(t);
   const { alice, bob } = w;
   await w.change(alice, A, V1);
-  await w.change(alice, R, REWRITES);
-  await w.adopt(bob, '--all', '--from', 'alice');
-  await w.change(bob, R, all(swap('a10w()', 'm10()'), BOB));
+  await w.adopt(bob, A, '--from', 'alice');
+  await w.change(bob, A, all(BOB, swap('m10()', 'b10()')));
+  await w.commit(bob);
+  await w.change(alice, A, all(swap('m10()', 'a10()'), swap('m12()', 'm12()\na12()')));
+  assert.notEqual((await bob.coop('adopt', A, '--from', 'alice')).code, 0);
+  await w.change(alice, A, swap('a10()', 'm10()'));
+  await w.commit(alice);
   await w.lands(bob, alice);
-  const result = await w.restack(alice);
-  assert.equal(result.status, 'done', JSON.stringify(result));
-  assert.deepEqual(result.undone, [{ path: R, user: 'bob', kept: true, yours: true }]);
+  await silent(w, alice, [A, V1, swap('m12()', 'm12()\na12()'), BOB, swap('m10()', 'b10()')]);
 });
+
+test('a version that a teammate took on another branch says nothing of the one he merged', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.change(alice, A, V1);
+  await w.adopt(bob, A, '--from', 'alice');
+  await w.change(bob, A, BOB);
+  await w.commit(bob);
+  await git(bob.clone, 'checkout', '-q', '-b', 'feat/second');
+  await w.change(alice, A, ADDS);
+  await w.adopt(bob, A, '--from', 'alice');
+  await waitFor(async () => (await alice.who()).peers.some((peer) => peer.user === 'bob' && peer.branch === 'feat/second'), { what: 'the second branch' });
+  await w.commit(bob);
+  await git(bob.clone, 'checkout', '-q', 'feat/bob');
+  await bob.who();
+  await waitFor(async () => (await alice.who()).peers.some((peer) => peer.user === 'bob' && peer.branch === 'feat/bob'), { what: 'the first branch again' });
+  await w.commit(alice);
+  await w.lands(bob, alice);
+  await silent(w, alice, [A, V1, ADDS, BOB]);
+});
+
+for (const who of ['the builder', 'the author']) {
+  test(`one file of two is merged by ${who}, and somebody changes the other on main: nothing is said of the builder there`, async (t) => {
+    const w = await world(t);
+    const { alice, bob } = w;
+    for (const file of [A, R]) await w.change(alice, file, V1);
+    await w.commit(alice);
+    await w.adopt(bob, '--all', '--from', 'alice');
+    if (who === 'the builder') await w.change(bob, A, BOB);
+    await w.change(bob, R, BOB);
+    await w.commit(bob);
+    await landsOnly(w, who === 'the builder' ? bob : alice, A);
+    await onMain(w, R, swap('m23()', 'z23()'));
+    await silent(w, alice, [A, V1, ...(who === 'the builder' ? [BOB] : [])], [R, V1, swap('m23()', 'z23()')]);
+  });
+}
+
+for (const [what, ...commands] of [['a stash', ['stash', '-q'], ['stash', 'pop', '-q']], ['an unstage', ['add', '-A'], ['reset', '-q']]]) {
+  test(`a teammate's only added line rewritten, his other file taken again, then ${what}: it merges`, async (t) => {
+    const w = await world(t);
+    const { alice, bob } = w;
+    await w.change(alice, A, ADDS);
+    await w.change(alice, R, V1);
+    await w.adopt(bob, '--all', '--from', 'alice');
+    await w.change(bob, A, swap('a10new()', 'b10new()'));
+    await w.commit(bob);
+    await w.change(alice, R, REWRITES);
+    await w.adopt(bob, '--all', '--from', 'alice');
+    await w.commit(bob);
+    await w.change(bob, R, BOB);
+    for (const command of commands) await git(bob.clone, ...command);
+    await w.lands(alice, bob);
+    const result = await w.restack(bob);
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(w.read(bob, A), all(ADDS, swap('a10new()', 'b10new()'))(MAIN));
+    assert.equal(w.read(bob, R), all(V1, REWRITES, BOB)(MAIN));
+  });
+}
