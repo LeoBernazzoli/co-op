@@ -227,6 +227,7 @@ export class Stack {
 
   // ---- what this branch took -------------------------------------------------------------------
 
+  /** One for each file, or for a file deleted here one for each teammate whose version was taken. */
   adopted(branch: string): readonly Adopted[] {
     return this.branches.get(branch)?.adopted ?? [];
   }
@@ -234,29 +235,30 @@ export class Stack {
   /**
    * Install the merged files and their snapshots together. Publish the new stack only after all writes succeed.
    * `text` null leaves the file as it is; `remove` deletes it (their version has no such file: `snapshot` is GONE).
+   * `beside`: of a file deleted here, what was taken from others stays: a deletion can be built on several.
    */
-  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean }[]): void {
+  adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean; beside?: boolean }[]): void {
     const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
     const changes: FileWrite[] = [];
     for (const { path, text, remove } of files) {
       if (remove) changes.push({ file: join(this.repo.root, path), text: null });
       else if (text !== null) changes.push({ file: join(this.repo.root, path), text });
     }
-    const paths = new Set(files.map((file) => file.path));
+    const taking = new Map(files.map((file) => [file.path, file]));
     const at = Date.now();
     const taken = files.map(({ path, snapshot, onFork, under = [], added }) => {
       const hash = this.keep(snapshot, changes);
       const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
       return { path, hash, baseHash, from, user, at, added, fork, under: under.map((text) => this.keep(text, changes)) };
     });
-    const adopted = [...entry.adopted.filter((item) => !paths.has(item.path)), ...taken].sort((a, b) => a.path.localeCompare(b.path));
+    const adopted = [...taken, ...entry.adopted.filter((item) => !taking.has(item.path) || (taking.get(item.path)?.beside && item.from !== from))].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
   }
 
   /** What still waits for main, as it is on a newer `fork`: what came to main meanwhile is nobody's change here. */
-  refork(branch: string, fork: string, files: { path: string; text: string; under: string[] }[]): void {
-    for (const { path, text, under } of files) {
-      const item = this.branches.get(branch)?.adopted.find((entry) => entry.path === path);
+  refork(branch: string, fork: string, files: { path: string; from: string; text: string; under: string[] }[]): void {
+    for (const { path, from, text, under } of files) {
+      const item = this.branches.get(branch)?.adopted.find((entry) => entry.path === path && entry.from === from);
       if (item) Object.assign(item, { fork, baseHash: this.keep(text), under: under.map((version) => this.keep(version)) });
     }
     this.save();
@@ -359,6 +361,7 @@ export class Stack {
     if (cached?.key === key) return cached.commit;
     const files = new Map<string, string | null>();
     for (const item of taken) {
+      if (files.has(item.path)) continue;
       const text = this.snapshot(item.baseHash);
       if (text !== null) files.set(item.path, asFile(text));
       else this.log(`the version of ${item.path} taken from ${item.user} is gone from this checkout: it counts as your own change now`);
@@ -429,6 +432,17 @@ export function landedScore(fork: string | null, snapshot: string, target: strin
 export function landedShare(fork: string | null, versions: readonly string[], target: string | null): number {
   const [below, top] = [versions.at(-2), versions.at(-1) as string];
   return Math.min(landedScore(fork, top, target), below === undefined ? 1 : landedScore(asFile(below), top, target));
+}
+
+/** Whether every line that `target` added to `fork`, or removed from it, is one that some of `versions` added or removed. */
+export function madeOf(fork: string | null, versions: readonly string[], target: string | null): boolean {
+  if (target === null) return false;
+  const [before, now] = [lineCounts(fork), lineCounts(target)];
+  const within = (change: (text: Map<string, number>) => Map<string, number>): boolean => {
+    const theirs = versions.map((version) => change(lineCounts(version)));
+    return [...change(now)].every(([line, count]) => count <= theirs.reduce((sum, lines) => sum + (lines.get(line) ?? 0), 0));
+  };
+  return within((text) => more(before, text)) && within((text) => more(text, before));
 }
 
 /** From this share on, a snapshot counts as part of the commit. */

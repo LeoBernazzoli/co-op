@@ -128,10 +128,13 @@ test('what is said about a deleted file, with and without a way to build on it',
   assert.equal(noteTrial(report, undefined, { adopt: 'again' }), 'coop: bob deleted src/Row.tsx, which you are changing: that is a conflict at merge time. Same way out: coop adopt --all --from bob.');
 
   const peer = { clientId: 'b', user: 'bob', branch: 'feat/bob', what: '', online: true, code: true, lights: [{ nodeId: 'src/Row.tsx', path: 'src/Row.tsx', kind: 'edit', areas: [], touchedAt: 1000 }], updatedAt: 1000 };
-  // On top of their branch, a file deleted here or one that does not merge is this agent's to settle (#75).
-  const mine = noteTrial({ ...report, whole: 'deleted-here' }, undefined, { above: true });
-  assert.match(mine, /Your branch is built on theirs.*`coop adopt --all --from bob`.*coop show src\/Row\.tsx --from bob --diff/);
+  // A file deleted here, or on top of their branch one that does not merge, is this agent's to settle (#75, #171).
+  const mine = noteTrial({ ...report, whole: 'deleted-here' }, undefined, { adopt: 'first' });
+  assert.match(mine, /To keep both, run `coop adopt --all --from bob`.*coop show src\/Row\.tsx --from bob --diff/);
   assert.doesNotMatch(mine, /Tell your user/);
+  const below = noteTrial({ ...report, whole: 'deleted-here' }, undefined, { after: true });
+  assert.match(below, /built on yours, so yours is merged first.*coop msg send bob/);
+  assert.doesNotMatch(below, /conflict|coop adopt/);
   const clash = holdAbove(newSessionState(), [], [{ peer, path: 'src/Page.tsx', count: 2 }, { peer, path: 'src/Old.tsx', count: 1, whole: 'deleted-there' }]);
   assert.match(clash, /bob deleted or moved src\/Old\.tsx, which you changed\. your src\/Page\.tsx does not merge with bob's unmerged version \(2 conflicts\)\..*only you can still fix this.*coop merge-check <file>/);
   assert.doesNotMatch(clash, /you deleted|will not build/);

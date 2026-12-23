@@ -72,7 +72,7 @@ import {
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
 import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, goNeeds, importSpecifiers, landedShare, rustNeeds, siblingsOf, snapshotHash, typeNeeds } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, goNeeds, importSpecifiers, landedShare, madeOf, rustNeeds, siblingsOf, snapshotHash, typeNeeds } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   describeNotes,
@@ -439,10 +439,12 @@ export interface RestackResult {
   onto: string;
   commit?: string;
   files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean }[];
-  conflicts: { path: string; count: number }[];
+  /** `deleted`: a conflict about the whole file, which this branch (`here`) or the target (`there`) deleted. */
+  conflicts: { path: string; count: number; deleted?: 'here' | 'there' }[];
   /**
    * Files taken from a teammate after they changed them, and deleted or moved on this branch: the merge keeps
-   * the deletion, so their changes are in the result only if they were carried over by hand. `fork`: where both branches left main.
+   * the deletion, so their changes are in the result only if they were carried over by hand. `fork`: where both branches left main;
+   * with conflicts, the base they were found against.
    */
   carried: string[];
   fork?: string;
@@ -1011,7 +1013,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** Whose versions of `path` this checkout's copy contains, the one it was taken from first, with each version. */
   const within = (path: string): { clientId: string; hash: string }[] => {
-    const item = stack.adopted(own.branch).find((entry) => entry.path === path);
+    const [item, ...beside] = stack.adopted(own.branch).filter((entry) => entry.path === path);
     if (!item) return [];
     const found = [{ clientId: item.from, hash: item.hash }];
     for (const hash of [...item.under].reverse()) {
@@ -1020,7 +1022,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!next || next.clientId === clientId) break;
       found.push({ clientId: next.clientId, hash });
     }
-    return found;
+    return [...found, ...beside.map(({ from, hash }) => ({ clientId: from, hash }))];
   };
 
   /** Their board says their branch is built on files of this checkout: remember which versions, and say it here once. */
@@ -2069,10 +2071,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // The way out of a deletion is to build on their restructure: said in full once per teammate.
       const restructure = report.whole === 'deleted-there' && canAdoptFrom(peer, path);
       // So is the way out of two rewrites of the same lines, for the side whose lines are already written.
-      const onTop = !report.whole && count > 0 && canAdoptFrom(peer, path);
+      const onTop = report.whole !== 'deleted-there' && count > 0 && canAdoptFrom(peer, path);
       const said = restructure ? toldRestructure : toldOnTop;
-      const note = noteTrial(report, before, { movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', above: stack.adopted(own.branch).some((item) => item.from === peer.clientId) && !takenElsewhere(peer, path), manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
-      if (note && (restructure || (onTop && !isLockFile(path)))) said.add(peer.clientId);
+      const note = noteTrial(report, before, { movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', after: report.whole === 'deleted-here' && pathTo(peer.clientId, clientId) !== null, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
+      if (note && (restructure || (onTop && !report.whole && !isLockFile(path)))) said.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, count);
       if (note) {
@@ -2487,6 +2489,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const takenElsewhere = (peer: Presence, path: string): string | null => {
     const here = stack.adopted(own.branch).find((item) => item.path === path);
     if (!here || here.from === peer.clientId) return null;
+    // Deleted here after it was taken: with no text to keep, it can be built on what each of them changed.
+    if (here.hash !== GONE_HASH && !existsSync(join(repo.root, path))) return null;
     if (within(path).some((on) => on.clientId === peer.clientId)) return `is here inside ${here.user}'s version, which is built on theirs: take it from ${here.user}`;
     const theirs = buildsOn(peer).find((on) => on.clientId === here.from)?.files.find((file) => file.path === path);
     // Theirs is made from the very version that is here: it replaces it, and nothing is lost.
@@ -2678,7 +2682,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const common = await commonBase(repo.root, fork, peerFork);
       if (!common) return fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who);
 
-      const writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[] })[] = [];
+      const writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[]; beside?: boolean })[] = [];
       const conflicts: AdoptResult['conflicts'] = [];
       for (const [path, { reply, because }] of got) {
         const mine = readOwn(path);
@@ -2720,6 +2724,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           }
           // Not on this checkout's main either: nothing of theirs to take.
           if (!before && atFork === null && !reply.under) continue;
+          // Deleted here too, on top of what another teammate changed in it: that is what counts.
+          if (before && before.from !== peer.clientId && mine.text === null) continue;
           const gone = { path, original: mine.text, snapshot: GONE, onFork: GONE, under, added: false, because, text: null };
           if (mine.text === null) writes.push({ ...gone, state: 'same' });
           else if (mine.text === base) writes.push({ ...gone, remove: true, state: 'deleted' });
@@ -2748,7 +2754,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (mine.text === onFork) writes.push({ ...entry, text: null, state: 'same' });
         else if (mine.text === base) writes.push({ ...entry, text: onFork, state: onFork === reply.text ? 'taken' : 'merged' });
         // Deleted or moved here: it stays so, and against their version as the base that deletion merges.
-        else if (mine.text === null) writes.push({ ...entry, text: null, state: 'gone' });
+        else if (mine.text === null) writes.push({ ...entry, text: null, state: 'gone', beside: true });
         else if (base === onFork) writes.push({ ...entry, text: null, state: 'kept' });
         else {
           const merged = await mergeFile(mine.text, base ?? '', onFork);
@@ -2964,32 +2970,43 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const files: RestackResult['files'] = [];
     const bases = new Map<string, string | null>();
     const landed: (typeof known)[number][] = [];
-    const carried: string[] = [];
+    const carried = new Set<string>();
+    const carriedFrom = new Map<string, string[]>();
     // Of what waits: how many of the versions below it are on the target.
     const lower = new Map<string, number>();
     for (const item of known) {
       const versions = stack.versions(item.under, item.baseHash);
       const text = versions?.at(-1);
       if (!versions || text === undefined) continue;
-      if (bases.has(item.path)) {
+      const [atFork, atTarget] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path)];
+      // Not a conflict any more (#75), so it is said: whether their change was moved along cannot be told from here.
+      const gone = item.role === 'taken' && text !== GONE && text !== atFork && (await fileAt(repo.root, head, item.path)) === null;
+      if (gone) carried.add(item.path);
+      if (bases.has(item.path) && !gone) {
         // The version given to a third landed, with this one in it.
         if (item.role === 'taken') landed.push(item);
         continue;
       }
-      const [atFork, atTarget] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path)];
+      const put = async (version: string): Promise<void> => {
+        if (!gone) return void bases.set(item.path, asFile(version));
+        // Of a file deleted here, what each teammate changed counts: with nothing else on the target, the deletion is all there is to merge.
+        const all = [...(carriedFrom.get(item.path) ?? []), version];
+        carriedFrom.set(item.path, all);
+        const other = bases.get(item.path);
+        const union = other && version !== GONE ? (await mergeFile(other, atFork ?? '', version, ['--union'])).merged : asFile(version);
+        bases.set(item.path, madeOf(atFork, all, atTarget) ? atTarget : union);
+      };
       const share = landedShare(atFork, versions, atTarget);
-      // Not a conflict any more (#75), so it is said: whether their change was moved along cannot be told from here.
-      if (item.role === 'taken' && text !== GONE && text !== atFork && (await fileAt(repo.root, head, item.path)) === null) carried.push(item.path);
       const there = (force && (!whose || item.user.toLowerCase() === whose.toLowerCase())) || share >= LANDED;
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
-        bases.set(item.path, asFile(text));
+        await put(text);
         landed.push(item);
       } else if (item.role === 'taken') {
         let count = item.under.length;
         while (count > 0 && landedShare(atFork, versions.slice(0, count), atTarget) < LANDED) count--;
-        lower.set(item.path, count);
-        if (count > 0) bases.set(item.path, asFile(versions[count - 1] as string));
+        lower.set(`${item.path}|${item.from}`, count);
+        if (count > 0) await put(versions[count - 1] as string);
       }
     }
     if (landed.length === 0) {
@@ -3006,9 +3023,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const conflicts: RestackResult['conflicts'] = [];
       for (const path of conflicted) {
         const text = (await gitResult(repo.root, ['show', `${tree}:${path}`])).stdout;
-        conflicts.push({ path, count: Math.max(1, (text.match(/^<<<<<<< /gm) ?? []).length) });
+        const deleted = (await fileAt(repo.root, head, path)) === null ? 'here' : (await fileAt(repo.root, theirs, path)) === null ? 'there' : undefined;
+        conflicts.push({ path, count: Math.max(1, (text.match(/^<<<<<<< /gm) ?? []).length), ...(deleted ? { deleted } : {}) });
       }
-      return result({ status: 'conflicts', files, conflicts, error: `${name} does not merge into ${branch} even on top of the shared versions` });
+      return result({ status: 'conflicts', files, conflicts, fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
     }
     if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split('\n')[0] ?? 'no output'}`, { onto: name, files });
 
@@ -3035,7 +3053,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const waiting: Parameters<Stack['refork']>[2] = [];
     for (const item of taken) {
       const versions = stack.versions(item.under, item.baseHash);
-      const count = lower.get(item.path);
+      const count = lower.get(`${item.path}|${item.from}`);
       if (!versions || count === undefined || (count === 0 && landed.every((file) => file.role === 'taken' && file.from === item.from))) continue;
       const before = count > 0 ? asFile(versions[count - 1] as string) : await fileAt(repo.root, fork, item.path);
       const now = await fileAt(repo.root, theirs, item.path);
@@ -3048,7 +3066,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
       }
       // Where that does not merge it stays as it was: main's lines then count as this branch's, and nothing is lost.
-      if (moved.length === versions.length - count) waiting.push({ path: item.path, text: moved.pop() as string, under: moved });
+      if (moved.length === versions.length - count) waiting.push({ path: item.path, from: item.from, text: moved.pop() as string, under: moved });
     }
     if (waiting.length) stack.refork(branch, theirs, waiting);
     stack.settle(branch, landed);
@@ -3061,7 +3079,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       log(`could not check that the merged files fit together: ${String(error)}`);
       return [];
     });
-    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried, fork, misfits });
+    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried: [...carried], fork, misfits });
   };
 
   // ---- loopback API for the hook handlers and the CLI -----------------------------------------

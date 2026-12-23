@@ -6,6 +6,7 @@ import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { chance, firstEdit, planOf, playFive, report } from '../bench/five-people.mjs';
+import { madeOf } from '../packages/daemon/src/stack.ts';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const python = await run('python3', ['-c', 'import sys; sys.exit(sys.version_info < (3, 12))']).catch(() => ({ code: 1 }));
@@ -69,7 +70,7 @@ async function wrote(dev, files, others) {
   }
 }
 
-test('a file removed with rm while a teammate changes it: the note says how to keep both', { todo: 'it says "Tell your user, or settle it with coop msg send"; the stop before a Delete tool names coop adopt, and rm has no such stop' }, async () => {
+test('a file removed with rm while a teammate changes it: the note says how to keep both', async () => {
   await team({ 'src/cli.ts': LINES }, ['ann', 'bob'], async ([ann, bob]) => {
     await wrote(bob, { 'src/cli.ts': LINES.replace('n5 = 5', 'n5 = 50') }, [ann]);
     rmSync(join(ann.clone, 'src/cli.ts'));
@@ -79,6 +80,16 @@ test('a file removed with rm while a teammate changes it: the note says how to k
     }, { what: 'the note about the deleted file' });
     assert.match(said, /coop adopt --all --from bob/);
   });
+});
+
+test('of a file deleted here, main has only what was taken: in any order, and not when a line more was added or removed', () => {
+  const [bob, cleo] = [LINES.replace('n2 = 2;', 'n2 = 2;\nbob();'), LINES.replace('n2 = 2;', 'n2 = 2;\ncleo();')];
+  const main = LINES.replace('n2 = 2;', 'n2 = 2;\ncleo();\n\nbob();');
+  assert.equal(madeOf(LINES, [bob, cleo], main), true);
+  assert.equal(madeOf(LINES, [bob], main), false);
+  assert.equal(madeOf(LINES, [bob, cleo], `${main}dave();\n`), false);
+  assert.equal(madeOf(LINES, [bob, cleo], main.replace('export const n9 = 9;\n', '')), false);
+  assert.equal(madeOf(LINES, [bob, cleo], null), false);
 });
 
 test('the end of a turn on top of a teammate who changed many files: a third one whose new file no longer fits is still named', { todo: 'only 12 files are read (MAX_STOP_TRIALS), those of the branches this one is built on first, so with five people the others are never looked at' }, async () => {
@@ -96,7 +107,7 @@ test('the end of a turn on top of a teammate who changed many files: a third one
   });
 });
 
-test('coop restack when this branch deleted a file that main changed: it says what to do about a file, not about lines', { todo: 'it says "Change your side so that it leaves those lines alone", which a deletion cannot do' }, async () => {
+test('coop restack when this branch deleted a file that main changed: it says what to do about a file, not about lines', async () => {
   await team({ 'src/cli.ts': LINES, 'src/a.ts': LINES }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
     await wrote(bob, { 'src/a.ts': LINES.replace('n5 = 5', 'n5 = 50') }, [ann]);
     await wrote(cleo, { 'src/cli.ts': LINES.replace('n5 = 5', 'n5 = 50') }, [ann]);
@@ -115,6 +126,46 @@ test('coop restack when this branch deleted a file that main changed: it says wh
     assert.match(stderr, /src\/cli\.ts: 1 conflict/);
     assert.match(stderr, /deleted/);
     assert.doesNotMatch(stderr, /leaves those lines alone/);
+    // What it says, done to the letter.
+    const [, base] = /git diff (\w+) origin\/main -- src\/cli\.ts\./.exec(stderr);
+    assert.match(await git(ann.clone, 'diff', base, 'origin/main', '--', 'src/cli.ts'), /\+export const n5 = 50;/);
+    await git(ann.clone, 'checkout', '--quiet', 'origin/main', '--', 'src/cli.ts');
+    await git(ann.clone, 'commit', '--quiet', '-m', 'back');
+    const again = await ann.coop('restack');
+    assert.equal(again.code, 0, again.stderr);
+    await git(ann.clone, 'rm', '--quiet', 'src/cli.ts');
+    await git(ann.clone, 'commit', '--quiet', '-m', 'split');
+    await git(ann.clone, 'push', '--quiet', 'origin', 'HEAD:main');
+  });
+});
+
+test('a file deleted here that two teammates change: it is built on both, and merges after either and after both', async () => {
+  await team({ 'src/cli.ts': LINES, 'src/a.ts': LINES }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
+    await wrote(bob, { 'src/cli.ts': LINES.replace('n2 = 2', 'n2 = 20') }, [ann]);
+    await wrote(cleo, { 'src/cli.ts': LINES.replace('n8 = 8', 'n8 = 80') }, [ann]);
+    rmSync(join(ann.clone, 'src/cli.ts'));
+    for (const from of ['bob', 'cleo']) {
+      const { code, stdout, stderr } = await ann.coop('adopt', '--all', '--from', from);
+      assert.equal(code, 0, stderr);
+      assert.match(stdout, /src\/cli\.ts +you deleted or moved it/);
+    }
+    // Taken again when one of them moves: the other stays.
+    await wrote(bob, { 'src/cli.ts': LINES.replace('n2 = 2', 'n2 = 21') }, [ann]);
+    await waitFor(async () => (await ann.coop('show', 'src/cli.ts', '--from', 'bob')).stdout.includes('n2 = 21'), { what: "bob's latest" });
+    assert.equal((await ann.coop('adopt', '--all', '--from', 'bob')).code, 0);
+    assert.match((await ann.coop('stack')).stdout, /bob's unmerged work[^]*src\/cli\.ts[^]*cleo's unmerged work[^]*src\/cli\.ts/);
+    assert.match((await ann.coop('merge-check', 'src/cli.ts')).stdout, /bob's unmerged version: merges cleanly[^]*cleo's unmerged version: merges cleanly/);
+    await git(ann.clone, 'commit', '--quiet', '-am', 'split');
+    for (const dev of [cleo, bob]) {
+      await git(dev.clone, 'commit', '--quiet', '-am', dev.name);
+      await git(dev.clone, 'pull', '--quiet', '--no-rebase', '--no-edit', 'origin', 'main');
+      await git(dev.clone, 'push', '--quiet', 'origin', 'HEAD:main');
+      await git(ann.clone, 'fetch', '--quiet');
+      const { code, stdout, stderr } = await ann.coop('restack');
+      assert.equal(code, 0, `after ${dev.name}: ${stderr}`);
+      assert.match(stdout, /src\/cli\.ts: changed by .*deleted or moved on your branch/);
+    }
+    assert.equal(await git(ann.clone, 'ls-files', 'src/cli.ts'), '');
   });
 });
 

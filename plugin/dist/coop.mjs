@@ -934,7 +934,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+424764cc1c" : "dev";
+var BUILD = true ? "1.4.0+90d54a8516" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2363,12 +2363,14 @@ var Stack = class {
     return hash;
   }
   // ---- what this branch took -------------------------------------------------------------------
+  /** One for each file, or for a file deleted here one for each teammate whose version was taken. */
   adopted(branch) {
     return this.branches.get(branch)?.adopted ?? [];
   }
   /**
    * Install the merged files and their snapshots together. Publish the new stack only after all writes succeed.
    * `text` null leaves the file as it is; `remove` deletes it (their version has no such file: `snapshot` is GONE).
+   * `beside`: of a file deleted here, what was taken from others stays: a deletion can be built on several.
    */
   adopt(branch, from, user, fork, files) {
     const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
@@ -2377,20 +2379,20 @@ var Stack = class {
       if (remove) changes.push({ file: join8(this.repo.root, path), text: null });
       else if (text2 !== null) changes.push({ file: join8(this.repo.root, path), text: text2 });
     }
-    const paths = new Set(files.map((file) => file.path));
+    const taking = new Map(files.map((file) => [file.path, file]));
     const at = Date.now();
     const taken = files.map(({ path, snapshot, onFork, under = [], added }) => {
       const hash = this.keep(snapshot, changes);
       const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
       return { path, hash, baseHash, from, user, at, added, fork, under: under.map((text2) => this.keep(text2, changes)) };
     });
-    const adopted = [...entry.adopted.filter((item) => !paths.has(item.path)), ...taken].sort((a, b) => a.path.localeCompare(b.path));
+    const adopted = [...taken, ...entry.adopted.filter((item) => !taking.has(item.path) || taking.get(item.path)?.beside && item.from !== from)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
   }
   /** What still waits for main, as it is on a newer `fork`: what came to main meanwhile is nobody's change here. */
   refork(branch, fork, files) {
-    for (const { path, text: text2, under } of files) {
-      const item = this.branches.get(branch)?.adopted.find((entry) => entry.path === path);
+    for (const { path, from, text: text2, under } of files) {
+      const item = this.branches.get(branch)?.adopted.find((entry) => entry.path === path && entry.from === from);
       if (item) Object.assign(item, { fork, baseHash: this.keep(text2), under: under.map((version) => this.keep(version)) });
     }
     this.save();
@@ -2481,6 +2483,7 @@ var Stack = class {
     if (cached?.key === key2) return cached.commit;
     const files = /* @__PURE__ */ new Map();
     for (const item of taken) {
+      if (files.has(item.path)) continue;
       const text2 = this.snapshot(item.baseHash);
       if (text2 !== null) files.set(item.path, asFile(text2));
       else this.log(`the version of ${item.path} taken from ${item.user} is gone from this checkout: it counts as your own change now`);
@@ -2528,6 +2531,15 @@ function landedScore(fork, snapshot, target) {
 function landedShare(fork, versions, target) {
   const [below, top] = [versions.at(-2), versions.at(-1)];
   return Math.min(landedScore(fork, top, target), below === void 0 ? 1 : landedScore(asFile(below), top, target));
+}
+function madeOf(fork, versions, target) {
+  if (target === null) return false;
+  const [before, now] = [lineCounts(fork), lineCounts(target)];
+  const within = (change) => {
+    const theirs = versions.map((version) => change(lineCounts(version)));
+    return [...change(now)].every(([line, count2]) => count2 <= theirs.reduce((sum, lines) => sum + (lines.get(line) ?? 0), 0));
+  };
+  return within((text2) => more(before, text2)) && within((text2) => more(text2, before));
 }
 var LANDED = 0.6;
 function carries(before, after, text2) {
@@ -3148,16 +3160,20 @@ function noteUntried(path, user, why) {
   const out = "Do not merge it by hand: whoever merges second takes main's version of it and runs the package manager's install again, which adds their own dependencies. Say so in your final answer.";
   return isBinary(why) ? `${said}, a binary file: git cannot merge it, so it will conflict. ${out}` : `${said}, and the two versions were not compared: ${why}. It may conflict at the merge. ${out}`;
 }
-function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", above = false, manifests = [] } = {}) {
+function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests = [] } = {}) {
   const count2 = trialCount(report);
   const { path, user } = report;
   if (count2 === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version.` : void 0;
   if (before !== void 0 && count2 <= before) return void 0;
-  if (report.whole === "deleted-here" && above) {
+  if (report.whole === "deleted-here") {
+    const said = `coop: you deleted ${path}, which ${user} is changing`;
     const from = `--from ${shellName(user)}`;
-    return `coop: you deleted ${path}, which ${user} is changing. Your branch is built on theirs, so theirs is merged first and their changes to it belong in your version: run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) where that code lives now in your files.`;
+    if (adopt2 !== "no") {
+      return `${said}: that is a conflict at merge time. To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) where that code lives now in your files. Your branch is then merged after theirs: say so in your final answer.`;
+    }
+    if (after) return `${said}. Their branch is built on yours, so yours is merged first and their change is theirs to move: tell them where that code lives now (coop msg send ${shellName(user)} "...").`;
+    return `${said}: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
-  if (report.whole === "deleted-here") return `coop: you deleted ${path}, which ${user} is changing: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   if (report.whole === "deleted-there") {
     const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (their branch has ${movedTo})` : ""}: that is a conflict at merge time.`;
     if (adopt2 === "again") return `${said} Same way out: coop adopt --all --from ${shellName(user)}.`;
@@ -3682,7 +3698,7 @@ ${state2}`;
     return null;
   };
   const within = (path) => {
-    const item = stack.adopted(own.branch).find((entry) => entry.path === path);
+    const [item, ...beside] = stack.adopted(own.branch).filter((entry) => entry.path === path);
     if (!item) return [];
     const found = [{ clientId: item.from, hash: item.hash }];
     for (const hash of [...item.under].reverse()) {
@@ -3691,7 +3707,7 @@ ${state2}`;
       if (!next || next.clientId === clientId) break;
       found.push({ clientId: next.clientId, hash });
     }
-    return found;
+    return [...found, ...beside.map(({ from, hash }) => ({ clientId: from, hash }))];
   };
   const noteBuilder = (peer) => {
     const mine = buildsOn(peer).find((on) => on.clientId === clientId);
@@ -4529,10 +4545,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if ((afterOwnEdit || warned.to === text2) && Date.now() - warned.at < FOREWARNED_MS && count2 > 0 && count2 <= warned.count && (before ?? 0) < count2) before = count2;
       }
       const restructure = report.whole === "deleted-there" && canAdoptFrom(peer, path);
-      const onTop = !report.whole && count2 > 0 && canAdoptFrom(peer, path);
+      const onTop = report.whole !== "deleted-there" && count2 > 0 && canAdoptFrom(peer, path);
       const said = restructure ? toldRestructure : toldOnTop;
-      const note = noteTrial(report, before, { movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, adopt: restructure || onTop ? said.has(peer.clientId) ? "again" : "first" : "no", above: stack.adopted(own.branch).some((item) => item.from === peer.clientId) && !takenElsewhere(peer, path), manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
-      if (note && (restructure || onTop && !isLockFile(path))) said.add(peer.clientId);
+      const note = noteTrial(report, before, { movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, adopt: restructure || onTop ? said.has(peer.clientId) ? "again" : "first" : "no", after: report.whole === "deleted-here" && pathTo(peer.clientId, clientId) !== null, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
+      if (note && (restructure || onTop && !report.whole && !isLockFile(path))) said.add(peer.clientId);
       if (count2 === 0) toldTrial.delete(key3);
       else toldTrial.set(key3, count2);
       if (note) {
@@ -4866,6 +4882,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const takenElsewhere = (peer, path) => {
     const here = stack.adopted(own.branch).find((item) => item.path === path);
     if (!here || here.from === peer.clientId) return null;
+    if (here.hash !== GONE_HASH && !existsSync3(join9(repo.root, path))) return null;
     if (within(path).some((on) => on.clientId === peer.clientId)) return `is here inside ${here.user}'s version, which is built on theirs: take it from ${here.user}`;
     const theirs = buildsOn(peer).find((on) => on.clientId === here.from)?.files.find((file) => file.path === path);
     if (theirs?.hash === here.hash) return null;
@@ -5053,6 +5070,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
             continue;
           }
           if (!before && atFork === null && !reply2.under) continue;
+          if (before && before.from !== peer.clientId && mine.text === null) continue;
           const gone = { path, original: mine.text, snapshot: GONE, onFork: GONE, under, added: false, because, text: null };
           if (mine.text === null) writes.push({ ...gone, state: "same" });
           else if (mine.text === base) writes.push({ ...gone, remove: true, state: "deleted" });
@@ -5075,7 +5093,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const entry = { path, original: mine.text, snapshot: reply2.text, onFork, under, added: atFork === null, because };
         if (mine.text === onFork) writes.push({ ...entry, text: null, state: "same" });
         else if (mine.text === base) writes.push({ ...entry, text: onFork, state: onFork === reply2.text ? "taken" : "merged" });
-        else if (mine.text === null) writes.push({ ...entry, text: null, state: "gone" });
+        else if (mine.text === null) writes.push({ ...entry, text: null, state: "gone", beside: true });
         else if (base === onFork) writes.push({ ...entry, text: null, state: "kept" });
         else {
           const merged = await mergeFile(mine.text, base ?? "", onFork);
@@ -5258,29 +5276,39 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const files = [];
     const bases = /* @__PURE__ */ new Map();
     const landed = [];
-    const carried = [];
+    const carried = /* @__PURE__ */ new Set();
+    const carriedFrom = /* @__PURE__ */ new Map();
     const lower = /* @__PURE__ */ new Map();
     for (const item of known) {
       const versions = stack.versions(item.under, item.baseHash);
       const text2 = versions?.at(-1);
       if (!versions || text2 === void 0) continue;
-      if (bases.has(item.path)) {
+      const [atFork, atTarget] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path)];
+      const gone = item.role === "taken" && text2 !== GONE && text2 !== atFork && await fileAt(repo.root, head2, item.path) === null;
+      if (gone) carried.add(item.path);
+      if (bases.has(item.path) && !gone) {
         if (item.role === "taken") landed.push(item);
         continue;
       }
-      const [atFork, atTarget] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path)];
+      const put = async (version3) => {
+        if (!gone) return void bases.set(item.path, asFile(version3));
+        const all = [...carriedFrom.get(item.path) ?? [], version3];
+        carriedFrom.set(item.path, all);
+        const other = bases.get(item.path);
+        const union = other && version3 !== GONE ? (await mergeFile(other, atFork ?? "", version3, ["--union"])).merged : asFile(version3);
+        bases.set(item.path, madeOf(atFork, all, atTarget) ? atTarget : union);
+      };
       const share = landedShare(atFork, versions, atTarget);
-      if (item.role === "taken" && text2 !== GONE && text2 !== atFork && await fileAt(repo.root, head2, item.path) === null) carried.push(item.path);
       const there = force && (!whose || item.user.toLowerCase() === whose.toLowerCase()) || share >= LANDED;
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
-        bases.set(item.path, asFile(text2));
+        await put(text2);
         landed.push(item);
       } else if (item.role === "taken") {
         let count2 = item.under.length;
         while (count2 > 0 && landedShare(atFork, versions.slice(0, count2), atTarget) < LANDED) count2--;
-        lower.set(item.path, count2);
-        if (count2 > 0) bases.set(item.path, asFile(versions[count2 - 1]));
+        lower.set(`${item.path}|${item.from}`, count2);
+        if (count2 > 0) await put(versions[count2 - 1]);
       }
     }
     if (landed.length === 0) {
@@ -5296,9 +5324,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const conflicts = [];
       for (const path of conflicted) {
         const text2 = (await gitResult(repo.root, ["show", `${tree}:${path}`])).stdout;
-        conflicts.push({ path, count: Math.max(1, (text2.match(/^<<<<<<< /gm) ?? []).length) });
+        const deleted = await fileAt(repo.root, head2, path) === null ? "here" : await fileAt(repo.root, theirs, path) === null ? "there" : void 0;
+        conflicts.push({ path, count: Math.max(1, (text2.match(/^<<<<<<< /gm) ?? []).length), ...deleted ? { deleted } : {} });
       }
-      return result({ status: "conflicts", files, conflicts, error: `${name} does not merge into ${branch} even on top of the shared versions` });
+      return result({ status: "conflicts", files, conflicts, fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
     }
     if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split("\n")[0] ?? "no output"}`, { onto: name, files });
     const theirNames = [...new Set(files.filter((file) => file.landed).map((file) => file.user))].join(", ");
@@ -5321,7 +5350,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     const waiting2 = [];
     for (const item of taken) {
       const versions = stack.versions(item.under, item.baseHash);
-      const count2 = lower.get(item.path);
+      const count2 = lower.get(`${item.path}|${item.from}`);
       if (!versions || count2 === void 0 || count2 === 0 && landed.every((file) => file.role === "taken" && file.from === item.from)) continue;
       const before = count2 > 0 ? asFile(versions[count2 - 1]) : await fileAt(repo.root, fork, item.path);
       const now = await fileAt(repo.root, theirs, item.path);
@@ -5333,7 +5362,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
           if (!merged2.conflicts) moved2.push(merged2.merged);
         }
       }
-      if (moved2.length === versions.length - count2) waiting2.push({ path: item.path, text: moved2.pop(), under: moved2 });
+      if (moved2.length === versions.length - count2) waiting2.push({ path: item.path, from: item.from, text: moved2.pop(), under: moved2 });
     }
     if (waiting2.length) stack.refork(branch, theirs, waiting2);
     stack.settle(branch, landed);
@@ -5345,7 +5374,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       log(`could not check that the merged files fit together: ${String(error)}`);
       return [];
     });
-    return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried, fork, misfits });
+    return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], fork, misfits });
   };
   const board2 = () => ({
     build: BUILD,
@@ -6529,9 +6558,19 @@ async function restack(args) {
   }
   if (r.status === "conflicts") {
     for (const conflict of r.conflicts) lines.push(`  ${conflict.path}: ${count(conflict.count, "conflict")}`);
-    lines.push(
-      `Nothing was changed. These are places where your own change and what is on ${r.onto} need the same lines: git diff HEAD...${r.onto} -- <file> shows their side. Change your side so that it leaves those lines alone, commit, and run this again; a plain git merge would report these and the shared lines too.`
-    );
+    lines.push("Nothing was changed.");
+    const [here = "", there = ""] = ["here", "there"].map((side) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => shellPath(conflict.path)).join(" "));
+    if (here) {
+      lines.push(
+        `Your branch deleted ${here}, and part of what ${r.onto} changed there is not in what your branch is built on: git diff ${(r.fork ?? "").slice(0, 12)} ${r.onto} -- ${here}. Make that change where the code lives now in your files. Then git checkout ${r.onto} -- ${here}, commit, run this again, and delete ${here} once more.`
+      );
+    }
+    if (there) lines.push(`${r.onto} deleted ${there}, which you changed: make your change where that code lives now on ${r.onto}, delete ${there}, commit, and run this again.`);
+    if (r.conflicts.some((conflict) => !conflict.deleted)) {
+      lines.push(
+        `${here || there ? "In the others" : "These are places where"} your own change and what is on ${r.onto} need the same lines: git diff HEAD...${r.onto} -- <file> shows their side. Change your side so that it leaves those lines alone, commit, and run this again; a plain git merge would report these and the shared lines too.`
+      );
+    }
   }
   throw new Error(lines.join("\n"));
 }

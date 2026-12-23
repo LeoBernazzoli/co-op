@@ -754,10 +754,21 @@ async function restack(args: string[]): Promise<void> {
   }
   if (r.status === 'conflicts') {
     for (const conflict of r.conflicts) lines.push(`  ${conflict.path}: ${count(conflict.count, 'conflict')}`);
-    lines.push(
-      `Nothing was changed. These are places where your own change and what is on ${r.onto} need the same lines: git diff HEAD...${r.onto} -- <file> shows their side. ` +
-        `Change your side so that it leaves those lines alone, commit, and run this again; a plain git merge would report these and the shared lines too.`,
-    );
+    lines.push('Nothing was changed.');
+    const [here = '', there = ''] = ['here', 'there'].map((side) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => shellPath(conflict.path)).join(' '));
+    if (here) {
+      lines.push(
+        `Your branch deleted ${here}, and part of what ${r.onto} changed there is not in what your branch is built on: git diff ${(r.fork ?? '').slice(0, 12)} ${r.onto} -- ${here}. Make that change where the code lives now in your files. ` +
+          `Then git checkout ${r.onto} -- ${here}, commit, run this again, and delete ${here} once more.`,
+      );
+    }
+    if (there) lines.push(`${r.onto} deleted ${there}, which you changed: make your change where that code lives now on ${r.onto}, delete ${there}, commit, and run this again.`);
+    if (r.conflicts.some((conflict) => !conflict.deleted)) {
+      lines.push(
+        `${here || there ? 'In the others' : 'These are places where'} your own change and what is on ${r.onto} need the same lines: git diff HEAD...${r.onto} -- <file> shows their side. ` +
+          `Change your side so that it leaves those lines alone, commit, and run this again; a plain git merge would report these and the shared lines too.`,
+      );
+    }
   }
   throw new Error(lines.join('\n'));
 }

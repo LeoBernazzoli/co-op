@@ -688,6 +688,8 @@ The same from the other side, once your branch is built on his: you restructure,
 
 It is a comparison of syntax, on purpose narrow, so that it does not cry wolf: a name that reaches the code through a re-export or an inferred type (`const doc = load()`), a member of a class, and a change of a type that keeps its name are not seen. Nothing is said when the teammate's file does not parse at that moment, when it re-exports with `export *`, or when both sides changed the declaring file (then the trial merge speaks).
 
+When the agent deletes or moves a file that a teammate is changing, the note that follows gives the same command: the file stays deleted, his version of it is recorded, and the agent makes his changes where that code lives now. With several teammates on the file it is run once for each: a deletion can be built on all of them, since there is no text of theirs to keep apart. A teammate whose branch is built on this one is not to be waited for: his agent is told to follow, and this one to tell him where the code went.
+
 ### Merging the two branches
 
 A branch built this way contains the other branch's work, so the other one is merged first. A plain `git merge` of the second branch would still conflict: git compares both with `main`, sees the same lines rewritten twice, once with an addition, and cannot know that one rewrite was made from the other. co-op does know, so once the first branch is on `main`:
@@ -706,7 +708,7 @@ It changes nothing when it cannot finish, and says why:
 
 - the other branch is not on `main` yet. That is checked on the content of `main`, not its history, so a squash or a rebase of the other branch does not matter: at least 60% of the lines that version added or removed have to be on `main` that way. `--landed` says they are, when they landed in another shape;
 - your work is not committed, or you are not on a branch;
-- your own change collides with something that came to `main` after you took the file. Those are real conflicts between two changes, reported one by one;
+- your own change collides with something that came to `main` after you took the file. Those are real conflicts between two changes, reported one by one. For a file one side deleted it says how to keep both: make the other side's change where that code lives now, and put the file back as it is on `main` until the restack is made;
 - git is older than 2.40;
 - your git signs commits (`commit.gpgsign`), so the merge commit is signed too, and the signature fails or takes more than 30 seconds, for example because the key wants a passphrase.
 
@@ -714,7 +716,7 @@ It changes nothing when it cannot finish, and says why:
 
 **A chain.** Alice's branch is built on bob's, and carol builds hers on alice's. Alice's checkout gives carol the files alice changed, which have bob's lines in them where he changed the same file. The files alice took from bob and left alone are his to give: `coop adopt` says how many are missing, and `coop adopt --all --from bob` takes them from him. For each file carol also gets the version alice started from, so that her checkout can tell bob's part from alice's. The branches are merged from the bottom up, and whoever is above runs `coop restack` after each merge. When bob's branch is on `main` and alice's is not, carol's restack takes in what is there and leaves alice's part waiting; if carol has nothing directly from bob, it changes nothing and says so. When a branch higher up is merged first, it brings what it holds of those below, and they restack.
 
-**Several teammates.** `coop adopt` can be run for one teammate after another, eight at most. Their branches can be merged in any order, with a `coop restack` after each, or one for all. A file that two of them changed stays as the first one's version: the other's is left out and named, or refused if you named it. Take it again once the first branch is on `main` and you have restacked.
+**Several teammates.** `coop adopt` can be run for one teammate after another, eight at most. Their branches can be merged in any order, with a `coop restack` after each, or one for all. A file that two of them changed stays as the first one's version: the other's is left out and named, or refused if you named it. Take it again once the first branch is on `main` and you have restacked. Only a file you deleted is taken from all of them.
 
 What is refused, with nothing written:
 
@@ -729,7 +731,7 @@ If a branch in the middle is abandoned, what is above it still holds its lines: 
 ### What to know before relying on it
 
 - **It is a real dependency.** Your branch carries a teammate's unreviewed code. If it is merged first, that code goes with it. The order is for the two people to decide; co-op only says which order needs no extra step.
-- **One file is built on one teammate.** A branch can build on several teammates and be built on in turn (see [More than two branches](#more-than-two-branches)), but never in a ring, and a file two of them changed is taken from one.
+- **One file is built on one teammate.** A branch can build on several teammates and be built on in turn (see [More than two branches](#more-than-two-branches)), but never in a ring, and a file two of them changed is taken from one, unless you deleted it.
 - **The restack happens on a developer's machine.** Until it has been run and pushed, the pull request of the second branch shows conflicts.
 - **If the work you built on is abandoned or rewritten**, what you put on top of it conflicts. Nothing can prevent that.
 - **Only the files you name and the files of theirs those import are taken.** In Go, those of its own package and of the packages it imports in which they changed a declaration that the file names; all they changed in those packages when their checkout has no code graph. In Java, those of the same packages whose type the file names; in C#, where no path tells the namespace, all those whose type it names. In Rust, the modules its paths lead to, and for a new file the one that names it with `mod`. A stylesheet or a test that goes with them is named in the answer, and taken by naming it. `--all` takes every file they changed (40 at most), their deletions included, leaving out the ones co-op never writes.
