@@ -243,7 +243,7 @@ test('symbols survive the wire, clamped like every other text from a peer', () =
   assert.equal('symbols' in clean.lights[1], false, 'no symbols stays "unknown", not "none"');
 });
 
-test('decisions are told once each, a few at a time, with one framing line', () => {
+test('decisions are told once each, a few at a time, with one framing line in the session', () => {
   const decision = (id, node, text) => ({ id, node, text, author: 'alice', authorClientId: 'c', commit: '', at: NOW - 3 * 24 * 3_600_000 });
   const hits = [
     { decision: decision('d1', 'src/a.ts#run', 'Runs are idempotent.'), relation: 'same', mine: '', changes: 0 },
@@ -262,7 +262,7 @@ test('decisions are told once each, a few at a time, with one framing line', () 
 
   const second = noteDecisions(s, hits, NOW).split('\n');
   assert.equal(second[0], 'coop: decision about `main` in src/c.ts, which uses `run` (by alice, 3 days ago, 1 commit to that file since): "Calls run once."');
-  assert.equal(second.length, 2);
+  assert.equal(second.length, 1, 'the framing came with the first');
   assert.equal(noteDecisions(s, hits, NOW), undefined);
 });
 
