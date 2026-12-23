@@ -193,6 +193,20 @@ That rule lets the agent run every command below without asking, including the o
 
 `adopt=false` (below) takes `coop adopt` away altogether.
 
+### Which agent does what
+
+Every agent below is on the same board, with the live view, and is stopped once before an edit that would clash. The rest depends on what each one lets a plugin do:
+
+| Agent | Who else is at work | About a file it opens | End of a turn held once | Task list on the board | Tried in a session |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code | at the prompt | before the call | yes | yes | yes |
+| [Codex](#codex) | at the prompt | at the edit only | yes | no | not yet |
+| [Cursor](#cursor) | after the next tool call | after the call | yes | no | not yet |
+| [Copilot](#copilot) | at the prompt | before the call | yes | no | not yet |
+| [OpenCode](#opencode) | at the prompt | after the call | yes | yes | not yet |
+| [Droid](#droid) | at the prompt | after the call | yes | no | not yet |
+| [Antigravity](#antigravity) | at the prompt | after the call | yes | no | not yet |
+
 ### Codex
 
 OpenAI Codex installs the same plugin, and a checkout where Codex works is on the board like any other. The [README](../README.md#2-join-everyone-in-your-repository) has the prompt that sets it up. It does what Claude Code does by itself or with a plugin option:
@@ -340,6 +354,85 @@ What does not:
 - On Windows the `coop` command needs Git Bash as OpenCode's shell. The hooks start `node` without a shell.
 
 This follows the documentation and the source of OpenCode 2.6.7, which were read and not run; the test suite loads the plugin and calls it as that source does. It is not tried in a live session yet.
+
+### Droid
+
+Paste this into Factory's Droid, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
+2. Run `droid plugin marketplace add LeoBernazzoli/co-op`, then `droid plugin marketplace list` to see the name it got (co-op, I expect), then `droid plugin install coop@<that name> --scope user`.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. In this repository's .factory/settings.json, add this rule to permissionRules (its version is 1), keeping everything already there, then run `droid rules check`:
+   { "id": "coop", "decision": "allow", "match": { "prefix": ["coop"] }, "tests": { "match": ["coop status"], "noMatch": ["cooper"] } }
+5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to start a new Droid session here, and to ask you for `coop status`: it should say "relay: connected".
+```
+
+Droid installs the same plugin as Claude Code. To update it, `droid plugin marketplace update`, then `droid plugin update coop@co-op`; to remove it, `droid plugin uninstall coop@co-op`, with the name `droid plugin marketplace list` shows.
+
+- **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`.
+- **The `coop` command.** The plugin puts it on the `PATH` of the commands Droid runs, through the file Droid gives each session for that. Your own terminal does not have it.
+- **Leave to run it.** The rule lets Droid run every `coop` command without asking, `coop adopt` and `coop restack` included; to approve those yourself, write a rule for each of the others, with `"prefix": ["coop", "who"]` and so on. Where Factory has not switched these rules on for your organization, Droid asks as its autonomy level says.
+- **Trust.** Droid runs no hooks in a folder until you have trusted it.
+- **The sandbox** (`sandbox.enabled`) is off unless you or your company switch it on. co-op's hooks run inside it too and cannot reach this machine's own ports: co-op then says nothing and every call goes through.
+
+What works: the board and the live view, the notes at a prompt and after a tool call, the stop before an edit, whichever of its tools Droid edits with, and the hold at the end of a turn.
+
+What does not:
+
+- What there is to know about a file is told right after the call, not before it. Only a stop comes before.
+- After a call that failed nothing is told; it comes with the next one.
+- A subagent counts as a session of its own, and its end is not held.
+- What you should know, such as that co-op is not connected, Droid's agent is asked to tell you.
+- Its task list does not reach the board; the current prompt does.
+- A file changed by a shell command is seen after the fact, as in Claude Code.
+- On Windows the plugin does not put `coop` on the `PATH`. The hooks were not run there with Droid.
+
+This follows Factory's documentation of December 2026 and the program of Droid 1.40.0, which was read and not run; the test suite replays inputs of that shape through the plugin's own hook file. It is not tried in a live session yet.
+
+### Antigravity
+
+It takes Google Antigravity 2.41.1 or newer, or its CLI (`agy`) 1.5.30 or newer. **Do not install it on an older one**: those take a hook's empty answer for a refusal, and would block every read and edit. The separate Antigravity IDE loads plugins from the same folder, and its documentation does not say since which version it is safe: if it refuses to read files, delete the folder.
+
+Paste this into Antigravity, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed. Ask me whether my Antigravity app is 2.41.1 or newer (`agy --version`: 1.5.30 or newer). If it is older, or I do not know, stop here.
+2. Run `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.gemini/config/plugins/coop`.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
+   #!/bin/sh
+   exec ~/.gemini/config/plugins/coop/plugin/bin/coop "$@"
+5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to allow command(coop) in Antigravity's permissions, to restart Antigravity, and to ask you for `coop status`, run outside the terminal sandbox: it should say "relay: connected".
+```
+
+- **The plugin** is a clone of this repository in `~/.gemini/config/plugins/coop`, a folder that the app, the CLI and the IDE load plugins from. To update it, `git -C ~/.gemini/config/plugins/coop pull` and restart; to remove it, delete that folder. Do not bring co-op over from Claude Code with `agy plugin import` as well: that copy does not know Antigravity's tools.
+- **Node.js.** The hooks start `node`, which must be on the `PATH` Antigravity has. An app started from the Dock may not have the one of your terminal. Without it co-op says nothing and every call goes through.
+- **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`. They are read when a conversation starts.
+- **Leave to run it.** Antigravity runs its agent's commands in a sandbox without a network, where `coop` cannot reach the checkout's daemon: it says so, and the agent has to run it outside. The permission `command(coop)` lets it do that without asking, `coop adopt` and `coop restack` included; to approve those yourself, name the others, `command(coop who)` and so on. In the app it goes in Settings > Permissions, in the allow list. For the CLI, in `~/.gemini/antigravity-cli/settings.json`: `{ "permissions": { "allow": ["command(coop)"] } }`. The notes and the stops should not need it: the sandbox is described as one for its agent's commands, not for hooks.
+
+What works: the board and the live view, the notes at a prompt and after a tool call, the stop before an edit, and the hold at the end of a turn. A subagent counts as part of the conversation that started it.
+
+What does not:
+
+- What there is to know about a file is told right after the call, not before it. Only a stop comes before. The note is added to the result of the call, the only place Antigravity has for it.
+- After a call that failed, or that gives no text, such as an image, nothing is told; it comes with the next one.
+- Antigravity does not hold a turn that you stop or that ends in an error, and a subagent's end is not held.
+- When one call makes several edits in a file, co-op goes by the whole file, not by the lines.
+- Antigravity has no line for you alone, so its agent is asked to tell you when co-op is not connected.
+- Its plan and task list do not reach the board; the current prompt does.
+- It does not say when a conversation is over: your task stays on the board until the daemon stops, 30 minutes after the last call.
+- In a workspace with several folders, a prompt and the end of a turn count for the first one; an edit counts for the repository of its file.
+- A file changed by a shell command is seen after the fact, as in Claude Code. Remote agents are not covered. In the Antigravity IDE, whether the notes after a call arrive is not documented.
+- On Windows the `coop` file above needs Git Bash.
+
+This follows Google's documentation of December 2026 (app 2.43.0, CLI 1.5.30); the test suite replays inputs of that shape through the plugin's own hook file. It is not tried in Antigravity itself yet.
 
 ### Trying it alone
 
@@ -648,6 +741,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 ```
 plugin/              the Claude Code plugin: hooks, the `coop` CLI, a skill, the bundled runtime (dist/)
 .cursor-plugin/      what makes a clone of this repository a Cursor plugin
+.antigravity-plugin/ what makes it an Antigravity plugin, with hooks.json
 plugin/opencode.js   what makes it an OpenCode plugin (named in package.json)
 packages/protocol/   wire types shared by server and daemon
 packages/daemon/     hook handlers, per-checkout daemon, CLI, the live view
