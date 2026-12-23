@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   LIMITS,
@@ -15,17 +15,22 @@ import {
   sanitizePresenceUpdate,
   sanitizeUser,
   type ClientMessage,
+  type BuiltOn,
   type Decision,
   type Note,
   type PeerPlan,
   type Presence,
   type ServerMessage,
 } from '@coop/protocol';
+import { nameKey, openDatabase, People, refusal, secretHash } from './access.ts';
 
 export interface ServerOptions {
   port: number;
   host: string;
-  /** Shared team secret. Empty means "accept anyone", which is only allowed on loopback. */
+  /**
+   * Shared team secret: whoever has it gets in, under any name, and personal accesses are not used.
+   * Empty: only who was invited gets in; where nobody ever was, anyone, which is only allowed on loopback.
+   */
   token: string;
   /** SQLite file, or `:memory:`. */
   dbPath: string;
@@ -55,10 +60,16 @@ export interface RunningServer {
 
 const HELLO_TIMEOUT_MS = 5_000;
 const LIVENESS_MS = 30_000;
+/** How often a running relay looks for people removed by a command. */
+const REMOVED_MS = 1_000;
 const SWEEP_MS = 5 * 60_000;
 const HOUR_MS = 3_600_000;
 
 type Row = Record<string, unknown>;
+
+export function isLoopback(host: string): boolean {
+  return host === 'localhost' || host === '::1' || host.startsWith('127.');
+}
 
 /** The `built_on` column: whose work the branch is built on, and `taking` next to it. */
 const stackFromRow = (row: Row): Pick<Presence, 'builtOn' | 'taking'> => {
@@ -115,10 +126,11 @@ const decisionFromRow = (row: Row): Decision => ({
 class Store {
   private readonly db: DatabaseSync;
 
-  constructor(path: string) {
-    this.db = new DatabaseSync(path);
+  constructor(db: DatabaseSync) {
+    this.db = db;
+    // The same rule for a note that waits as for one that is passed on: SQLite's lower() knows ASCII only.
+    this.db.function('name_key', { deterministic: true }, (name) => nameKey(String(name)));
     this.db.exec(`
-      PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS presence (
         room TEXT NOT NULL,
         client_id TEXT NOT NULL,
@@ -243,7 +255,7 @@ class Store {
       .prepare(
         `SELECT n.* FROM note n
          WHERE n.room = ? AND n.at >= ? AND n.from_client != ?
-           AND (n.to_user = '@all' OR lower(n.to_user) = lower(?))
+           AND (n.to_user = '@all' OR name_key(n.to_user) = name_key(?))
            AND NOT EXISTS (SELECT 1 FROM delivery d WHERE d.note_id = n.id AND d.client_id = ?)
          ORDER BY n.at`,
       )
@@ -302,6 +314,8 @@ interface Member {
   room: string;
   clientId: string;
   user: string;
+  /** The hash of the personal secret it came in with; none on a relay with a team token, or open on loopback. */
+  access?: string;
 }
 
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
@@ -316,9 +330,15 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   // A certificate or key that does not load fails here, before anything is opened or listens.
   const secure = options.tls ? createTlsServer({ cert: options.tls.cert, key: options.tls.key }, respond) : null;
   const http = secure ?? createServer(respond);
-  const store = new Store(options.dbPath);
+  const db = openDatabase(options.dbPath);
+  const people = new People(db);
+  if (!options.token && !isLoopback(options.host) && people.list().length === 0) {
+    db.close();
+    throw new Error(`refusing to listen on ${options.host} without a team token or anyone invited: run coop-server invite first (with the same --db), or set COOP_TOKEN`);
+  }
+  const store = new Store(db);
   /** room -> clientId -> live connection */
-  const rooms = new Map<string, Map<string, { ws: WebSocket; user: string }>>();
+  const rooms = new Map<string, Map<string, { ws: WebSocket; user: string; access?: string }>>();
   const alive = new WeakSet<WebSocket>();
   /** `room|clientId` -> when its recent notes were sent, for the hourly limit. */
   const noteTimes = new Map<string, number[]>();
@@ -348,17 +368,23 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     const onHello = (msg: Extract<ClientMessage, { t: 'hello' }>) => {
       if (msg.v !== PROTOCOL_VERSION) return fail('version', `server speaks protocol ${PROTOCOL_VERSION}`);
       if (options.token && !sameSecret(String(msg.token ?? ''), options.token)) return fail('auth', 'wrong team token');
-      const user = sanitizeUser(msg.user);
+      const access = !options.token && people.any() ? secretHash(String(msg.token ?? '')) : undefined;
+      const person = access ? people.find(access) : null;
+      const refused = access && refusal(person, String(msg.room));
+      if (refused) return fail(...refused);
+      const user = person?.name ?? sanitizeUser(msg.user);
       if (typeof msg.room !== 'string' || !/^[a-f0-9]{16,64}$/.test(msg.room)) return fail('room', 'bad room id');
       if (typeof msg.clientId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(msg.clientId)) return fail('client', 'bad client id');
       if (!user) return fail('user', 'missing user name');
+      if (person && !people.claim(msg.clientId, person.key)) return fail('client', "this checkout's id was first used with another person's access");
+      if (access) people.seen(access);
       clearTimeout(helloTimer);
 
-      member = { room: msg.room, clientId: msg.clientId, user };
+      member = { room: msg.room, clientId: msg.clientId, user, access };
       let sockets = rooms.get(member.room);
       if (!sockets) rooms.set(member.room, (sockets = new Map()));
       sockets.get(member.clientId)?.ws.close(4002, 'replaced by a newer connection');
-      sockets.set(member.clientId, { ws, user });
+      sockets.set(member.clientId, { ws, user, access });
 
       const now = Date.now();
       const previous = store.getPresence(member.room, member.clientId);
@@ -414,7 +440,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       const everyone = note.to === '@all';
       for (const [clientId, peer] of rooms.get(me.room) ?? []) {
         if (clientId === me.clientId) continue;
-        if (!everyone && peer.user.toLowerCase() !== note.to.toLowerCase()) continue;
+        if (!everyone && nameKey(peer.user) !== nameKey(note.to)) continue;
         send(peer.ws, { t: 'note', note });
         online++;
       }
@@ -443,7 +469,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     };
 
     ws.on('message', (data, isBinary) => {
-      if (isBinary) return;
+      // Refused, replaced or removed: nothing it still sends counts while the connection closes.
+      if (isBinary || ws.readyState !== ws.OPEN) return;
       let msg: ClientMessage;
       try {
         msg = JSON.parse(data.toString());
@@ -462,6 +489,9 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         case 'presence': {
           const update = sanitizePresenceUpdate(msg);
           if (!update) return;
+          // Whose work it is built on is named by the relay too, not by whoever says so.
+          const named = (on: BuiltOn): BuiltOn => ({ ...on, user: people.ownerOf(on.clientId) ?? 'someone', ...(on.also ? { also: on.also.map(named) } : {}) });
+          if (member.access && update.builtOn) update.builtOn = named(update.builtOn);
           const presence: Presence = { ...update, clientId: member.clientId, user: member.user, online: true, updatedAt: Date.now() };
           store.upsertPresence(member.room, presence);
           broadcast(member.room, { t: 'presence', peer: presence }, member.clientId);
@@ -561,7 +591,23 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       alive.delete(ws);
       ws.ping();
     }
+    const connected = new Set([...rooms.values()].flatMap((peers) => [...peers.values()].map((peer) => peer.access)));
+    for (const access of connected) if (access) people.seen(access);
   }, LIVENESS_MS);
+
+  const removed = setInterval(() => {
+    if (options.token || !people.changed() || !people.any()) return;
+    for (const [room, peers] of rooms) {
+      for (const { ws, access } of peers.values()) {
+        const refused = refusal(access ? people.find(access) : null, room);
+        if (!refused) continue;
+        send(ws, { t: 'error', code: refused[0], message: refused[1] });
+        ws.close(4003, 'access removed');
+        // One that does not answer the close is not left on the board as connected.
+        setTimeout(() => ws.terminate(), 1_000).unref();
+      }
+    }
+  }, REMOVED_MS);
 
   const sweep = setInterval(() => {
     const now = Date.now();
@@ -577,6 +623,13 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     http.once('error', reject);
     http.listen(options.port, options.host, () => resolve());
   });
+  log(
+    options.token
+      ? 'started with a team token: whoever has it reads and writes every board, names are not checked, and personal accesses (coop-server invite) are not used'
+      : people.any()
+        ? 'only people who were invited get in, each under their own name'
+        : 'no team token and nobody invited: anyone on this machine gets in, under any name',
+  );
 
   return {
     port: (http.address() as AddressInfo).port,
@@ -588,6 +641,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     close: async () => {
       clearInterval(liveness);
       clearInterval(sweep);
+      clearInterval(removed);
       for (const ws of wss.clients) ws.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => http.close(() => resolve()));

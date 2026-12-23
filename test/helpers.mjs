@@ -68,7 +68,7 @@ export async function startRelay(dir, token, { tls } = {}) {
     child,
     stop: () =>
       new Promise((resolve) => {
-        if (child.exitCode !== null) return resolve();
+        if (child.exitCode !== null || child.signalCode) return resolve();
         child.once('exit', () => resolve());
         child.kill('SIGTERM');
       }),

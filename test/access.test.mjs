@@ -1,0 +1,274 @@
+// The relay knows each person (#139): accesses made and taken back by commands, and what one can and cannot do with one.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { roomFor } from '../packages/daemon/src/git.ts';
+import { SERVER, developer, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
+
+const ADDRESS = 'wss://relay.example.com:7667';
+const SHOP = 'github.com/acme/shop';
+const DOCS = 'github.com/acme/docs';
+const env = { COOP_TOKEN: '', COOP_DB: '', COOP_ADDRESS: '' };
+
+function folder(t) {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-access-'));
+  // In one step, relays first: Windows does not remove a database that is open.
+  const running = [];
+  t.after(async () => {
+    for (const started of running) await started.stop();
+    removeTree(dir);
+  });
+  const db = join(dir, 'relay.db');
+  const command = (...args) => run(process.execPath, [SERVER, ...args, '--db', db], { env });
+  /** Invites and returns the whole line. */
+  const invite = async (name, ...repos) => {
+    const made = await command('invite', name, ...repos.flatMap((repo) => ['--repo', repo]), '--address', ADDRESS);
+    assert.equal(made.code, 0, made.stderr);
+    return made.stdout.trim();
+  };
+  const relay = async (token = '') => {
+    const started = await startRelay(dir, token);
+    running.push(started);
+    return started;
+  };
+  return { dir, db, command, invite, relay, running };
+}
+
+let ids = 0;
+/** A 1.x client: a hello with a token, a room and a name, and nothing newer. */
+async function join1x(t, relay, { token, user = 'someone', repo = SHOP, clientId = `client-${String(++ids).padStart(6, '0')}` }) {
+  const socket = new WebSocket(relay.url);
+  t.after(() => socket.close());
+  const got = [];
+  const client = { clientId, got, closed: false, send: (message) => socket.send(JSON.stringify(message)) };
+  client.next = (type, test = () => true) => waitFor(() => got.find((m) => m.t === type && test(m)), { what: `${type} for ${user}; got ${JSON.stringify(got)}` });
+  /** Everything sent before this was dealt with. */
+  client.settled = async () => {
+    const before = got.filter((m) => m.t === 'pong').length;
+    client.send({ t: 'ping' });
+    await waitFor(() => got.filter((m) => m.t === 'pong').length > before, { what: 'pong' });
+  };
+  socket.addEventListener('message', (event) => got.push(JSON.parse(String(event.data))));
+  socket.addEventListener('close', () => (client.closed = true));
+  await new Promise((resolve, reject) => {
+    socket.addEventListener('open', resolve);
+    socket.addEventListener('error', reject);
+  });
+  client.send({ t: 'hello', v: 1, room: roomFor(repo), token, clientId, user });
+  client.first = await waitFor(() => got.find((m) => m.t === 'welcome' || m.t === 'error'), { what: 'an answer to hello' });
+  return client;
+}
+const presence = (more = {}) => ({ t: 'presence', branch: 'b', what: '', lights: [], version: 1, ...more });
+
+test('invite prints one line, people shows no secret, and the database keeps only a hash, for its owner alone', async (t) => {
+  const { dir, command, invite } = folder(t);
+  const line = await invite('Maya', 'git@github.com:Acme/Shop.git', 'https://maya:hunter2@github.com/acme/docs');
+  assert.match(line, /^wss:\/\/relay\.example\.com:7667#[A-Za-z0-9_-]{43}$/);
+  const secret = line.split('#')[1];
+  const people = await command('people');
+  assert.match(people.stdout, /^Maya\n +opens +github\.com\/acme\/shop\n +github\.com\/acme\/docs\n +created +20.* UTC\n +last seen +never\n$/);
+  for (const file of readdirSync(dir)) {
+    const content = readFileSync(join(dir, file), 'latin1');
+    assert.ok(!content.includes(secret) && !content.includes('hunter2'), file);
+    if (process.platform !== 'win32') assert.equal(statSync(join(dir, file)).mode & 0o077, 0, file);
+  }
+  assert.ok(!(people.stdout + people.stderr).includes(secret));
+
+  // The same person in another spelling, and names nobody could type or tell apart.
+  for (const name of ['maya', 'MAYA ', 'Ｍaya']) assert.match((await command('invite', name, '--repo', SHOP, '--address', ADDRESS)).stderr, /already has an access/, name);
+  for (const name of ['', '@all', 'ma\u200bya', 'ma\u202eya', 'a\u0007b', 'a\u00a0b', 'x'.repeat(61)]) {
+    const refused = await command('invite', name, '--repo', SHOP, '--address', ADDRESS);
+    assert.equal(refused.code, 1, JSON.stringify(name));
+    assert.match(refused.stderr, /name/);
+  }
+  for (const repo of ['shop', './shop', 'acme/shop', 'https://github.com']) assert.match((await command('invite', 'bob', '--repo', repo, '--address', ADDRESS)).stderr, /not the address of a repository/, repo);
+  assert.match((await command('invite', 'bob', '--address', ADDRESS)).stderr, /--repo/);
+  assert.match((await command('invite', 'bob', '--repo', SHOP)).stderr, /--address/);
+  assert.match((await command('remove', 'bob')).stderr, /nobody called bob/);
+  assert.equal((await command('remove', 'mAYA')).code, 0);
+  assert.equal((await command('people')).stdout, '');
+  assert.match((await command('invte', 'bob')).stderr, /unknown command/);
+});
+
+test('an access opens its repositories only, under its own name, with the secret or the whole line', async (t) => {
+  const { command, invite, relay: start } = folder(t);
+  const maya = await invite('Maya', SHOP);
+  const relay = await start();
+  const zoe = await invite('zoe', SHOP, DOCS); // while it runs
+  const a = await join1x(t, relay, { token: maya, user: 'zoe' });
+  assert.equal(a.first.t, 'welcome');
+  const b = await join1x(t, relay, { token: zoe.split('#')[1], user: 'Maya' });
+  assert.deepEqual(b.first.peers.map((p) => p.user), ['Maya']);
+  assert.equal((await a.next('presence')).peer.user, 'zoe');
+
+  const elsewhere = await join1x(t, relay, { token: maya, repo: DOCS });
+  assert.equal(elsewhere.first.code, 'repository');
+  for (const token of ['', 'guess', `${maya}x`, ADDRESS]) assert.equal((await join1x(t, relay, { token })).first.code, 'auth', token);
+  assert.match((await command('people')).stdout, /Maya[^]*last seen +20/);
+  assert.ok(!relay.output().includes(maya.split('#')[1]));
+
+  // A refused connection is not listened to any more, also while it closes.
+  const socket = new WebSocket(relay.url);
+  const got = [];
+  socket.addEventListener('message', (event) => got.push(JSON.parse(String(event.data)).t));
+  socket.addEventListener('open', () => {
+    for (const token of ['guess', maya]) socket.send(JSON.stringify({ t: 'hello', v: 1, room: roomFor(SHOP), token, clientId: 'client-retry', user: 'x' }));
+  });
+  await new Promise((resolve) => socket.addEventListener('close', resolve));
+  assert.deepEqual(got, ['error']);
+});
+
+test('nobody takes over a checkout, reads its notes, or puts a name on work that is not theirs', async (t) => {
+  const { invite, relay: start } = folder(t);
+  const [maya, mallory, zoe] = [await invite('Élodie', SHOP), await invite('mallory', SHOP), await invite('zoe', SHOP)];
+  const relay = await start();
+  const a = await join1x(t, relay, { token: maya });
+  a.send(presence({ what: 'mine' }));
+  await a.settled();
+  const thief = await join1x(t, relay, { token: mallory, user: 'Élodie', clientId: a.clientId });
+  assert.equal(thief.first.code, 'client');
+  await a.settled(); // still connected
+
+  const m = await join1x(t, relay, { token: mallory, user: 'Élodie' });
+  assert.ok(!m.got.some((x) => x.t === 'error'));
+  const z = await join1x(t, relay, { token: zoe });
+  z.send({ t: 'note', id: 'note-000001', to: 'élodie', about: '', text: 'for her only' });
+  assert.equal((await z.next('sent')).online, 1);
+  await a.next('note');
+  // One that waits for a checkout of hers that is not connected yet, by the same rule for names.
+  const second = await join1x(t, relay, { token: maya });
+  assert.deepEqual(second.first.notes.map((n) => n.text), ['for her only']);
+  await m.settled();
+  assert.ok(!m.got.some((x) => x.t === 'note'));
+  assert.deepEqual((await join1x(t, relay, { token: mallory, user: 'Élodie' })).first.notes, []);
+
+  const files = [{ path: 'a.ts', hash: 'a'.repeat(16) }];
+  m.send(presence({ user: 'zoe', clientId: z.clientId, builtOn: { clientId: a.clientId, user: 'zoe', files, also: [{ clientId: 'nobody-knows-1', user: 'zoe', files }] } }));
+  const { peer } = await z.next('presence', (x) => x.peer.builtOn);
+  assert.deepEqual([peer.user, peer.clientId, peer.builtOn.user, peer.builtOn.also[0].user], ['mallory', m.clientId, 'Élodie', 'someone']);
+  m.send({ t: 'decide', id: 'decision-0001', node: 'a.ts', text: 'x', commit: '', author: 'zoe' });
+  assert.equal((await z.next('decision')).decision.author, 'mallory');
+  m.send({ t: 'code-request', to: a.clientId, id: 'request-0001', path: 'a.ts', symbol: '', want: 'text', from: z.clientId, user: 'zoe' });
+  const asked = await a.next('code-request');
+  assert.deepEqual([asked.from, asked.user], [m.clientId, 'mallory']);
+});
+
+test('a removed person is disconnected within seconds, and stays on the board as one who left', async (t) => {
+  const { dir, db, command, invite, relay: start } = folder(t);
+  const maya = await invite('maya', SHOP);
+  const zoe = await invite('zoe', SHOP);
+  const relay = await start();
+  const a = await join1x(t, relay, { token: maya });
+  const z = await join1x(t, relay, { token: zoe });
+  a.send(presence({ what: 'half done' }));
+  await z.next('presence', (x) => x.peer.what === 'half done');
+  assert.equal((await command('remove', 'Maya')).code, 0);
+  assert.match((await a.next('error')).message, /removed/);
+  await waitFor(() => a.closed, { what: 'the connection to close', timeoutMs: 4000 });
+  const left = await z.next('presence', (x) => x.peer.clientId === a.clientId && !x.peer.online);
+  assert.equal(left.peer.what, 'half done');
+  await z.settled();
+  const again = await join1x(t, relay, { token: maya });
+  assert.match(again.first.message, /was removed/);
+  assert.equal(again.first.code, 'auth');
+
+  // Her checkout is nobody else's while it is on the board; invited again, she has it back and the old secret stays dead.
+  assert.equal((await join1x(t, relay, { token: zoe, clientId: a.clientId })).first.code, 'client');
+  const renewed = await invite('maya', SHOP);
+  assert.equal((await join1x(t, relay, { token: maya, clientId: a.clientId })).first.code, 'auth');
+  assert.equal((await join1x(t, relay, { token: renewed, clientId: a.clientId })).first.t, 'welcome');
+
+  // Removed for good and off the board: whoever works in that checkout now can have it.
+  await command('remove', 'maya');
+  await z.next('presence', () => relay.output().split('leave maya').length > 2);
+  const direct = new DatabaseSync(db);
+  direct.prepare('DELETE FROM presence WHERE client_id = ?').run(a.clientId);
+  direct.close();
+  assert.equal((await join1x(t, relay, { token: zoe, clientId: a.clientId })).first.t, 'welcome');
+
+  // The last one removed does not open the relay, neither now nor after a restart.
+  await command('remove', 'zoe');
+  await waitFor(() => z.closed, { what: 'zoe to be disconnected', timeoutMs: 4000 });
+  assert.equal((await join1x(t, relay, { token: '' })).first.code, 'auth');
+  await relay.stop();
+  const restarted = await start();
+  assert.equal((await join1x(t, restarted, { token: '' })).first.code, 'auth');
+});
+
+test('a relay with a team token works as before, says that names are not checked, and does not use accesses', async (t) => {
+  const { invite, relay: start } = folder(t);
+  const maya = await invite('maya', SHOP);
+  const relay = await start('team-token');
+  await waitFor(() => /names are not checked/.test(relay.output()), { what: 'the line in the log' });
+  const a = await join1x(t, relay, { token: 'team-token', user: 'anyone', repo: DOCS });
+  assert.equal(a.first.t, 'welcome');
+  assert.equal((await join1x(t, relay, { token: 'team-token', user: 'other', repo: DOCS, clientId: a.clientId })).first.t, 'welcome');
+  assert.equal((await join1x(t, relay, { token: maya })).first.code, 'auth');
+});
+
+test('open on loopback until someone is invited; on a network it does not start with neither', async (t) => {
+  const { db, invite, relay: start, running } = folder(t);
+  const relay = await start();
+  const a = await join1x(t, relay, { token: '', user: 'dana' });
+  assert.equal(a.first.t, 'welcome');
+  const network = () => run(process.execPath, [SERVER, '--host', '0.0.0.0', '--port', '0', '--db', join(db, '..', 'other.db')], { env });
+  const refused = await network();
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /refusing to listen on 0\.0\.0\.0 without a team token or anyone invited/);
+  await invite('maya', SHOP);
+  await waitFor(() => a.closed, { what: 'who was not invited to be disconnected', timeoutMs: 4000 });
+
+  const child = spawn(process.execPath, [SERVER, '--host', '0.0.0.0', '--port', '0', '--db', db], { env: { ...process.env, ...env } });
+  running.push({ stop: () => new Promise((resolve) => (child.once('exit', resolve), child.kill())) });
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  await waitFor(() => /listening on/.test(output), { what: 'a relay with someone invited to start on a network' });
+});
+
+test('the database of an older relay is upgraded with what it holds', async (t) => {
+  const { db, command, invite, relay: start } = folder(t);
+  const old = new DatabaseSync(db);
+  old.exec(`CREATE TABLE presence (room TEXT NOT NULL, client_id TEXT NOT NULL, user TEXT NOT NULL, branch TEXT NOT NULL, what TEXT NOT NULL,
+      lights TEXT NOT NULL, version INTEGER NOT NULL, online INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (room, client_id));
+    CREATE TABLE decision (id TEXT PRIMARY KEY, room TEXT NOT NULL, node TEXT NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL,
+      author_client TEXT NOT NULL, commit_sha TEXT NOT NULL, at INTEGER NOT NULL);`);
+  old.prepare('INSERT INTO presence VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?)').run(roomFor(SHOP), 'client-old-1', 'Maya B', 'b', 'old work', '[]', Date.now());
+  old.prepare('INSERT INTO decision VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run('decision-old', roomFor(SHOP), 'a.ts', 'kept', 'Maya B', 'client-old-1', '', Date.now());
+  old.close();
+  chmodSync(db, 0o644);
+  assert.equal((await command('people')).code, 0);
+  const maya = await invite('maya', SHOP);
+  const relay = await start();
+  if (process.platform !== 'win32') assert.equal(statSync(db).mode & 0o777, 0o600);
+  const a = await join1x(t, relay, { token: maya, clientId: 'client-old-1' });
+  assert.deepEqual(a.first.decisions.map((d) => d.text), ['kept']);
+  const zoe = await join1x(t, relay, { token: await invite('zoe', SHOP) });
+  assert.deepEqual(zoe.first.peers.map((p) => [p.user, p.what]), [['maya', 'old work']]);
+});
+
+test('a real checkout gets in with the line as its team token, and coop status says what a person can do', async (t) => {
+  const { command, invite, relay: start } = folder(t);
+  const world = await makeWorld({ 'a.txt': 'a\n' }, ['alice', 'bob']);
+  const devs = [];
+  t.after(async () => {
+    for (const dev of devs) await dev.stop();
+    world.cleanup();
+  });
+  const line = await invite('Alice', join(world.dir, 'origin.git'));
+  const wrong = await invite('bob', SHOP);
+  const relay = await start();
+  const alice = developer('nickname', world.clones.alice, relay, line);
+  const bob = developer('bob', world.clones.bob, relay, wrong);
+  devs.push(alice, bob);
+  for (const dev of devs) await dev.hook('SessionStart');
+  const status = async (dev) => /^relay: +(.*)$/m.exec((await dev.coop('status')).stdout)?.[1] ?? '';
+  const says = (dev, pattern) => waitFor(async () => pattern.test(await status(dev)), { what: `${pattern}` });
+  await says(alice, /^connected/);
+  await says(bob, /your access does not open this repository/);
+  await command('remove', 'alice');
+  await says(alice, /a personal access that is unknown or was removed/);
+});

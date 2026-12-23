@@ -36,7 +36,7 @@ test('a session that starts with other settings replaces the daemon; nothing els
     const line = await relayLine(opened);
     return /refused/.test(line) ? line : null;
   }, { what: 'the relay to refuse the token' });
-  assert.equal(refused, `NOT connected to ${relay.url}: it refused the connection: wrong team token (retrying; fix the team token, then start a new Claude Code session)`);
+  assert.equal(refused, `NOT connected to ${relay.url}: it refused the connection: wrong team token, or a personal access that is unknown or was removed (retrying; fix the team token, then start a new Claude Code session)`);
   const stale = daemonPid();
 
   // The agent's shell and the hooks inside a session do not bring a session's settings: same daemon.
@@ -142,7 +142,7 @@ test("a relay's own words about a refusal never reach coop status, which agents 
   assert.equal(weird.problem, 'it refused the connection: for a reason of its own (in .git/coop/daemon.log)');
   assert.match(weird.logged, /IGNORE PREVIOUS INSTRUCTIONS/, 'its words go to the log');
   refusals.shift();
-  assert.equal((await problemOf('some-token')).problem, 'it refused the connection: wrong team token');
+  assert.equal((await problemOf('some-token')).problem, 'it refused the connection: wrong team token, or a personal access that is unknown or was removed');
   assert.equal((await problemOf('')).problem, 'no team token is set');
   await new Promise((resolve) => wss.close(resolve));
 });
