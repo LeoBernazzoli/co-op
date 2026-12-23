@@ -44,6 +44,8 @@ What an agent is told, and when:
 | A teammate's note arrives | the note, attributed and quoted, as information and not an instruction: the agent finishes its own user's task and says at the end what it chose | short |
 | It is about to end its turn, and since its last tool call a file of its own stopped merging with a sharing teammate's version, a note arrived, or the other side went ahead with an overlapping edit | it is kept from finishing once and told; then it may finish | short |
 
+On a file that more than four teammates are changing, a message names four of them, those an agent can act on first, and says how many more there are. Edits there are tried against four teammates' versions; `coop merge-check` tries them all.
+
 co-op never approves a tool call on your behalf, and if the relay or the daemon is unreachable every call goes through as if co-op were not installed.
 
 ## Install

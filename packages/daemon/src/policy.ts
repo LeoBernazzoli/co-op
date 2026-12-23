@@ -59,6 +59,18 @@ export function hitsOn(path: string, peers: Iterable<Presence>, now: number): Hi
 const key = (kind: 'gate' | 'note' | 'read' | 'plan', path: string, hit: Hit) => `${kind}|${path}|${hit.peer.clientId}`;
 
 const MAX_NAMES_SHOWN = 8;
+/** A team of five is told of everyone; on a file half a company changes, what one agent reads stays the same. */
+const MAX_HITS_SHOWN = 4;
+
+/** The teammates to tell about: those a trial merge was made with first, then who is on it right now, online, and the latest. */
+function closest(hits: Hit[], tried: ReadonlyMap<string, EditForecast> = new Map()): { shown: Hit[]; more: number } {
+  if (hits.length <= MAX_HITS_SHOWN) return { shown: hits, more: 0 };
+  const isTried = (hit: Hit) => Number(hit.light.kind === 'edit' && tried.has(hit.peer.clientId));
+  const shown = [...hits]
+    .sort((a, b) => isTried(b) - isTried(a) || Number(b.active) - Number(a.active) || Number(b.peer.online) - Number(a.peer.online) || b.light.touchedAt - a.light.touchedAt)
+    .slice(0, MAX_HITS_SHOWN);
+  return { shown, more: hits.length - shown.length };
+}
 
 /** Symbol names for an agent to read: as code, a few of them, with the top-level pseudo-name spelled out. */
 export function nameList(symbols: string[]): string {
@@ -248,11 +260,13 @@ export function gateEdit(
     (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS),
   );
   const measured = fresh.filter((hit) => forecast(hit));
+  // Those who are told that this agent goes on anyway are those it was told about.
+  const { shown, more } = closest(fresh, forecasts);
+  for (const hit of shown) session.pendingAck.add(pair(hit));
   if (measured.length > 0) {
     for (const hit of fresh) {
       session.seen.add(gateKey(hit));
       session.seen.add(key('note', path, hit));
-      session.pendingAck.add(pair(hit));
       if (forecast(hit)) session.stops.set(pair(hit), (session.stops.get(pair(hit)) ?? 0) + 1);
     }
     const gone = measured.find((hit) => forecast(hit)?.gone);
@@ -327,10 +341,9 @@ export function gateEdit(
     for (const hit of fresh) {
       session.seen.add(key('gate', path, hit));
       session.seen.add(key('note', path, hit));
-      session.pendingAck.add(`${path}|${hit.peer.clientId}`);
     }
-    const who = fresh.map((hit) => `- ${describe(hit, now, session, true)}`).join('\n');
-    const see = [...new Set(fresh.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
+    const who = shown.map((hit) => `- ${describe(hit, now, session, true)}`).join('\n') + (more ? `\n- and ${more} more teammates` : '');
+    const see = [...new Set(shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
     return {
       deny:
         `coop: stop before editing ${path}. Another developer's agent is changing ${targets?.length ? 'the same code' : 'this file'} right now:\n${who}\n` +
@@ -360,12 +373,14 @@ export function gateEdit(
   // Someone active on a different declaration of this file: worth knowing, not worth a stop.
   const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : '';
   // "Merges" is a measured zero. An edit that adds no conflict to a file that already has some is let through, not called clean.
-  const merges = tried.length && tried.every((f) => f.after === 0) ? ' A trial merge says this edit, as written, merges with their version.' : '';
+  // Nor is it said of a teammate whose version was not tried.
+  const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || forecast(hit)?.after === 0) ? ' A trial merge says this edit, as written, merges with their version.' : '';
   const left = tried.some((f) => f.after > 0) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : '';
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy does not include their work; keep this edit narrow to ease the merge.' : '';
-  const see = [...new Set(quiet.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
+  const told = closest(quiet, forecasts);
+  const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
   const note = quiet.length
-    ? `coop: about ${path}: ${quiet.map((hit) => describe(hit, now, session)).join(' | ')}.${elsewhere}${merges}` +
+    ? `coop: about ${path}: ${told.shown.map((hit) => describe(hit, now, session)).join(' | ')}${told.more ? ` | and ${told.more} more teammates` : ''}.${elsewhere}${merges}` +
       // An edit that merges needs no reading of their version: the pointer would cost a command for nothing.
       (merges ? '' : left || `${apart}${see.length ? ` Their version: ${see.join(' ; ')}` : ''}`)
     : undefined;
@@ -581,9 +596,10 @@ export function noteRead(session: SessionState, path: string, hits: Hit[], now: 
   const lines: string[] = [];
   const apart = fresh.filter((hit) => !builtOn.has(hit.peer.clientId));
   if (apart.length) {
-    const see = [...new Set(apart.map((hit) => seeTheirs(path, null, hit)).filter((command): command is string => command !== null))];
+    const { shown, more } = closest(apart);
+    const see = [...new Set(shown.map((hit) => seeTheirs(path, null, hit)).filter((command): command is string => command !== null))];
     lines.push(
-      `coop: heads-up about ${path}: ${apart.map((hit) => describe(hit, now, session)).join(' | ')}. What you are reading does not include their work.` +
+      `coop: heads-up about ${path}: ${shown.map((hit) => describe(hit, now, session)).join(' | ')}${more ? ` | and ${more} more teammates` : ''}. What you are reading does not include their work.` +
         (see.length ? ` Their version: ${see.join(' ; ')}` : ''),
     );
   }
@@ -606,18 +622,19 @@ function planOverlapText(session: SessionState, overlaps: PlanOverlap[], now: nu
   if (fresh.length === 0) return null;
   for (const o of fresh) for (const hit of o.hits) session.seen.add(key('plan', o.path, hit));
 
+  const people = new Map<string, Presence>();
   const shown = fresh.slice(0, 8).map((o) => {
-    const who = o.hits.map((hit) =>
+    const near = closest(o.hits);
+    for (const hit of near.shown) if (people.size < MAX_HITS_SHOWN) people.set(hit.peer.clientId, hit.peer);
+    const who = near.shown.map((hit) =>
       hit.light.kind === 'intent'
         ? `${hit.peer.user} plans to change it`
         : `${hit.peer.user} has unmerged changes${hit.light.touchedAt > 0 ? ` (edited ${ago(now - hit.light.touchedAt)} ago)` : ''}`,
     );
-    return `- ${o.path}: ${who.join('; ')}`;
+    return `- ${o.path}: ${who.join('; ')}${near.more ? `; and ${near.more} more teammates` : ''}`;
   });
   if (fresh.length > shown.length) shown.push(`- and ${fresh.length - shown.length} more files`);
 
-  const people = new Map<string, Presence>();
-  for (const o of fresh) for (const hit of o.hits) people.set(hit.peer.clientId, hit.peer);
   const tasks = [...people.values()].filter((p) => p.what).map((p) => `${p.user}'s task, in their words: "${p.what}"`);
   const commands = [...new Set([...people.values()].map((p) => `coop plan ${shellName(p.user)}`))];
 
