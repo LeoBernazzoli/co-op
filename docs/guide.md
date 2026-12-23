@@ -586,7 +586,7 @@ An environment variable must be in the environment your agent starts with, since
 
 ## The code graph
 
-Read with tree-sitter from `.ts`, `.tsx`, `.js`, `.jsx` (and their `m`/`c` variants), `.py`, `.go`, `.java`, `.cs` and `.rs`. Python imports are followed inside the repository: relative ones, and absolute ones from the root, from `src/`, or from the importing file's folder. Other files, and checkouts where the graph is off, are handled per file: an edit anywhere in a file someone is changing counts as the same spot.
+Read with tree-sitter from `.ts`, `.tsx`, `.js`, `.jsx` (and their `m`/`c` variants), `.py`, `.go`, `.java`, `.cs` and `.rs`. Python imports are followed inside the repository: relative ones, and absolute ones from the folders above the importing file, the nearest first, up to the root, or from the `src/` of any of them. The file's own folder comes last. A folder with an `__init__.py` does not count: in a package `import typing` is never the `typing.py` next to the file. Other files, and checkouts where the graph is off, are handled per file: an edit anywhere in a file someone is changing counts as the same spot.
 
 - Nodes are top-level declarations and class members; a change outside any declaration (imports, top-level statements) is its own spot.
 - A changed file is diffed against where the branch left `main`, on both sides, so a function that was renamed or removed is still named.

@@ -766,17 +766,13 @@ export class LocalGraph {
   lost(path: string, text: string, gone: ReadonlySet<string>): Set<string> {
     const found = new Set<string>();
     if (!gone.size) return found;
-    const dir = posix.dirname(path);
-    const inPackage = path.endsWith('.py') && this.graph.resolve('x.py', dir) === `${dir}/__init__.py`;
     for (const { from, names } of this.inspect(path, text, 'imports')?.modules ?? []) {
-      // In a package `import redis` is never the redis.py next to the file: look from the root only.
-      const at = inPackage && !from.startsWith('.') ? 'x.py' : path;
-      const now = this.graph.resolve(at, from);
-      const whole = now ? null : this.graph.resolve(at, from, gone);
+      const now = this.graph.resolve(path, from);
+      const whole = now ? null : this.graph.resolve(path, from, gone);
       if (whole && !names.length) found.add(whole);
       for (const name of names) {
-        if (this.graph.resolve(at, `${from}/${name}`)) continue;
-        const source = this.graph.resolve(at, `${from}/${name}`, gone) ?? whole;
+        if (this.graph.resolve(path, `${from}/${name}`)) continue;
+        const source = this.graph.resolve(path, `${from}/${name}`, gone) ?? whole;
         // `from pkg import name`: pkg/__init__.py may supply what pkg/name.py was.
         if (source && !(now && this.mayExport(now, name))) found.add(source);
       }
