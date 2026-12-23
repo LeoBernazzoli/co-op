@@ -1,0 +1,175 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { LIMITS } from '@coop/protocol';
+import { normalizeRemote, roomFor } from '../../daemon/src/git.ts';
+
+/** Opens the relay's database, shared by a running relay and the commands. Only its owner can read it, also when an older relay made it. */
+export function openDatabase(path: string): DatabaseSync {
+  if (path !== ':memory:') {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    closeSync(openSync(path, 'a', 0o600));
+    // SQLite gives the files it adds next to it the mode of the database.
+    for (const file of [path, `${path}-wal`, `${path}-shm`]) if (existsSync(file)) chmodSync(file, 0o600);
+  }
+  const db = new DatabaseSync(path);
+  db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
+  return db;
+}
+
+/** What makes two spellings of a name one person. */
+export const nameKey = (name: string): string => name.normalize('NFKC').toLowerCase();
+
+/** The name as it is kept. Throws for one that teammates could not type, or could mistake for another. */
+function personName(raw: string): string {
+  const name = raw.trim().normalize('NFC');
+  if (!name) throw new Error('the name is empty');
+  if (name.length > LIMITS.maxUserLength) throw new Error(`the name is longer than ${LIMITS.maxUserLength} characters`);
+  if (/^[@-]/.test(name)) throw new Error('a name cannot start with @ or -');
+  if (/[\p{C}\p{Default_Ignorable_Code_Point}]|(?! )\p{Z}| {2}/u.test(name)) throw new Error('the name holds characters that do not show: control characters, invisible ones, or unusual spaces');
+  return name;
+}
+
+/** The board a `--repo` stands for, named as `coop status` names it. */
+function boardOf(repo: string): string {
+  const url = repo.trim();
+  if (/^root:[0-9a-f]{40,64}$/.test(url)) return url;
+  // `github.com/acme/shop`, as people write it.
+  const bare = /^[^./\\\s:@][^/\\\s:@]*\.[^/\\\s:@]+\//.test(url);
+  const board = normalizeRemote(bare ? `https://${url}` : url);
+  const local = /^(\/|\\\\|[a-z]:[\\/])/i.test(board);
+  if (!local && !((bare || url.includes(':')) && /^[^/]+\/./.test(board))) {
+    throw new Error('--repo is not the address of a repository: write it as in `git remote get-url origin`, for example github.com/acme/shop');
+  }
+  return board;
+}
+
+/** The secret in what a client presents: the secret alone, or the whole line `invite` printed. */
+export const secretHash = (token: string): string =>
+  createHash('sha256').update(token.trim().slice(token.trim().lastIndexOf('#') + 1)).digest('hex');
+
+export interface Person {
+  key: string;
+  name: string;
+  /** The boards it opens. */
+  repos: string[];
+  created: number;
+  /** 0: never. */
+  lastSeen: number;
+  removed: boolean;
+}
+
+/** Who may use the relay: one access per person. Only the hash of each secret is kept. */
+export class People {
+  private readonly db: DatabaseSync;
+  private version: unknown;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+    db.exec(`
+      -- A removed access stays as a row: its secret is told from an unknown one, and a relay that had people never opens to everyone.
+      CREATE TABLE IF NOT EXISTS access (
+        name_key TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        secret_hash TEXT NOT NULL UNIQUE,
+        repos TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL DEFAULT 0,
+        removed INTEGER NOT NULL DEFAULT 0
+      );
+      -- Whose checkout each client id is: the person who first used it.
+      CREATE TABLE IF NOT EXISTS checkout (
+        client_id TEXT PRIMARY KEY,
+        name_key TEXT NOT NULL
+      );
+    `);
+    this.changed();
+  }
+
+  /** Makes an access and returns its secret, which is kept nowhere. */
+  invite(rawName: string, rawRepos: string[]): { name: string; repos: string[]; secret: string } {
+    const name = personName(rawName);
+    const repos = [...new Set(rawRepos.map(boardOf))];
+    if (repos.length === 0) throw new Error('say which repository it opens: --repo <url>, once for each');
+    const secret = randomBytes(32).toString('base64url');
+    const { changes } = this.db
+      .prepare(
+        `INSERT INTO access (name_key, name, secret_hash, repos, created) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (name_key) DO UPDATE SET name = excluded.name, secret_hash = excluded.secret_hash,
+           repos = excluded.repos, created = excluded.created, last_seen = 0, removed = 0
+         WHERE removed = 1`,
+      )
+      .run(nameKey(name), name, secretHash(secret), JSON.stringify(repos), Date.now());
+    if (!Number(changes)) throw new Error(`${name} already has an access. For a new secret or other repositories, remove it first, then invite again with every --repo`);
+    return { name, repos, secret };
+  }
+
+  /** False when nobody has that name. */
+  remove(name: string): boolean {
+    return Number(this.db.prepare('UPDATE access SET removed = 1 WHERE name_key = ? AND removed = 0').run(nameKey(name.trim())).changes) > 0;
+  }
+
+  list(): Person[] {
+    return this.db.prepare('SELECT * FROM access WHERE removed = 0 ORDER BY name_key').all().map(personFromRow);
+  }
+
+  /** Whether anyone was ever invited: from then on nobody gets in without an access. */
+  any(): boolean {
+    return this.db.prepare('SELECT 1 FROM access LIMIT 1').get() !== undefined;
+  }
+
+  find(hash: string): Person | null {
+    const row = this.db.prepare('SELECT * FROM access WHERE secret_hash = ?').get(hash);
+    return row ? personFromRow(row) : null;
+  }
+
+  seen(hash: string): void {
+    this.db.prepare('UPDATE access SET last_seen = ? WHERE secret_hash = ?').run(Date.now(), hash);
+  }
+
+  /**
+   * Makes the checkout this person's, unless it is someone else's. One left by a removed person is
+   * free once it is off the board, so that a developer invited under another name keeps their checkout.
+   */
+  claim(clientId: string, key: string): boolean {
+    const taken = this.db
+      .prepare(
+        `SELECT 1 FROM checkout c JOIN access a USING (name_key) WHERE c.client_id = ? AND c.name_key != ?
+           AND (a.removed = 0 OR EXISTS (SELECT 1 FROM presence p WHERE p.client_id = c.client_id))`,
+      )
+      .get(clientId, key);
+    if (taken) return false;
+    this.db.prepare('INSERT OR REPLACE INTO checkout (client_id, name_key) VALUES (?, ?)').run(clientId, key);
+    return true;
+  }
+
+  /** The name of the person whose checkout this is. */
+  ownerOf(clientId: string): string | undefined {
+    return this.db.prepare('SELECT name FROM checkout JOIN access USING (name_key) WHERE client_id = ?').get(clientId)?.name as string | undefined;
+  }
+
+  /** Whether another process (a command) wrote to the database since the last call. */
+  changed(): boolean {
+    const before = this.version;
+    this.version = this.db.prepare('PRAGMA data_version').get()?.data_version;
+    return this.version !== before;
+  }
+}
+
+const personFromRow = (row: Record<string, unknown>): Person => ({
+  key: row.name_key as string,
+  name: row.name as string,
+  repos: JSON.parse(row.repos as string),
+  created: row.created as number,
+  lastSeen: row.last_seen as number,
+  removed: row.removed === 1,
+});
+
+/** Whether the access is one, still, and opens the room; else the refusal, as `fail` takes it. */
+export function refusal(person: Person | null, room: string): [code: string, message: string] | null {
+  if (!person) return ['auth', 'unknown access: this relay lets in who has a personal invite. Ask whoever runs it for one (coop-server invite)'];
+  if (person.removed) return ['auth', 'this access was removed. Ask whoever runs the relay for a new invite (coop-server invite)'];
+  if (!person.repos.some((repo) => roomFor(repo) === room)) return ['repository', 'this access does not open this repository. Ask whoever runs the relay for an invite that does (coop-server invite --repo)'];
+  return null;
+}

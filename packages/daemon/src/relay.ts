@@ -34,10 +34,11 @@ export interface RelayHandlers {
  * `.coop.json` names) only goes to the daemon's log.
  */
 const REFUSALS: Record<string, string> = {
-  auth: 'wrong team token',
+  auth: 'wrong team token, or a personal access that is unknown or was removed',
+  repository: 'your access does not open this repository (ask whoever runs the relay for an invite that does)',
   version: 'it speaks another protocol version (update the plugin, or the relay)',
   room: 'it did not accept the room id',
-  client: 'it did not accept the checkout id',
+  client: "this checkout was first used with another person's access (to use it with yours: coop stop, delete .git/coop/client-id, start a new session)",
   user: 'it did not accept the user name',
 };
 

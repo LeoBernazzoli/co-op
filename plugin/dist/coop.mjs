@@ -622,7 +622,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+0dafb62bd3" : "dev";
+var BUILD = true ? "1.3.0+1d912ccefa" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2456,10 +2456,11 @@ import { isIP as isIP2 } from "node:net";
 import { connect } from "node:tls";
 var LIVENESS = { pingAfterMs: 2e4, pongWithinMs: 1e4, openWithinMs: 15e3 };
 var REFUSALS = {
-  auth: "wrong team token",
+  auth: "wrong team token, or a personal access that is unknown or was removed",
+  repository: "your access does not open this repository (ask whoever runs the relay for an invite that does)",
   version: "it speaks another protocol version (update the plugin, or the relay)",
   room: "it did not accept the room id",
-  client: "it did not accept the checkout id",
+  client: "this checkout was first used with another person's access (to use it with yours: coop stop, delete .git/coop/client-id, start a new session)",
   user: "it did not accept the user name"
 };
 var UNREACHABLE = "cannot reach it";
