@@ -7,11 +7,11 @@ import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const CART = 'export function total(items) {\n  let sum = 0\n  for (const i of items) sum += i.price\n  return sum\n}\n\nexport function b() {\n  return 2\n}\n';
 
-/** alice and bob, sharing their code: `put` writes files, `said` is what an agent is told at a hook, `sees` waits for a file's newest state on the other's board. */
-async function team(t, files) {
-  const world = await makeWorld(files, ['alice', 'bob']);
+/** alice, bob and whoever else is named, sharing their code: `put` writes files, `said` is what an agent is told at a hook, `sees` waits for a file's newest state on the other's board. */
+async function team(t, files, names = ['alice', 'bob']) {
+  const world = await makeWorld(files, names);
   const relay = await startRelay(world.dir, 'tok');
-  const devs = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'tok', { COOP_SHARE_CODE: 'true' }));
+  const devs = names.map((name) => developer(name, world.clones[name], relay, 'tok', { COOP_SHARE_CODE: 'true' }));
   t.after(async () => {
     await Promise.allSettled(devs.map((dev) => dev.stop()));
     await relay.stop();
@@ -40,17 +40,16 @@ async function team(t, files) {
       return stdout;
     };
   }
-  const [alice, bob] = devs;
-  for (const dev of devs) await waitFor(async () => { const board = await dev.who(); return board.peers.length === 1 && board.graph.indexed > 0; }, { timeoutMs: 20_000, what: 'both on the board' });
-  const sees = async (dev, path, there = true) => {
-    const other = dev === alice ? bob : alice;
+  const [alice, bob, carol] = devs;
+  for (const dev of devs) await waitFor(async () => { const board = await dev.who(); return board.peers.length === names.length - 1 && board.graph.indexed > 0; }, { timeoutMs: 20_000, what: 'all on the board' });
+  const sees = async (dev, path, there = true, other = dev === alice ? bob : alice) => {
     const at = (await other.who()).own.find((light) => light.path === path)?.touchedAt;
     await waitFor(async () => {
-      const light = (await dev.who()).peers[0].lights.find((one) => one.kind === 'edit' && one.path === path);
+      const light = (await dev.who()).peers.find((peer) => peer.user === other.name).lights.find((one) => one.kind === 'edit' && one.path === path);
       return there ? light && Math.abs(light.touchedAt - at) < 5 : !light;
     }, { timeoutMs: 20_000, what: `${dev.name} to see ${path}` });
   };
-  return { alice, bob, sees };
+  return { alice, bob, carol, sees };
 }
 
 test('a teammate whose branch is built on this one follows its names: only they are held', async (t) => {
@@ -149,4 +148,26 @@ test('a teammate who changes many files that were taken from them is one line, w
   const command = /coop adopt (src\S+(?: src\S+)*) --from bob/.exec(said[0])[1].split(' ');
   assert.deepEqual(command, paths.slice(1));
   assert.match(await alice.adopt(...command, '--from', 'bob'), /unmerged version of 5 files/);
+});
+
+test('the one whose work is taken file after file is told in full once, and again when the order of the merge changes', async (t) => {
+  const { alice, bob, carol, sees } = await team(t, Object.fromEntries(['a', 'b', 'c', 'd'].map((name) => [`src/${name}.ts`, CART])), ['alice', 'bob', 'carol']);
+  const full = (path) => new RegExp(`alice now builds on your unmerged version of src/${path}\\.ts: their branch contains.*Your branch is the one to merge first`);
+  await bob.said();
+  const give = async (path) => {
+    await bob.put({ [path]: CART.replace('sum = 0', 'sum = 1') });
+    await sees(alice, path);
+    await alice.adopt(path, '--from', 'bob');
+    return bob.heard(/now builds on/);
+  };
+  assert.match(await give('src/a.ts'), full('a'));
+  assert.match(await give('src/b.ts'), /^coop: alice now builds on your unmerged version of src\/b\.ts too\.$/m);
+  const later = await bob.said('PostToolUse', { session: 'later', tool: 'Bash' });
+  assert.match(later, full('a'));
+  assert.match(later, /^coop: alice now builds on your unmerged version of src\/b\.ts too\.$/m);
+
+  await carol.put({ 'src/c.ts': CART.replace('sum = 0', 'sum = 3') });
+  await sees(bob, 'src/c.ts', true, carol);
+  await bob.adopt('src/c.ts', '--from', 'carol');
+  assert.match(await give('src/d.ts'), /unmerged version of src\/d\.ts: their branch contains.*merged before theirs, and after the one it is built on/);
 });
