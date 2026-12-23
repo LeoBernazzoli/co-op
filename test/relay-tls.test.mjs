@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, writeFileSync } from 'node:fs';
+import { connect as connectTcp } from 'node:net';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { connect } from 'node:tls';
@@ -170,5 +171,28 @@ test('a plain relay on a network interface warns that the token and code travel 
       child.once('exit', resolve);
       child.kill('SIGTERM');
     });
+  }
+});
+
+test('the relay stops at once, whatever connections are open that never became a checkout', { skip: !hasOpenssl && 'needs openssl' }, async () => {
+  for (const tls of [undefined, pki.relay]) {
+    const stopping = await startRelay(world.dir, TOKEN, { tls });
+    const sockets = [];
+    for (const text of ['', 'GET /health HTTP/1.1\r\n']) {
+      const socket = connectTcp(Number(stopping.port), '127.0.0.1').on('error', () => {});
+      await new Promise((resolve) => socket.once('connect', resolve));
+      socket.write(text);
+      sockets.push(socket);
+    }
+    // Answered after the others were taken in.
+    if (!tls) await fetch(`http://127.0.0.1:${stopping.port}/health`);
+    else await presented(stopping.port);
+    const stopped = stopping.stop().then(() => true);
+    try {
+      await waitFor(() => Promise.race([stopped, new Promise((resolve) => setTimeout(resolve, 50))]), { what: `the relay to stop (${tls ? 'wss' : 'ws'})` });
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await stopped;
+    }
   }
 });
