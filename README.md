@@ -10,6 +10,8 @@ When two people on a team each ask their coding agent for a feature, the two age
 
 *`coop view`, from Jonas's checkout. A scripted demo team on a tiny app; everything on the page came from real co-op hook calls and commands.*
 
+**Were you given an invite?** Go straight to [Join](#2-join-everyone-in-your-repository): one prompt and one line to paste.
+
 ## The problem
 
 You ask your agent for a search box. Maya asks hers for dark mode. Both agents go straight for `Toolbar.tsx`.
@@ -70,6 +72,8 @@ Five runs of each pair with co-op and code sharing, December 21, 2026, and nine 
 | `field-rename` | One renames fields that the other's new code uses | 0 of 9 clean: git merges it and the build fails, or it conflicts | **5 of 5 clean** |
 | `module-split` | One moves and deletes files the other edits | 0 of 9 merges clean | **5 of 5 clean** |
 
+With co-op, one agent usually builds on the other's work. The merge counted is then the one after its owner runs `coop restack`: without that command, most of them would still conflict.
+
 Getting to a merge that builds and passes its tests costs about the same with co-op: from 5% less to 7% more, depending on the pair, than two agents without it plus the one that fixes their merge. It takes about as long too: from 27 seconds less to 25 seconds more. These are three pairs we made up, on one small app: your repository will differ.
 
 How it is measured, every number and every raw report: [bench/README.md](bench/README.md).
@@ -80,7 +84,7 @@ You need Node.js 22.13 or newer and git 2.40 or newer, on macOS, Linux or Window
 
 ### 1. Start a relay: one person, once
 
-On a machine your teammates can reach (macOS or Linux; [Windows](docs/guide.md#the-relay-as-a-service) takes one more step), start Claude Code in your home folder (`cd ~ && claude`) and paste:
+Pick a machine that your teammates can reach and that stays on: while it sleeps, nobody is connected. It runs macOS or Linux ([Windows](docs/guide.md#the-relay-as-a-service) takes one more step). There, start Claude Code in your home folder (`cd ~ && claude`) and paste:
 
 ```text
 Set up a co-op relay for my team on this machine, from https://github.com/LeoBernazzoli/co-op:
@@ -91,13 +95,15 @@ Set up a co-op relay for my team on this machine, from https://github.com/LeoBer
 5. Show me what install printed. Do not invite anyone: that prints a secret, so I do it myself.
 ```
 
-Then, in a terminal of your own, invite each person, yourself included, with the repositories they work on:
+Look at the address it printed: every invite carries it. If teammates reach this machine by another one, such as a VPN's, run `node ~/.coop/coop-server.cjs install --address ws://<that address>:7667` before you invite anyone.
+
+Then, in a terminal of your own, invite each person, yourself included. After `--repo` goes what `git remote get-url origin` prints in their clone; repeat `--repo` for each repository:
 
 ```bash
 node ~/.coop/coop-server.cjs invite maya --repo github.com/acme/shop
 ```
 
-It prints one line, which is Maya's key: send it to Maya by a private channel. `people` in place of `invite …` lists who has one, and `remove maya` takes that one back within seconds.
+The last line it prints, `ws://…#…`, is Maya's key: send Maya the whole line by a private channel. `people` in place of `invite …` lists who has one, and `remove maya` takes that one back within seconds.
 
 This relay speaks plain WebSocket: the invites and any shared code cross the network unencrypted, so keep it on a network you trust (an office network or a VPN). For a relay on the internet, a [container with a certificate](docs/guide.md#the-relay-in-a-container) is ready to start.
 
@@ -114,7 +120,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 5. Do not ask me for my invite. Tell me to type `/plugin configure coop@coop`, paste the whole line I was given as "Your invite" and leave the other options as they are, then to quit and start Claude Code again, and to ask you for `coop status`: it should say "relay: connected".
 ```
 
-That is all. When the agent runs `coop status` in the new session, you want to see `relay:   connected to` and the relay's address. If it says `NOT connected`, the same line says why and what to do. Ask for `coop view` to get the link to the board. Everyone whose clone has the same `origin` lands on the same board. If some of you work from forks, [one line in the project](docs/guide.md#working-from-forks) puts them there too.
+That is all. When the agent runs `coop status` in the new session, you want to see `relay:   connected to` and the relay's address. If it says anything else, that line says why, and [the guide](docs/guide.md#when-it-does-not-connect) what to do. Ask for `coop view` to get the link to the board. Everyone whose clone has the same `origin` lands on the same board. If some of you work from forks, [one line in the project](docs/guide.md#working-from-forks) puts them there too.
 
 **You use Codex?** Paste this into Codex instead, in your clone of the repository (macOS or Linux). It asks before it writes outside the repository:
 
@@ -151,13 +157,11 @@ What works in OpenCode and what does not: [the guide](docs/guide.md#opencode).
 
 **You use Cursor, Copilot, Droid, Antigravity, Amp or Cline?** The guide has the prompt to paste for each, and what works there and what does not: [Cursor](docs/guide.md#cursor), [Copilot](docs/guide.md#copilot), [Droid](docs/guide.md#droid), [Antigravity](docs/guide.md#antigravity), [Amp](docs/guide.md#amp), [Cline](docs/guide.md#cline). It also has [a table of all the agents](docs/guide.md#which-agent-does-what).
 
-The rest of this section is about Claude Code.
+Three things to know, whichever agent you use:
 
-Three things to know about this setup:
-
-- **`share_code=true`** lets your teammates' agents read your unfinished version of the files you changed, when they ask for it. The trial merges need it, and so do the numbers above. Leave it out and your files stay on your machine: teammates then see only their paths and the names of the functions you changed.
-- **The invite goes into `/plugin configure`, never into a prompt.** A prompt is sent to the model and kept in the conversation. `/plugin configure` stores the invite as a secret.
-- **`Bash(coop:*)`** lets the agent run every `coop` command without asking, `coop adopt` and `coop restack` included. `coop adopt` puts a teammate's unreviewed code in your working tree, uncommitted. `coop restack` makes a merge commit on your branch. Commit `.claude/settings.json` so the whole team has the same rule. Would you rather approve those two yourself? Use the [narrower list](docs/guide.md#which-coop-commands-an-agent-may-run).
+- **`share_code`**, which every prompt to join switches on, lets your teammates' agents read your unfinished version of the files you changed, when they ask for it. The trial merges need it, and so do the numbers above. Leave it out and your files stay on your machine: teammates then see only their paths and the names of the functions you changed.
+- **The invite never goes into a prompt.** A prompt is sent to the model and kept in the conversation. Claude Code's `/plugin configure` stores the invite as a secret; for the other agents it is in `~/.coop/config.json`, in plain text, readable by you alone.
+- **The rule for `coop`** (`Bash(coop:*)` in Claude Code) lets the agent run every `coop` command without asking, `coop adopt` and `coop restack` included. `coop adopt` puts a teammate's unreviewed code in your working tree, uncommitted. `coop restack` makes a merge commit on your branch. In Claude Code, commit `.claude/settings.json` so the whole team has the same rule. Would you rather approve those two yourself? Use the [narrower list](docs/guide.md#which-coop-commands-an-agent-may-run).
 
 <details><summary>Rather type the commands yourself?</summary>
 

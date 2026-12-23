@@ -6,7 +6,11 @@ A shared board between the coding agents of different developers working on the 
 
 Git keeps two developers isolated until the pull request: their agents find out they changed the same code only at merge time, when both have already built on diverging versions. co-op is a Claude Code plugin that tells each agent, inside the tool call, when someone else's agent is working on the same spot, what it is doing and what it plans to do.
 
-> **Status: 1.0.** Lights, plans, decisions, notes, the code graph, the live view, unmerged code on request and building on it work: down to the declaration for TypeScript, JavaScript, Python, Go, Java, C# and Rust, per file for everything else. They pass an end-to-end test suite that drives the real hook binary, and the main paths were checked with live Claude Code sessions (see [What was checked live](#what-was-checked-live)). How well it prevents conflicts is measured by the [benchmark](#benchmark). Every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues).
+**Setting it up:** [install](#install) · [when it does not connect](#when-it-does-not-connect) · [forks](#working-from-forks) · [the relay as a service](#the-relay-as-a-service), [in a container](#the-relay-in-a-container), [with TLS](#tls) · [your agent](#which-agent-does-what) · [settings](#settings)
+
+**Using it:** [commands](#commands) · [the live view](#the-live-view) · [sharing code](#unmerged-code-on-request) · [building on a teammate's work](#building-on-a-teammates-unmerged-work) · [decisions](#decisions) · [security model](#security-model)
+
+Every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues).
 
 ## How it works
 
@@ -50,12 +54,15 @@ co-op never approves a tool call on your behalf, and if the relay or the daemon 
 
 ## Install
 
-Requires Node.js 22.13 or newer and git on every machine, macOS, Linux or Windows. On Windows the `coop` command is a shell script, run by the Git Bash that Claude Code uses there; checkouts whose files end their lines with CRLF, as git makes them on Windows by default, work with teammates' LF ones.
+The [README](../README.md#set-it-up) has prompts that do all of this. Here are the same steps by hand, with every option.
+
+It takes Node.js 22.13 or newer and git 2.40 or newer on every machine, macOS, Linux or Windows. On Windows the `coop` command is a shell script, run by the Git Bash that Claude Code uses there; checkouts whose files end their lines with CRLF, as git makes them on Windows by default, work with teammates' LF ones.
 
 **The relay, once per team**, on a machine everyone can reach:
 
 ```bash
-npm install && npm run build
+git clone https://github.com/LeoBernazzoli/co-op ~/co-op-relay
+cd ~/co-op-relay && npm install && npm run build
 ```
 
 Make it a service of yours, then let each person in, with the repositories they work on:
@@ -69,7 +76,7 @@ The first command starts the relay and prints the address your teammates reach i
 
 It listens on port 7667 (`--port`), which a firewall on that machine must let teammates reach (Fedora Server's, for one, refuses it by default), and keeps the board in one SQLite file (`~/.coop/server.db`, or `--db`). Without a certificate it speaks plain WebSocket: see [TLS](#tls).
 
-Three commands say who may use the relay. They work on its database, on its machine and as the user it runs as, whether it runs or not (with the same `--db`, if you gave one):
+Three commands say who may use the relay. Below, `coop-server` is short for `node ~/.coop/coop-server.cjs`, or for the path of your copy when you did not run `install`: there is no command of that name, except in the container. They work on its database, on its machine and as the user it runs as, whether it runs or not (with the same `--db`, if you gave one):
 
 - `coop-server invite <name> --repo <url>` makes a person's access and prints one line, `ws://<relay-host>:7667#<secret>`. **The line is a secret**: whoever has it is that person. Hand it over privately, never in a prompt or a repository; it cannot be shown again. Repeat `--repo` for each repository, written as in `git remote get-url origin`: the command says which boards that opens, and they must be what `coop status` shows after `board:` (for people who work from [forks](#working-from-forks), the project's address and not the fork's; an ssh alias that only a developer's machine knows does not work here; for a repository without an `origin`, give `root:` and the full hash of its first commit). `--address ws://<relay-host>:7667` is where teammates reach the relay, or set `COOP_ADDRESS`; for a relay made a service with `install` it is known.
 - `coop-server people` lists the names, what each opens, and when each was last seen. Never a secret.
@@ -79,15 +86,14 @@ For a lost secret, or other repositories, `remove` and `invite` again under the 
 
 **One team token instead.** Started with `COOP_TOKEN=<team-secret>`, the relay lets in whoever has that token, on every repository and under any name they choose, and says in its log that names are not checked. (`--token` does the same, but shows in the process list.) It is one or the other: with a team token, the accesses made with `invite` are not used, because someone with the token could take the name of a person who was invited. To move a team over, invite everyone, then start the relay again without the token; each person then sets their own line. A relay on a network interface starts only with a team token, someone invited, or `--invited-only`, which starts it with nobody invited and lets nobody in until someone is. On loopback, with neither, anyone on the machine gets in, until the first `invite`.
 
-**The plugin, on each developer's machine**, from a clone of this repository:
+**The plugin, on each developer's machine:**
 
 ```bash
-claude plugin marketplace add /path/to/co-op
+claude plugin marketplace add LeoBernazzoli/co-op
+claude plugin install coop@coop --config share_code=true
 ```
 
-```bash
-claude plugin install coop@coop
-```
+Leave out `--config share_code=true` to keep [your code](#unmerged-code-on-request) on your machine.
 
 Then run `/plugin configure coop@coop` inside Claude Code, paste the whole line you were given as **Your invite**, leave the other fields as they are, and start a new session. The invite holds the relay's address and your secret, so it is the only setting you need. Pasted there, it does not end up in your shell history or in a prompt. Teammates see the name you were invited under, whatever `display_name` says.
 
@@ -95,7 +101,7 @@ Then run `/plugin configure coop@coop` inside Claude Code, paste the whole line 
 - **The secret of an invite goes to the address in it**, also when another one is given in the settings or in `.coop.json`. To reach the relay at another address, for example through a tunnel, give that one as the relay address, and only what follows the `#` as the invite.
 - **An invite pasted as the address is refused**: an address is shown and is not kept secret. `coop status` then says where it goes, without showing it. In a repository's `.coop.json` it has been seen by everyone with the repository, so that person has to be removed and invited again.
 
-co-op reads its settings when a session starts: a checkout's background daemon that is still running with other settings (an older server URL, no token yet) is replaced then. Its hooks are the only place the plugin options reach: a `coop` command run from a shell never replaces a running daemon of the same or a newer version, and if none runs it starts one with the shell's settings, which the next hook of a session replaces. Sessions open in the same checkout share its daemon, with the settings of the one that started, or was cleared with `/clear`, last (a compaction does not count). If `coop status` says `NOT connected`, it says why. You need not ask: when a relay is configured and a checkout is not connected to it, co-op tells you the reason once per session, in a line that Claude Code shows to you and not to the agent.
+co-op reads its settings when a session starts: a checkout's background daemon that is still running with other settings (an older server URL, no token yet) is replaced then. Its hooks are the only place the plugin options reach: a `coop` command run from a shell never replaces a running daemon of the same or a newer version, and if none runs it starts one with the shell's settings, which the next hook of a session replaces. Sessions open in the same checkout share its daemon, with the settings of the one that started, or was cleared with `/clear`, last (a compaction does not count). You need not ask whether it is connected: when a relay is configured and a checkout is not connected to it, co-op tells you the reason once per session, in a line that Claude Code shows to you and not to the agent.
 
 To try it without installing anything, start Claude Code with the plugin for one session (not on top of an installed copy: both would run):
 
@@ -107,6 +113,20 @@ claude --plugin-dir /path/to/co-op/plugin
 With a team token, the address can instead be committed as `.coop.json` (`{ "server": "ws://..." }`) at the root of your repository. Write the address with its `ws://` or `wss://`: without it co-op does not connect, and says so.
 
 Two checkouts are in the same room, that is on the same board, when they have the same `origin`, however each writes it: ssh or https, upper or lower case, an ssh alias (`ssh -G` tells the real host, without connecting), a short name from git's `insteadOf`, the ssh and https forms of Azure DevOps and Bitbucket Server. A repository without an `origin` goes by its first commit, and one without either joins as soon as it has one. `coop status` names the board (`board:   github.com/acme/widgets`, never with a user or password from the URL): two developers who do not see each other compare that line. A checkout copied with its `.git` folder counts as a checkout of its own, and so does one that was moved.
+
+### When it does not connect
+
+Ask your agent for `coop status` and look at the `relay:` and `board:` lines. After any change to the settings, start a new session.
+
+| It says | What to do |
+| --- | --- |
+| `no relay configured` | The invite is not set, or not whole: it is one line with the address, a `#` and the secret. |
+| `cannot reach it` | Is the relay's machine on and awake, and are you on its network or VPN? `nc -vz <host> 7667` from your machine tells whether the port answers: if not, open it in the firewall there. If the relay's address has changed, run its `install` again with `--address`, then `remove` and `invite` each person again: an invite holds the address it was made with. |
+| `it does not know your invite` | Paste the whole line again. If it is whole, it is for another relay, or was replaced by a newer one: ask for a new invite. |
+| `your invite does not open this repository` | If there is a `fork:` line, do what that says: you need no other invite. Otherwise ask for one made with what `board:` shows. |
+| `connected`, but you do not see a teammate | Compare the `relay:` and `board:` lines: you two must be on the same relay and the same board. A teammate shows up once they have started a session in that clone. |
+| `coop: command not found` | In your own terminal that is normal: see [Commands](#commands). In your agent, the plugin is not installed, or the session is older than it. |
+| nothing at all, ever | The hooks need `node` on the `PATH` your agent starts with: check `node --version` there. |
 
 ### Working from forks
 
@@ -254,20 +274,13 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 What each step is for:
 
 - **With co-op installed in Claude Code on the same machine**, there is nothing to install: Cursor runs the hooks of the Claude Code plugins it finds, as long as "Include Third-Party Plugins, Skills, and Other Configs" is on in its settings, under Agents (it is unless you changed it).
-- **Without Claude Code**, put co-op in Cursor's folder for local plugins, then restart Cursor: `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.cursor/plugins/local/coop`. To update it, `git -C ~/.cursor/plugins/local/coop pull` and restart; to remove it, delete that folder. Cursor for Enterprise loads no local plugin until an administrator allows it.
+- **Without Claude Code**, co-op goes in Cursor's folder for local plugins. To update it, `git -C ~/.cursor/plugins/local/coop pull` and restart; to remove it, delete that folder. Cursor for Enterprise loads no local plugin until an administrator allows it.
 - With both, each call is answered once.
 
 The rest is the same either way:
 
 - **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`. Cursor does not pass on the options you gave the plugin in Claude Code. Without that file, Cursor joins the board only while a Claude Code session has co-op running in the same checkout.
-- **The `coop` command.** Cursor does not put it on the `PATH`. An executable file named `coop` in a folder that is on it does, with these two lines:
-
-  ```sh
-  #!/bin/sh
-  exec ~/.cursor/plugins/local/coop/plugin/bin/coop "$@"
-  ```
-
-  With the Claude Code plugin the second line is `exec "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"`.
+- **The `coop` command.** Cursor does not put it on the `PATH`: the script of step 4 does.
 - **Leave to run it.** Cursor runs most of its agent's commands in a sandbox that refuses connections to this machine, so `coop` cannot reach the checkout's daemon there; commands on the allowlist run outside it and without asking. In `.cursor/permissions.json`, in the repository or in your home folder: `{ "terminalAllowlist": ["coop"] }`. This list takes the place of the one in Cursor's settings, so copy into it what you had there. `cursor-agent` reads `.cursor/cli.json` in the repository instead: `{ "permissions": { "allow": ["Shell(coop)"] } }`. Both allow `coop adopt` and `coop restack` too; to approve those yourself, name the others one by one (`"coop who"`, `"coop status"`, as in the [narrower list](#which-coop-commands-an-agent-may-run)). An allowlist your team's administrator set wins over yours.
 
 What works: the board and the live view, the stop before an edit or a deletion, the notes, and the hold at the end of a turn, which Cursor shows as a message sent in your name.
@@ -300,16 +313,10 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to start a new Copilot session here, and to ask you for `coop status`, allowing coop for this repository when asked: it should say "relay: connected".
 ```
 
-GitHub Copilot installs the same plugin, and a checkout where it works is on the board like any other: `copilot plugin marketplace add LeoBernazzoli/co-op`, then `copilot plugin install coop@coop`, and a new session. This counts for the Copilot CLI and for VS Code where its agent runs on the CLI. To update it, `copilot plugin update coop`; to remove it, `copilot plugin uninstall coop` and `copilot plugin marketplace remove coop`. Copilot does not run what is installed in Claude Code, so nothing runs twice.
+GitHub Copilot installs the same plugin, and a checkout where it works is on the board like any other. This counts for the Copilot CLI and for VS Code where its agent runs on the CLI. To update it, `copilot plugin update coop`; to remove it, `copilot plugin uninstall coop` and `copilot plugin marketplace remove coop`. Copilot does not run what is installed in Claude Code, so nothing runs twice.
 
 - **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`.
-- **The `coop` command.** An executable file named `coop` in a folder that is on your `PATH`, with these two lines:
-
-  ```sh
-  #!/bin/sh
-  exec sh "${COPILOT_HOME:-$HOME/.copilot}/installed-plugins/coop/coop/bin/coop" "$@"
-  ```
-
+- **The `coop` command.** Copilot does not put it on the `PATH`: the script of step 4 does.
 - **Leave to run it.** Copilot asks at the first `coop` command: answer that it need not ask again in this repository. For one session, `copilot --allow-tool='shell(coop:*)'` does it, `coop adopt` and `coop restack` included; to approve those yourself, name the others, `shell(coop who:*)` and so on.
 - **The sandbox** (`/sandbox`) is off unless you or your company switch it on. co-op's hooks run inside it too, and both they and `coop` need a direct connection to this machine. On macOS that takes **Allow local network** on, and no proxy, host rules or credential masking: masking for Git and `gh` is on by default. On Linux it is not possible. Without the connection co-op says nothing and every call goes through.
 
@@ -544,7 +551,18 @@ coop status
 coop stop                          stop this checkout's background daemon
 ```
 
-Agents are pointed to these commands by the hook messages themselves, and you can run them in a terminal. Notes are asynchronous by design: they reach the other agent at its next tool call, or wait until it connects. A checkout may send 12 notes per hour: the board is meant to be read before anyone is asked.
+Agents are pointed to these commands by the hook messages themselves. The easy way to run one yourself is to ask your agent for it.
+
+Your own terminal does not have `coop` when it comes with Claude Code. To add it, make an executable file named `coop` in a folder on your `PATH`, with these two lines (for the other agents, see their sections):
+
+```sh
+#!/bin/sh
+exec "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
+```
+
+Use it while a session is open in that checkout: a terminal does not have the plugin's settings, so on its own it says `no relay configured`.
+
+Notes are asynchronous by design: they reach the other agent at its next tool call, or wait until it connects. A checkout may send 12 notes per hour: the board is meant to be read before anyone is asked.
 
 ## Settings
 
@@ -565,7 +583,7 @@ An environment variable must be in the environment your agent starts with, since
 
 ## The code graph
 
-Read with tree-sitter from `.ts`, `.tsx`, `.js`, `.jsx` (and their `m`/`c` variants), `.py`, `.go`, `.java`, `.cs` and `.rs`. Python imports are followed inside the repository: relative ones, and absolute ones from the root, from `src/`, or from the importing file's folder. Other files ([#11](https://github.com/LeoBernazzoli/co-op/issues/11)), and checkouts where the graph is off, are handled per file: an edit anywhere in a file someone is changing counts as the same spot.
+Read with tree-sitter from `.ts`, `.tsx`, `.js`, `.jsx` (and their `m`/`c` variants), `.py`, `.go`, `.java`, `.cs` and `.rs`. Python imports are followed inside the repository: relative ones, and absolute ones from the root, from `src/`, or from the importing file's folder. Other files, and checkouts where the graph is off, are handled per file: an edit anywhere in a file someone is changing counts as the same spot.
 
 - Nodes are top-level declarations and class members; a change outside any declaration (imports, top-level statements) is its own spot.
 - A changed file is diffed against where the branch left `main`, on both sides, so a function that was renamed or removed is still named.
@@ -761,37 +779,23 @@ A decision is one or two sentences attached to a node: an API shape other code i
 
 ## What was checked live
 
-With Claude Code 2.1.332, in headless sessions (`claude -p`) in two clones:
+With real Claude Code sessions (2.1.332 and 2.1.341) in two clones, most of them headless (`claude -p`):
 
-- the plugin loads from `--plugin-dir`, every hook fires (the one at the end of a turn included, and a hold there does continue a headless session), and `coop` is on the agent's shell `PATH`;
-- a denied edit shows co-op's reason to the model, and the retry goes through;
-- notes added at a read, after a tool call and with a prompt all reach the model, and it relays them to its user;
-- a plan file written in plan mode is captured, readable with `coop plan`, and an overlap is flagged right after the write;
-- a queued note is delivered when its recipient starts a session;
-- an agent editing a component that uses another one, changed moments before in the other clone, gets the one-line "uses ... which alice is changing" note with its edit, and `coop graph` shows the same from the shell;
-- told only that the team had settled something about a component, an agent loaded the `coop:board` skill by itself and recorded it with `coop decide`; in the other clone, an agent asked to do the opposite was shown the decision when it read the file, changed nothing and put the conflict to its user;
-- with code sharing on in both clones: one agent added a button to a toolbar; the other, asked for another button there, read the first one's version with `coop show` on its own, was stopped by the trial merge when it put its button right next to hers, moved it one unchanged line away, and told its user why. `git merge` then joined the two branches without a conflict;
-- building on top: in one clone a scripted change rewrote a toolbar's signature, wrapped its buttons in a new element, added a component it imports and changed the call in the app. In the other, an agent was asked for a new prop and a button in the same toolbar. It read the other version on its own, was stopped on both files, ran `coop adopt` for both (three files came, the new component among them), made its change inside the other's lines, and told its user that the working tree now held the teammate's work, which parts were theirs, that their branch had to be merged first, and to commit, `git fetch` and `coop restack` after that. A plain `git merge` of the two branches then conflicted in both files; after `coop restack` it was clean, with both changes in it. That session cost $0.13;
-- the end of a turn, in a headless session: an agent made its one edit, and before it answered, a scripted change in the other clone put a button in the same place. It was held, ran `coop merge-check`, and went on from there. Asked for a button "right after New", it left it where its user wanted it and reported the conflict with the ways out; asked only for a button in the toolbar, it moved it, checked again, and the two branches merged. The second end of turn was not held.
+- every hook fires, `coop` is on the agent's shell `PATH`, and the notes at a prompt, at a read and after a tool call reach the model;
+- a stopped edit shows the model co-op's reason, and the retry goes through;
+- plans and task lists reach the other clone, and an overlap in a plan is told once. `TodoWrite`, which 2.1.341 no longer offers, is covered by the test suite only;
+- a note waits for its recipient's next session. A decision recorded by one agent stopped another from doing the opposite: it put the conflict to its user;
+- with code sharing, an agent stopped by the trial merge moved its button one unchanged line away, and `git merge` joined the two branches without a conflict;
+- an agent stopped where no placement merges ran `coop adopt`, made its change inside the other's lines, and told its user which branch goes first. A plain `git merge` of the two then conflicted; after `coop restack` it was clean, with both changes in it;
+- an agent whose file stopped merging just before it finished was held once, and dealt with it or reported it.
 
-With Claude Code 2.1.341, in an interactive session in plan mode, in one clone, while a scripted change in the other clone edited the toolbar:
+Without a model in the loop:
 
-- the agent read the toolbar with the heads-up, loaded the `coop:board` skill and ran `coop who` by itself, and wrote a plan with a section on how it would handle the overlap. The plan file was captured, and the other clone was told that the plan named its file. Presenting the plan was not stopped, rightly: each overlap is told once, and this one had been told at the read;
-- the other clone then changed `src/App.tsx`, which the plan also named. Asked to present the plan again, the agent was stopped once, with the file and the teammate named. It ran `coop plan` for the teammate, added how it would handle that file to the plan, and presented it again. That went through to the approval prompt.
-
-With the same version, in a headless session given the task tools by name (`--tools TaskCreate,TaskUpdate,...`): an agent created a task list of three, moved them through their states and deleted one. The other clone's `coop plan` followed each change, and the hook inputs had the shapes co-op reads. This version no longer offers `TodoWrite`: its handling is covered by the test suite only.
-
-Also checked, without a model in the loop:
-
-- the live view in a browser, in the light and the dark scheme: the picture, selection, search and a plan, on a two-clone playground;
-- `claude plugin marketplace add` and `claude plugin install coop@coop --config ...` against this repository, in a separate Claude Code configuration directory: the plugin is copied with its runtime, its hooks fire, and the options arrive as `CLAUDE_PLUGIN_OPTION_SERVER_URL` and `CLAUDE_PLUGIN_OPTION_DISPLAY_NAME`.
-- the network, simulated on one machine by a proxy between the checkouts and the relay that delays everything, or swallows everything without closing anything:
-  - **Latency.** With 100 ms each way, a teammate's change reached the other checkout in under half a second, and an edit tried against their version took 0.6 s. From 250 ms each way that trial did not come back within its 1.2 s, and the edit was stopped as overlapping work without it ([#43](https://github.com/LeoBernazzoli/co-op/issues/43)). Hooks that need nothing from the relay, a read among them, took 50 ms at every delay.
-  - **A link that goes silent,** as when a machine sleeps or changes network. The relay noticed within a minute, and the teammate saw the checkout offline. The checkout itself noticed within half a minute, said so in `coop status`, and opened the link again as soon as the network was back, with what had changed meanwhile.
-  - **Clocks** 10 minutes off, either way, changed nothing: every time is translated to the relay's clock.
-
-  Checkouts on separate machines across a real network: not yet ([#9](https://github.com/LeoBernazzoli/co-op/issues/9)).
-- Windows: the whole test suite, on GitHub's Windows runners, with Node.js 22 and 24. A Claude Code session on Windows: not yet ([#14](https://github.com/LeoBernazzoli/co-op/issues/14)).
+- the live view in a browser, light and dark;
+- `claude plugin marketplace add` and `claude plugin install` in a separate configuration directory: the plugin's hooks fire and its options arrive;
+- **two machines on a real network**, joined by a VPN with a ping of 87 to 339 ms, the relay reached through an ssh tunnel, with scripted tool calls: a teammate's change arrived in under 0.4 s, an edit that collides was stopped in about 0.3 s, and a hook with nothing to say took 50 ms. A link that went silent was noticed after 31 s, and was back about a second after the network was. Real agents on both machines: not yet;
+- **clocks** 10 minutes off, either way, changed nothing: every time is translated to the relay's clock;
+- **Windows**: the whole test suite, on GitHub's Windows runners, with Node.js 22 and 24. A Claude Code session on Windows: not yet ([#14](https://github.com/LeoBernazzoli/co-op/issues/14)).
 
 To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: every hook call is appended to it as one JSON line.
 
@@ -803,7 +807,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 - **`field-rename`**: one renames fields that the other's new code reads.
 - **`module-split`**: one moves and deletes files that the other edits.
 
-`node bench/run.mjs --scenario <name>` gives each request of a pair to a headless Claude Code session in its own clone, at the same time. It then merges the two branches, builds and tests the result, and measures the conflict and what the sessions cost. When one branch was built on the other, it also measures the merge made with `coop restack`. The same runs without co-op are the baseline. [bench/README.md](../bench/README.md) has the method and every report. The current numbers, against the 1.0 targets, are in [#1](https://github.com/LeoBernazzoli/co-op/issues/1).
+`node bench/run.mjs --scenario <name>` gives each request of a pair to a headless Claude Code session in its own clone, at the same time. It then merges the two branches, builds and tests the result, and measures the conflict and what the sessions cost. When one branch was built on the other, it also measures the merge made with `coop restack`. The same runs without co-op are the baseline. [bench/README.md](../bench/README.md) has the method, [the results so far](../bench/README.md#results-so-far) and every report.
 
 ## Security model
 
