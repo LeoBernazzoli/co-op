@@ -283,21 +283,18 @@ function boardFor(origin: string, json: string | null): string | null {
 }
 
 /**
- * The project this checkout's `origin` is a fork of, when both sides say so: the developer has the project as a
- * remote, and `.coop.json` on the project's main lists the fork. An `upstream` alone proves nothing: a private
- * copy of a public project has one too, and what is done there must not be told to the public project's board.
+ * The project this checkout's `origin` is a fork of, when both sides say so: the developer has the project as the
+ * remote `upstream`, and `.coop.json` on the project's main lists the fork. An `upstream` alone proves nothing: a
+ * private copy of a public project has one too, and what is done there must not be told to the public project's
+ * board. Nor does a remote with another name: a contributor's, added to look at their work, can list this repository.
  */
 async function findProject(root: string): Promise<Project | null> {
-  const remotes = ((await tryGit(root, ['remote'])) ?? '').split('\n').filter((name) => name && name !== 'origin');
-  const origin = remotes.length ? await remoteKey(root, 'origin') : null;
-  if (!origin) return null;
-  for (const remote of remotes) {
-    let json: string | null = null;
-    for (const branch of ['HEAD', 'main', 'master']) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, '.coop.json');
-    const board = boardFor(origin, json);
-    if (board && board !== origin && board === (await remoteKey(root, remote))) return { key: board, remote };
-  }
-  return null;
+  const remote = 'upstream';
+  const [origin, key] = await Promise.all([remoteKey(root, 'origin'), remoteKey(root, remote)]);
+  if (!origin || !key || key === origin) return null;
+  let json: string | null = null;
+  for (const branch of ['HEAD', 'main', 'master']) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, '.coop.json');
+  return boardFor(origin, json) === key ? { key, remote } : null;
 }
 
 const projects = new Map<string, Promise<Project | null>>();
