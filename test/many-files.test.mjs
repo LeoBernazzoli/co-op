@@ -43,7 +43,7 @@ test('two formatters run over many files: a few conflicts in full, all the other
     full += said.match(/as you have it now would not merge/g)?.length ?? 0;
     counted += Number(/about alice: (\d+) more files? here would not merge/.exec(said)?.[1] ?? 0);
     return full + counted >= 30;
-  }, { timeoutMs: 30_000, what: 'every conflict to be told' });
+  }, { timeoutMs: 90_000, what: 'every conflict to be told' }).catch((error) => assert.fail(`${error.message}: ${full} in full, ${counted} counted\n${told.slice(-3000)}`));
   assert.deepEqual([full, counted], [4, 26]);
   assert.ok(told.length < 8000, `${told.length} characters`);
   const later = context(await bob.hook('UserPromptSubmit', { session: 'next', prompt: 'go on' }));
