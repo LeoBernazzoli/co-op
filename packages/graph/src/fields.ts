@@ -201,7 +201,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
   const returns: (Binding | null)[] = [];
   const cursor = root.walk();
   let depth = 0;
-  const scoped = new Set(['program', 'statement_block', 'function_declaration', 'function_expression', 'arrow_function', 'method_definition', 'for_in_statement']);
+  const scoped = new Set(['program', 'statement_block', 'function_declaration', 'function_expression', 'arrow_function', 'method_definition', 'for_in_statement', 'function_type', 'constructor_type', 'function_signature', 'method_signature', 'abstract_method_signature', 'call_signature', 'construct_signature']);
   walk: for (;;) {
     const kind = cursor.nodeType;
     if (scoped.has(kind)) {

@@ -287,6 +287,15 @@ test('import checks tie fields to their typed receiver and keep private analysis
   assert.equal(extract('new.ts', text + 'const x =', 'imports'), null);
 });
 
+test('a parameter named in a type is no value of the code around it (#217)', () => {
+  const fields = (code) => extract('Row.tsx', `import type { Doc } from './doc';\n${code}`, 'imports').imports[0].fields;
+  for (const type of ['interface P { on: (item: Doc) => void }', 'type P = new (item: Doc) => void;', 'interface P { on(item: Doc): void }', 'interface P { (item: Doc): void }', 'interface P { new (item: Doc): P }', 'declare function p(item: Doc): void;', 'abstract class P { abstract on(item: Doc): void }']) {
+    assert.equal(fields(`${type}\nfunction Row({ item }: Props) { return item.kind; }\n`), undefined, type);
+  }
+  assert.deepEqual(fields('interface P { on: (item: Doc) => void }\nconst kind = (d: Doc) => d.kind;\n'), ['kind']);
+  assert.deepEqual(fields('const row = (item: Doc, on: (item: string) => void) => item.kind;\n'), ['kind'], 'nor does it hide the one around it');
+});
+
 test('what a function requires of its callers, and what each use of an import gives (#85)', () => {
   const api = extract('Toolbar.tsx', `export interface Props { title: string; count?: number; onExport: () => void }
     export function Toolbar({ title }: Props) { return <b>{title}</b>; }
