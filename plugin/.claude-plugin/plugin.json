@@ -25,7 +25,7 @@
     "server_url": {
       "type": "string",
       "title": "Relay address (leave empty with an invite)",
-      "description": "Only with a team token: the WebSocket URL of your team's coop-server, for example wss://relay.example.com:7667, or ws://192.168.1.20:7667 inside a VPN. Never put an invite here: this field is not kept secret. Left empty, it comes from the invite, or from .coop.json in the repository.",
+      "description": "Only with a team token: the WebSocket URL of your team's coop-server, for example wss://relay.example.com:7667, or ws://192.168.1.20:7667 inside a VPN. Never put an invite here: this field is not kept secret. Left empty, it comes from the invite. A team token is not sent to an address that only a repository's .coop.json gives.",
       "required": false
     },
     "display_name": {

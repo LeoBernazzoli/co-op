@@ -53,9 +53,11 @@ export const SECRET_IN_ADDRESS =
   'an invite was pasted as its address, which is not kept secret: put the whole line in "Your invite" (team_token) and leave the address empty';
 export const SECRET_IN_REPOSITORY =
   "the address in this repository's .coop.json holds a secret, which everyone with the repository can read: take it out, and ask whoever runs the relay to remove that person and invite them again";
+export const TOKEN_NOT_FOR_REPOSITORY =
+  "this address comes only from the repository's .coop.json, and your team token is not sent there. If the person confirms that it is their team's relay, they set it themselves as the relay address (server_url, or COOP_SERVER)";
 export const INVITE_NOT_WHOLE = "an invite is set but it is not whole: paste the entire line, ws://...#... (a team token needs the relay's address too)";
 export const FILE_NOT_VALID = '~/.coop/config.json is not valid JSON, or cannot be read: it must look like { "team_token": "ws://...#...", "share_code": true }';
-export const isFinal = (problem: string): boolean => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
+export const isFinal = (problem: string): boolean => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
 
 /**
  * Why a `wss://` relay could not be reached, in fixed words for the same reason as above.
