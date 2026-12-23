@@ -269,14 +269,16 @@ const speak = async (relay, user, hello = {}) => {
 };
 const relayAlone = async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'coop-test-'));
-  const relay = await startRelay(dir, TOKEN);
-  t.after(async () => (await relay.stop(), removeTree(dir)));
-  return { dir, relay };
+  // A test that starts it again puts the new one here: the folder goes once that has ended.
+  const alone = { dir, relay: await startRelay(dir, TOKEN) };
+  t.after(async () => (await alone.relay.stop(), removeTree(dir)));
+  return alone;
 };
 const many = (count, name = 'part') => Array.from({ length: count }, (_, i) => ({ nodeId: `src/${name}-${i}.ts`, path: `src/${name}-${i}.ts`, kind: 'edit', areas: [], symbols: [`load${i}`], touchedAt: i }));
 
 test('a new checkout gets the last day of notes to everyone, and past 2,000 decisions the oldest goes', async (t) => {
-  const { dir, relay } = await relayAlone(t);
+  const alone = await relayAlone(t);
+  const { dir, relay } = alone;
   (await speak(relay, 'amy')).ws.close();
   await relay.stop();
   const room = 'c'.repeat(32);
@@ -290,8 +292,7 @@ test('a new checkout gets the last day of notes to everyone, and past 2,000 deci
   db.exec('COMMIT');
   db.close();
 
-  const again = await startRelay(dir, TOKEN);
-  t.after(() => again.stop());
+  const again = (alone.relay = await startRelay(dir, TOKEN));
   const notes = ({ welcome }) => welcome.notes.map(({ id }) => id).sort();
   const zoe = await speak(again, 'zoe');
   assert.deepEqual(notes(zoe), ['new-to-all', 'old-to-zoe']);
