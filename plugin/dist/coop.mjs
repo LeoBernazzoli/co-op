@@ -663,6 +663,16 @@ var MAX_FILES_FOR_AREAS = 200;
 async function fileAt(root, commit, path) {
   return tryGit(root, ["show", `${commit}:${path}`]);
 }
+var filtered = /* @__PURE__ */ new Map();
+async function checkedOutAt(root, commit, path) {
+  const key2 = `${root}|${path}`;
+  let filter = filtered.get(key2);
+  if (!filter) filtered.set(key2, filter = tryGit(root, ["check-attr", "-z", "filter", "--", path]).then((out) => !/^(un(set|specified))?$/.test(out?.split("\0")[2] ?? "")));
+  const [stored, hasFilter] = await Promise.all([fileAt(root, commit, path), filter]);
+  if (stored === null || !hasFilter) return stored;
+  const written = await tryGit(root, ["cat-file", "--filters", `${commit}:${path}`]);
+  return written?.split("\n").length === stored.split("\n").length ? written.replace(/\r\n/g, "\n") : stored;
+}
 async function fileSteps(root, from, to, path, most = 50) {
   const log = await tryGit(root, ["--literal-pathspecs", "log", "--first-parent", "--reverse", "-n", String(most), "--format=%H", `${from}..${to}`, "--", path]);
   const commits = (log ?? "").split("\n").filter(Boolean);
@@ -1044,7 +1054,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+feade1fb3d" : "dev";
+var BUILD = true ? "1.4.0+00674dd899" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4579,7 +4589,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const sameText = (base, theirs) => toLf(base) === (theirs.status === "deleted" ? null : toLf(theirs.text));
   const startOf = (path) => {
     let asked;
-    return () => asked ??= Promise.all([baseCommit(repo.root), freshCommits()]).then(async ([ours]) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : fileAt(repo.root, ours, path)) : null }));
+    return () => asked ??= Promise.all([baseCommit(repo.root), freshCommits()]).then(async ([ours]) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : checkedOutAt(repo.root, ours, path)) : null }));
   };
   const sharedCommit = (peer) => ownCommits.commits.find((commit) => peer.commits?.includes(commit));
   const sharedBase = async (path, theirs, peer, startHere = startOf(path)) => {
@@ -4590,7 +4600,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const sameMain = !theirs.base || ours === theirs.base;
     const main2 = sameMain ? ours : await commonBase(repo.root, ours, theirs.base) ?? ours;
     const from = sharedCommit(peer) ?? main2;
-    const start = from === ours ? atOurs : await fileAt(repo.root, from, path);
+    const start = from === ours ? atOurs : await checkedOutAt(repo.root, from, path);
     if (sameMain) return start;
     const to = main2 === ours ? await headCommit(repo.root) ?? ours : ours;
     const range = `${from}..${to}|${path}`;

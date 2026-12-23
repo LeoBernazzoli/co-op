@@ -169,7 +169,7 @@ test('main rewritten with the same content: what it holds is not her change', as
   await git(alice.clone, 'reset', '-q', '--hard', 'origin/main');
   put(alice, A, LINE, HERS);
   await commit(alice);
-  await onMain(world, {}, '--amend');
+  await onMain(world, {}, '--amend', '-m', 'said better');
   await git(alice.clone, 'fetch', '-q');
   assert.deepEqual((await alice.who()).own.map((light) => light.path), [A]);
 });
@@ -206,4 +206,26 @@ test('a committed file that a sparse checkout hides is not deleted', async (t) =
   await git(bob.clone, 'rm', '-q', A);
   await settled(alice, bob);
   assert.equal(await stopped(alice, A, last, last.replace('1;', '3;')), true);
+});
+
+test('a file git writes through a filter is compared as it is on disk; behind one that stores it whole, as git merges it', { skip: process.platform === 'win32' }, async (t) => {
+  const five = 'one\ntwo\nthree\nfour\nfive\n';
+  const files = { '.gitattributes': '*.up filter=up\n*.whole filter=whole\n', 'x.up': five.toUpperCase(), 'x.whole': `${Buffer.from(five).toString('base64')}\n` };
+  const { alice, bob } = await start(t, { files });
+  for (const { clone } of [alice, bob]) {
+    for (const [name, clean, smudge] of [['up', 'tr a-z A-Z', 'tr A-Z a-z'], ['whole', 'openssl base64 -A; echo', 'openssl base64 -d -A']]) {
+      await git(clone, 'config', `filter.${name}.clean`, clean);
+      await git(clone, 'config', `filter.${name}.smudge`, smudge);
+    }
+    for (const path of ['x.up', 'x.whole']) writeFileSync(join(clone, path), five);
+    await git(clone, 'add', '-A');
+    assert.equal(await git(clone, 'status', '--short'), '');
+  }
+  for (const path of ['x.up', 'x.whole']) put(bob, path, 'one', 'won');
+  await settled(alice, bob);
+  assert.equal(await stopped(alice, 'x.up', 'five', 'fife'), false, 'another line');
+  assert.equal(await stopped(alice, 'x.up', 'one', 'once'), true, 'the same line');
+  for (const path of ['x.up', 'x.whole']) put(alice, path, 'five', 'fife');
+  assert.match((await alice.coop('merge-check', 'x.up')).stdout, /merges cleanly/);
+  assert.match((await alice.coop('merge-check', 'x.whole')).stdout, /version: \d conflict/);
 });

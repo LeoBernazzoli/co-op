@@ -43,6 +43,7 @@ import {
   baseCommit,
   branchCommits,
   changedFiles,
+  checkedOutAt,
   commitWithFiles,
   commitsSince,
   commonBase,
@@ -2027,7 +2028,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Where this checkout's work on `path` started: git is asked when it is first needed, once for all the teammates on the file. */
   const startOf = (path: string) => {
     let asked: Promise<{ ours: string | null; text: string | null }> | undefined;
-    return () => (asked ??= Promise.all([baseCommit(repo.root), freshCommits()]).then(async ([ours]) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : fileAt(repo.root, ours, path)) : null })));
+    return () => (asked ??= Promise.all([baseCommit(repo.root), freshCommits()]).then(async ([ours]) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : checkedOutAt(repo.root, ours, path)) : null })));
   };
 
   /** The newest commit both branches have besides main's: one developer pushed it, the other pulled, merged or checked it out. */
@@ -2045,7 +2046,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const main = sameMain ? ours : ((await commonBase(repo.root, ours, theirs.base)) ?? ours);
     // shortcut: when each merged a newer main into the shared branch on their own, main's lines count as changed on both sides.
     const from = sharedCommit(peer) ?? main;
-    const start = from === ours ? atOurs : await fileAt(repo.root, from, path);
+    const start = from === ours ? atOurs : await checkedOutAt(repo.root, from, path);
     if (sameMain) return start;
     // One side is on a newer main, which may have the other side's work in it (#105): theirs, on the main
     // this branch is on, or this branch's own commits, on the main they are on. Both sides then have that

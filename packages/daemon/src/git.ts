@@ -646,6 +646,24 @@ export async function fileAt(root: string, commit: string, path: string): Promis
   return tryGit(root, ['show', `${commit}:${path}`]);
 }
 
+/** Files that .gitattributes gives a filter, by `root|path`. shortcut: asked once each, a filter added later counts from the daemon's next start. */
+const filtered = new Map<string, Promise<boolean>>();
+
+/**
+ * `fileAt` as a checkout writes it, to compare with files on disk: through the filter git runs on it, a program this
+ * machine's git configuration names. Only of a filter that keeps the lines: behind one that does not (LFS,
+ * encryption) git merges what it stores, where any two changes conflict, and so they must here.
+ */
+export async function checkedOutAt(root: string, commit: string, path: string): Promise<string | null> {
+  const key = `${root}|${path}`;
+  let filter = filtered.get(key);
+  if (!filter) filtered.set(key, (filter = tryGit(root, ['check-attr', '-z', 'filter', '--', path]).then((out) => !/^(un(set|specified))?$/.test(out?.split('\0')[2] ?? ''))));
+  const [stored, hasFilter] = await Promise.all([fileAt(root, commit, path), filter]);
+  if (stored === null || !hasFilter) return stored;
+  const written = await tryGit(root, ['cat-file', '--filters', `${commit}:${path}`]);
+  return written?.split('\n').length === stored.split('\n').length ? written.replace(/\r\n/g, '\n') : stored;
+}
+
 /** What each of the newest `most` commits of `from..to` that touched `path` made of it, the oldest first; a merge counts as one step. */
 export async function fileSteps(root: string, from: string, to: string, path: string, most = 50): Promise<{ commit: string; before: string | null; after: string | null }[]> {
   const log = await tryGit(root, ['--literal-pathspecs', 'log', '--first-parent', '--reverse', '-n', String(most), '--format=%H', `${from}..${to}`, '--', path]);
