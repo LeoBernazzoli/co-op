@@ -14,10 +14,28 @@ export interface SymbolInfo {
   refs: string[];
   /** `object.property` accesses on plain identifiers: how a namespace import is used. */
   memberRefs: string[];
+  /** Go: the text of its type, or for a function of the first type it returns. */
+  result?: string;
+}
+
+/** Go, only for an import check: a name the file uses and does not declare in a scope of its own. */
+export interface Use {
+  /** The qualifier it is written with; empty for a name of the file's own package. */
+  of: string;
+  /** `Name` or `Type.member`. */
+  name: string;
+  /** The argument count of each call of it, as in `ImportInfo.calls`. */
+  calls?: number[];
+  /**
+   * What is used is the member at the end of these steps: a member's name, `()` for what a function returns, `[]` for an
+   * element. They start from a value of the type `name`, or, when `held`, from the declaration `name` itself.
+   */
+  steps?: string[];
+  held?: true;
 }
 
 export interface ImportInfo {
-  /** The name it has in this file. */
+  /** The name it has in this file; in Go empty when it is the name of the package it comes from. */
   local: string;
   /** The name it has where it comes from; `default`, or `*` for a namespace import. */
   imported: string;
@@ -29,6 +47,8 @@ export interface ImportInfo {
   calls?: number[];
   /** Only its fields and calls are compared: that the name is not there says nothing, it may come from elsewhere. */
   indirect?: true;
+  /** Go: `imported` is a member of a type that these declarations lead to, as long as each holds or returns that `result`. */
+  via?: { path: string; name: string; result: string }[];
 }
 
 /** What an exported function asks of its callers. */
@@ -55,6 +75,14 @@ export interface FileInfo {
   defaultExport: string | null;
   /** exported name -> local symbol, for `export { a as b }`. */
   exportAliases: Record<string, string>;
+  /** Go: the name in its `package` clause. */
+  package?: string;
+  /** Go: part of it could not be parsed, so what is not listed may be there. */
+  broken?: true;
+  /** Go: its types that have members this file does not list: with an embedded type, or made from another type. */
+  open?: string[];
+  /** Go, only for an import check. */
+  uses?: Use[];
   /** Only for an import check. Every module named anywhere in the file, also without a binding (`import './a'`, `export * from './a'`). `names`: Python's `from a import b, c`, where each may be a module of its own. */
   modules?: { from: string; names: string[] }[];
   /** Only for an export check. Null means the name exists but its fields are unknown. `name()` is a member of a Python class that is not a field. */
@@ -76,6 +104,12 @@ export function splitNodeId(id: string): { path: string; symbol: string } {
 
 /** `Class.member` -> `Class`. */
 export const rootSymbol = (symbol: string): string => symbol.split('.', 1)[0] ?? symbol;
+
+/** What a whole new file adds: its declarations, without the members of a type that is one of them. A Go method may be in another file than its type. */
+export function outermost(info: FileInfo): string[] {
+  const names = new Set(info.symbols.map((symbol) => symbol.name));
+  return [...names].filter((name) => !name.includes('.') || !names.has(rootSymbol(name)));
+}
 
 /** Two symbol names denote overlapping code: the same one, or a class and one of its members. */
 export const symbolsOverlap = (a: string, b: string): boolean => a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gateEdit, hitsOn, newSessionState } from '../packages/daemon/src/policy.ts';
-import { LANDED, importSpecifiers, landedScore, siblingsOf, snapshotHash } from '../packages/daemon/src/stack.ts';
+import { LANDED, goNeeds, importSpecifiers, landedScore, siblingsOf, snapshotHash } from '../packages/daemon/src/stack.ts';
 import { resolveAmong } from '../packages/graph/src/resolve.ts';
 import { LIMITS, sanitizeCodeRequest, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -226,4 +226,13 @@ test('#3: an edit that rewrites the lines a teammate rewrote is told to build on
 
   // Where their version cannot be taken, the command is not named.
   assert.doesNotMatch(gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine'), editKey: 'k' }).deny, /coop adopt|coop diff/);
+});
+
+test('what a Go file needs: by the names it uses, of its own package and of those it imports (#114)', () => {
+  const light = (path, ...symbols) => ({ path, kind: 'edit', ...(symbols.length ? { symbols } : {}) });
+  const lights = [light('app/page.go', 'Page'), light('app/old.go', 'title', '(top level)'), light('app/other.go', 'Other.Close'), light('app/page_test.go', 'title'), light('stock/find.go', 'Ledger.Find'), light('stock/sum.go', 'sum'), light('stock/old_version.go'), light('hooks/init.go', 'init'), light('far/find.go', 'Find'), light('app/page.ts', 'title')];
+  const needs = (path, text) => goNeeds(path, text, lights, { baseUrl: null, paths: [], modules: [{ dir: '.', sees: [['example.com/shed', '.']] }] });
+  assert.deepEqual(needs('app/page.go', 'package app\r\n\r\nimport (\r\n\t"fmt"\r\n\ts "example.com/shed/stock" // ours\r\n\t_ "example.com/shed/hooks"\r\n)\r\n\r\nfunc title() { s.New().Find() }\r\n'), ['app/old.go', 'stock/find.go', 'stock/old_version.go', 'hooks/init.go'], 'where a declaration came from too: two of it do not build');
+  assert.deepEqual(needs('app/page_test.go', 'package app\n\nimport "example.com/shed/far"\n\nvar x = far.Find(Page{})\n'), ['app/page.go', 'far/find.go']);
+  assert.deepEqual(needs('app/page.go', 'package app\n'), []);
 });

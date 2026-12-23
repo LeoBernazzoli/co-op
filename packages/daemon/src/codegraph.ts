@@ -7,10 +7,11 @@
  * call never pays for it. If it cannot be loaded, coop works at file level.
  */
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import type { Aliases, CodeGraph, Extractor, FileInfo, ImportInfo } from '@coop/graph';
-import { TOP_LEVEL, nodeId, symbolsAt } from '@coop/graph/model';
+import type { Aliases, CodeGraph, Extractor, FileInfo, GoModule, ImportInfo } from '@coop/graph';
+import { TOP_LEVEL, nodeId, outermost, rootSymbol, symbolsAt } from '@coop/graph/model';
+import { packageFolder } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
 import { lineEnds } from './merge.ts';
@@ -111,8 +112,46 @@ function aliasesIn(root: string, dir: string): Aliases | null {
 }
 
 /**
+ * What the Go files of each module can import from this repository: the module itself, those a go.work puts beside
+ * it, and those a `replace` takes from a folder. Of any other module the published version is built, not the one here.
+ */
+function goModules(root: string, files: readonly string[]): GoModule[] {
+  const read = (file: string): string => {
+    try {
+      return readFileSync(join(root, file), 'utf8').replace(/\/\/.*/g, '');
+    } catch {
+      return '';
+    }
+  };
+  const dirs = files.filter((file) => /(^|\/)go\.mod$/.test(file)).map((file) => posix.dirname(file)).sort((a, b) => b.length - a.length);
+  const mods = new Map(dirs.map((dir) => [dir, read(posix.join(dir, 'go.mod'))]));
+  const nameOf = (dir: string): string | undefined => /^\s*module\s+["`]?([^\s"`]+)/m.exec(mods.get(dir) ?? '')?.[1];
+  const replaced = (dir: string, text: string): [string, string][] =>
+    // With a vendor folder it is the copy in there that is built.
+    existsSync(join(root, dir, 'vendor/modules.txt')) ? [] : [...text.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1] as string, posix.join(dir, match[2] as string)]);
+  return dirs.map((dir) => {
+    const name = nameOf(dir);
+    const sees: [string, string][] = name ? [[name, dir]] : [];
+    for (let at = dir; ; at = posix.dirname(at)) {
+      const work = read(posix.join(at, 'go.work'));
+      if (work) {
+        const used = [...work.matchAll(/^\s*use\s*(?:\(([^)]*)\)|(\S+))/gm)].flatMap((match) => (match[1] ?? match[2] ?? '').split(/\s+/).filter(Boolean)).map((path) => posix.join(at, path).replace(/(.)\/$/, '$1'));
+        if (used.includes(dir)) {
+          for (const other of used) if (other !== dir && nameOf(other)) sees.push([nameOf(other) as string, other]);
+          sees.push(...replaced(at, work));
+        }
+        break;
+      }
+      if (at === '.') break;
+    }
+    sees.push(...replaced(dir, mods.get(dir) ?? ''));
+    return { dir, sees: sees.map(([path, to]): [string, string] => [path, to.replace(/(.)\/$/, '$1')]).filter(([, to]) => !to.startsWith('..')) };
+  });
+}
+
+/**
  * `baseUrl` and `paths` of the root tsconfig or jsconfig, and of every other
- * folder of `files` that has one of its own.
+ * folder of `files` that has one of its own; and the Go modules among them.
  */
 export function loadAliases(root: string, files: readonly string[] = []): Aliases {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
@@ -121,7 +160,7 @@ export function loadAliases(root: string, files: readonly string[] = []): Aliase
     const aliases = aliasesIn(root, dir);
     if (aliases) nested.push([dir, aliases]);
   }
-  return { ...(aliasesIn(root, '.') ?? { baseUrl: null, paths: [] }), nested };
+  return { ...(aliasesIn(root, '.') ?? { baseUrl: null, paths: [] }), nested, modules: goModules(root, files) };
 }
 
 export class LocalGraph {
@@ -136,13 +175,17 @@ export class LocalGraph {
   private readonly graph: CodeGraph;
   private readonly extract: Extractor;
   private readonly supported: (path: string) => boolean;
+  private readonly loadGrammars: (paths: Iterable<string>) => Promise<boolean>;
+  private readonly typeOf: typeof import('@coop/graph').goType;
   private readonly log: (line: string) => void;
 
-  private constructor(repo: Repo, graph: CodeGraph, extract: Extractor, supported: (path: string) => boolean, log: (line: string) => void) {
+  private constructor(repo: Repo, module: typeof import('@coop/graph'), extract: Extractor, log: (line: string) => void) {
     this.repo = repo;
-    this.graph = graph;
+    this.graph = new module.CodeGraph();
     this.extract = extract;
-    this.supported = supported;
+    this.supported = module.isSupported;
+    this.loadGrammars = module.loadGrammars;
+    this.typeOf = module.goType;
     this.log = log;
   }
 
@@ -154,7 +197,7 @@ export class LocalGraph {
       const location = new URL('./graph.mjs', import.meta.url).href;
       const module = (await import(location)) as typeof import('@coop/graph');
       // The first rescan after this fills it: see `sync`.
-      return new LocalGraph(repo, new module.CodeGraph(), await module.loadExtractor(), module.isSupported, log);
+      return new LocalGraph(repo, module, await module.loadExtractor(), log);
     } catch (error) {
       log(`code graph unavailable, working at file level: ${String(error)}`);
       return null;
@@ -189,8 +232,12 @@ export class LocalGraph {
     return info;
   }
 
-  /** Resolve named imports in a proposed file without putting it in the checkout's graph. */
-  imports(path: string, text: string): Map<string, ImportInfo[]> {
+  /**
+   * Resolve named imports in a proposed file without putting it in the checkout's graph.
+   * In Go a use names a package: it is asked of the file that declares it here, and of all of `also`, which may have declared it before.
+   */
+  imports(path: string, text: string, also: Iterable<string> = []): Map<string, ImportInfo[]> {
+    if (path.endsWith('.go')) return this.goImports(path, text, also);
     const result = new Map<string, ImportInfo[]>();
     const add = (source: string, item: ImportInfo) => {
       if (!result.has(source)) result.set(source, []);
@@ -208,6 +255,134 @@ export class LocalGraph {
       if (origin.symbol && origin.path !== source && origin.path !== path) add(origin.path, { ...item, imported: origin.symbol, indirect: true });
     }
     return result;
+  }
+
+  private goImports(path: string, text: string, also: Iterable<string>): Map<string, ImportInfo[]> {
+    const result = new Map<string, ImportInfo[]>();
+    const info = this.inspect(path, text, 'imports');
+    // Go builds nothing in these: what is in them may be wrong on purpose.
+    if (!info?.uses?.length || /(^|\/)(testdata\/|[._])/.test(path)) return result;
+    const here = packageFolder(path);
+    const declared = new Set(info.symbols.map((symbol) => symbol.name));
+    const folders = new Map<string, string | null>([['', here]]);
+    const folderOf = (of: string): string | null => {
+      if (!folders.has(of)) folders.set(of, this.graph.qualified(path, info.imports, of));
+      return folders.get(of) ?? null;
+    };
+    // By folder, and apart what is used as a name of the file's own package (`local` is empty) and through an import.
+    const wanted = new Map<string, { folder: string; own: boolean; items: ImportInfo[] }>();
+    const want = (folder: string, own: boolean, item: Pick<ImportInfo, 'imported' | 'calls' | 'via'>) => {
+      if (own && (declared.has(item.imported) || info.open?.includes(rootSymbol(item.imported)))) return;
+      const key = `${folder}${own}`;
+      if (!wanted.has(key)) wanted.set(key, { folder, own, items: [] });
+      wanted.get(key)!.items.push({ local: own ? '' : folder, from: folder, ...item });
+    };
+    const dots = info.imports.filter((item) => item.local === '.').flatMap((item) => this.graph.resolve(path, item.from) ?? []);
+    for (const { of, name, calls, held, steps = [] } of info.uses) {
+      const folder = folderOf(of);
+      if (!of && !held && !steps.length) for (const dot of dots) want(dot, false, { imported: name, calls });
+      if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls });
+      else if (folder) this.follow(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
+      else {
+        // Not an import of this repository: `Type.Method`, or a member of `Default`, a variable of the package.
+        if (!held && !steps.length) want(here, true, { imported: `${of}.${name}`, calls });
+        this.follow(here, of, true, [name, ...steps], (to, imported, via) => want(to, to === here, { imported, calls, via }));
+      }
+    }
+    const before = new Set([...also].filter((file) => file.endsWith('.go')));
+    for (const { folder, own, items } of wanted.values()) {
+      for (const source of new Set([...this.graph.filesOf(folder), ...[...before].filter((file) => packageFolder(file) === folder)])) {
+        if (source === path || !this.visible(path, info, source, this.graph.file(source), own)) continue;
+        const asked = before.has(source) ? items : items.filter((item) => this.graph.symbol(nodeId(source, item.imported)));
+        if (asked.length) result.set(source, [...(result.get(source) ?? []), ...asked]);
+      }
+    }
+    return result;
+  }
+
+  /** Go: the member that `steps` lead to (see `Use`), by the types this checkout's declarations are written with; nothing when one does not tell. */
+  private follow(folder: string, name: string, held: boolean, steps: string[], found: (folder: string, member: string, via: ImportInfo['via']) => void): void {
+    const via: NonNullable<ImportInfo['via']> = [];
+    let type: { folder: string; name: string; many: boolean } | null = held ? null : { folder, name, many: false };
+    /** A function named and not called yet. */
+    let returns: typeof type = null;
+    const enter = (at: string, declaration: string): boolean => {
+      const holders = this.graph.filesOf(at).filter((file) => this.graph.symbol(nodeId(file, declaration)));
+      const symbol = holders.length === 1 ? this.graph.symbol(nodeId(holders[0] as string, declaration)) : null;
+      const path = holders[0] as string;
+      const next = symbol?.result ? this.typeOf(symbol.result) : null;
+      const to = next?.of ? this.graph.qualified(path, this.graph.file(path)?.imports ?? [], next.of) : at;
+      if (!symbol?.result || !next || !to) return false;
+      via.push({ path, name: declaration, result: symbol.result });
+      const value = { folder: to, name: next.name, many: next.many };
+      [type, returns] = symbol.kind === 'function' || symbol.kind === 'method' ? [null, value] : [value, null];
+      return true;
+    };
+    if (held && !enter(folder, name)) return;
+    for (const step of steps.slice(0, -1)) {
+      if (step === '()') [type, returns] = [returns, null];
+      else if (step === '[]') type = type?.many ? { ...type, many: false } : null;
+      else if (!type || type.many || !enter(type.folder, `${type.name}.${step}`)) return;
+      if (!type && !returns) return;
+    }
+    if (type && !type.many) found(type.folder, `${type.name}.${steps.at(-1)}`, via);
+  }
+
+  /** Go: whether a file sees what `source` declares, as a file of the same package or as one that imports it. */
+  private visible(path: string, info: FileInfo, source: string, from: FileInfo | null, own: boolean): boolean {
+    const test = source.endsWith('_test.go');
+    // The tests of a package, in it or beside it (`package x_test`), see what its test files declare.
+    if (!own) return (!test || (path.endsWith('_test.go') && packageFolder(path) === packageFolder(source))) && from?.package !== 'main';
+    return (!test || path.endsWith('_test.go')) && (from?.package ?? info.package) === info.package;
+  }
+
+  /**
+   * Go: the part of `names`, gone from `source` (or, for `asks`, with parameters added there), that the package has nowhere
+   * once both sides are together. A declaration may have moved to the file next to it, be there once per platform, or come
+   * from an embedded type. `theirs`: a teammate's versions of files, null for one they deleted; `changed`: the files changed here.
+   * Whatever cannot be read leaves nothing to say.
+   */
+  settled(path: string, text: string, source: string, names: string[], uses: ImportInfo[], theirs: ReadonlyMap<string, string | null>, changed: ReadonlySet<string>, asks = false): string[] {
+    const info = this.inspect(path, text, 'imports');
+    if (!info) return [];
+    const folder = packageFolder(source);
+    const versions = new Map<string, (FileInfo | null)[]>();
+    const versionsOf = (file: string): (FileInfo | null)[] => {
+      const known = versions.get(file);
+      if (known) return known;
+      const found: (FileInfo | null)[] = [];
+      const other = theirs.get(file);
+      if (typeof other === 'string') found.push(this.inspect(file, other, 'exports'));
+      if ((other === undefined || changed.has(file)) && existsSync(join(this.repo.root, file))) {
+        if (this.graph.has(file)) this.refresh(file);
+        const mine = this.graph.file(file);
+        // One git ignores, or past the limits of the graph, can declare a name too.
+        found.push(mine ? (mine.broken ? null : mine) : this.inspect(file, readFileSync(join(this.repo.root, file), 'utf8'), 'exports'));
+      }
+      versions.set(file, found);
+      return found;
+    };
+    const has = (one: FileInfo | null, name: string): boolean => one?.symbols.some((symbol) => symbol.name === name) === true;
+    try {
+      const dir = join(this.repo.root, folder);
+      const there = existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.go')).map((file) => posix.join(folder, file)) : [];
+      const files = [...new Set([...there, ...[...theirs.keys()].filter((file) => packageFolder(file) === folder)])].filter((file) => file !== path);
+      return names.filter((name) => {
+        const items = uses.filter((item) => item.imported === name);
+        const own = items.some((item) => !item.local);
+        const seen = files.map((file) => versionsOf(file).filter((one) => this.visible(path, info, file, one, own))).filter((all) => all.length);
+        if (seen.some((all) => all.includes(null))) return false;
+        if (seen.filter((all) => all.some((one) => has(one, name))).length !== (asks ? 1 : 0)) return false;
+        const type = rootSymbol(name);
+        const inPackage = own && has(info, type);
+        // Without its type, the member is no news; and a type that embeds another may have it from there.
+        if (type !== name && !(inPackage || seen.some((all) => all.every((one) => has(one, type))))) return false;
+        if (type !== name && seen.some((all) => all.some((one) => one?.open?.includes(type)))) return false;
+        return items.some(({ via = [] }) => via.every((at) => versionsOf(at.path).length > 0 && versionsOf(at.path).every((one) => one?.symbols.some((symbol) => symbol.name === at.name && symbol.result === at.result))));
+      });
+    } catch {
+      return [];
+    }
   }
 
   /** The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93). */
@@ -264,7 +439,7 @@ export class LocalGraph {
    */
   gained(path: string, was: string, now: string, imports: ImportInfo[]): Map<string, string[]> {
     const found = new Map<string, string[]>();
-    const before = /\.([mc]?tsx?|py)$/.test(path) ? this.inspect(path, was, 'exports')?.signatures : undefined;
+    const before = /\.([mc]?tsx?|py|go)$/.test(path) ? this.inspect(path, was, 'exports')?.signatures : undefined;
     const after = before && this.inspect(path, now, 'exports')?.signatures;
     if (!before || !after) return found;
     for (const { imported, jsx = [], calls = [] } of imports) {
@@ -290,6 +465,12 @@ export class LocalGraph {
     const known = await knownFiles(this.repo.root);
     const sources = known.filter(this.supported);
     const files = sources.slice(0, MAX_FILES);
+    try {
+      // What was looked at without its grammar, a first file in a new language, is looked at again.
+      if (await this.loadGrammars(files)) for (const seen of [this.stats, this.baseVersions, this.checked]) seen.clear();
+    } catch (error) {
+      this.log(`a language of this repository cannot be read, its files are handled per file: ${String(error)}`);
+    }
     this.graph.setUniverse(files);
     this.graph.setAliases(loadAliases(this.repo.root, known));
     const present = new Set(files);
@@ -365,7 +546,7 @@ export class LocalGraph {
     if (!hunks) {
       // New and untracked: everything it declares.
       if (!current) return undefined;
-      for (const symbol of current.symbols) if (!symbol.name.includes('.')) names.add(symbol.name);
+      for (const name of outermost(current)) names.add(name);
       if (names.size === 0) names.add(TOP_LEVEL);
     } else {
       if (current) for (const name of symbolsAt(current, hunks.newRanges, LIMITS.maxSymbols)) names.add(name);
@@ -437,7 +618,7 @@ export class LocalGraph {
   relations(path: string, targets: string[] | null): Relations[] {
     const info = this.graph.file(path);
     if (!info) return [];
-    const names = (targets ?? info.symbols.filter((s) => !s.name.includes('.')).map((s) => s.name)).filter((name) => name !== TOP_LEVEL);
+    const names = (targets ?? outermost(info)).filter((name) => name !== TOP_LEVEL);
     return names.slice(0, MAX_RELATED_SYMBOLS).map((symbol) => {
       const id = nodeId(path, symbol);
       return { symbol, uses: new Set(this.graph.uses(id)), usedBy: new Set(this.graph.usedBy(id)) };

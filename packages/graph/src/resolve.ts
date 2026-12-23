@@ -12,6 +12,33 @@ export interface Aliases {
   paths: { prefix: string; suffix: string; targets: string[]; exact?: boolean }[];
   /** Per-package configs, `[folder, its aliases]`, deepest folder first: a file takes those of the nearest folder above it. */
   nested?: [string, Aliases][];
+  /** Go: every folder with a go.mod, deepest first. */
+  modules?: GoModule[];
+}
+
+/** `sees`: the import paths that lead into this repository from the files of this module, each with the folder it stands for. */
+export interface GoModule {
+  dir: string;
+  sees: [string, string][];
+}
+
+/** The folder of a file, as the graph writes the package that a folder is: `internal/stock/`, `./` for the root. */
+export const packageFolder = (path: string): string => posix.join(posix.dirname(path), '/');
+
+/**
+ * The folder of the package that `specifier` names in the Go file `from`, `packageFolder` style; null when it is
+ * not in this repository, or is taken from a published version and not from here.
+ */
+export function goPackage(from: string, specifier: string, modules: readonly GoModule[] = []): string | null {
+  const moduleOf = (path: string) => modules.find(({ dir }) => dir === '.' || path.startsWith(`${dir}/`));
+  let best: [string, string] | null = null;
+  for (const item of moduleOf(from)?.sees ?? []) {
+    if ((specifier === item[0] || specifier.startsWith(`${item[0]}/`)) && item[0].length > (best?.[0].length ?? 0)) best = item;
+  }
+  if (!best) return null;
+  const folder = posix.join(best[1], specifier.slice(best[0].length), '/');
+  // A folder with a go.mod of its own is another module, whatever is above it.
+  return moduleOf(folder)?.dir === best[1] ? folder : null;
 }
 
 const EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mts', '.mjs', '.cts', '.cjs'];
@@ -24,8 +51,9 @@ export function pythonModule(name: string): string {
   return (dots.length > 1 ? '../'.repeat(dots.length - 1) : dots && './') + rest.replaceAll('.', '/');
 }
 
-/** The file among `candidates` that `specifier`, written in `from`, names; null when it names none of them. */
+/** The file among `candidates` that `specifier`, written in `from`, names; null when it names none of them. In Go it names a folder: see `goPackage`. */
 export function resolveAmong(from: string, specifier: string, candidates: ReadonlySet<string>, aliases: Aliases): string | null {
+  if (from.endsWith('.go')) return goPackage(from, specifier, aliases.modules);
   const bases: string[] = [];
   const python = from.endsWith('.py');
   if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
