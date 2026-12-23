@@ -71,7 +71,7 @@ It listens on port 7667 (`--port`), which a firewall on that machine must let te
 
 Three commands say who may use the relay. They work on its database, on its machine and as the user it runs as, whether it runs or not (with the same `--db`, if you gave one):
 
-- `coop-server invite <name> --repo <url>` makes a person's access and prints one line, `ws://<relay-host>:7667#<secret>`. **The line is a secret**: whoever has it is that person. Hand it over privately, never in a prompt or a repository; it cannot be shown again. Repeat `--repo` for each repository, written as in `git remote get-url origin`: the command says which boards that opens, and they must be what `coop status` shows after `board:` (an ssh alias that only a developer's machine knows does not work here; for a repository without an `origin`, give `root:` and the full hash of its first commit). `--address ws://<relay-host>:7667` is where teammates reach the relay, or set `COOP_ADDRESS`; for a relay made a service with `install` it is known.
+- `coop-server invite <name> --repo <url>` makes a person's access and prints one line, `ws://<relay-host>:7667#<secret>`. **The line is a secret**: whoever has it is that person. Hand it over privately, never in a prompt or a repository; it cannot be shown again. Repeat `--repo` for each repository, written as in `git remote get-url origin`: the command says which boards that opens, and they must be what `coop status` shows after `board:` (for people who work from [forks](#working-from-forks), the project's address and not the fork's; an ssh alias that only a developer's machine knows does not work here; for a repository without an `origin`, give `root:` and the full hash of its first commit). `--address ws://<relay-host>:7667` is where teammates reach the relay, or set `COOP_ADDRESS`; for a relay made a service with `install` it is known.
 - `coop-server people` lists the names, what each opens, and when each was last seen. Never a secret.
 - `coop-server remove <name>` takes an access back. A running relay disconnects the person within seconds. What they left stays as for anyone who disconnects: their lights and plan for 12 hours (`--offline-ttl-hours`), their notes for 7 days, their decisions for 180.
 
@@ -107,6 +107,29 @@ claude --plugin-dir /path/to/co-op/plugin
 With a team token, the address can instead be committed as `.coop.json` (`{ "server": "ws://..." }`) at the root of your repository. Write the address with its `ws://` or `wss://`: without it co-op does not connect, and says so.
 
 Two checkouts are in the same room, that is on the same board, when they have the same `origin`, however each writes it: ssh or https, upper or lower case, an ssh alias (`ssh -G` tells the real host, without connecting), a short name from git's `insteadOf`, the ssh and https forms of Azure DevOps and Bitbucket Server. A repository without an `origin` goes by its first commit, and one without either joins as soon as it has one. `coop status` names the board (`board:   github.com/acme/widgets`, never with a user or password from the URL): two developers who do not see each other compare that line. A checkout copied with its `.git` folder counts as a checkout of its own, and so does one that was moved.
+
+### Working from forks
+
+A fork has another `origin`, so by itself it is on another board. To have everyone on the project's, the team lists the forks in `.coop.json` on the project's main branch:
+
+```json
+{ "board": "github.com/acme/widgets", "forks": ["github.com/maya/widgets", "github.com/zoe/widgets"] }
+```
+
+Whoever clones the project itself changes nothing. Whoever works from a listed fork needs the project as a remote, which `gh repo clone` sets up by itself, and its main fetched:
+
+```bash
+git remote add upstream https://github.com/acme/widgets.git
+git fetch upstream
+```
+
+The next session of that checkout is on the project's board. The remote can have any name except `origin`. If the project's main branch is not called `main` or `master`, run `git remote set-head upstream -a` too.
+
+- **Both sides have to say it**: the project by listing the fork, the developer by having the project as a remote. The file counts as it is on the project's main, not as it is in your working tree. A fork that is not listed, such as a private copy of a public project, stays on its own board, also when it has an `upstream` and a copy of that file.
+- **`coop status` says which it is.** A checkout that is on the project's board instead of its own fork's has a `fork:` line that says so. One that could be there and is not has a `fork:` line with what is missing.
+- **Invites are for the project's address**: `coop-server invite maya --repo github.com/acme/widgets`. The fork needs none of its own.
+- **The project's main is what counts.** Changes, trial merges, `coop adopt` and `coop restack` compare with `upstream/main`, not with the fork's own `main`, which is as old as its last sync. co-op never fetches: run `git fetch upstream` where this guide says `git fetch`.
+- To take a fork off the board, remove it from the list; its checkouts move at their first session after they fetch that. To shut a person out, use `coop-server remove`.
 
 ### The relay as a service
 
@@ -371,6 +394,7 @@ Read with tree-sitter from `.ts`, `.tsx`, `.js`, `.jsx` (and their `m`/`c` varia
 
 - Nodes are top-level declarations and class members; a change outside any declaration (imports, top-level statements) is its own spot.
 - A changed file is diffed against where the branch left `main`, on both sides, so a function that was renamed or removed is still named.
+- `main` is the one of `origin`, or of the project in a [fork that is on its board](#working-from-forks).
 - In a checkout that forked from `develop` or `dev`, that branch takes the place of `main` here and in the rest of this guide, `coop restack` included. Work forked from `main` still counts against `main` after it is merged into `develop` with a merge commit or a squash. For a branch with another name (`next`, `release/x`), or when `develop` and `main` were at the same commit when you forked, name it in each clone: `git remote set-head origin <branch>`.
 - Imports are followed through relative paths, `index` files, re-exports (`export * from`, `export { a as b } from`), default exports, `require('./a')` and `import('./a')` with a literal path, and the `baseUrl` and `paths` of the nearest `tsconfig.json` or `jsconfig.json` above the file, with the configs it `extends` by a relative path.
 - In Go a package is its folder: a name of another file of the package needs no import, and a method is near its type wherever that is declared. An import is followed to a folder of the same module (the nearest `go.mod` above the file), of a module that `go.work` puts beside it, or that a `replace` takes from a folder; of any other module Go builds a published version, so its code here is not looked at. Files under `vendor/` are handled per file.
@@ -607,6 +631,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 
 - **Who gets in.** On a relay where people were [invited](#install), each has a secret of their own that opens the repositories it was made for and no other. The relay keeps only a hash of it, and the name is the one in its table, not one the client gives: lights, plans, notes, decisions, requests for code and "built on" all carry it. A checkout belongs to the person who first connected it, so nobody else can take over its connection (once that person is removed and off the board, it is free again); notes to a name reach only that person. `coop-server remove` ends it within seconds. The relay cannot take back what a removed person's machine already received.
 - **Inside one repository, people trust each other.** Whoever has access to a board reads all of it: every light, plan and decision, and notes to `@all`. They can write to it under their own name, withdraw anyone's decision, ask any checkout that shares code for the files it changed, and say what is not so about their own checkout, its code included. The hourly limits on notes, decisions and code requests count per checkout, and one person can connect several, so they stop a confused agent, not someone who means harm.
+- **A fork joins the project's board only when both sides chose it.** The project lists the fork in `.coop.json` on its main branch, and the developer has the project as a remote ([Working from forks](#working-from-forks)). From then on that checkout tells the project's board what it told its own, its code included if it shares code. An `upstream` remote alone never moves a checkout. The list changes which board is asked for, not who gets in: the relay stays the one in the developer's settings, and an invite still has to open the project's board.
 - **With a team token instead, the token is the trust boundary.** Everyone who has it can read and write the board of every repository on that relay, under any name, and take over any checkout's connection. What was written that way keeps names nobody checked after you move to invites, until it expires. The first person to connect a checkout after the move is the one it then belongs to.
 - **Secrets.** co-op never writes yours to disk, shows it, or sends it to another address than the invite's, and an invite pasted into a prompt reaches the board without its secret (it has still gone to the model); if you keep it in `~/.coop/config.json`, for an agent without plugin options, that file is yours to protect. It crosses the network unencrypted unless the relay speaks [TLS](#tls). The relay's database is readable by its owner only, and whoever can write to it decides who gets in.
 - **What the relay sees**: user and branch names, the addresses of the repositories people were invited to (without any user or password in them; of the others, only a hash), whose work a branch is built on or is taking at that moment, file paths, names of the declarations that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files (from the code graph; never a name shaped like a key or a token; for any other file, and for a file whose name says it holds secrets, only its path), plans, prompts (unless switched off), decisions and notes. File contents and diffs only from checkouts that switched code sharing on, and then only in passing: see the next point.

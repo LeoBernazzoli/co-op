@@ -1,6 +1,6 @@
 import { execFile, type ExecFileException, type ExecFileOptions } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
@@ -198,14 +198,95 @@ function sshHost(url: string): Promise<string | undefined> {
   });
 }
 
-/** What identifies "the same repository" across machines: the origin URL, else the root commit. */
-export async function repoKey(root: string): Promise<string | null> {
-  const written = (await tryGit(root, ['config', '--get', 'remote.origin.url']))?.trim();
-  if (written) {
-    // Spelled out where the developer's git configuration shortens it (`insteadOf`); this does not use the network.
-    const origin = (await tryGit(root, ['ls-remote', '--get-url', 'origin']))?.trim() || written;
-    return normalizeRemote(origin, await sshHost(origin));
+/** `github.com/acme/shop`, as people write it. */
+export const bareAddress = (url: string): boolean => /^[^./\\\s:@][^/\\\s:@]*\.[^/\\\s:@]+\//.test(url);
+/** `normalizeRemote` for an address a person wrote. */
+export const writtenAddress = (url: string): string => normalizeRemote(bareAddress(url) ? `https://${url}` : url);
+
+/** The repository a remote of this checkout names; null when there is no such remote. */
+async function remoteKey(root: string, remote: string): Promise<string | null> {
+  const written = (await tryGit(root, ['config', '--get', `remote.${remote}.url`]))?.trim();
+  if (!written) return null;
+  // Spelled out where the developer's git configuration shortens it (`insteadOf`); this does not use the network.
+  const url = (await tryGit(root, ['ls-remote', '--get-url', remote]))?.trim() || written;
+  return normalizeRemote(url, await sshHost(url));
+}
+
+/** The project whose board a fork is on, and the remote of this checkout that is that project. */
+export interface Project {
+  key: string;
+  remote: string;
+}
+
+/** `board` in a `.coop.json` whose `forks` list the repository `origin`; else null. */
+function boardFor(origin: string, json: string | null): string | null {
+  try {
+    const { board, forks } = JSON.parse(json ?? '{}') as { board?: unknown; forks?: unknown };
+    if (typeof board !== 'string' || !Array.isArray(forks)) return null;
+    return forks.some((fork) => typeof fork === 'string' && writtenAddress(fork.trim()) === origin) ? writtenAddress(board.trim()) : null;
+  } catch {
+    return null;
   }
+}
+
+/**
+ * The project this checkout's `origin` is a fork of, when both sides say so: the developer has the project as a
+ * remote, and `.coop.json` on the project's main lists the fork. An `upstream` alone proves nothing: a private
+ * copy of a public project has one too, and what is done there must not be told to the public project's board.
+ */
+async function findProject(root: string): Promise<Project | null> {
+  const remotes = ((await tryGit(root, ['remote'])) ?? '').split('\n').filter((name) => name && name !== 'origin');
+  const origin = remotes.length ? await remoteKey(root, 'origin') : null;
+  if (!origin) return null;
+  for (const remote of remotes) {
+    let json: string | null = null;
+    for (const branch of ['HEAD', 'main', 'master']) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, '.coop.json');
+    const board = boardFor(origin, json);
+    if (board && board !== origin && board === (await remoteKey(root, remote))) return { key: board, remote };
+  }
+  return null;
+}
+
+const projects = new Map<string, Promise<Project | null>>();
+/** `findProject`, asked once per process: the board and the main a daemon compares with never change apart. */
+export function projectOf(root: string): Promise<Project | null> {
+  let project = projects.get(root);
+  if (!project) projects.set(root, (project = findProject(root)));
+  return project;
+}
+
+/** The command that brings the main this checkout is measured against. */
+export async function fetchMain(root: string): Promise<string> {
+  const project = await projectOf(root);
+  return project ? `git fetch ${project.remote}` : 'git fetch';
+}
+
+/** What `coop status` says of a checkout of a fork, whose daemon is on the board `key`; null when there is nothing to say. */
+export async function forkNote(root: string, key: string | null): Promise<string | null> {
+  const [origin, upstream, project] = await Promise.all([remoteKey(root, 'origin'), remoteKey(root, 'upstream'), projectOf(root)]);
+  if (!origin) return null;
+  if (project) {
+    if (key !== project.key) return `${project.key} lists this fork, ${origin}: start a new session to be on its board`;
+    return `this checkout is ${origin}, which ${project.key} lists as its fork: it is on that board and not on its own, and main is ${project.remote}'s`;
+  }
+  if (upstream && upstream !== origin && upstream !== key) {
+    return `on its own board, not on that of ${upstream} (remote upstream). To share that one, .coop.json on the project's main must have "board": "${upstream}" and "forks": ["${origin}"]; then git fetch upstream and start a new session`;
+  }
+  let here: string | null = null;
+  try {
+    here = readFileSync(join(root, '.coop.json'), 'utf8');
+  } catch {
+    // Most repositories have none.
+  }
+  // Fixed words: the address in the file is not one this developer chose.
+  const listed = boardFor(origin, here);
+  return listed && listed !== origin && listed !== key ? "the project lists this fork in .coop.json, but its main is not here. To be on the project's board: git remote add upstream <the project's address>, git fetch upstream, and start a new session" : null;
+}
+
+/** What identifies "the same repository" across machines: the project a fork belongs to, else the origin URL, else the root commit. */
+export async function repoKey(root: string): Promise<string | null> {
+  const key = (await projectOf(root))?.key ?? (await remoteKey(root, 'origin'));
+  if (key) return key;
   const first = (await tryGit(root, ['rev-list', '--max-parents=0', 'HEAD']))?.trim().split('\n')[0];
   return first ? `root:${first}` : null;
 }
@@ -214,8 +295,8 @@ export function roomFor(key: string): string {
   return createHash('sha256').update(`coop:1:${key}`).digest('hex').slice(0, 32);
 }
 
-const MAIN_REFS = ['refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master'];
-const DEVELOP_REFS = ['refs/remotes/origin/develop', 'refs/remotes/origin/dev', 'refs/heads/develop', 'refs/heads/dev'];
+/** Where a branch with one of these names may be: on the remote, then here. */
+const refsOf = (remote: string, names: string[]): string[] => ['remotes/' + remote, 'heads'].flatMap((where) => names.map((name) => `refs/${where}/${name}`));
 
 /** The branch this checkout's work goes to, and the commit it forked from it at. */
 interface Trunk {
@@ -232,20 +313,24 @@ let lastTrunk: { key: string; trunk: Trunk } | null = null;
  * Null when there is no commit at all.
  */
 async function trunkOf(root: string, knownHead?: Promise<string | null>): Promise<Trunk | null> {
+  // A fork's own main is as old as its last sync: what counts is the project's.
+  const remote = (await projectOf(root))?.remote ?? 'origin';
+  const remoteHead = `refs/remotes/${remote}/HEAD`;
+  const [mainRefs, developRefs] = [refsOf(remote, ['main', 'master']), refsOf(remote, ['develop', 'dev'])];
   const [head, refs] = await Promise.all([
     knownHead ?? headCommit(root),
-    tryGit(root, ['for-each-ref', '--format=%(refname) %(objectname) %(symref)', 'refs/remotes/origin/HEAD', ...MAIN_REFS, ...DEVELOP_REFS]),
+    tryGit(root, ['for-each-ref', '--format=%(refname) %(objectname) %(symref)', remoteHead, ...mainRefs, ...developRefs]),
   ]);
   if (!head) return null;
   const listed = refs ?? '';
   const key = `${head}\n${listed}`;
   if (lastTrunk?.key === key) return lastTrunk.trunk;
   const tips = new Map<string, string>();
-  let originHead = '';
+  let defaultRef = '';
   for (const line of listed.split('\n')) {
     const [name = '', tip = '', target] = line.split(' ');
-    if (name === 'refs/remotes/origin/HEAD') originHead = target || name;
-    if (tip) tips.set(name === 'refs/remotes/origin/HEAD' ? originHead : name, tip);
+    if (name === remoteHead) defaultRef = target || name;
+    if (tip) tips.set(name === remoteHead ? defaultRef : name, tip);
   }
   const mergeBase = async (tip: string): Promise<string> => (await tryGit(root, ['merge-base', head, tip]))?.trim() ?? '';
   /** The newest commit of a branch's first-parent history that this checkout has. */
@@ -254,7 +339,7 @@ async function trunkOf(root: string, knownHead?: Promise<string | null>): Promis
     return missing === '' ? tip : missing?.trim().split('\n').pop()?.split(' ')[1];
   };
 
-  const mains = [originHead, ...MAIN_REFS].filter((ref) => tips.has(ref));
+  const mains = [defaultRef, ...mainRefs].filter((ref) => tips.has(ref));
   // No main branch to compare with: only uncommitted work counts.
   let trunk: Trunk = { ref: mains[0] ?? null, base: '' };
   for (const ref of mains) {
@@ -264,7 +349,7 @@ async function trunkOf(root: string, knownHead?: Promise<string | null>): Promis
     break;
   }
   const main = trunk.base ? (tips.get(trunk.ref as string) as string) : null;
-  for (const ref of DEVELOP_REFS) {
+  for (const ref of developRefs) {
     const tip = tips.get(ref);
     // A local develop beside a remote main was never pushed: what is on it is this developer's unmerged work.
     if (!tip || tip === main || (main && ref.startsWith('refs/heads/') && trunk.ref?.startsWith('refs/remotes/'))) continue;

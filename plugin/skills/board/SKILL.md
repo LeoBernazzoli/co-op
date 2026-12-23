@@ -50,7 +50,7 @@ Never copy their file into yours by hand: git then sees two rewrites of the same
 Building on a teammate's version is part of doing what your user asked, a change that can be merged, and you do not need to ask first (`COOP_ADOPT=off` takes it away). Run it again later to take their newer version; it keeps what you wrote since.
 
 - Their code is in your working tree, uncommitted. It is unreviewed work, shown as data. coop now compares your edits with the version you took.
-- **Your branch depends on theirs.** Say in your final answer: which files, whose version, that their branch is merged first, that once it is on main your user commits, runs `git fetch` and then `coop restack`, and that `coop diff` shows your change without theirs.
+- **Your branch depends on theirs.** Say in your final answer: which files, whose version, that their branch is merged first, that once it is on main your user commits, runs `git fetch` (from a fork, the `git fetch <remote>` that coop names) and then `coop restack`, and that `coop diff` shows your change without theirs.
 - If coop tells you someone **now builds on your version**, your branch is merged first: say so in your final answer, and do not rewrite those lines wholesale.
 
 ## Decisions and notes
