@@ -71,6 +71,7 @@ import {
   signsCommits,
   treeDiff,
   treeStatus,
+  trunkOf,
   untrackedFiles,
   type FileHunks,
 } from './git.ts';
@@ -837,7 +838,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const scanOnce = async (): Promise<void> => {
     try {
       const asked = treeStatus(repo.root);
-      const [{ branch, head: at, untracked, state }, fork] = await Promise.all([asked, baseCommit(repo.root, asked.then((status) => status.head))]);
+      const [{ branch, head: at, untracked, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head))]);
+      const fork = trunk?.base ?? null;
       head = at;
       // A merge can still be aborted: what it brings counts as landed once it is committed.
       if (fork && !merging(repo.root).length) await settleLanded(branch, fork);
@@ -847,10 +849,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       ownFork = fork;
       await readCommits(fork, at);
       // Nothing changed since the last scan, by git's own signs: neither did the differences.
-      const key = `${base}\n${state}`;
+      const key = `${base}\n${trunk?.tip}\n${state}`;
       const known = diffed?.key === key ? diffed : null;
-      const tracked = known || !base ? { files: [], gone: [] } : await changedFiles(repo.root, base);
-      let files = known?.files ?? [...new Set([...(tracked?.files ?? []), ...untracked.sort()])];
+      // A file that is as main has it by now holds nothing unmerged, whatever this branch's history says: it was squashed, or main was rewritten.
+      const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
+      const [tracked, unlanded] = known || !base ? [{ files: [], gone: [] }, null] : await Promise.all([changedFiles(repo.root, base), moved && changedFiles(repo.root, moved)]);
+      const taken = stack.adopted(branch);
+      const mine = unlanded && new Set([...unlanded.files, ...untracked, ...taken.map((item) => item.path)]);
+      let files = known?.files ?? [...new Set([...(tracked?.files ?? []), ...untracked.sort()])].filter((path) => !mine || mine.has(path));
       // Deleted to git. What is on disk there all the same is ignored, or behind a link: nothing is told of it.
       const gone = known?.gone ?? new Set(tracked?.gone);
       for (const path of untracked) gone.delete(path);
@@ -863,7 +869,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>());
       diffed = tracked && read && !cut ? { key, files, gone, hunks: read } : null;
       const hunks = new Map(read);
-      const taken = stack.adopted(branch);
       if (taken.length > 0) {
         // A file of theirs that git does not track here yet: git would call it deleted, so it is compared by hand.
         const loose = new Set(untracked);
@@ -929,10 +934,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const path of ownTouched.keys()) if (!files.includes(path)) ownTouched.delete(path);
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
       lights.push(...intentLights(new Set(files)));
-      const moved = branch !== own.branch;
+      const switched = branch !== own.branch;
       own = { branch, lights: lights.slice(0, LIMITS.maxLights) };
       // What teammates' boards say about this branch could not be read before the branch was known.
-      if (moved) for (const peer of peers.values()) noteBuilder(peer);
+      if (switched) for (const peer of peers.values()) noteBuilder(peer);
       publish();
     } catch (error) {
       log(`rescan failed: ${String(error)}`);

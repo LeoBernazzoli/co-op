@@ -494,11 +494,11 @@ ${listed}`;
     return missing === "" ? tip : missing?.trim().split("\n").pop()?.split(" ")[1];
   };
   const mains = [defaultRef, ...mainRefs].filter((ref) => tips.has(ref));
-  let trunk = { ref: mains[0] ?? null, base: "" };
+  let trunk = { ref: mains[0] ?? null, tip: null, base: "" };
   for (const ref of mains) {
     const base = await mergeBase(tips.get(ref));
     if (!base) continue;
-    trunk = { ref, base };
+    trunk = { ref, tip: tips.get(ref), base };
     break;
   }
   const main2 = trunk.base ? tips.get(trunk.ref) : null;
@@ -511,14 +511,14 @@ ${listed}`;
       const there = await leftAt(main2);
       if (!there || (await gitResult(root, ["merge-base", "--is-ancestor", here, there])).code !== 1) continue;
     }
-    trunk = { ref, base: await mergeBase(tip) };
+    trunk = { ref, tip, base: await mergeBase(tip) };
     break;
   }
   if (!trunk.base) return { ...trunk, base: head };
   lastTrunk = { key: key2, trunk };
   return trunk;
 }
-var baseCommit = async (root, head) => (await trunkOf(root, head))?.base ?? null;
+var baseCommit = async (root) => (await trunkOf(root))?.base ?? null;
 var mainRef = async (root) => (await trunkOf(root))?.ref ?? null;
 async function changedFiles(root, base) {
   const out = await tryGit(root, ["diff", "--name-status", "--no-renames", "-z", base, "--"]);
@@ -1040,7 +1040,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+e338531a8b" : "dev";
+var BUILD = true ? "1.4.0+32574da234" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3620,7 +3620,8 @@ async function runDaemon(repo, origin) {
   const scanOnce = async () => {
     try {
       const asked = treeStatus(repo.root);
-      const [{ branch, head: at, untracked, state: state2 }, fork] = await Promise.all([asked, baseCommit(repo.root, asked.then((status3) => status3.head))]);
+      const [{ branch, head: at, untracked, state: state2 }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status3) => status3.head))]);
+      const fork = trunk?.base ?? null;
       head = at;
       if (fork && !merging(repo.root).length) await settleLanded(branch, fork);
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
@@ -3628,10 +3629,14 @@ async function runDaemon(repo, origin) {
       ownFork = fork;
       await readCommits(fork, at);
       const key3 = `${base}
+${trunk?.tip}
 ${state2}`;
       const known = diffed?.key === key3 ? diffed : null;
-      const tracked = known || !base ? { files: [], gone: [] } : await changedFiles(repo.root, base);
-      let files = known?.files ?? [.../* @__PURE__ */ new Set([...tracked?.files ?? [], ...untracked.sort()])];
+      const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
+      const [tracked, unlanded] = known || !base ? [{ files: [], gone: [] }, null] : await Promise.all([changedFiles(repo.root, base), moved && changedFiles(repo.root, moved)]);
+      const taken = stack.adopted(branch);
+      const mine = unlanded && /* @__PURE__ */ new Set([...unlanded.files, ...untracked, ...taken.map((item) => item.path)]);
+      let files = known?.files ?? [.../* @__PURE__ */ new Set([...tracked?.files ?? [], ...untracked.sort()])].filter((path) => !mine || mine.has(path));
       const gone = known?.gone ?? new Set(tracked?.gone);
       for (const path of untracked) gone.delete(path);
       const cut = files.length > LIMITS.maxLights;
@@ -3643,7 +3648,6 @@ ${state2}`;
       const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : /* @__PURE__ */ new Map());
       diffed = tracked && read && !cut ? { key: key3, files, gone, hunks: read } : null;
       const hunks = new Map(read);
-      const taken = stack.adopted(branch);
       if (taken.length > 0) {
         const loose = new Set(untracked);
         for (const item of taken) {
@@ -3697,9 +3701,9 @@ ${state2}`;
       for (const path of ownTouched.keys()) if (!files.includes(path)) ownTouched.delete(path);
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
       lights.push(...intentLights(new Set(files)));
-      const moved = branch !== own.branch;
+      const switched = branch !== own.branch;
       own = { branch, lights: lights.slice(0, LIMITS.maxLights) };
-      if (moved) for (const peer of peers.values()) noteBuilder(peer);
+      if (switched) for (const peer of peers.values()) noteBuilder(peer);
       publish();
     } catch (error) {
       log(`rescan failed: ${String(error)}`);

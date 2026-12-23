@@ -315,6 +315,8 @@ const refsOf = (remote: string, names: string[]): string[] => ['remotes/' + remo
 /** The branch this checkout's work goes to, and the commit it forked from it at. */
 interface Trunk {
   ref: string | null;
+  /** The commit that branch is at. */
+  tip: string | null;
   base: string;
 }
 /** The last answer, by the commits it was worked out from: this is asked at every scan and hook. */
@@ -333,9 +335,9 @@ export function merging(root: string): string[] {
  * The main branch, or `develop` when this checkout forked from that. Which one is told by their first-parent
  * histories, where each one's own commits are: a branch forked from the one it has the later commit of. Work forked
  * from main and merged into develop to be tried there is not on that history, so it still counts against main.
- * Null when there is no commit at all.
+ * Null when there is no commit at all. `knownHead`: HEAD, when it is being asked for already.
  */
-async function trunkOf(root: string, knownHead?: Promise<string | null>): Promise<Trunk | null> {
+export async function trunkOf(root: string, knownHead?: Promise<string | null>): Promise<Trunk | null> {
   // A fork's own main is as old as its last sync: what counts is the project's.
   const remote = (await projectOf(root))?.remote ?? 'origin';
   const remoteHead = `refs/remotes/${remote}/HEAD`;
@@ -366,11 +368,11 @@ async function trunkOf(root: string, knownHead?: Promise<string | null>): Promis
 
   const mains = [defaultRef, ...mainRefs].filter((ref) => tips.has(ref));
   // No main branch to compare with: only uncommitted work counts.
-  let trunk: Trunk = { ref: mains[0] ?? null, base: '' };
+  let trunk: Trunk = { ref: mains[0] ?? null, tip: null, base: '' };
   for (const ref of mains) {
     const base = await mergeBase(tips.get(ref) as string);
     if (!base) continue;
-    trunk = { ref, base };
+    trunk = { ref, tip: tips.get(ref) as string, base };
     break;
   }
   const main = trunk.base ? (tips.get(trunk.ref as string) as string) : null;
@@ -384,7 +386,7 @@ async function trunkOf(root: string, knownHead?: Promise<string | null>): Promis
       const there = await leftAt(main);
       if (!there || (await gitResult(root, ['merge-base', '--is-ancestor', here, there])).code !== 1) continue;
     }
-    trunk = { ref, base: await mergeBase(tip) };
+    trunk = { ref, tip, base: await mergeBase(tip) };
     break;
   }
   // Not remembered: in a shallow clone a fetch can bring the common commit without moving any branch.
@@ -393,8 +395,8 @@ async function trunkOf(root: string, knownHead?: Promise<string | null>): Promis
   return trunk;
 }
 
-/** The commit this checkout's work is measured against: where it forked from `mainRef`. Null when there is no commit at all. `head`: HEAD, when it is being asked for already. */
-export const baseCommit = async (root: string, head?: Promise<string | null>): Promise<string | null> => (await trunkOf(root, head))?.base ?? null;
+/** The commit this checkout's work is measured against: where it forked from `mainRef`. Null when there is no commit at all. */
+export const baseCommit = async (root: string): Promise<string | null> => (await trunkOf(root))?.base ?? null;
 
 /** The main branch, or the develop this checkout forked from, as last seen on the remote; else the local one. */
 export const mainRef = async (root: string): Promise<string | null> => (await trunkOf(root))?.ref ?? null;

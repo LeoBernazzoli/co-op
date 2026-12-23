@@ -143,7 +143,36 @@ for (const share of [true, false]) {
     await settled(bob, alice);
     assert.equal(await stopped(bob, B, 'return 9', 'return 10'), true);
   });
+
+  test(`her branch was squashed onto main and she stays on it, ${share ? 'with' : 'without'} code sharing`, async (t) => {
+    const { world, alice, bob } = await start(t, { share });
+    put(alice, A, LINE, HERS);
+    await commit(alice);
+    await onMain(world, { [A]: FILES[A].replace(LINE, HERS) });
+    await git(alice.clone, 'fetch', '-q');
+    assert.deepEqual((await alice.who()).own, []);
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'reset', '-q', '--hard', 'origin/main');
+    await settled(bob, alice);
+    assert.equal(await stopped(bob, A, 'a = 111', 'a = 5'), false);
+    const last = 'three() {\n  const a = 1;';
+    put(alice, A, last, last.replace('1;', '3;'));
+    await settled(bob, alice);
+    assert.equal(await stopped(bob, A, last, last.replace('1;', '4;')), true, 'what she changed since');
+  });
 }
+
+test('main rewritten with the same content: what it holds is not her change', async (t) => {
+  const { world, alice } = await start(t);
+  await onMain(world, { [B]: FILES[B].replace('return 1', 'return 9') });
+  await git(alice.clone, 'fetch', '-q');
+  await git(alice.clone, 'reset', '-q', '--hard', 'origin/main');
+  put(alice, A, LINE, HERS);
+  await commit(alice);
+  await onMain(world, {}, '--amend');
+  await git(alice.clone, 'fetch', '-q');
+  assert.deepEqual((await alice.who()).own.map((light) => light.path), [A]);
+});
 
 test('work taken from a teammate is still remembered after a merge of main that is aborted', async (t) => {
   const { world, alice, bob } = await start(t);
