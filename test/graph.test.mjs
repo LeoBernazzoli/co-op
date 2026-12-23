@@ -510,6 +510,17 @@ test('Python: an absolute import is looked for from the folders above its packag
   assert.equal(code.resolve('lib/util/lang.py', 'redis', new Set(['lib/util/redis.py'])), null);
 });
 
+test('Python: every way a module binds a name counts as having it (#217)', () => {
+  const api = (text) => [...extract('m.py', text, 'exports').namedExports.keys()];
+  assert.deepEqual(api('type Config = dict[str, Any]\ntype Rows[T] = list[T]\n'), ['Config', 'Rows']);
+  assert.deepEqual(extract('m.py', 'type Config = dict[str, Item]\nclass K:\n    type Id = int\n').symbols.map((s) => `${s.kind} ${s.name} ${s.refs}`), ['type Config dict,str,Item', 'class K Id,int', 'field K.Id int']);
+  assert.deepEqual(api('a, (b, *c) = x\n[d, e.f, g[0]] = y\n'), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(api('for a, (b, c) in x:\n    d = 1\nwith o() as e, p() as (f, g):\n    pass\nif (h := 1):\n    pass\n'), ['d', 'a', 'b', 'c', 'e', 'f', 'g', 'h'], 'a loop, a with, a :=');
+  assert.deepEqual(api('def f():\n    for a in x:\n        with o() as b: (c := 1)\nclass K:\n    for d in x: pass\n'), ['f', 'K'], 'not those of a function or a class');
+  for (const text of ['__getattr__ = lazy(__name__)\n', '__getattr__, __dir__, __all__ = lazy.attach(__name__)\n', 'from lazy import __getattr__\n', 'def __getattr__(name): pass\n']) assert(api(text).includes('*'), text);
+  assert.equal(extract('m.py', 'def f(a): pass\nwith g() as f: pass\n', 'exports').signatures.has('f'), false, 'bound twice');
+});
+
 test('require() and import() with a literal path are imports; anything else is ignored', () => {
   const files = {
     'lib/a.js': 'exports.f = () => 1;\nfunction g() {}\nmodule.exports.g = g;\n',
