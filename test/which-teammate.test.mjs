@@ -109,3 +109,32 @@ test('the command in a stop works for a name with an apostrophe, and is not give
   assert.equal(taken.code, 0, taken.stderr);
   assert.match(readFileSync(join(bob.clone, CART), 'utf8'), /^one\(2\)/);
 });
+
+test('a name nobody has and a lost connection are said, not passed off as an empty answer', async (t) => {
+  const { relay, alice, bob } = await setup(t, { alice: 'alice', bob: 'bob' });
+  for (const dev of [alice, bob]) await dev.hook('SessionStart');
+  await board(bob, 1);
+  for (const name of ['alise', 'alice:feat/other']) {
+    const typo = await bob.coop('merge-check', '--from', name);
+    assert.equal(typo.code, 1);
+    assert.ok(typo.stderr.includes(`nobody called ${name} is on the board`), typo.stderr);
+  }
+  assert.equal((await bob.coop('merge-check', '--from', 'alice')).code, 0);
+  const connected = await bob.coop('decisions');
+  assert.equal(connected.stdout, 'No decisions recorded in this repository.\n');
+
+  await bob.stop();
+  await relay.stop();
+  for (const args of [['decisions'], ['msg', 'inbox'], ['graph', CART]]) {
+    const { code, stdout } = await bob.coop(...args);
+    assert.equal(code, 0);
+    assert.match(stdout, /^coop: NOT connected to ws:/, args.join(' '));
+  }
+  assert.equal(JSON.parse((await bob.coop('decisions', '--json')).stdout).connected, false);
+  const check = await bob.coop('merge-check');
+  assert.equal(check.code, 1);
+  assert.match(check.stderr, /not connected to the relay/);
+  const json = await bob.coop('merge-check', '--json');
+  assert.equal(json.code, 1);
+  assert.match(JSON.parse(json.stdout).error, /not connected/);
+});
