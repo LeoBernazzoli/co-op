@@ -57,9 +57,10 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
     return own && field() === 'name' ? '' : name;
   };
 
-  const add = (name: string, kind: SymbolKind, range: Node, space: string): void => {
+  const add = (name: string, kind: SymbolKind, range: Node, space: string, result?: string): void => {
     const symbol = symbolOf(name, kind, range, check ? new Set() : namesUnder(range, pick), !range.children.some((child) => /^(modifiers?)$/.test(child?.type ?? '') && /\bprivate\b/.test(child?.text ?? '')));
     if (space) symbol.namespace = space;
+    if (result) symbol.result = result;
     info.symbols.push(symbol);
   };
 
@@ -72,7 +73,10 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
       if (!java && node.type === 'method_declaration' && /^\(\s*(\[[^\]]*\]\s*)?this\s/.test(node.childForFieldName('parameters')?.text ?? '')) (info.extensions ??= []).push(node.childForFieldName('name')?.text ?? '');
       const list = java ? field(node, 'declarator') : named(named(node).find((child) => child.type === 'variable_declaration')).filter((child) => child.type === 'variable_declarator');
       const names = list.length ? list.map((item) => item.childForFieldName('name')?.text) : [node.type === 'indexer_declaration' ? 'this' : node.childForFieldName('name')?.text];
-      for (const name of names) if (name) add(`${owner}.${name}`, kind, node, space);
+      const holder = java || !list.length ? node : named(node).find((child) => child.type === 'variable_declaration');
+      // `int size[]` in Java: its name says a part of its type.
+      const result = list.some((item) => item.childForFieldName('dimensions')) || node.type === 'indexer_declaration' ? undefined : (holder?.childForFieldName('returns') ?? holder?.childForFieldName('type'))?.text;
+      for (const name of names) if (name) add(`${owner}.${name}`, kind, node, space, result);
     }
   };
   const declare = (node: Node, owner: string, space: string): void => {
@@ -85,7 +89,7 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
       const parameters = node.childForFieldName('parameters') ?? named(node).find((child) => child.type === 'parameter_list');
       for (const parameter of named(parameters)) {
         const part = parameter.childForFieldName('name') ?? named(parameter).find((child) => child.type === 'variable_declarator')?.childForFieldName('name');
-        if (part) add(`${name}.${part.text}`, 'field', parameter, space);
+        if (part) add(`${name}.${part.text}`, 'field', parameter, space, parameter.childForFieldName('type')?.text);
       }
     }
     members(node.childForFieldName('body'), name, space);
@@ -248,7 +252,7 @@ function formsOf(root: Node, java: boolean, needs: Map<string, string[] | null>)
   return found;
 }
 
-/** Java and C#: the type a name was declared with, null when its text does not tell. */
+/** Java and C#: the type a name was declared with, null when its text does not tell; with the steps that lead from it to the value, a space before each (`Ledger find() level`). */
 type Names = Map<string, string | null>;
 interface Scope {
   fields: Names;
@@ -271,10 +275,11 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
   let scopes: Scope[] = [];
   let locals: Names = new Map();
 
-  const use = (name: string, calls?: number, bare?: true): void => {
+  const use = (path: string, calls?: number, bare?: true): void => {
+    const [name = '', ...steps] = path.split(' ');
     if (own.has(name.split('.', 1)[0] as string)) return;
-    const key = `${name}${bare ?? ''}`;
-    if (!uses.has(key)) uses.set(key, { of: '', name, ...(bare && { bare }) });
+    const key = `${path}${bare ?? ''}`;
+    if (!uses.has(key)) uses.set(key, { of: '', name, ...(bare && { bare }), ...(steps.length && { steps }) });
     if (calls !== undefined) (uses.get(key)!.calls ??= []).push(calls);
   };
   /** The type a node names, without what it is made of; null for a list, an array or a name with its namespace. */
@@ -293,7 +298,7 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       for (const item of named(node)) {
         if (item.type !== 'variable_declarator') continue;
         const inferred = type?.text === 'var';
-        bind(names, item.childForFieldName('name')?.text, item.childForFieldName('dimensions') ? null : inferred ? made(java ? item.childForFieldName('value') : named(item).at(-1)) : typeName(type));
+        bind(names, item.childForFieldName('name')?.text, item.childForFieldName('dimensions') ? null : inferred ? typeOf(java ? item.childForFieldName('value') : named(item).at(-1)) : typeName(type));
       }
     } else if (/^(lambda_expression|inferred_parameters|record_pattern_component|type_pattern|spread_parameter)$/.test(node.type)) {
       for (const item of node.type === 'lambda_expression' ? field(node, 'parameters') : named(node)) {
@@ -312,9 +317,19 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
     for (const scope of scopes) {
       if (scope.fields.has(name)) return scope.fields.get(name);
       // It may be a field from its base, whatever a type around it has of that name.
-      if (scope.open && !/^\p{Lu}/u.test(name)) return null;
+      if (scope.open && (name.endsWith(')') || !/^\p{Lu}/u.test(name))) return null;
     }
     return undefined;
+  };
+  /** The type a path names, when nothing of that name is declared here. */
+  const typeAt = (node: Node): string | null => {
+    const path = plain(node.text);
+    return /^\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(path) && lookup(path.split('.', 1)[0] as string) === undefined ? path : null;
+  };
+  /** One step from the value or the type `object` is; in C#, a type's name may be that of a property a base has. */
+  const step = (object: Node | null | undefined, name: string | undefined): string | null => {
+    const from = object && name ? (typeOf(object) ?? (java || !scopes.some((scope) => scope.open) ? typeAt(object) : null)) : null;
+    return from && !own.has(rootSymbol(from.split(' ', 1)[0] as string)) ? `${from} ${name}` : null;
   };
   /** The type of the value an expression gives. */
   const typeOf = (node: Node | null | undefined): string | null => {
@@ -334,7 +349,20 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       case 'member_access_expression': {
         const object = node.childForFieldName(java ? 'object' : 'expression');
         const name = node.childForFieldName(java ? 'field' : 'name')?.text ?? '';
-        return /^this\s*\./.test(node.text) && (!object || object.text === 'this') ? (scopes[0]?.fields.get(name) ?? null) : null;
+        return /^this\s*\./.test(node.text) && (!object || object.text === 'this') ? (scopes[0]?.fields.get(name) ?? null) : step(object, name);
+      }
+      case 'method_invocation':
+      case 'invocation_expression': {
+        const called = java ? node : node.childForFieldName('function');
+        const name = called?.type === 'identifier' ? called : called?.childForFieldName('name');
+        const object = called?.childForFieldName(java ? 'object' : 'expression');
+        const method = `${(name?.type === 'generic_name' ? named(name)[0] : name)?.text}()`;
+        if (!/^(method_invocation|member_access_expression|identifier)$/.test(called?.type ?? '')) return null;
+        return object && object.text !== 'this' ? step(object, method) : ((object ? scopes[0]?.fields.get(method) : lookup(method)) ?? null);
+      }
+      case 'await_expression': {
+        const value = typeOf(named(node)[0]);
+        return value?.includes(' ') ? `${value} await` : null;
       }
       default:
         return null;
@@ -343,10 +371,11 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
   const member = (object: Node | null | undefined, name: string | undefined, calls?: number): void => {
     if (!object || !name) return;
     const type = typeOf(object);
-    if (type) return use(`${type}.${name}`, calls);
+    if (type) use(`${type}${type.includes(' ') ? ' ' : '.'}${name}`, calls);
+    if (type && !type.includes(' ')) return;
     // `Loan.of()`, `Loan.Kind.OPEN`: a type, when nothing of that name is declared here.
-    const path = plain(object.text);
-    if (!/^\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(path) || lookup(path.split('.', 1)[0] as string) !== undefined) return;
+    const path = typeAt(object);
+    if (!path) return;
     // In C# it may as well be a property that comes from a base.
     const bare = !java && scopes.some((scope) => scope.open) ? true : undefined;
     use(path, undefined, bare);
@@ -426,6 +455,7 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
     for (const item of parts(body)) {
       if (/^(field|constant|event_field)_declaration$/.test(item.type)) for (const inner of java ? [item] : named(item)) collectOwn(inner, fields);
       else if (item.type === 'property_declaration') bind(fields, item.childForFieldName('name')?.text, typeName(item.childForFieldName('type')));
+      else if (item.type === 'method_declaration') bind(fields, `${item.childForFieldName('name')?.text}()`, typeName(item.childForFieldName(java ? 'type' : 'returns')));
     }
     // What a class has from a C# interface is not used through the class.
     const bases = basesOf(node, java).filter((name) => java || node.type === 'interface_declaration' || !/(^|\.)I\p{Lu}/u.test(name));

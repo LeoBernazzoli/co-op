@@ -700,7 +700,7 @@ const graphOf = (files, aliases = { baseUrl: null, paths: [] }) => {
   return { code, names: (path) => code.file(path).symbols.map((s) => `${s.kind} ${s.name} ${s.startLine}-${s.endLine}`) };
 };
 /** What a check of a Java or C# file asks for: `Type.member(arguments)`. */
-const usedTypes = (path, text) => extract(path, text, 'imports').uses.filter((u) => !u.heir).map((u) => `${u.name}${u.bare ? '?' : ''}${u.calls ? `(${u.calls})` : ''}`);
+const usedTypes = (path, text) => extract(path, text, 'imports').uses.filter((u) => !u.heir).map((u) => `${[u.name, ...(u.steps ?? [])].join(' ')}${u.bare ? '?' : ''}${u.calls ? `(${u.calls})` : ''}`);
 const asked = (path, text) => Object.fromEntries([...extract(path, text, 'exports').signatures].map(([name, { params }]) => [name, params.join()]));
 
 const JAVA = {
@@ -763,7 +763,7 @@ test('Java: declarations by their type, uses through the package whatever its fo
 
 test('Java: what a file uses, by the types it declares; silent where the text does not tell (#140)', () => {
   const inside = (body, head = 'class Desk') => usedTypes('Desk.java', `package app;\nimport shed.stock.Ledger;\nimport static shed.stock.Sizes.max;\n${head} {\n${body}\n}\n`).filter((name) => !/^(Ledger|Sizes|Sizes\.max)$/.test(name));
-  assert.deepEqual(inside('int f(Ledger l) { return l.find("a").free() + Ledger.Kind.IN.code + max(1, 2); }'), ['Ledger.find(1)', 'Ledger.Kind.IN', 'Ledger.Kind.IN.code', 'Ledger.Kind', 'max(2)']);
+  assert.deepEqual(inside('int f(Ledger l) { return l.find("a").free() + Ledger.Kind.IN.code + max(1, 2); }'), ['Ledger find() free(0)', 'Ledger.find(1)', 'Ledger Kind IN code', 'Ledger.Kind.IN', 'Ledger.Kind.IN.code', 'Ledger Kind IN', 'Ledger.Kind', 'max(2)']);
   assert.deepEqual(inside('Ledger own; void f(Object o) { own.a(); this.own.b(1); var l = new Ledger(1); l.c = 1; if (o instanceof Ledger m) m.d(); ((Ledger) o).e(); }'), ['Object', 'Ledger.a(0)', 'Ledger.b(1)', 'Ledger.Ledger(1)', 'Ledger.c', 'Ledger.d(0)', 'Ledger.e(0)']);
   for (const [body, head] of [
     ['void f(Ledger[] ls, Ledger... more) { ls.x(); more.x(); }'],

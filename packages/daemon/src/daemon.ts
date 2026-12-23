@@ -2344,7 +2344,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const theirs = new Map<string, string | null>();
     const lost = missing.map((name) => name.replace(/\(.*/s, ''));
     const hit = uses.filter((item) => lost.includes(item.imported) || gained.has(item.imported));
-    const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name), ...(item.heir?.bases ?? [])]).map(rootSymbol));
+    const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name), ...(item.heir?.bases ?? []), ...(item.through ? [item.through] : [])]).map(rootSymbol));
     /** A member of the same name: of a type it extends or a trait, or in C# an extension method. */
     const lastOf = (name: string) => name.slice(name.lastIndexOf('.') + 1);
     /** A new file names its types alone: an extension method or a trait's is not on the board. */

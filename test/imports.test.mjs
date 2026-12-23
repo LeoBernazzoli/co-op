@@ -685,3 +685,64 @@ for (const [language, { files, his, fits, breaks, said }] of Object.entries(FORM
     for (const name of said) assert.match(context, name);
   });
 }
+
+/** Per language: a member reached through what other declarations say, and in one of them that says another thing in his version; one a type has from the type it extends, which in his version it has itself. */
+const REACHED = {
+  Java: {
+    files: {
+      'src/shed/Shelf.java': 'package shed;\n\npublic class Shelf {\n  public Ledger ledger;\n  public Ledger find(String id) { return ledger; }\n  public Ledger last() { return ledger; }\n}\n',
+      'src/shed/Book.java': 'package shed;\n\npublic class Book {\n  public int pages;\n  public int size() { return 1; }\n  public int width() { return 1; }\n}\n',
+      'src/shed/Ledger.java': 'package shed;\n\npublic class Ledger extends Book {\n  public int reserved;\n}\n',
+    },
+    his: {
+      'src/shed/Shelf.java': 'package shed;\n\npublic class Shelf {\n  public Ledger ledger;\n  public Ledger find(String id) { return ledger; }\n  public Sheet last() { return null; }\n}\n',
+      'src/shed/Book.java': 'package shed;\n\npublic class Book {\n}\n',
+      'src/shed/Ledger.java': 'package shed;\n\npublic class Ledger extends Book {\n  public int size() { return 1; }\n}\n',
+      'src/shed/Sheet.java': 'package shed;\n\npublic class Sheet {\n  public int reserved;\n}\n',
+    },
+    fits: ['src/shed/Desk.java', 'package shed;\n\nclass Desk { int f(Shelf shelf, Ledger ledger) { return shelf.last().reserved + ledger.size() + shelf.find("a").size(); } }\n'],
+    breaks: ['src/shed/Desk.java', 'package shed;\n\nclass Desk { Shelf shelf() { return null; } int f() { var ledger = shelf().ledger; return ledger.reserved + shelf().find("a").pages + new Ledger().width(); } }\n'],
+    said: [/`Ledger\.reserved`/, /`Book\.pages`/, /`Book\.width`/],
+  },
+  'C#': {
+    files: {
+      'Shelf.cs': 'using System.Threading.Tasks;\nnamespace Shed;\n\npublic class Shelf\n{\n    public Ledger Ledger { get; }\n    public Task<Ledger> Find(string id) => null;\n    public Ledger Last() => null;\n}\n',
+      'Book.cs': 'namespace Shed;\n\npublic class Book\n{\n    public int Pages { get; set; }\n    public int Size => 1;\n}\n',
+      'Ledger.cs': 'namespace Shed;\n\npublic class Ledger : Book\n{\n    public int Reserved;\n    public int Held;\n}\n',
+    },
+    his: {
+      'Shelf.cs': 'using System.Threading.Tasks;\nnamespace Shed;\n\npublic class Shelf\n{\n    public Ledger Ledger { get; }\n    public Task<Ledger> Find(string id) => null;\n    public Sheet Last() => null;\n}\n\npublic class Sheet { public int Reserved; }\n',
+      'Book.cs': 'namespace Shed;\n\npublic class Book { }\n',
+      'Ledger.cs': 'namespace Shed;\n\npublic class Ledger : Book\n{\n    public int Size => 1;\n}\n',
+    },
+    fits: ['Desk.cs', 'namespace Shed;\n\nclass Desk { int F(Shelf shelf, Ledger ledger) => shelf.Last().Reserved + ledger.Size + shelf.Ledger.Size; }\n'],
+    breaks: ['Desk.cs', 'namespace Shed;\n\nclass Desk { async void F(Shelf shelf) { var ledger = await shelf.Find("a"); G(ledger.Reserved, shelf.Ledger.Pages, (await shelf.Find("b")).Held); } }\n'],
+    said: [/`Ledger\.Reserved`/, /`Book\.Pages`/, /`Ledger\.Held`/],
+  },
+  Rust: {
+    files: {
+      'src/lib.rs': 'pub mod desk;\npub mod ledger;\npub mod shelf;\n',
+      'src/desk.rs': '\n',
+      'src/ledger.rs': 'pub struct Ledger { pub reserved: u32, pub held: u32, pub pages: u32 }\n',
+      'src/shelf.rs': 'use crate::ledger::Ledger;\n\npub struct Shelf { pub ledger: Ledger }\n\nimpl Shelf {\n    pub fn new() -> Self { todo!() }\n    pub fn find(&self, id: &str) -> Option<&Ledger> { None }\n    pub fn last(&self) -> &Ledger { &self.ledger }\n}\n\npub fn open() -> std::io::Result<Shelf> { todo!() }\n',
+    },
+    his: {
+      'src/ledger.rs': 'pub struct Ledger { }\n\npub struct Sheet { pub reserved: u32 }\n',
+      'src/shelf.rs': 'use crate::ledger::{Ledger, Sheet};\n\npub struct Shelf { pub ledger: Ledger }\n\nimpl Shelf {\n    pub fn new() -> Self { todo!() }\n    pub fn find(&self, id: &str) -> Option<&Ledger> { None }\n    pub fn last(&self) -> &Sheet { todo!() }\n}\n\npub fn open() -> std::io::Result<Shelf> { todo!() }\n',
+    },
+    fits: ['src/desk.rs', 'use crate::shelf::Shelf;\n\npub fn desk(shelf: &Shelf) -> u32 { shelf.last().reserved }\n'],
+    breaks: ['src/desk.rs', 'use crate::shelf::{self, open, Shelf};\n\npub fn desk() -> std::io::Result<u32> {\n    let shelf = Shelf::new();\n    let ledger = shelf.find("a").unwrap();\n    Ok(ledger.reserved + open()?.ledger.held + shelf::open()?.ledger.pages)\n}\n'],
+    said: [/`Ledger\.reserved`/, /`Ledger\.held`/, /`Ledger\.pages`/],
+  },
+};
+
+for (const [language, { files, his, fits, breaks, said }] of Object.entries(REACHED)) {
+  test(`${language}: a member is followed through the types that declarations say, as long as they say the same (#140)`, async (t) => {
+    const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+    await put(bob, his);
+    await sees(alice, his);
+    assert.equal(await propose(...fits), '');
+    const context = await propose(...breaks);
+    for (const name of said) assert.match(context, name);
+  });
+}

@@ -14,7 +14,7 @@ export interface SymbolInfo {
   refs: string[];
   /** `object.property` accesses on plain identifiers: how a namespace import is used. */
   memberRefs: string[];
-  /** Go: the text of its type, or for a function of the first type it returns. */
+  /** Go, Java, C#, Rust: the text of its type, or for a function of the (first) type it returns. */
   result?: string;
   /** Java, C#: the namespace its outermost type is in; none for the global one. */
   namespace?: string;
@@ -31,6 +31,7 @@ export interface Use {
   /**
    * What is used is the member at the end of these steps: a member's name, `()` for what a function returns, `[]` for an
    * element. They start from a value of the type `name`, or, when `held`, from the declaration `name` itself.
+   * In Java and C# a method's step has its `()` with it, and `await` is one.
    */
   steps?: string[];
   held?: true;
@@ -66,7 +67,11 @@ export interface ImportInfo {
   /** Java, C#: the namespaces it can be in for this file. */
   spaces?: string[];
   heir?: Heir;
-  /** Go: `imported` is a member of a type that these declarations lead to, as long as each holds or returns that `result`. */
+  /** Rust, on the way to `via`: as in `Use`, where a method's step has its `()` with it, and `?` and `await` are steps. */
+  steps?: string[];
+  /** Java, C#: the type it was used on, which had it from the one it is asked of. */
+  through?: string;
+  /** `imported` is a member of a type that these declarations lead to, as long as each holds or returns that `result`. */
   via?: { path: string; name: string; result: string }[];
 }
 

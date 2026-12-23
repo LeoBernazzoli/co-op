@@ -117,8 +117,12 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
       }
       const start = first ?? node;
       first = undefined;
-      const add = (name: string, kind: SymbolKind, range = node, from = start) =>
-        info.symbols.push(symbolOf(name, kind, range, check ? new Set() : new Set([...of, ...refs(range, depth)]), open || range.namedChildren.some((child) => child?.type === 'visibility_modifier'), from));
+      const add = (name: string, kind: SymbolKind, range = node, from = start) => {
+        const symbol = symbolOf(name, kind, range, check ? new Set() : new Set([...of, ...refs(range, depth)]), open || range.namedChildren.some((child) => child?.type === 'visibility_modifier'), from);
+        const result = /^(function(_signature)?|const|static)_item$|^field_declaration$/.test(range.type) ? (range.childForFieldName('return_type') ?? range.childForFieldName('type'))?.text : undefined;
+        if (result) symbol.result = result;
+        info.symbols.push(symbol);
+      };
       if (node.type === 'foreign_mod_item') items(node.childForFieldName('body'), owner, depth, open);
       if (node.type === 'impl_item') {
         // `impl fmt::Display for store::Loan<T>`: it is of `Loan`.
@@ -249,11 +253,14 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>): void
   const own = new Set(info.symbols.map((symbol) => symbol.name.slice(symbol.name.lastIndexOf('.') + 1)));
   for (const node of root.descendantsOfType('type_parameter')) own.add(node?.childForFieldName('name')?.text ?? '');
   const use = (path: string[], member?: string, calls?: number): void => {
+    const far = path.indexOf('>');
+    const steps = far < 0 ? undefined : [...path.slice(far + 1), member as string];
+    if (steps) path = path.slice(0, far);
     if (path.length < 2 || /^(std|core|alloc|super|Self)$/.test(path[0] as string)) return;
-    const imported = [path.at(-1), ...(member ? [member] : [])].join('.');
+    const imported = [path.at(-1), ...(member && !steps ? [member] : [])].join('.');
     const from = path.slice(0, -1).join('::');
-    const key = `${from}::${imported}`;
-    if (!found.has(key)) found.set(key, { local: '', imported, from });
+    const key = `${from}::${imported} ${steps ?? ''}`;
+    if (!found.has(key)) found.set(key, { local: '', imported, from, ...(steps && { steps }) });
     if (calls !== undefined) (found.get(key)!.calls ??= []).push(calls);
   };
   /** The whole path of what `written` names, as an import of it. */
@@ -270,6 +277,7 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>): void
     return path && path.findIndex(capital) === path.length - 1 ? path : null;
   };
 
+  /** The path of the type a name has, and after a `>` the steps that lead from it to the value. */
   type Names = Map<string, string[] | null>;
   const bind = (names: Names, name: string, type: string[] | null): void => {
     const before = names.get(name);
@@ -279,8 +287,8 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>): void
     if (/^(parameter|let_declaration|const_item|static_item)$/.test(node.type)) {
       const pattern = node.childForFieldName('pattern') ?? node.childForFieldName('name');
       const value = node.childForFieldName('value');
-      const type = node.childForFieldName('type')?.text ?? (value?.type === 'struct_expression' ? value.childForFieldName('name')?.text : undefined);
-      if (pattern?.type === 'identifier') bind(names, pattern.text, typePath(type));
+      const type = node.childForFieldName('type');
+      if (pattern?.type === 'identifier') bind(names, pattern.text, type ? typePath(type.text) : valueOf(value));
       else for (const id of pattern?.descendantsOfType(['identifier', 'shorthand_field_identifier']) ?? []) bind(names, id?.text ?? '', null);
     } else if (/^(closure_parameters|match_pattern|let_condition|for_expression|function_item)$/.test(node.type)) {
       const part = node.type === 'function_item' ? node.childForFieldName('name') : (node.childForFieldName('pattern') ?? (/^(closure_parameters|match_pattern)$/.test(node.type) ? node : null));
@@ -297,13 +305,48 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>): void
     const name = node?.childForFieldName('name')?.text ?? '';
     fields.set(name, fields.has(name) ? new Map() : names);
   }
+  /** What the functions of this file give, `Desk.open()` for one of a type. */
+  const given: Names = new Map();
+  for (const node of root.descendantsOfType('function_item')) {
+    const owner = node?.parent?.parent?.type === 'impl_item' ? `${/^\w+/.exec(node.parent.parent.childForFieldName('type')?.text ?? '')?.[0]}.` : '';
+    bind(given, `${owner}${node?.childForFieldName('name')?.text}()`, typePath(node?.childForFieldName('return_type')?.text));
+  }
 
   let names: Names = new Map();
   let self = '';
   const valueOf = (node: Node | null | undefined): string[] | null => {
     if (node?.type === 'identifier') return names.get(node.text) ?? null;
-    if (node?.type === 'field_expression' && node.childForFieldName('value')?.type === 'self') return fields.get(self)?.get(node.childForFieldName('field')?.text ?? '') ?? null;
-    return node?.type === 'parenthesized_expression' || node?.type === 'reference_expression' ? valueOf(named(node).at(-1)) : null;
+    const step = (from: string[] | null, name: string | undefined) => from && name ? [...from, ...(from.includes('>') ? [] : ['>']), name] : null;
+    switch (node?.type) {
+      case 'field_expression': {
+        const [value, name] = [node.childForFieldName('value'), node.childForFieldName('field')?.text ?? ''];
+        return value?.type === 'self' ? (fields.get(self)?.get(name) ?? null) : step(valueOf(value), name);
+      }
+      case 'call_expression': {
+        const called = node.childForFieldName('function');
+        if (called?.type === 'field_expression') {
+          const [value, name] = [called.childForFieldName('value'), `${called.childForFieldName('field')?.text}()`];
+          return value?.type === 'self' ? (given.get(`${self}.${name}`) ?? null) : step(valueOf(value), name);
+        }
+        if (called?.type === 'identifier') return names.has(called.text) ? null : own.has(called.text) ? (given.get(`${called.text}()`) ?? null) : step(locals.get(called.text) ?? null, '()');
+        const path = called?.type === 'scoped_identifier' && /^[\w:\s]+$/.test(called.text) ? pathOf(called.text) : null;
+        const type = path ? path.findIndex(capital) : -1;
+        return !path || (type >= 0 && type !== path.length - 2) ? null : type < 0 ? step(path, '()') : step(path.slice(0, -1), `${path.at(-1)}()`);
+      }
+      case 'try_expression':
+        return step(valueOf(named(node)[0]), '?');
+      case 'await_expression':
+        return step(valueOf(named(node)[0]), 'await');
+      case 'struct_expression':
+        return typePath(node.childForFieldName('name')?.text);
+      case 'parenthesized_expression':
+      case 'reference_expression':
+        return valueOf(named(node).at(-1));
+      case 'unary_expression':
+        return node.text.startsWith('*') ? valueOf(named(node)[0]) : null;
+      default:
+        return null;
+    }
   };
   const visit = (node: Node, parent: Node): void => {
     if (node.type === 'use_declaration' || node.type === 'attribute_item' || node.type === 'macro_definition') return;
