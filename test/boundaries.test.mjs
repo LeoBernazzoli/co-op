@@ -60,6 +60,24 @@ const ask = async (path, want = 'text') => {
   return waitFor(() => got.find((message) => message.t === 'code-reply' && message.id === id), { what: `the answer about ${path}` });
 };
 
+// First: a teammate who was given a file to build on is not built on for a while.
+test('coop adopt writes no file an agent reads as instructions or settings, however its name is spelled', async () => {
+  const instructions = ['CLAUDE.md', 'docs/claude.local.md', 'AGENTS.override.md', 'AGENT.md', 'AGENT\u017f.md', 'REVIEW.md', 'opencode.json', 'web/OpenCode.jsonc', '_agents/rules/x.md', '_agent/hooks.json', '.mcp.json'];
+  const renamed = ['GIT~1/hooks/pre-commit', 'AGENTS~1.MD', 'CLAUDE.md:x', 'CLAUDE.md.', 'src/CLAUDE.md /x'];
+  const fine = ['src/agents.ts', 'docs/opencode.md', 'src/_agents.ts', 'src/a~b.ts', 'app/[id]/page.tsx'];
+  for (const path of [...instructions, ...renamed, ...fine]) theirs.set(path, 'x\n');
+  board();
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === theirs.size, { what: 'their files' });
+  const taken = JSON.parse((await alice.coop('adopt', '--all', '--from', 'mallory', '--json')).stdout);
+  assert.equal(taken.error, undefined);
+  assert.deepEqual(taken.files.map((file) => file.path).sort(), [...fine].sort());
+  for (const { path, why } of taken.skipped) assert.match(why, renamed.includes(path) ? /Windows reads as another one/ : /one an agent reads as instructions/, path);
+  for (const path of instructions) assert.equal(existsSync(join(alice.clone, path)), false, path);
+  await alice.coop('adopt', '--drop', '--all');
+  await git(alice.clone, 'clean', '-fdq');
+  theirs.clear();
+});
+
 test('a file taken out of git and ignored is deleted to teammates, whatever is on disk', async () => {
   await git(alice.clone, 'rm', '--quiet', '--cached', 'config/local.ts');
   writeFileSync(join(alice.clone, '.gitignore'), 'config/local.ts\n');

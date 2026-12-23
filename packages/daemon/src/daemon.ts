@@ -171,8 +171,14 @@ const MAX_IMPORT_SOURCES = 3;
 /** After a teammate took a file of this checkout to build on, this checkout does not build on theirs for this long, whatever their board says yet. */
 const GAVE_RECENTLY_MS = 60_000;
 const ADOPTED_CHECK_DEBOUNCE_MS = 600;
-/** Never written into a working tree from another machine: hidden files and directories, and files an agent reads as instructions. */
-const NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md)(\/|$)/i;
+/**
+ * Never written into a working tree from another machine: hidden files and directories, and what the agents co-op
+ * supports read as instructions or settings outside of those (Amp's `AGENT.md`, Codex's override, Claude Code's
+ * `REVIEW.md`, Antigravity's folders, OpenCode's settings).
+ */
+const NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS?\.md|AGENTS\.override\.md|GEMINI\.md|REVIEW\.md|_agents?|opencode\.jsonc?)(\/|$)/i;
+/** What Windows takes for another file than it says: a stream (`a:b`), a short name (`GIT~1`), a dot or a space at the end. */
+const OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 /** Everyone else in a team of five, on 50 files each. */
 const MAX_THEIR_VERSIONS = 200;
 /** And this much text in all, which 200 files of `maxCodeBytes` never reach. */
@@ -183,7 +189,7 @@ const MAX_STEPS_BYTES = 24 * 1024 * 1024;
 /** That the relay's limit on code requests is reached is said this often. */
 const LIMIT_SAID_MS = 60 * 60_000;
 
-const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+export const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
 /** What Claude Code sends a hook on stdin (only the fields used here). */
 export interface HookInput {
@@ -2520,7 +2526,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Why coop will not write `path` into this working tree from another machine; null when it may. */
   const unsafeToWrite = (path: string): string | null => {
     if (!path || path.startsWith('/') || path.includes('\\') || path.split('/').some((part) => part === '' || part === '.' || part === '..')) return 'is not a path inside this repository';
-    if (NEVER_ADOPTED.test(path)) return 'is a hidden file or one an agent reads as instructions: coop never writes those from another machine';
+    if (OTHER_ON_WINDOWS.test(path)) return 'has a name that Windows reads as another one: coop never writes those from another machine';
+    // As a Mac's disk compares names: `ſ` is an `s` to it.
+    if (NEVER_ADOPTED.test(path.normalize('NFKC'))) return 'is a hidden file or one an agent reads as instructions: coop never writes those from another machine';
     if (secretFile(path)) return 'looks like it holds secrets: coop never writes it';
     // Through a linked directory the file would land somewhere else.
     if (!isInside(path)) return 'leads out of this repository through a link';

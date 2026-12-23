@@ -944,7 +944,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+be2ebd53da" : "dev";
+var BUILD = true ? "1.4.0+10cb48311d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3321,7 +3321,8 @@ var TURN_MS = Number(process.env.COOP_TURN_MS) || 6e4;
 var MAX_IMPORT_SOURCES = 3;
 var GAVE_RECENTLY_MS = 6e4;
 var ADOPTED_CHECK_DEBOUNCE_MS = 600;
-var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md)(\/|$)/i;
+var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS?\.md|AGENTS\.override\.md|GEMINI\.md|REVIEW\.md|_agents?|opencode\.jsonc?)(\/|$)/i;
+var OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 var MAX_THEIR_VERSIONS = 200;
 var MAX_THEIR_BYTES = 40 * 1024 * 1024;
 var MAX_FILE_STEPS = 40;
@@ -4928,7 +4929,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const unsafeToWrite = (path) => {
     if (!path || path.startsWith("/") || path.includes("\\") || path.split("/").some((part) => part === "" || part === "." || part === "..")) return "is not a path inside this repository";
-    if (NEVER_ADOPTED.test(path)) return "is a hidden file or one an agent reads as instructions: coop never writes those from another machine";
+    if (OTHER_ON_WINDOWS.test(path)) return "has a name that Windows reads as another one: coop never writes those from another machine";
+    if (NEVER_ADOPTED.test(path.normalize("NFKC"))) return "is a hidden file or one an agent reads as instructions: coop never writes those from another machine";
     if (secretFile(path)) return "looks like it holds secrets: coop never writes it";
     if (!isInside(path)) return "leads out of this repository through a link";
     try {
