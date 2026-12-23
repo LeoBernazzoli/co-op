@@ -124,6 +124,8 @@ export class Stack {
   private readonly back = new Map<string, ReadonlyMap<Adopted, Adopted>>();
   /** By branch, the files of which nothing but their text says that they went back. */
   private readonly guessed = new Map<string, ReadonlySet<string>>();
+  /** By branch, the files that a commit in HEAD's reflog shows git to have put back. */
+  private readonly proven = new Map<string, ReadonlySet<string>>();
   /** The base commit last written for each branch, and what it was made of. */
   private bases = new Map<string, { key: string; commit: string }>();
   private readonly cleared = new Set<string>();
@@ -321,10 +323,15 @@ export class Stack {
    * a version taken earlier. For as long as they are, this branch is not built on them, or on that one. The record
    * stays, because `git stash pop` brings them back.
    */
-  setUndone(branch: string, paths: ReadonlySet<string>, back: ReadonlyMap<Adopted, Adopted>, guessed: ReadonlySet<string>): void {
+  setUndone(branch: string, paths: ReadonlySet<string>, back: ReadonlyMap<Adopted, Adopted>, guessed: ReadonlySet<string>, proven: ReadonlySet<string>): void {
     this.undone.set(branch, paths);
     this.back.set(branch, back);
     this.guessed.set(branch, guessed);
+    this.proven.set(branch, proven);
+  }
+
+  isProven(branch: string, path: string): boolean {
+    return this.proven.get(branch)?.has(path) ?? false;
   }
 
   isGuess(branch: string, path: string): boolean {
@@ -633,8 +640,6 @@ export function tookOut(moves: readonly { what: string; text: string | null }[],
   for (const [i, { what, text }] of moves.entries()) {
     if (has(text)) [at, out] = ['commit', null];
     // The first says where HEAD was.
-    // A commit brought over needs the file as HEAD has it, so that reset did put it back.
-    else if (out?.by === 'reset' && /^(cherry-pick|merge|revert)/.test(what) && text !== moves[i - 1]?.text) out = { by: 'git', text };
     else if (!i || at === 'gone' || out) continue;
     else if (/^reset:/.test(what)) out = { by: 'reset', text };
     // What is in no commit is taken along to the other branch.
@@ -650,6 +655,9 @@ const lostLines = (fork: string | null, side: string, result: string): Map<strin
   const [added, missing] = [more(lineCounts(fork), lineCounts(side)), more(lineCounts(result), lineCounts(side))];
   return new Map([...added].flatMap(([line, count]) => (missing.has(line) ? [[line, Math.min(count, missing.get(line) as number)] as const] : [])));
 };
+
+/** Whether `result` lacks lines that `side` added to `fork`. */
+export const lacks = (fork: string | null, side: string, result: string): boolean => size(lostLines(fork, side, result)) > 0;
 
 /**
  * What one side of a merge loses without a trace of a decision: lines that `side` added to `fork`, that `result` lacks, though
