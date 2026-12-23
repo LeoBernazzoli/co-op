@@ -48,6 +48,8 @@ async function story(w, seed, round, rand, seen, name) {
 
   /** Files each took as deleted: that deletion may have been merged away on main and still be waited for here. */
   const takenBack = new Set();
+  /** Lines each was told are on main and not in the merge: said once. */
+  const told = Object.fromEntries(names.map((who) => [who, new Set()]));
   const goneFor = Object.fromEntries(names.map((who) => [who, new Set()]));
 
   const put = (dir, path, lines) => {
@@ -263,7 +265,7 @@ async function story(w, seed, round, rand, seen, name) {
       for (const one of onMain.get(path) ?? []) {
         // Of a line that was always on main and that this branch does not have, a teammate's version of the file took it out.
         if (one.startsWith('main_') && !(before.get(path) ?? []).includes(one)) continue;
-        if (!lines.includes(one) && !meant[p.who].get(path).has(one) && !deleted && !both) assert.ok(notes.some((note) => !note.kept), `lost in silence, ${one} in ${path}: ${dump}`);
+        if (!lines.includes(one) && !meant[p.who].get(path).has(one) && !deleted && !both && !told[p.who].has(one)) assert.ok(notes.some((note) => !note.kept) && told[p.who].add(one), `lost in silence, ${one} in ${path}: ${dump}`);
       }
       for (const one of before.get(path) ?? []) {
         if (one.startsWith(`${p.who}_`)) assert.ok(lines.includes(one) || (now === null && mainDeleted) || takenBack.has(one) || names.some((who) => meant[who].get(path).has(one)), `${p.who}'s own ${one} is gone from ${path}: ${dump}`);
