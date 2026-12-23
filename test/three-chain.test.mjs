@@ -1,10 +1,12 @@
 // Building on a teammate's work with three developers (#13): a chain that lands from the bottom,
 // taken to real merges into main. What must never happen is a clean merge that loses someone's lines.
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { LANDED, landedScore } from '../packages/daemon/src/stack.ts';
 import { git, run } from './helpers.mjs';
-import { ALICE, BOB, CAROL, FILES, FLOW, HELP, chain } from './three.mjs';
+import { ALICE, BOB, CAROL, FILES, FLOW, HELP, LIST, chain, setup } from './three.mjs';
 
 test('a chain lands bottom to top: each restack takes in what landed and keeps what has not', async (t) => {
   const w = await chain(t);
@@ -80,4 +82,67 @@ test('a chain where only the lowest landed: what waits for the middle one is lef
   assert.equal((await w.restack(carol)).status, 'done');
   await w.land(carol);
   assert.equal(await w.onMain(), CAROL);
+});
+
+test('with every checkout stopped when the lowest lands, the one on top still knows what it waits for', async (t) => {
+  const w = await chain(t);
+  const { alice, bob, carol } = w;
+  await w.adopt(carol, FLOW, '--from', 'alice');
+  await w.adopt(carol, HELP, '--from', 'bob');
+  await w.write(carol, FLOW, CAROL);
+  for (const dev of [bob, alice, carol]) await w.commit(dev);
+  for (const dev of [bob, alice, carol]) await dev.stop();
+  await w.land(bob);
+  const result = await w.restack(carol);
+  assert.equal(result.status, 'done', result.error);
+  assert.deepEqual(result.files.map((file) => [file.path, file.landed]), [[FLOW, false], [HELP, true]]);
+  assert.deepEqual(result.undone, []);
+  assert.equal(w.read(carol), CAROL);
+  assert.deepEqual(await w.own(carol), ['+  notify(options)']);
+});
+
+for (const how of ['merge', 'rebase']) {
+  test(`main moves in a file that waits, and comes in by a plain git ${how}: what it brought is nobody's change here`, async (t) => {
+    const w = await setup(t);
+    const { alice, bob } = w;
+    const theirs = FILES[LIST].replace('  first,\n', '  firstOfBob,\n');
+    await w.write(bob, LIST, theirs);
+    await w.adopt(alice, LIST, '--from', 'bob');
+    await w.write(alice, LIST, theirs.replace('  firstOfBob,\n', '  firstOfBob,\n  alices,\n'));
+    await w.commit(alice);
+    writeFileSync(join(w.seed, LIST), FILES[LIST].replace('  fifth,\n', '  fifthOnMain,\n  sixthOnMain,\n'));
+    await git(w.seed, 'commit', '-qam', 'main moves');
+    await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+    for (const dev of [alice, bob]) await git(dev.clone, 'fetch', '-q');
+    await git(alice.clone, how, '-q', 'origin/main');
+    assert.deepEqual(await w.own(alice), ['+  alices,']);
+    await w.commit(bob);
+    await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+    await w.land(bob);
+    const result = await w.restack(alice);
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.deepEqual(result.undone, []);
+    assert.deepEqual(await w.own(alice), ['+  alices,']);
+  });
+}
+
+test('the giver merges a moved main by hand, and the branch on top lands first', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  const theirs = FILES[LIST].replace('  first,\n', '  firstOfBob,\n  bobs,\n');
+  await w.write(bob, LIST, theirs);
+  await w.commit(bob);
+  await w.adopt(alice, LIST, '--from', 'bob');
+  await w.write(alice, LIST, theirs.replace('  bobs,\n', '  bobsByAlice,\n'));
+  await w.commit(alice);
+  writeFileSync(join(w.seed, LIST), FILES[LIST].replace('  fifth,\n', '  fifthOnMain,\n'));
+  await git(w.seed, 'commit', '-qam', 'main moves');
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+  await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  await w.land(alice);
+  const result = await w.restack(bob);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(bob, LIST), await w.onMain(LIST));
+  assert.deepEqual(result.undone, []);
 });
