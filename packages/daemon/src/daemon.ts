@@ -194,6 +194,8 @@ const MAX_THEIR_VERSIONS = 200;
 /** And this much text in all, which 200 files of `maxCodeBytes` never reach. */
 const MAX_THEIR_BYTES = 40 * 1024 * 1024;
 const MAX_FILE_STEPS = 40;
+/** Of more changed files than the board holds, how many are asked when they were changed: about 50 ms. */
+const MAX_TIMED = 10_000;
 /** The most text of a large lock file's history that is read at once: within what one git answer may be. */
 const MAX_STEPS_BYTES = 24 * 1024 * 1024;
 /** That the relay's limit on code requests is reached is said this often. */
@@ -874,8 +876,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const path of untracked) gone.delete(path);
       const cut = files.length > LIMITS.maxLights;
       if (cut) {
-        if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first`);
-        files = [...files.filter((path) => written.has(path)), ...files.filter((path) => !written.has(path))].slice(0, LIMITS.maxLights);
+        if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first, then the ones changed longest ago`);
+        // Which files an agent wrote is not known after a restart: when they were changed is.
+        // shortcut: past MAX_TIMED files their order stays that of their names, raise it if such a repository misses files.
+        const loose = new Set(untracked);
+        const rank = (path: string) => (written.has(path) ? 0 : loose.has(path) ? 2 : 1);
+        const timed = files.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_TIMED);
+        const changedAt = new Map(timed.map((path) => [path, statSync(join(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
+        files = timed.sort((a, b) => rank(a) - rank(b) || (changedAt.get(b) as number) - (changedAt.get(a) as number)).slice(0, LIMITS.maxLights);
       }
       wasCut = cut;
       const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>());

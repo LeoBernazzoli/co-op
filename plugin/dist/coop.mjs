@@ -1058,7 +1058,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+ef26d9f1c3" : "dev";
+var BUILD = true ? "1.4.0+11e936a80f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3406,6 +3406,7 @@ var OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 var MAX_THEIR_VERSIONS = 200;
 var MAX_THEIR_BYTES = 40 * 1024 * 1024;
 var MAX_FILE_STEPS = 40;
+var MAX_TIMED = 1e4;
 var MAX_STEPS_BYTES = 24 * 1024 * 1024;
 var LIMIT_SAID_MS = 60 * 6e4;
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -3672,8 +3673,12 @@ ${state2}`;
       for (const path of untracked) gone.delete(path);
       const cut = files.length > LIMITS.maxLights;
       if (cut) {
-        if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first`);
-        files = [...files.filter((path) => written.has(path)), ...files.filter((path) => !written.has(path))].slice(0, LIMITS.maxLights);
+        if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first, then the ones changed longest ago`);
+        const loose = new Set(untracked);
+        const rank = (path) => written.has(path) ? 0 : loose.has(path) ? 2 : 1;
+        const timed = files.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_TIMED);
+        const changedAt = new Map(timed.map((path) => [path, statSync4(join9(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
+        files = timed.sort((a, b) => rank(a) - rank(b) || changedAt.get(b) - changedAt.get(a)).slice(0, LIMITS.maxLights);
       }
       wasCut = cut;
       const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : /* @__PURE__ */ new Map());

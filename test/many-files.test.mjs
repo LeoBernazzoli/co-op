@@ -97,3 +97,33 @@ test('an edit is stopped under any name the disk takes for the file', { skip: pr
   const { json } = await bob.hook('PreToolUse', { tool: 'Write', file: name, toolInput: { content: 'export const his = 1;\n' } });
   assert.equal(json?.hookSpecificOutput?.permissionDecision, 'deny');
 });
+
+test('of more files than the board holds, the ones changed last stay on it when the daemon starts again', async (t) => {
+  const tracked = Array.from({ length: 520 }, (_, i) => `gen/${String(i).padStart(3, '0')}.txt`);
+  const { alice } = await start(t, Object.fromEntries([...tracked, 'zz/last.txt'].map((path) => [path, 'one\n'])));
+  const old = new Date(Date.now() - 3_600_000);
+  for (const path of tracked) {
+    writeFileSync(join(alice.clone, path), 'two\n');
+    utimesSync(join(alice.clone, path), old, old);
+  }
+  writeFileSync(join(alice.clone, 'zz/last.txt'), 'two\n');
+  const board = async () => (await alice.who()).own.map((light) => light.path);
+  const before = await board();
+  assert.equal(before.length, 500);
+  assert.ok(before.includes('zz/last.txt'));
+
+  // Untracked: a build folder from before, and a new file.
+  for (const path of tracked) writeFileSync(join(alice.clone, path), 'one\n');
+  for (let i = 0; i < 600; i++) {
+    writeFileSync(join(alice.clone, `out-${i}.txt`), '');
+    utimesSync(join(alice.clone, `out-${i}.txt`), old, old);
+  }
+  writeFileSync(join(alice.clone, 'zz/new.txt'), 'mine\n');
+  await alice.hook('PostToolUse', { tool: 'Write', file: 'zz/new.txt', toolInput: { content: 'mine\n' } });
+  assert.ok((await board()).includes('zz/new.txt'));
+  await alice.stop();
+  await alice.hook('SessionStart');
+  await waitFor(async () => (await board()).length === 500, { timeoutMs: 20_000, what: 'the board after a restart' });
+  const after = await board();
+  assert.ok(after.includes('zz/new.txt') && after.includes('zz/last.txt'));
+});
