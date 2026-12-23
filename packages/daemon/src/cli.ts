@@ -10,6 +10,7 @@ import { ensureDaemon, ORIGINS, request, type Origin } from './client.ts';
 import { BUILD, resolveConfig, settingsDigest } from './config.ts';
 import { TOP_LEVEL } from '@coop/graph/model';
 import {
+  EDIT_TOOLS,
   runDaemon,
   type AdoptResult,
   type BoardReport,
@@ -155,13 +156,16 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     if (!input) return;
     const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
-    const call = (input.calls?.[0] ?? input).tool_input;
+    const { tool_name: tool = '', tool_input: call } = input.calls?.[0] ?? input;
     const raw = call?.file_path ?? call?.notebook_path;
     const file = typeof raw === 'string' ? (isAbsolute(raw) ? raw : resolve(cwd, raw)) : null;
     // The edited file decides which checkout this is about. Plan files live outside
     // any project, and other events carry no file: those belong to the session's directory.
-    repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? findRepo(cwd);
+    const home = findRepo(cwd);
+    repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
     if (!repo) return;
+    // Reading a file of another checkout starts nothing there: it may be a folder from anywhere, with git settings of its own.
+    const start = repo.root === home?.root || EDIT_TOOLS.has(tool);
     if (input.hook_event_name === 'SessionStart') commandForDroid();
     // A session starting brings the settings the daemon should run with (plugin options reach
     // hooks, not the agent's shell): a daemon still running with other ones is replaced. Not on a
@@ -172,7 +176,7 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     const config = starting ? await resolveConfig(repo) : null;
     // Cursor, Copilot, OpenCode, Droid, Antigravity, Amp and Cline get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
     const settings = config && (config.token || !input.agent) ? settingsDigest(config) : undefined;
-    const daemon = await ensureDaemon(repo, { start: true, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
+    const daemon = await ensureDaemon(repo, { start, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
     if (!daemon) return;
     const { output: answer } = await request<{ output: HookOutput | null }>(daemon, 'POST', '/hook', input, input.hook_event_name === 'Stop' ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
     if (antigravity) output = toAntigravity(sent, answer ?? {});

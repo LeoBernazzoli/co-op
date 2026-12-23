@@ -60,10 +60,22 @@ function startGit(args: string[], options: ExecFileOptions, done: (error: ExecFi
   child.stdin?.end(input);
 }
 
-function git(root: string, args: string[]): Promise<string> {
+/**
+ * `core.fsmonitor` can name a program, which git runs at every look at the working tree: co-op's git never does.
+ * git's own monitor (`true`) stays on: without it a look at 100,000 files takes up to four times as long.
+ * Asked once: a process works on one checkout.
+ */
+let monitor: Promise<string> | null = null;
+const settings = async (root: string): Promise<string[]> => {
+  monitor ??= new Promise((resolve) => runGit(['-C', root, 'config', '--type=bool', '--get', 'core.fsmonitor'], { timeout: 15_000 }, (error, stdout) => resolve(!error && stdout.trim() === 'true' ? 'true' : 'false')));
+  return ['-C', root, '-c', 'core.quotePath=false', '-c', `core.fsmonitor=${await monitor}`];
+};
+
+async function git(root: string, args: string[]): Promise<string> {
+  const before = await settings(root);
   return new Promise((resolve, reject) => {
     runGit(
-      ['-C', root, '-c', 'core.quotePath=false', ...args],
+      [...before, ...args],
       {
         maxBuffer: 32 * 1024 * 1024,
         timeout: 15_000,
@@ -87,10 +99,11 @@ export interface GitResult {
  * Run git and report rather than throw. `input` goes to its stdin; `env` is
  * added to the environment (an index of its own, a fixed identity).
  */
-export function gitResult(root: string, args: string[], options: { input?: string; env?: Record<string, string>; timeoutMs?: number } = {}): Promise<GitResult> {
+export async function gitResult(root: string, args: string[], options: { input?: string; env?: Record<string, string>; timeoutMs?: number } = {}): Promise<GitResult> {
+  const before = await settings(root);
   return new Promise((resolve) => {
     runGit(
-      ['-C', root, '-c', 'core.quotePath=false', ...args],
+      [...before, ...args],
       { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 30_000, env: { ...process.env, ...options.env } },
       (error, stdout, stderr) => resolve({ code: error ? (typeof error.code === 'number' ? error.code : -1) : 0, stdout, stderr }),
       options.input,

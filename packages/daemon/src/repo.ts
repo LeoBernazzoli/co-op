@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export interface Repo {
@@ -65,3 +65,15 @@ export const lockPath = (repo: Repo): string => join(stateDir(repo), 'daemon.loc
 export const logPath = (repo: Repo): string => join(stateDir(repo), 'daemon.log');
 export const clientIdPath = (repo: Repo): string => join(stateDir(repo), 'client-id');
 export const clientPlacePath = (repo: Repo): string => join(stateDir(repo), 'client-place');
+
+/** The folder of co-op's own files, for the owner only, as are the files an older version left readable by others. */
+export function makeStateDir(repo: Repo): void {
+  mkdirSync(stateDir(repo), { recursive: true, mode: 0o700 });
+  for (const [path, mode] of [[stateDir(repo), 0o700], [logPath(repo), 0o600], [clientIdPath(repo), 0o600], [clientPlacePath(repo), 0o600]] as const) {
+    try {
+      chmodSync(path, mode);
+    } catch {
+      // Not there yet, or not ours to change.
+    }
+  }
+}

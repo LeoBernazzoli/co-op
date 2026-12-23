@@ -8,7 +8,7 @@
  * therefore never touch the network themselves.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -113,7 +113,7 @@ import {
 } from './policy.ts';
 import { Relay } from './relay.ts';
 import { buildViewGraph, type ViewGraph, type ViewPerson } from './view.ts';
-import { clientIdPath, clientPlacePath, lockPath, logPath, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
+import { clientIdPath, clientPlacePath, lockPath, logPath, makeStateDir, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
 import type { ToolCall } from './translate.ts';
 
 const IDLE_EXIT_MS = 30 * 60_000;
@@ -529,8 +529,8 @@ function loadClientId(repo: Repo, place: string): string {
   }
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
     id = randomBytes(12).toString('hex');
-    writeFileSync(clientIdPath(repo), id);
-    writeFileSync(clientPlacePath(repo), place);
+    writeFileSync(clientIdPath(repo), id, { mode: 0o600 });
+    writeFileSync(clientPlacePath(repo), place, { mode: 0o600 });
     return id;
   }
   try {
@@ -538,7 +538,7 @@ function loadClientId(repo: Repo, place: string): string {
     return madeFor === place ? id : createHash('sha256').update(`${id}:${place}`).digest('hex').slice(0, 24);
   } catch {
     // An id made by an older version, which did not note the folder: it is taken to belong here.
-    writeFileSync(clientPlacePath(repo), place);
+    writeFileSync(clientPlacePath(repo), place, { mode: 0o600 });
     return id;
   }
 }
@@ -567,14 +567,14 @@ function readBody(req: IncomingMessage): Promise<string> {
 const isSystemPrompt = (prompt: string): boolean => /^\s*<[a-z]+(-[a-z]+)+>/.test(prompt);
 
 export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
-  mkdirSync(stateDir(repo), { recursive: true });
+  makeStateDir(repo);
   // A healthy daemon already serves this checkout (its lock is old, so the lock alone cannot tell).
   if (await ping(repo, 500)) return;
   if (!acquireLock(repo)) return;
 
   const log = (line: string) => {
     try {
-      appendFileSync(logPath(repo), `${new Date().toISOString()} ${line}\n`);
+      appendFileSync(logPath(repo), `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
     } catch {
       // Logging must never take the daemon down.
     }

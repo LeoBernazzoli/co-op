@@ -175,3 +175,39 @@ test('someone whose name is shown in another form is still reached by it', async
   other.close();
 });
 
+test('reading a file of another checkout starts nothing there; editing one does, and runs no program its git settings name', posix, async () => {
+  const other = world.clones.plain;
+  const ran = join(world.dir, 'ran');
+  await git(other, 'config', 'core.fsmonitor', `touch '${ran}'; false`);
+  const dev = developer('plain', other, relay, TOKEN);
+  try {
+    const file = join(other, 'src/a.ts');
+    await alice.hook('PreToolUse', { tool: 'Read', absoluteFile: file });
+    await alice.hook('PostToolUse', { tool: 'Read', absoluteFile: file });
+    assert.equal(existsSync(join(other, '.git/coop')), false);
+    await alice.hook('PreToolUse', { tool: 'Edit', absoluteFile: file, toolInput: { old_string: 'a = 1', new_string: 'a = 2' } });
+    writeFileSync(file, 'export const a = 2;\n');
+    assert.deepEqual((await dev.who()).own.map((light) => light.path), ['src/a.ts']);
+    assert.equal(existsSync(ran), false);
+    // With a daemon there, a read is answered as before.
+    theirs.set('src/a.ts', 'x\n');
+    board();
+    await waitFor(async () => (await dev.who()).peers.some((peer) => peer.lights.length === 1), { what: 'their file on the other board' });
+    assert.match(context(await alice.hook('PreToolUse', { session: 'reader', tool: 'Read', absoluteFile: file })), /heads-up about src\/a\.ts: mallory/);
+  } finally {
+    await dev.stop();
+  }
+});
+
+test("co-op's own files are for their owner only, also those that were not", posix, async () => {
+  const state = join(alice.clone, '.git/coop');
+  const mode = (path) => statSync(path).mode & 0o777;
+  await alice.stop();
+  chmodSync(state, 0o755);
+  const kept = readFileSync(join(state, 'client-id'), 'utf8');
+  for (const file of ['daemon.log', 'client-id', 'client-place']) chmodSync(join(state, file), 0o644);
+  await alice.coop('who');
+  assert.equal(mode(state), 0o700);
+  for (const file of ['daemon.log', 'client-id', 'client-place', 'daemon.json']) assert.equal(mode(join(state, file)), 0o600, file);
+  assert.equal(readFileSync(join(state, 'client-id'), 'utf8'), kept);
+});

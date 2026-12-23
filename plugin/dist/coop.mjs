@@ -171,7 +171,7 @@ function sanitizeCodeReply(raw) {
 
 // packages/daemon/src/client.ts
 import { spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync as readFileSync4 } from "node:fs";
+import { closeSync, openSync, readFileSync as readFileSync4 } from "node:fs";
 import { request as httpRequest } from "node:http";
 
 // packages/daemon/src/config.ts
@@ -226,10 +226,16 @@ function startGit(args, options, done, input = "") {
   });
   child.stdin?.end(input);
 }
-function git(root, args) {
+var monitor = null;
+var settings = async (root) => {
+  monitor ??= new Promise((resolve5) => runGit(["-C", root, "config", "--type=bool", "--get", "core.fsmonitor"], { timeout: 15e3 }, (error, stdout) => resolve5(!error && stdout.trim() === "true" ? "true" : "false")));
+  return ["-C", root, "-c", "core.quotePath=false", "-c", `core.fsmonitor=${await monitor}`];
+};
+async function git(root, args) {
+  const before = await settings(root);
   return new Promise((resolve5, reject) => {
     runGit(
-      ["-C", root, "-c", "core.quotePath=false", ...args],
+      [...before, ...args],
       {
         maxBuffer: 32 * 1024 * 1024,
         timeout: 15e3,
@@ -241,10 +247,11 @@ function git(root, args) {
     );
   });
 }
-function gitResult(root, args, options = {}) {
+async function gitResult(root, args, options = {}) {
+  const before = await settings(root);
   return new Promise((resolve5) => {
     runGit(
-      ["-C", root, "-c", "core.quotePath=false", ...args],
+      [...before, ...args],
       { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 3e4, env: { ...process.env, ...options.env } },
       (error, stdout, stderr) => resolve5({ code: error ? typeof error.code === "number" ? error.code : -1 : 0, stdout, stderr }),
       options.input
@@ -944,7 +951,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+10cb48311d" : "dev";
+var BUILD = true ? "1.4.0+1d8a56be6b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1009,7 +1016,7 @@ function settingsDigest(config) {
 }
 
 // packages/daemon/src/repo.ts
-import { readFileSync as readFileSync3, realpathSync, statSync as statSync2 } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync as readFileSync3, realpathSync, statSync as statSync2 } from "node:fs";
 import { basename, dirname, isAbsolute, join as join3, relative, resolve, sep } from "node:path";
 function realPath(path) {
   const absolute = resolve(path);
@@ -1058,6 +1065,15 @@ var lockPath = (repo) => join3(stateDir(repo), "daemon.lock");
 var logPath = (repo) => join3(stateDir(repo), "daemon.log");
 var clientIdPath = (repo) => join3(stateDir(repo), "client-id");
 var clientPlacePath = (repo) => join3(stateDir(repo), "client-place");
+function makeStateDir(repo) {
+  mkdirSync(stateDir(repo), { recursive: true, mode: 448 });
+  for (const [path, mode] of [[stateDir(repo), 448], [logPath(repo), 384], [clientIdPath(repo), 384], [clientPlacePath(repo), 384]]) {
+    try {
+      chmodSync(path, mode);
+    } catch {
+    }
+  }
+}
 
 // packages/daemon/src/client.ts
 function readState(repo) {
@@ -1123,8 +1139,8 @@ function serves(build) {
   return true;
 }
 function spawnDaemon(repo, script, origin) {
-  mkdirSync(stateDir(repo), { recursive: true });
-  const out = openSync(logPath(repo), "a");
+  makeStateDir(repo);
+  const out = openSync(logPath(repo), "a", 384);
   spawn(process.execPath, [script, "daemon", "--root", repo.root, "--origin", origin], {
     cwd: repo.root,
     detached: true,
@@ -1204,7 +1220,7 @@ function symbolsAt(info, ranges, limit = 24) {
 
 // packages/daemon/src/daemon.ts
 import { createHash as createHash5, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSync3, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync7, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { appendFileSync, existsSync as existsSync3, lstatSync as lstatSync2, readFileSync as readFileSync7, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { createServer } from "node:http";
 import { basename as basename2, extname, join as join9 } from "node:path";
 
@@ -2173,7 +2189,7 @@ import { mkdirSync as mkdirSync3, readFileSync as readFileSync6, readdirSync as 
 import { join as join8, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
-import { accessSync, chmodSync, constants, linkSync, lstatSync, mkdirSync as mkdirSync2, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync3, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { accessSync, chmodSync as chmodSync2, constants, linkSync, lstatSync, mkdirSync as mkdirSync2, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync3, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname2, join as join7, relative as relative2 } from "node:path";
 function writeBatch(root, files, log) {
   const cleanup = [];
@@ -2214,7 +2230,7 @@ function writeBatch(root, files, log) {
     }
     writeFileSync3(next, text2, { mode: mode ?? 438, flag: "wx" });
     if (original) {
-      if (mode === void 0) chmodSync(next, original.mode & 511);
+      if (mode === void 0) chmodSync2(next, original.mode & 511);
       linkSync(file, backup);
       renameSync(next, file);
     } else {
@@ -3351,15 +3367,15 @@ function loadClientId(repo, place) {
   }
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
     id = randomBytes(12).toString("hex");
-    writeFileSync5(clientIdPath(repo), id);
-    writeFileSync5(clientPlacePath(repo), place);
+    writeFileSync5(clientIdPath(repo), id, { mode: 384 });
+    writeFileSync5(clientPlacePath(repo), place, { mode: 384 });
     return id;
   }
   try {
     const madeFor = readFileSync7(clientPlacePath(repo), "utf8");
     return madeFor === place ? id : createHash5("sha256").update(`${id}:${place}`).digest("hex").slice(0, 24);
   } catch {
-    writeFileSync5(clientPlacePath(repo), place);
+    writeFileSync5(clientPlacePath(repo), place, { mode: 384 });
     return id;
   }
 }
@@ -3380,13 +3396,13 @@ function readBody(req) {
 }
 var isSystemPrompt = (prompt) => /^\s*<[a-z]+(-[a-z]+)+>/.test(prompt);
 async function runDaemon(repo, origin) {
-  mkdirSync4(stateDir(repo), { recursive: true });
+  makeStateDir(repo);
   if (await ping(repo, 500)) return;
   if (!acquireLock(repo)) return;
   const log = (line) => {
     try {
       appendFileSync(logPath(repo), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
-`);
+`, { mode: 384 });
     } catch {
     }
   };
@@ -3395,7 +3411,7 @@ async function runDaemon(repo, origin) {
   } catch {
   }
   const secret = randomBytes(24).toString("hex");
-  let settings = null;
+  let settings2 = null;
   const viewKey = randomBytes(18).toString("hex");
   const place = placeOf(repo);
   const clientId = loadClientId(repo, place);
@@ -5650,7 +5666,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     lastActivity = Date.now();
     void (async () => {
       try {
-        if (route === "GET /ping") reply(res, { ok: true, build: BUILD, settings, origin });
+        if (route === "GET /ping") reply(res, { ok: true, build: BUILD, settings: settings2, origin });
         else if (route === "POST /hook") reply(res, { output: await answerHook(JSON.parse(await readBody(req))) });
         else if (route === "GET /board") reply(res, board2());
         else if (route === "GET /view/key") reply(res, { key: viewKey });
@@ -5729,7 +5745,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   void findGit();
   recall();
   config = await resolveConfig(repo);
-  settings = settingsDigest(config);
+  settings2 = settingsDigest(config);
   await joinBoard();
   if (!relay) log(config.serverProblem ? `not connecting to ${config.server}: ${config.serverProblem}` : config.server ? "no origin remote and no commits: cannot join a room yet" : "no relay configured: running local only");
   void rescan();
@@ -6145,16 +6161,18 @@ async function hook(eventFromArgv) {
     if (!input) return;
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
-    const call = (input.calls?.[0] ?? input).tool_input;
+    const { tool_name: tool = "", tool_input: call } = input.calls?.[0] ?? input;
     const raw = call?.file_path ?? call?.notebook_path;
     const file = typeof raw === "string" ? isAbsolute2(raw) ? raw : resolve4(cwd, raw) : null;
-    repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? findRepo(cwd);
+    const home = findRepo(cwd);
+    repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
     if (!repo) return;
+    const start = repo.root === home?.root || EDIT_TOOLS.has(tool);
     if (input.hook_event_name === "SessionStart") commandForDroid();
     const starting = input.hook_event_name === "SessionStart" && input.source !== "compact";
     const config = starting ? await resolveConfig(repo) : null;
-    const settings = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
-    const daemon = await ensureDaemon(repo, { start: true, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings });
+    const settings2 = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
+    const daemon = await ensureDaemon(repo, { start, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
     if (!daemon) return;
     const { output: answer } = await request(daemon, "POST", "/hook", input, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
     if (antigravity) output = toAntigravity(sent, answer ?? {});

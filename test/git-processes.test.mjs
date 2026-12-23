@@ -136,6 +136,6 @@ test('git processes run a few at a time, and all of them run', { skip: process.p
     if (line === 'end') ended++;
     most = Math.max(most, now);
   }
-  assert.equal(ended, 30);
+  assert.equal(ended, 31, 'the 30, and the one that asks for core.fsmonitor');
   assert.ok(most > 1 && most <= MAX_GIT_AT_ONCE, `${most} at once`);
 });
