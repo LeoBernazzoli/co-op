@@ -8,7 +8,7 @@ import { after, before, test } from 'node:test';
 import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'privacy-token';
-const SECRETS = /hunter2|not-a-real-key-123|sk_live_LEAKDOC1|ghp_LEAKDOC2|STRIPE_LIVE_KEY_ROTATED|loadSecrets/;
+const SECRETS = /hunter2|not-a-real-key-123|sk_live_LEAKDOC1|ghp_LEAKDOC2|STRIPE_LIVE_KEY_ROTATED|loadSecrets|AKIAIOSFODNN7EXAMPLE/;
 const FILES = {
   'config.env': 'DATABASE_URL=postgres://app:hunter2@db.example.invalid/app\nDEBUG=false\n',
   '.env.local': 'API_KEY=not-a-real-key-123\nDEBUG=false\n',
@@ -24,6 +24,8 @@ const FILES = {
   'src/fixtures.py': '"""Test fixtures.\n\nUses the sandbox key sk_live_LEAKDOC1 (rotate monthly):\n"""\n\nTIMEOUT = 5\n',
   // ...and here a line of a template literal, in a file the code graph reads.
   'src/help.ts': 'export const HELP = `\nSet the token to ghp_LEAKDOC2 (see the vault)\n`;\nexport const LIMIT = 1;\n',
+  // A declaration named like a key.
+  'src/aws.ts': 'export const REGION = 1;\n',
   // A file whose name says it holds secrets: the graph reads it, and nothing of it but its path is told.
   'src/secrets.ts': 'export const STRIPE_LIVE_KEY_ROTATED_2026 = process.env.X;\nexport function loadSecrets() {\n  return 1;\n}\n',
 };
@@ -56,6 +58,7 @@ test('the line git shows above a change never leaves the machine: at most a decl
   writeFileSync(join(bob.clone, 'src/db.py'), FILES['src/db.py'].replace('TIMEOUT = 5', 'TIMEOUT = 10').replace('    return url', '    return url.strip()'));
   writeFileSync(join(bob.clone, 'src/fixtures.py'), FILES['src/fixtures.py'].replace('TIMEOUT = 5', 'TIMEOUT = 10'));
   writeFileSync(join(bob.clone, 'src/help.ts'), FILES['src/help.ts'].replace('LIMIT = 1', 'LIMIT = 2'));
+  writeFileSync(join(bob.clone, 'src/aws.ts'), 'export const REGION = 2;\nexport const AKIAIOSFODNN7EXAMPLE = 1;\n');
   writeFileSync(join(bob.clone, 'src/secrets.ts'), FILES['src/secrets.ts'].replace('return 1', 'return 2'));
   await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'sed -i ...' } });
 
@@ -71,6 +74,7 @@ test('the line git shows above a change never leaves the machine: at most a decl
   assert.deepEqual(light('src/fixtures.py').areas, [], 'a sentence in a docstring gives no name');
   assert.deepEqual(light('src/help.ts').areas, [], "the graph names what changed: git's hint is not sent");
   assert.deepEqual(light('src/help.ts').symbols, ['LIMIT']);
+  assert.deepEqual(light('src/aws.ts').symbols, ['REGION'], 'a name shaped like a key is not told');
   assert.deepEqual(light('src/secrets.ts').areas, []);
   assert.equal(light('src/secrets.ts').symbols, undefined, 'a file named for secrets: only its path is told');
   assert.doesNotMatch(JSON.stringify(peer), SECRETS);

@@ -1,7 +1,7 @@
 // A team of five on one file, and half a company on one file (#136): nobody is left out unsaid,
 // and what one agent reads does not grow with the number of people.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -143,6 +143,37 @@ test('a command about more files than fit says so, and merge-check tries them al
   assert.match(stdout, /^f44\.ts with bob's unmerged version: 1 conflict$/m);
   assert.equal(stdout.match(/merges cleanly$/gm).length, 40);
   assert.match(stdout, /^and 4 more merge cleanly$/m);
+});
+
+test('what is typed into a file while coop adopt runs is not overwritten', async (t) => {
+  const names = Array.from({ length: 30 }, (_, i) => `f${String(i).padStart(2, '0')}.ts`);
+  const { alice, teammate } = await setup(t, Object.fromEntries(names.map((path) => [path, 'one()\ntwo()\nthree()\n'])));
+  let typing;
+  t.after(() => clearInterval(typing));
+  const type = () => writeFileSync(join(alice.clone, 'f00.ts'), 'typed()\n', { flag: 'a' });
+  await teammate('bob', Object.fromEntries(names.map((path) => [path, 'theirs()\ntwo()\nthree()\n'])), {
+    answer: ({ path }) => void (path === names.at(-1) && (typing ??= setInterval(type, 5))),
+  });
+  const result = await alice.coop('adopt', '--all', '--from', 'bob', '--no-deps');
+  clearInterval(typing);
+  assert.equal(result.code, 1, result.stdout);
+  assert.match(result.stderr, /f00\.ts changed during adoption/);
+  assert.match(readFileSync(join(alice.clone, 'f00.ts'), 'utf8'), /^one\(\)\ntwo\(\)\nthree\(\)\n(typed\(\)\n)+$/);
+  assert.equal(readFileSync(join(alice.clone, 'f01.ts'), 'utf8'), 'one()\ntwo()\nthree()\n');
+});
+
+test('coop adopt writes neither through a link nor a file that may hold secrets', { skip: process.platform === 'win32' && 'a link needs rights there' }, async (t) => {
+  const { alice, teammate } = await setup(t, { 'src/ok.ts': 'one()\n' });
+  const outside = join(alice.clone, '..', 'outside');
+  mkdirSync(outside);
+  symlinkSync(outside, join(alice.clone, 'linked'));
+  await teammate('bob', { 'src/ok.ts': 'two()\n', 'linked/x.ts': 'x()\n', 'config/secret.yaml': 'key: 1\n' });
+  const { code, stdout, stderr } = await alice.coop('adopt', '--all', '--from', 'bob', '--json');
+  assert.equal(code, 0, stderr);
+  const { files, skipped } = JSON.parse(stdout);
+  assert.deepEqual(files.map((file) => file.path), ['src/ok.ts']);
+  assert.deepEqual(skipped.map((file) => file.path).sort(), ['config/secret.yaml', 'linked/x.ts']);
+  assert.ok(!existsSync(join(outside, 'x.ts')) && !existsSync(join(alice.clone, 'config')));
 });
 
 test('after an edit, slow teammates are tried in the time of one, and one who does not answer hides nobody', async (t) => {
