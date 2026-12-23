@@ -307,7 +307,7 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
     ...(r.code === true ? { code: true } : {}),
     ...(builtOn ? { builtOn } : {}),
     ...(taking ? { taking } : {}),
-    version: typeof r.version === 'number' && Number.isFinite(r.version) ? r.version : 0,
+    version: Number.isSafeInteger(r.version) ? (r.version as number) : 0,
   };
 }
 
@@ -360,7 +360,7 @@ export function sanitizePlanUpdate(raw: unknown): PlanUpdate | null {
       .slice(0, LIMITS.maxPlanNodes)
       .map((n) => text(n, LIMITS.maxPathLength))
       .filter(Boolean),
-    version: typeof r.version === 'number' && Number.isFinite(r.version) ? r.version : 0,
+    version: Number.isSafeInteger(r.version) ? (r.version as number) : 0,
   };
 }
 
