@@ -75,7 +75,7 @@ import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConfl
 import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, goNeeds, importSpecifiers, landedShare, rustNeeds, siblingsOf, snapshotHash, typeNeeds } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
-  describeNote,
+  describeNotes,
   gateEdit,
   gatePlan,
   hitsOn,
@@ -125,6 +125,8 @@ const MAX_LOG_BYTES = 1024 * 1024;
 const MAX_PLAN_FILE_BYTES = 256 * 1024;
 const SEND_TIMEOUT_MS = 4_000;
 const NOTE_HISTORY = 50;
+/** The most teammates whose plans for files changed here are told at one tool call; the others are counted. */
+const MAX_PLANNERS_TOLD = 4;
 /** How often the whole repository is looked at again for the code graph, besides when HEAD moves. */
 const GRAPH_SYNC_MS = 5 * 60_000;
 const MAX_GRAPH_LIST = 40;
@@ -153,8 +155,9 @@ const DONE_AFTER_MS = 60_000;
 const MAX_MERGED_READ = 300;
 /** A session is kept from finishing at most this many times: an agent can always end its turn. */
 const MAX_STOP_HOLDS = 3;
-/** Everyone else in a team of five. shortcut: on a file more people share, only the first are tried; raise it once a trial per teammate costs less. */
+/** Everyone else in a team of five. On a file more people share, they take turns of TURN_MS. */
 const MAX_TRIAL_PEERS = 4;
+const TURN_MS = Number(process.env.COOP_TURN_MS) || 60_000;
 /** Bound the extra work per edit, even for one that imports hundreds of files. The end of a turn has time for MAX_STOP_TRIALS. */
 const MAX_IMPORT_SOURCES = 3;
 /** After a teammate took a file of this checkout to build on, this checkout does not build on theirs for this long, whatever their board says yet. */
@@ -578,6 +581,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Notes received and not yet shown to an agent in this checkout. */
   let inbox: Note[] = [];
   const noteHistory: (Note & { shown: boolean })[] = [];
+  /** Every note received by this process. */
+  const noteIds = new Set<string>();
   const awaitingSent = new Map<string, (result: SendResult) => void>();
   /** The team's recorded decisions, by id. Kept while the relay is down: they do not go stale in minutes. */
   const decisions = new Map<string, Decision>();
@@ -605,6 +610,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Both sides' state at the last trial, by `clientId|path`: the same state is not tried twice. */
   const triedAt = new Map<string, string>();
   const trialTimers = new Map<string, NodeJS.Timeout>();
+  /** On a file more teammates share than are tried at once: whose turn it is, since when, and when each last had one. */
+  const turns = new Map<string, { at: number; ids: string[]; had: Map<string, number> }>();
   const ownTouched = new Map<string, number>();
   /** The last trial asked for of each file. */
   const trialQueues = new Map<string, Promise<void>>();
@@ -727,8 +734,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return { clientId: from, user: files[0]?.user ?? '', files: files.map(({ path, hash }) => ({ path, hash })) };
     });
     const builtOn = first ? { ...first, ...(also.length ? { also } : {}) } : null;
-    const update = { branch: own.branch, what: currentWhat(), lights: own.lights, ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}) };
-    const body = JSON.stringify(update);
+    let update = { branch: own.branch, what: currentWhat(), lights: own.lights, ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}) };
+    let body = JSON.stringify(update);
+    // Too large for the relay: first without the declarations (the whole files are then assumed), then with fewer files.
+    const tooLarge = () => Buffer.byteLength(body) > LIMITS.maxMessageBytes - 1024;
+    if (tooLarge()) body = JSON.stringify((update = { ...update, lights: update.lights.map(({ symbols: _, ...light }) => light) }));
+    while (tooLarge() && update.lights.length) body = JSON.stringify((update = { ...update, lights: update.lights.slice(0, update.lights.length >> 1) }));
     if (body === lastPublished) return;
     if (relay.send({ t: 'presence', ...update, version: ++version })) lastPublished = body;
   };
@@ -871,6 +882,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         ownTouched.set(light.path, light.touchedAt);
       }
       for (const path of ownTouched.keys()) if (!files.includes(path)) ownTouched.delete(path);
+      for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
       lights.push(...intentLights(new Set(files)));
       const moved = branch !== own.branch;
       own = { branch, lights: lights.slice(0, LIMITS.maxLights) };
@@ -933,7 +945,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const light of own.lights) {
         if (light.kind !== 'edit' || !theirs.has(light.path)) continue;
         const before = previous?.lights.find((l) => l.kind === 'edit' && l.path === light.path)?.touchedAt;
-        if (before !== theirs.get(light.path) || !previous?.code) queueTrial(light.path);
+        if (before !== theirs.get(light.path) || !previous?.code) queueTrial(light.path, true);
       }
     }
     if (peer.online) {
@@ -953,11 +965,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
     // Someone now plans to change files this checkout already has unmerged work in: say so once.
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
-    const planned = peer.lights.filter((l) => l.kind === 'intent' && mine.has(l.path)).map((l) => l.path);
+    // By file: a plan of theirs that is carried out, or grows, is not news again for the rest of it.
+    const planned = peer.lights.filter((l) => l.kind === 'intent' && mine.has(l.path) && !noticeIds.has(`intent|${peer.clientId}|${l.path}`)).map((l) => l.path);
     if (planned.length > 0) {
+      for (const path of planned) noticeIds.add(`intent|${peer.clientId}|${path}`);
       const shown = planned.slice(0, 6).join(', ') + (planned.length > 6 ? ` and ${planned.length - 6} more` : '');
       addNotice(
-        `intent|${peer.clientId}|${planned.join(',')}`,
+        `intent|${peer.clientId}|${planned.length}|${planned.join(',')}`,
         `coop: ${peer.user} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
       );
     }
@@ -1034,7 +1048,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const acceptNote = (raw: Note): void => {
-    if (!raw || typeof raw.id !== 'string' || noteHistory.some((n) => n.id === raw.id)) return;
+    if (!raw || typeof raw.id !== 'string') return;
+    if (noteIds.has(raw.id)) {
+      // Told while the link was down, so the relay does not know.
+      if (!inbox.some((n) => n.id === raw.id)) relay?.send({ t: 'ack', ids: [raw.id] });
+      return;
+    }
+    noteIds.add(raw.id);
     const note: Note = {
       id: raw.id,
       from: sanitizeUser(raw.from) || 'someone',
@@ -1097,7 +1117,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         void rescan();
         break;
       case 'presence':
-        acceptPeer(message.peer);
+        if (message.without) {
+          const known = peers.get(message.peer?.clientId);
+          if (!known || !Array.isArray(message.without) || !Array.isArray(message.peer.lights)) break;
+          const lights = new Map(known.lights.map((light) => [light.nodeId, light]));
+          for (const id of message.without) lights.delete(id);
+          for (const light of message.peer.lights) lights.set(light?.nodeId, light);
+          acceptPeer({ ...message.peer, lights: [...lights.values()] });
+        } else acceptPeer(message.peer);
         break;
       case 'gone':
         peers.delete(message.clientId);
@@ -1105,7 +1132,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         missed.delete(message.clientId);
         break;
       case 'plan':
-        acceptPlan(message.plan);
+        acceptPlan(message.sameText ? { ...message.plan, text: plans.get(message.plan?.clientId)?.text ?? '' } : message.plan);
         break;
       case 'note':
         acceptNote(message.note);
@@ -1295,12 +1322,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     notices = notices.filter(isCurrent);
     const fresh = notices.filter((n) => !s.seen.has(`notice|${n.id}`));
     for (const n of fresh) s.seen.add(`notice|${n.id}`);
-    const lines = fresh.map((n) => n.text);
+    const planners = [...new Set(fresh.filter((n) => n.id.startsWith('intent|')).map((n) => n.id.split('|')[1]))];
+    const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
+    const lines = fresh.filter((n) => !n.id.startsWith('intent|') || !untold.has(n.id.split('|')[1])).map((n) => n.text);
+    if (untold.size) lines.push(`coop: ${untold.size} more teammate${untold.size === 1 ? ' plans' : 's plan'} to change files where you have unmerged changes: coop who`);
 
     if (inbox.length > 0) {
       const now = serverNow();
-      lines.push(...inbox.map((note) => describeNote(note, now)));
-      relay?.send({ t: 'ack', ids: inbox.map((note) => note.id) });
+      lines.push(describeNotes(inbox, now));
+      // The relay takes 200 at a time.
+      for (let i = 0; i < inbox.length; i += 200) relay?.send({ t: 'ack', ids: inbox.slice(i, i + 200).map((note) => note.id) });
       for (const note of inbox) {
         const kept = noteHistory.find((n) => n.id === note.id);
         if (kept) kept.shown = true;
@@ -1839,7 +1870,31 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
       if (light) found.push({ peer, light });
     }
-    return found.slice(0, max);
+    return found.length <= max ? found : onTurn(path, found);
+  };
+
+  /** Of more teammates on a file than are tried at once, those whose turn it is: the ones who have waited longest. */
+  const onTurn = (path: string, found: { peer: Presence; light: Light }[]): { peer: Presence; light: Light }[] => {
+    let turn = turns.get(path);
+    if (!turn) turns.set(path, (turn = { at: 0, ids: [], had: new Map() }));
+    const { had } = turn;
+    if (Date.now() - turn.at >= TURN_MS || found.filter(({ peer }) => turn.ids.includes(peer.clientId)).length < MAX_TRIAL_PEERS) {
+      turn.at = Date.now();
+      turn.ids = found.map(({ peer }) => peer.clientId).sort((a, b) => (had.get(a) ?? 0) - (had.get(b) ?? 0)).slice(0, MAX_TRIAL_PEERS);
+      for (const id of turn.ids) had.set(id, turn.at);
+    }
+    return found.filter(({ peer }) => turn.ids.includes(peer.clientId));
+  };
+
+  /** Whether a teammate on a crowded file, or this checkout, changed it after that teammate's last turn. */
+  const someoneWaits = (path: string): boolean => {
+    const mine = own.lights.find((light) => light.kind === 'edit' && light.path === path);
+    const sharing = sharingOn(path, Infinity);
+    if (!mine || sharing.length <= MAX_TRIAL_PEERS) return false;
+    return sharing.some(({ peer, light }) => {
+      const had = turns.get(path)?.had.get(peer.clientId);
+      return had === undefined || had + clockOffset < Math.max(light.touchedAt, mine.touchedAt);
+    });
   };
 
   /**
@@ -2039,20 +2094,26 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       .catch((error) => log(`trial merge of ${path} failed: ${String(error)}`))
       .finally(() => {
         if (trialQueues.get(path) === run) trialQueues.delete(path);
+        if (someoneWaits(path)) queueTrial(path, true);
       });
     trialQueues.set(path, run);
     return run;
   };
 
-  /** A trial soon, in the background: its outcome reaches the agents at their next tool call. */
-  const queueTrial = (path: string): void => {
-    if (!relay?.connected || trialTimers.has(path) || sharingOn(path).length === 0) return;
+  /**
+   * A trial soon, in the background: its outcome reaches the agents at their next tool call. `theirs`: for a
+   * teammate's change, which on a crowded file waits for the next turn: there someone is always changing it.
+   */
+  const queueTrial = (path: string, theirs = false): void => {
+    const crowd = theirs && sharingOn(path, Infinity).length > MAX_TRIAL_PEERS;
+    const timer = crowd ? `turn|${path}` : path;
+    if (!relay?.connected || trialTimers.has(timer) || sharingOn(path, Infinity).length === 0) return;
     trialTimers.set(
-      path,
+      timer,
       setTimeout(() => {
-        trialTimers.delete(path);
+        trialTimers.delete(timer);
         void trialsFor(path);
-      }, TRIAL_DEBOUNCE_MS),
+      }, crowd ? Math.max(TRIAL_DEBOUNCE_MS, (turns.get(path)?.at ?? 0) + TURN_MS - Date.now()) : TRIAL_DEBOUNCE_MS),
     );
   };
 
@@ -3154,7 +3215,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!config.server || config.serverProblem || !key) return;
       relay = new Relay(
         config.server,
-        { t: 'hello', v: PROTOCOL_VERSION, room: roomFor(key), token: config.token, clientId, user: config.user },
+        { t: 'hello', v: PROTOCOL_VERSION, room: roomFor(key), token: config.token, clientId, user: config.user, changes: true },
         {
           onMessage: onRelayMessage,
           onDown: () => {

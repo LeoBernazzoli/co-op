@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 import { connect } from 'node:tls';
-import type { ClientMessage, ServerMessage } from '@coop/protocol';
+import { LIMITS, type ClientMessage, type ServerMessage } from '@coop/protocol';
 
 /**
  * How a dead link is told from a quiet one: after `pingAfterMs` without a word from the relay it is
@@ -142,7 +142,13 @@ export class Relay {
   /** Returns false when the message could not be sent (not connected). */
   send(message: ClientMessage): boolean {
     if (!this.connected || this.socket?.readyState !== WebSocket.OPEN) return false;
-    this.socket.send(JSON.stringify(message));
+    const text = JSON.stringify(message);
+    // The relay would close the connection, and again after each reconnection.
+    if (Buffer.byteLength(text) > LIMITS.maxMessageBytes) {
+      this.handlers.log(`relay: a message (${message.t}) is too large to be sent`);
+      return false;
+    }
+    this.socket.send(text);
     return true;
   }
 

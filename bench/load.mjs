@@ -6,6 +6,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
 import { cpus } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -20,14 +21,16 @@ const { values } = parseArgs({
     sharing: { type: 'string', default: '3' },
     repos: { type: 'string', default: '1' },
     sessions: { type: 'string', default: '4' },
+    files: { type: 'string', default: '6' },
   },
 });
 const PEOPLE = Number(values.people);
 const REPOS = Number(values.repos);
 const SHARING = values.sharing === 'all' ? Infinity : Number(values.sharing);
 const SESSIONS = Number(values.sessions);
-if (![PEOPLE, REPOS, SESSIONS].every((n) => Number.isInteger(n) && n > 0) || !(SHARING >= 0) || PEOPLE / REPOS < 3) {
-  console.error('usage: node bench/load.mjs [--people 5] [--sharing 3|all] [--repos 1] [--sessions 4]   (three people or more per repository)');
+const CHANGED = Number(values.files);
+if (![PEOPLE, REPOS, SESSIONS, CHANGED].every((n) => Number.isInteger(n) && n > 0) || !(SHARING >= 0) || PEOPLE / REPOS < 3) {
+  console.error('usage: node bench/load.mjs [--people 5] [--sharing 3|all] [--repos 1] [--sessions 4] [--files 6]   (three people or more per repository)');
   process.exit(2);
 }
 
@@ -65,21 +68,21 @@ const sharedText = (n, change) => {
   return lines.join('\n');
 };
 
-const traffic = { messages: 0, bytes: 0, latency: [], refused: 0 };
+const traffic = { messages: 0, bytes: 0, wire: 0, latency: [], refused: 0 };
 /** Real checkouts' presence, as one simulated teammate after the other hears it. */
 let onRealPresence = () => {};
 
 /** Another developer's checkout, as the relay sees one. */
 function person(n, room, base, url, onShared) {
   const area = 1 + (n % (AREAS - 1));
-  const own = Array.from({ length: 6 }, (_, i) => `src/area-${area}/part-${i}.ts`);
+  const own = Array.from({ length: CHANGED }, (_, i) => `src/area-${area}/part-${i}.ts`);
   const files = onShared ? [SHARED, ...own] : own;
   const me = { user: `dev-${String(n).padStart(3, '0')}`, room, change: 0, ups: 0, asked: 0, notes: new Set(), decisions: 0, peers: 0, welcomeBytes: 0, connected: () => link.connected };
   const lights = files.map((path) => ({ nodeId: path, path, kind: 'edit', areas: [], symbols: path === SHARED ? ['routes'] : ['load0', 'step3_0'], touchedAt: Date.now() - 60_000 }));
-  const plan = { title: `Feature ${n}`, text: `# Feature ${n}\n\n${own.map((path) => `- change \`${path}\` so that it does what the ticket asks\n`).join('')}${'What is done where, and why, in a sentence or two. '.repeat(50)}`, nodes: own };
+  const plan = { title: `Feature ${n}`, text: `# Feature ${n}\n\n${own.slice(0, 6).map((path) => `- change \`${path}\` so that it does what the ticket asks\n`).join('')}${'What is done where, and why, in a sentence or two. '.repeat(50)}`, nodes: own.slice(0, 6) };
   const presence = () => link.send({ t: 'presence', branch: `feat/${n}`, what: `Build feature ${n}: the page, its data and the tests that go with them, as in the ticket`, lights, code: true, version: ++me.change });
-  const tasks = () => link.send({ t: 'plan', ...plan, tasks: own.map((path, i) => ({ text: `Change ${path}`, status: i < me.change % 6 ? 'completed' : 'pending' })), version: me.change });
-  const link = new Relay(url, { t: 'hello', v: PROTOCOL_VERSION, room, token: TOKEN, clientId: id(), user: me.user }, {
+  const tasks = () => link.send({ t: 'plan', ...plan, tasks: own.slice(0, 6).map((path, i) => ({ text: `Change ${path}`, status: i < me.change % 6 ? 'completed' : 'pending' })), version: me.change });
+  const link = new Relay(url, { t: 'hello', v: PROTOCOL_VERSION, room, token: TOKEN, clientId: id(), user: me.user, changes: true }, {
     onDown: () => {},
     log: () => {},
     onMessage: (message) => {
@@ -173,6 +176,7 @@ const world = await makeWorld(FILES, ['apart', 'shared']);
 const db = join(world.dir, 'relay.db');
 const dbBytes = () => ['', '-wal'].reduce((sum, end) => sum + (existsSync(db + end) ? statSync(db + end).size : 0), 0);
 let relay;
+let counter;
 const people = [];
 const devs = [];
 let ending = null;
@@ -181,16 +185,25 @@ const cleanup = () =>
     for (const one of people) one.stop();
     for (const dev of devs) await dev.stop();
     await relay?.kill();
+    counter?.close();
     world.cleanup();
   })());
 process.on('SIGINT', () => void cleanup().then(() => process.exit(130)));
 
 try {
   relay = await relayOn(0, db);
+  // Between the relay and the simulated checkouts, to count what really travels.
+  counter = createServer((socket) => {
+    const up = connect(relay.port, '127.0.0.1');
+    up.on('data', (chunk) => (traffic.wire += chunk.length));
+    socket.pipe(up).pipe(socket);
+    for (const [end, other] of [[socket, up], [up, socket]]) end.on('error', () => {}).on('close', () => other.destroy());
+  });
+  await new Promise((resolve) => counter.listen(0, '127.0.0.1', resolve));
   const base = (await git(world.clones.apart, 'rev-parse', 'HEAD')).trim();
   const home = roomFor(await repoKey(world.clones.apart));
   const rooms = [home, ...Array.from({ length: REPOS - 1 }, (_, i) => roomFor(`other-${i}`))];
-  for (let n = 0; n < PEOPLE - 2; n++) people.push(person(n, rooms[n % REPOS], base, relay.url, n % REPOS === 0 && n / REPOS < SHARING));
+  for (let n = 0; n < PEOPLE - 2; n++) people.push(person(n, rooms[n % REPOS], base, `ws://127.0.0.1:${counter.address().port}`, n % REPOS === 0 && n / REPOS < SHARING));
   const near = people.filter((one) => one.room === home);
   await waitFor(() => people.every((one) => one.ups), { timeoutMs: 30_000, what: 'everyone to connect' });
 
@@ -215,26 +228,27 @@ try {
   // Nobody works in the two real checkouts: what their daemons and the relay spend on the others' work.
   const pids = [relay.child.pid, ...devs.map((dev) => JSON.parse(readFileSync(join(dev.clone, '.git', 'coop', 'daemon.json'), 'utf8')).pid)];
   const before = await Promise.all(pids.map(usage));
-  Object.assign(traffic, { messages: 0, bytes: 0, latency: [] });
+  Object.assign(traffic, { messages: 0, bytes: 0, wire: 0, latency: [] });
   for (const one of people) one.asked = 0;
   const from = Date.now();
   await sleep(QUIET_MS);
   const after = await Promise.all(pids.map(usage));
   const seconds = (Date.now() - from) / 1000;
   const cpu = after.map((now, i) => ((100 * (now.seconds - before[i].seconds)) / seconds).toFixed(1));
-  const quiet = { messages: Math.round(traffic.messages / seconds), bytes: traffic.bytes / seconds, latency: [...traffic.latency], asked: Math.round((60 * people.reduce((sum, one) => sum + one.asked, 0)) / seconds) };
+  const quiet = { messages: Math.round(traffic.messages / seconds), bytes: traffic.bytes / seconds, wire: traffic.wire / seconds, latency: [...traffic.latency], asked: Math.round((60 * people.reduce((sum, one) => sum + one.asked, 0)) / seconds) };
 
   // A change in a real checkout, from the write to everyone hearing of it: the wait before a scan is in it.
   const reach = [];
   for (let i = 0; i < 5; i++) {
+    // Its daemon's clock is the relay's less the time its welcome took to arrive.
     const edit = own();
     const path = join(apart.clone, edit.file);
     const heard = new Map();
     const written = Date.now();
-    onRealPresence = (me, peer) => peer.user === 'apart' && peer.lights.some((light) => light.touchedAt >= written - 50) && !heard.has(me) && heard.set(me, Date.now() - written);
+    onRealPresence = (me, peer) => peer.user === 'apart' && peer.lights.some((light) => light.path === edit.file && light.touchedAt >= written - 1_000) && !heard.has(me) && heard.set(me, Date.now() - written);
     writeFileSync(path, readFileSync(path, 'utf8').replace(edit.old_string, () => edit.new_string));
     await apart.hook('PostToolUse', { session: 'reach', tool: 'Edit', file: edit.file });
-    await waitFor(() => heard.size === near.length, { what: 'everyone to hear of a change' });
+    await waitFor(() => heard.size === near.length, { timeoutMs: 30_000, what: 'everyone to hear of a change' });
     reach.push(Math.max(...heard.values()));
   }
 
@@ -290,6 +304,7 @@ try {
   rows.push(['a change reaches everyone, from the write, ms (median / p95)', spread(reach)]);
   rows.push(['relay: processor, memory', `${cpu[0]}%, ${memory[0]} MB`]);
   rows.push(['relay: messages sent and KB a second', `${quiet.messages}, ${kb(quiet.bytes)}`]);
+  rows.push(['relay: KB a second on the wire', `${kb(quiet.wire)}`]);
   rows.push(['daemon at rest, apart: processor, memory', `${cpu[1]}%, ${memory[1]} MB`]);
   rows.push(['daemon at rest, shared: processor, memory', `${cpu[2]}%, ${memory[2]} MB`]);
   rows.push(['code asked for at rest by the two, a minute', `${quiet.asked}`]);
