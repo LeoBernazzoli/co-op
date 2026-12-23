@@ -2,6 +2,7 @@ import './node.ts';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createSecureContext } from 'node:tls';
 import { parseArgs } from 'node:util';
 import { DEFAULT_PORT } from '@coop/protocol';
 import { openDatabase, People } from './access.ts';
@@ -36,7 +37,7 @@ the relay (env: COOP_ADDRESS); after install it is known. A relay started with a
   --help
 `;
 
-/** Both files, read now: a renewed pair is read again on SIGHUP. */
+/** Both files, read now, and known to load: a renewed pair is read again on SIGHUP. */
 function readTls(certPath: string, keyPath: string): TlsFiles {
   const read = (path: string, what: string) => {
     try {
@@ -45,7 +46,14 @@ function readTls(certPath: string, keyPath: string): TlsFiles {
       throw new Error(`cannot read the TLS ${what} ${path}: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
-  return { cert: read(certPath, 'certificate'), key: read(keyPath, 'key') };
+  const pair = { cert: read(certPath, 'certificate'), key: read(keyPath, 'key') };
+  try {
+    createSecureContext(pair);
+  } catch (error) {
+    // Node's own words are cryptic ("PEM routines::no start line").
+    throw new Error(`the TLS certificate and key do not load as a pair: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return pair;
 }
 
 /** Where teammates reach the relay: goes in front of the secret, as the first half of the invite. */
@@ -169,14 +177,7 @@ async function main(): Promise<void> {
     tls,
     log,
   }).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
-      throw new Error(`port ${port} is in use, perhaps by a relay that already runs: stop it, or choose another --port`);
-    }
-    // Node's own words for a pair that does not load are cryptic ("PEM routines::no start line").
-    if (tls && error instanceof Error && /PEM|key|cert|asn1|x509/i.test(error.message)) {
-      throw new Error(`the TLS certificate and key do not load as a pair: ${error.message}`);
-    }
-    throw error;
+    throw (error as NodeJS.ErrnoException).code === 'EADDRINUSE' ? new Error(inUse) : error;
   });
   const scheme = server.tls ? 'wss' : 'ws';
   console.log(`coop-server listening on ${scheme}://${host}:${server.port}`);

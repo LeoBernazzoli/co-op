@@ -128,6 +128,35 @@ test('install refuses what would not work, and leaves nothing behind', { skip },
   await refused(/options only/, 'relay');
 });
 
+test('an install that cannot work leaves the relay that runs as it is', { skip }, async (t) => {
+  const m = machine(t);
+  const port = await freePort();
+  assert.equal((await m.server('install', '--host', '127.0.0.1', '--port', port)).code, 0);
+  const settings = () => readFileSync(join(m.home, '.coop', 'service.json'), 'utf8');
+  const [before, pid] = [settings(), m.pid()];
+  const refused = async (pattern, ...args) => {
+    const { code, stderr } = await m.server('install', ...args);
+    assert.equal(code, 1);
+    assert.match(stderr, pattern);
+    assert.equal(settings(), before);
+    await waitFor(() => fetch(`http://127.0.0.1:${port}/health`).then((answer) => answer.ok, () => false), { what: 'the relay to answer' });
+  };
+  const listen = async (at, host) => {
+    const busy = createServer();
+    await new Promise((resolve, reject) => busy.once('error', reject).listen(at, host, resolve));
+    t.after(() => busy.close());
+    return String(busy.address().port);
+  };
+  await refused(/port \d+ is in use/, '--port', await listen(0, '127.0.0.1'));
+  writeFileSync(join(m.home, 'bad.pem'), 'not a certificate');
+  await refused(/do not load as a pair/, '--tls-cert', 'bad.pem', '--tls-key', 'bad.pem', '--address', 'wss://relay.example.com');
+  assert.equal(m.pid(), pid, 'it was not even stopped');
+
+  // The same port on another address: only known once the relay, which may hold it itself, is stopped.
+  await listen(Number(port), '::1');
+  await refused(/port \d+ is in use/, '--host', '::1');
+});
+
 test("each platform's file says what to run, whatever the paths hold", () => {
   const command = ['/opt/n ode/bin/node', '/home/a"b\\c/%h/$HOME/<&>.cjs', '--port', '7667'];
   assert.match(systemdUnit(command), /^ExecStart="\/opt\/n ode\/bin\/node" "\/home\/a\\"b\\\\c\/%%h\/\$\$HOME\/<&>\.cjs" "--port" "7667"$/m);

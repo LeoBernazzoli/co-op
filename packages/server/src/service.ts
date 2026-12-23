@@ -162,9 +162,16 @@ export async function install(settings: ServiceSettings & { host: string; port: 
   for (const [name, value] of Object.entries(settings)) if (name !== 'address' && value) command.push(`--${name}`, value);
   if (command.some((part) => /[\u0000-\u001f]/.test(part))) throw new Error('a path with a line break or a control character cannot be put in a service');
 
-  if (existsSync(file)) stop();
-  if (!(await until(() => isFree(settings.host, Number(settings.port)), 5_000))) {
-    throw new Error(`port ${settings.port} is in use, perhaps by a relay started by hand: stop that first, or choose another --port, then run install again`);
+  const installed = existsSync(file);
+  const free = () => isFree(settings.host, Number(settings.port));
+  const inUse = new Error(`port ${settings.port} is in use, perhaps by a relay started by hand: stop that first, or choose another --port, then run install again`);
+  // On the port it has now, the service itself is what answers.
+  if (installed && installedSettings().port !== settings.port && !(await free())) throw inUse;
+  if (installed) stop();
+  if (!(await until(free, 5_000))) {
+    // Nothing was written yet: the service goes on as it was.
+    if (installed) await start(file);
+    throw inUse;
   }
   mkdirSync(folder(), { recursive: true, mode: 0o700 });
   const program = realpathSync(process.argv[1]!);
