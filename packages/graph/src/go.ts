@@ -303,8 +303,10 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
     for (const member of named(type.type === 'struct_type' ? named(type)[0] : type.type === 'interface_type' ? type : null)) {
       const names = field(member, 'name');
       const memberType = member.childForFieldName('type');
-      if (member.type === 'method_elem') add(`${name}.${names[0]?.text}`, 'method', member, inner(member), result(member));
-      else if (names.length && memberType) for (const id of names) add(`${name}.${id.text}`, 'field', member, inner(memberType), own(spec, memberType.text));
+      if (member.type === 'method_elem') {
+        add(`${name}.${names[0]?.text}`, 'method', member, inner(member), result(member));
+        if (check === 'exports') (info.signatures ??= new Map()).set(`${name}.${names[0]?.text}`, { params: required(member), props: null });
+      } else if (names.length && memberType) for (const id of names) add(`${name}.${id.text}`, 'field', member, inner(memberType), own(spec, memberType.text));
       else {
         open = true;
         const embedded = goType(memberType?.text ?? '');
