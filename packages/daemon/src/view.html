@@ -463,6 +463,7 @@ function renderDiagram() {
   for (const old of stage.querySelectorAll('.card, .empty')) old.remove();
   svg.replaceChildren();
   rowEls = [];
+  hovered = null;
   edgeEls = [];
   const { nodes, edges, people, now } = state;
 
