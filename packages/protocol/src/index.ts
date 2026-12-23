@@ -266,9 +266,20 @@ export type ServerMessage =
   /** `reason`: with the code `auth`, on a relay with invites: `unknown` or `removed`. */
   | { t: 'error'; code: string; message: string; reason?: string };
 
-function text(value: unknown, max: number): string {
-  // Control characters are stripped: this text ends up inside another agent's context.
-  return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max) : '';
+/**
+ * Characters that do not show, those that turn the direction of the text included. Kept where they are part of
+ * what is read: in an emoji, and one joiner after a letter of a script that needs them (Arabic, those of India).
+ * shortcut: flags of regions (England's) and Mongolian variants lose theirs, keep them if someone misses them.
+ */
+const INVISIBLE =
+  /(?!(?<=\p{Extended_Pictographic}\ufe0f?|\p{Emoji_Modifier})\u200d(?=\p{Extended_Pictographic})|(?<=\p{Extended_Pictographic})[\ufe0e\ufe0f]|\ufe0f(?=\u20e3)|(?<=(?![\p{Script=Latin}\p{Default_Ignorable_Code_Point}])[\p{L}\p{M}])[\u200c\u200d])[\p{Default_Ignorable_Code_Point}\ufff9-\ufffb]/gu;
+
+/** Text from another machine without what does not show in it: it ends up inside an agent's context. Tabs and line breaks stay. */
+export const visible = (value: string): string => value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').replace(INVISIBLE, '');
+
+/** The same on one line. */
+export function text(value: unknown, max: number): string {
+  return typeof value === 'string' ? visible(value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')).trim().slice(0, max) : '';
 }
 
 /** Clamp an untrusted presence update to the protocol limits. Returns null when it is malformed. */
@@ -338,7 +349,7 @@ export function sanitizeUser(raw: unknown): string {
 
 /** Like `text`, but keeps line breaks: plans are documents. */
 function document(value: unknown, max: number): string {
-  return typeof value === 'string' ? value.replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, ' ').slice(0, max) : '';
+  return typeof value === 'string' ? visible(value).slice(0, max) : '';
 }
 
 export function sanitizePlanUpdate(raw: unknown): PlanUpdate | null {

@@ -1,10 +1,10 @@
 /** Talking to the checkout's daemon from a short-lived process (a hook or a CLI command). */
 import { spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { BUILD } from './config.ts';
 import type { DaemonState } from './daemon.ts';
-import { logPath, placeOf, stateDir, statePath, type Repo } from './repo.ts';
+import { logPath, makeStateDir, placeOf, statePath, type Repo } from './repo.ts';
 
 /** The daemon serving this checkout; null when there is none, or the file came with a copy and names another checkout's. */
 export function readState(repo: Repo): DaemonState | null {
@@ -111,8 +111,8 @@ function serves(build: string): boolean {
 }
 
 function spawnDaemon(repo: Repo, script: string, origin: Origin): void {
-  mkdirSync(stateDir(repo), { recursive: true });
-  const out = openSync(logPath(repo), 'a');
+  makeStateDir(repo);
+  const out = openSync(logPath(repo), 'a', 0o600);
   spawn(process.execPath, [script, 'daemon', '--root', repo.root, '--origin', origin], {
     cwd: repo.root,
     detached: true,

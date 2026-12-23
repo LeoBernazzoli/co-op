@@ -60,10 +60,22 @@ function startGit(args: string[], options: ExecFileOptions, done: (error: ExecFi
   child.stdin?.end(input);
 }
 
-function git(root: string, args: string[]): Promise<string> {
+/**
+ * `core.fsmonitor` can name a program, which git runs at every look at the working tree: co-op's git never does.
+ * git's own monitor (`true`) stays on: without it a look at 100,000 files takes up to four times as long.
+ * Asked once: a process works on one checkout.
+ */
+let monitor: Promise<string> | null = null;
+const settings = async (root: string): Promise<string[]> => {
+  monitor ??= new Promise((resolve) => runGit(['-C', root, 'config', '--type=bool', '--get', 'core.fsmonitor'], { timeout: 15_000 }, (error, stdout) => resolve(!error && stdout.trim() === 'true' ? 'true' : 'false')));
+  return ['-C', root, '-c', 'core.quotePath=false', '-c', `core.fsmonitor=${await monitor}`];
+};
+
+async function git(root: string, args: string[]): Promise<string> {
+  const before = await settings(root);
   return new Promise((resolve, reject) => {
     runGit(
-      ['-C', root, '-c', 'core.quotePath=false', ...args],
+      [...before, ...args],
       {
         maxBuffer: 32 * 1024 * 1024,
         timeout: 15_000,
@@ -87,10 +99,11 @@ export interface GitResult {
  * Run git and report rather than throw. `input` goes to its stdin; `env` is
  * added to the environment (an index of its own, a fixed identity).
  */
-export function gitResult(root: string, args: string[], options: { input?: string; env?: Record<string, string>; timeoutMs?: number } = {}): Promise<GitResult> {
+export async function gitResult(root: string, args: string[], options: { input?: string; env?: Record<string, string>; timeoutMs?: number } = {}): Promise<GitResult> {
+  const before = await settings(root);
   return new Promise((resolve) => {
     runGit(
-      ['-C', root, '-c', 'core.quotePath=false', ...args],
+      [...before, ...args],
       { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 30_000, env: { ...process.env, ...options.env } },
       (error, stdout, stderr) => resolve({ code: error ? (typeof error.code === 'number' ? error.code : -1) : 0, stdout, stderr }),
       options.input,
@@ -374,10 +387,22 @@ export const baseCommit = async (root: string, head?: Promise<string | null>): P
 /** The main branch, or the develop this checkout forked from, as last seen on the remote; else the local one. */
 export const mainRef = async (root: string): Promise<string | null> => (await trunkOf(root))?.ref ?? null;
 
-/** Every tracked path that differs from `base` in the working tree, committed or not; null when git cannot tell. */
-export async function changedFiles(root: string, base: string): Promise<string[] | null> {
-  const out = await tryGit(root, ['diff', '--name-only', '--no-renames', '-z', base, '--']);
-  return out === null ? null : splitNul(out).sort();
+/**
+ * Every tracked path that differs from `base` in the working tree, committed or not; null when git cannot tell.
+ * `gone`: those of them that git has as deleted, even where a file it ignores is still on disk.
+ */
+export async function changedFiles(root: string, base: string): Promise<{ files: string[]; gone: string[] } | null> {
+  const out = await tryGit(root, ['diff', '--name-status', '--no-renames', '-z', base, '--']);
+  if (out === null) return null;
+  const fields = splitNul(out);
+  const files = fields.filter((_, i) => i % 2 === 1);
+  return { files: files.sort(), gone: fields.filter((_, i) => fields[i - 1] === 'D' && i % 2 === 1) };
+}
+
+/** Whether git ignores `path` and does not have it in its index; null when git cannot tell. */
+export async function isIgnored(root: string, path: string): Promise<boolean | null> {
+  const { code } = await gitResult(root, ['check-ignore', '-q', '--', path]);
+  return code === 0 ? true : code === 1 ? false : null;
 }
 
 /** Whether a merge, rebase or cherry-pick left conflicts in `path` that are not resolved yet, by git's index. */

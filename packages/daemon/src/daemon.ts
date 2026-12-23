@@ -8,7 +8,7 @@
  * therefore never touch the network themselves.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -24,6 +24,7 @@ import {
   sanitizeUser,
   type CodeReply,
   type CodeRequest,
+  text as cleanText,
   type Decision,
   type Light,
   type Note,
@@ -57,6 +58,7 @@ import {
   headCommit,
   hunksBetween,
   isClean,
+  isIgnored,
   knownFiles,
   isUnmerged,
   mainRef,
@@ -75,6 +77,7 @@ import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConfl
 import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, goNeeds, importSpecifiers, landedShare, madeOf, rustNeeds, siblingsOf, snapshotHash, typeNeeds } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
+  branchName,
   describeNotes,
   gateEdit,
   gatePlan,
@@ -93,6 +96,9 @@ import {
   noteTeam,
   noteTrial,
   noteUntried,
+  personName,
+  quoted,
+  safeName,
   shellName,
   shellPath,
   trialCount,
@@ -107,7 +113,7 @@ import {
 } from './policy.ts';
 import { Relay } from './relay.ts';
 import { buildViewGraph, type ViewGraph, type ViewPerson } from './view.ts';
-import { clientIdPath, clientPlacePath, lockPath, logPath, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
+import { clientIdPath, clientPlacePath, lockPath, logPath, makeStateDir, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
 import type { ToolCall } from './translate.ts';
 
 const IDLE_EXIT_MS = 30 * 60_000;
@@ -165,8 +171,14 @@ const MAX_IMPORT_SOURCES = 3;
 /** After a teammate took a file of this checkout to build on, this checkout does not build on theirs for this long, whatever their board says yet. */
 const GAVE_RECENTLY_MS = 60_000;
 const ADOPTED_CHECK_DEBOUNCE_MS = 600;
-/** Never written into a working tree from another machine: hidden files and directories, and files an agent reads as instructions. */
-const NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md)(\/|$)/i;
+/**
+ * Never written into a working tree from another machine: hidden files and directories, and what the agents co-op
+ * supports read as instructions or settings outside of those (Amp's `AGENT.md`, Codex's override, Claude Code's
+ * `REVIEW.md`, Antigravity's folders, OpenCode's settings).
+ */
+const NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS?\.md|AGENTS\.override\.md|GEMINI\.md|REVIEW\.md|_agents?|opencode\.jsonc?)(\/|$)/i;
+/** What Windows takes for another file than it says: a stream (`a:b`), a short name (`GIT~1`), a dot or a space at the end. */
+const OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 /** Everyone else in a team of five, on 50 files each. */
 const MAX_THEIR_VERSIONS = 200;
 /** And this much text in all, which 200 files of `maxCodeBytes` never reach. */
@@ -177,7 +189,7 @@ const MAX_STEPS_BYTES = 24 * 1024 * 1024;
 /** That the relay's limit on code requests is reached is said this often. */
 const LIMIT_SAID_MS = 60 * 60_000;
 
-const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+export const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
 /** What Claude Code sends a hook on stdin (only the fields used here). */
 export interface HookInput {
@@ -517,8 +529,8 @@ function loadClientId(repo: Repo, place: string): string {
   }
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
     id = randomBytes(12).toString('hex');
-    writeFileSync(clientIdPath(repo), id);
-    writeFileSync(clientPlacePath(repo), place);
+    writeFileSync(clientIdPath(repo), id, { mode: 0o600 });
+    writeFileSync(clientPlacePath(repo), place, { mode: 0o600 });
     return id;
   }
   try {
@@ -526,7 +538,7 @@ function loadClientId(repo: Repo, place: string): string {
     return madeFor === place ? id : createHash('sha256').update(`${id}:${place}`).digest('hex').slice(0, 24);
   } catch {
     // An id made by an older version, which did not note the folder: it is taken to belong here.
-    writeFileSync(clientPlacePath(repo), place);
+    writeFileSync(clientPlacePath(repo), place, { mode: 0o600 });
     return id;
   }
 }
@@ -555,14 +567,14 @@ function readBody(req: IncomingMessage): Promise<string> {
 const isSystemPrompt = (prompt: string): boolean => /^\s*<[a-z]+(-[a-z]+)+>/.test(prompt);
 
 export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
-  mkdirSync(stateDir(repo), { recursive: true });
+  makeStateDir(repo);
   // A healthy daemon already serves this checkout (its lock is old, so the lock alone cannot tell).
   if (await ping(repo, 500)) return;
   if (!acquireLock(repo)) return;
 
   const log = (line: string) => {
     try {
-      appendFileSync(logPath(repo), `${new Date().toISOString()} ${line}\n`);
+      appendFileSync(logPath(repo), `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
     } catch {
       // Logging must never take the daemon down.
     }
@@ -739,7 +751,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const taken = stack.adopted(own.branch);
     const [first, ...also] = [...new Set(taken.map((item) => item.from))].map((from) => {
       const files = taken.filter((item) => item.from === from);
-      return { clientId: from, user: files[0]?.user ?? '', files: files.map(({ path, hash }) => ({ path, hash })) };
+      return { clientId: from, user: asSent(files[0]?.user ?? ''), files: files.map(({ path, hash }) => ({ path, hash })) };
     });
     const builtOn = first ? { ...first, ...(also.length ? { also } : {}) } : null;
     let update = { branch: own.branch, what: currentWhat(), lights: own.lights, ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}) };
@@ -804,7 +816,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** The last scan's answer from `git diff`, and what it holds for. */
-  let diffed: { key: string; files: string[]; hunks: Map<string, FileHunks> } | null = null;
+  let diffed: { key: string; files: string[]; gone: Set<string>; hunks: Map<string, FileHunks> } | null = null;
 
   const scanOnce = async (): Promise<void> => {
     try {
@@ -819,8 +831,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Nothing changed since the last scan, by git's own signs: neither did the differences.
       const key = `${base}\n${state}`;
       const known = diffed?.key === key ? diffed : null;
-      const tracked = known || !base ? [] : await changedFiles(repo.root, base);
-      let files = known?.files ?? [...new Set([...(tracked ?? []), ...untracked.sort()])];
+      const tracked = known || !base ? { files: [], gone: [] } : await changedFiles(repo.root, base);
+      let files = known?.files ?? [...new Set([...(tracked?.files ?? []), ...untracked.sort()])];
+      // Deleted to git. What is on disk there all the same is ignored, or behind a link: nothing is told of it.
+      const gone = known?.gone ?? new Set(tracked?.gone);
+      for (const path of untracked) gone.delete(path);
       const cut = files.length > LIMITS.maxLights;
       if (cut) {
         if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first`);
@@ -828,7 +843,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       wasCut = cut;
       const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>());
-      diffed = tracked && read && !cut ? { key, files, hunks: read } : null;
+      diffed = tracked && read && !cut ? { key, files, gone, hunks: read } : null;
       const hunks = new Map(read);
       const taken = stack.adopted(branch);
       if (taken.length > 0) {
@@ -855,6 +870,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           await code.sync();
         }
         for (const path of files) {
+          if (gone.has(path) ? existsSync(join(repo.root, path)) : !isInside(path)) continue;
           const names = await code.changedSymbols(path, base, hunks.get(path));
           if (names) symbols.set(path, names);
         }
@@ -865,6 +881,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // an agent's Edit, a shell command, or the developer's editor.
         let modified: number;
         try {
+          if (gone.has(path)) throw new Error('deleted');
           modified = statSync(join(repo.root, path)).mtimeMs;
           deletedAt.delete(path);
         } catch {
@@ -937,13 +954,24 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     notices.push({ id, text, at: Date.now(), hold });
   };
 
+  /** Names that are shown in another form than the relay knows them by: see `personName`. */
+  const namesSent = new Map<string, string>();
+  const person = (raw: unknown): string => {
+    const sent = sanitizeUser(raw);
+    const name = personName(sent);
+    if (name !== sent) namesSent.set(name.toLowerCase(), sent);
+    return name;
+  };
+  const asSent = (name: string): string => namesSent.get(name.trim().toLowerCase()) ?? name;
+  const named = (on: BuiltOn): BuiltOn => ({ ...on, user: person(on.user), ...(on.also ? { also: on.also.map(named) } : {}) });
+
   const acceptPeer = (raw: Presence): void => {
     if (!raw || raw.clientId === clientId) return;
     // Never trust what comes off the wire, even from our own server.
     const update = sanitizePresenceUpdate(raw);
-    const user = sanitizeUser(raw.user);
+    const user = person(raw.user);
     if (!update || !user || typeof raw.clientId !== 'string') return;
-    const peer: Presence = { ...update, clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0 };
+    const peer: Presence = { ...update, branch: branchName(update.branch), ...(update.builtOn ? { builtOn: named(update.builtOn) } : {}), clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0 };
     const previous = peers.get(peer.clientId);
     peers.set(peer.clientId, peer);
 
@@ -977,7 +1005,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const planned = peer.lights.filter((l) => l.kind === 'intent' && mine.has(l.path) && !noticeIds.has(`intent|${peer.clientId}|${l.path}`)).map((l) => l.path);
     if (planned.length > 0) {
       for (const path of planned) noticeIds.add(`intent|${peer.clientId}|${path}`);
-      const shown = planned.slice(0, 6).join(', ') + (planned.length > 6 ? ` and ${planned.length - 6} more` : '');
+      const shown = planned.slice(0, 6).map(safeName).join(', ') + (planned.length > 6 ? ` and ${planned.length - 6} more` : '');
       addNotice(
         `intent|${peer.clientId}|${planned.length}|${planned.join(',')}`,
         `coop: ${peer.user} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
@@ -1037,7 +1065,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!mine || !own.branch) return;
     const news = stack.confirm(own.branch, peer.clientId, mine.files);
     if (news.length === 0) return;
-    const shown = news.slice(0, 4).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
+    const shown = news.slice(0, 4).map(safeName).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
     addNotice(
       `builder|${peer.clientId}|${news.join(',')}`,
       `coop: ${peer.user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. ` +
@@ -1049,7 +1077,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const acceptPlan = (raw: PeerPlan): void => {
     if (!raw || raw.clientId === clientId || typeof raw.clientId !== 'string') return;
     const update = sanitizePlanUpdate(raw);
-    const user = sanitizeUser(raw.user);
+    const user = person(raw.user);
     if (!update || !user) return;
     if (!update.title && !update.text) plans.delete(raw.clientId);
     else plans.set(raw.clientId, { ...update, clientId: raw.clientId, user, updatedAt: Number(raw.updatedAt) || 0 });
@@ -1065,11 +1093,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     noteIds.add(raw.id);
     const note: Note = {
       id: raw.id,
-      from: sanitizeUser(raw.from) || 'someone',
+      from: person(raw.from) || 'someone',
       fromClientId: String(raw.fromClientId ?? ''),
-      to: sanitizeUser(raw.to) || '@all',
-      about: String(raw.about ?? '').slice(0, LIMITS.maxPathLength),
-      text: String(raw.text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, LIMITS.maxNoteLength),
+      to: person(raw.to) || '@all',
+      about: cleanText(raw.about, LIMITS.maxPathLength),
+      text: cleanText(raw.text, LIMITS.maxNoteLength),
       at: Number(raw.at) || serverNow(),
     };
     inbox.push(note);
@@ -1080,7 +1108,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const acceptDecision = (raw: Decision): void => {
     const fields = sanitizeDecisionFields(raw);
     if (!fields) return;
-    decisions.set(fields.id, { ...fields, author: sanitizeUser(raw.author) || 'someone', authorClientId: String(raw.authorClientId ?? ''), at: Number(raw.at) || serverNow() });
+    decisions.set(fields.id, { ...fields, author: person(raw.author) || 'someone', authorClientId: String(raw.authorClientId ?? ''), at: Number(raw.at) || serverNow() });
   };
 
   const onRelayMessage = (message: ServerMessage): void => {
@@ -1092,12 +1120,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         decisions.delete(String(message.id));
         break;
       case 'decided':
-        awaitingDecided.get(message.id)?.(message.error);
+        awaitingDecided.get(message.id)?.(cleanText(message.error, 300));
         break;
       case 'code-request': {
         const request = sanitizeCodeRequest(message);
         if (request && typeof message.from === 'string') {
-          void answerCode(message.from, sanitizeUser(message.user) || 'someone', request).catch((error) => log(`code request failed: ${String(error)}`));
+          void answerCode(message.from, person(message.user) || 'someone', request).catch((error) => log(`code request failed: ${String(error)}`));
         }
         break;
       }
@@ -1105,7 +1133,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const answer = sanitizeCodeReply(message);
         const waiting = answer ? awaitingCode.get(answer.id) : undefined;
         // Only the checkout that was asked may answer.
-        if (answer && waiting && waiting.from === message.from) waiting.done(answer);
+        // Why not, in their words; what the relay refuses comes without a name.
+        if (answer && waiting && waiting.from === message.from) waiting.done(answer.ok || !message.user ? answer : { ...answer, error: `${person(message.user)}'s checkout says ${quoted(answer.error)}` });
         // Too late for whoever asked, but they answer again.
         else if (answer && !waiting) heardFrom(message.from);
         break;
@@ -1146,14 +1175,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         acceptNote(message.note);
         break;
       case 'sent':
-        awaitingSent.get(message.id)?.({ ok: !message.error, online: message.online, error: message.error });
+        awaitingSent.get(message.id)?.({ ok: !message.error, online: message.online, error: cleanText(message.error, 300) });
         break;
       case 'overlap': {
-        const user = sanitizeUser(message.user) || 'another developer';
-        const path = String(message.path).slice(0, LIMITS.maxPathLength);
+        const user = person(message.user) || 'another developer';
+        const path = cleanText(message.path, LIMITS.maxPathLength);
         addNotice(
           `overlap|${message.clientId}|${path}`,
-          `coop: ${user}'s agent was told you are changing ${path} and is editing it anyway. ` +
+          `coop: ${user}'s agent was told you are changing ${safeName(path)} and is editing it anyway. ` +
             `Expect a merge conflict there; tell your user if it matters.`,
           true,
         );
@@ -1310,7 +1339,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       };
       const timer = setTimeout(() => done({ ok: false, online: 0, error: 'the relay did not answer' }), SEND_TIMEOUT_MS);
       awaitingSent.set(id, done);
-      if (!relay?.send({ t: 'note', id, to, about, text })) done({ ok: false, online: 0, error: 'not connected to the relay' });
+      if (!relay?.send({ t: 'note', id, to: asSent(to), about, text })) done({ ok: false, online: 0, error: 'not connected to the relay' });
     });
   };
 
@@ -1637,6 +1666,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   const digest = (text: string): string => createHash('sha1').update(text).digest('base64url');
 
+  /** Whether `path` is where it says, and not somewhere else through a linked file or folder. */
+  const isInside = (path: string): boolean => repoRelative(repo, join(repo.root, path)) === path;
+
   /** This checkout's copy of a file: its text, null when it is not there, or why it cannot be used. */
   const readOwn = (path: string): { text: string | null } | { error: string } => {
     const full = join(repo.root, path);
@@ -1644,6 +1676,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Never through a link: it could lead out of the repository.
       const stat = lstatSync(full);
       if (!stat.isFile()) return { error: 'not a regular file' };
+      if (!isInside(path)) return { error: 'behind a linked folder' };
       if (stat.size > (isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxCodeBytes)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
       const text = readFileSync(full, 'utf8');
       return text.includes('\0') ? { error: 'a binary file' } : { text };
@@ -1669,8 +1702,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
     if (!own.lights.some((light) => light.kind === 'edit' && light.path === request.path)) return send({ error: `${me} has no unmerged change to ${request.path}` });
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
-    const disk = readOwn(request.path);
-    if ('error' in disk) return send({ error: `${me}'s ${request.path} is ${disk.error}` });
+    const onDisk = readOwn(request.path);
+    if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
+    const ignored = await isIgnored(repo.root, request.path);
+    if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored` });
+    // Taken out of git and still on disk: to the branch it is deleted, and what is on disk stays here.
+    const disk = ignored ? { text: null } : onDisk;
     // On disk it holds conflict markers, or half of each side: nobody's version.
     if (await isUnmerged(repo.root, request.path)) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
     const base = (await baseCommit(repo.root)) ?? '';
@@ -1848,7 +1885,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (files.get(light.path)?.touchedAt !== light.touchedAt) files.set(light.path, { touchedAt: light.touchedAt, again: 0 });
         askAgainLater(peer.clientId);
       }
-      if (!answer.ok && answer.error.startsWith('limit reached') && Date.now() - limitSaidAt > LIMIT_SAID_MS) {
+      if (!answer.ok && answer.error.includes('limit reached') && Date.now() - limitSaidAt > LIMIT_SAID_MS) {
         limitSaidAt = Date.now();
         log(`the relay refused a request for ${peer.user}'s ${light.path}: ${answer.error}`);
         addNotice(`limit|${limitSaidAt}`, "coop: the relay's hourly limit on requests for teammates' code is reached. Until it frees up, some edits here are not tried against teammates' latest versions, so a conflict with them may go unsaid. `coop who` still shows who is changing what.");
@@ -2489,10 +2526,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Why coop will not write `path` into this working tree from another machine; null when it may. */
   const unsafeToWrite = (path: string): string | null => {
     if (!path || path.startsWith('/') || path.includes('\\') || path.split('/').some((part) => part === '' || part === '.' || part === '..')) return 'is not a path inside this repository';
-    if (NEVER_ADOPTED.test(path)) return 'is a hidden file or one an agent reads as instructions: coop never writes those from another machine';
+    if (OTHER_ON_WINDOWS.test(path)) return 'has a name that Windows reads as another one: coop never writes those from another machine';
+    // As a Mac's disk compares names: `ſ` is an `s` to it.
+    if (NEVER_ADOPTED.test(path.normalize('NFKC'))) return 'is a hidden file or one an agent reads as instructions: coop never writes those from another machine';
     if (secretFile(path)) return 'looks like it holds secrets: coop never writes it';
     // Through a linked directory the file would land somewhere else.
-    if (repoRelative(repo, join(repo.root, path)) !== path) return 'leads out of this repository through a link';
+    if (!isInside(path)) return 'leads out of this repository through a link';
     try {
       if (!lstatSync(join(repo.root, path)).isFile()) return 'is not a regular file here';
     } catch {
@@ -2512,7 +2551,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
   const movedNote = (peer: Presence, path: string): string => {
     const place = movedTo(peer, path);
-    return place ? ` Their branch has ${place}.` : '';
+    return place ? ` Their branch has ${safeName(place)}.` : '';
   };
 
   /** Why `path` cannot be taken from that teammate because it is here from another one; null when it can. */
@@ -2678,7 +2717,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (got.has(path) || skipped.some((item) => item.path === path)) continue;
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who);
         // A file git ignores here would be written where no diff and no commit ever shows it.
-        const ignored = (await gitResult(repo.root, ['check-ignore', '-q', '--', path])).code === 0;
+        const ignored = await isIgnored(repo.root, path);
         const problem = unsafeToWrite(path) ?? (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ?? takenElsewhere(peer, path);
         if (problem && named) return fail(`${path} ${problem}`, who);
         if (problem) {
@@ -3367,17 +3406,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         else if (route === 'POST /show') {
           const body = JSON.parse(await readBody(req)) as { node?: unknown; from?: unknown; diff?: unknown };
-          reply(res, await showCode(String(body.node ?? ''), sanitizeUser(body.from), body.diff === true));
+          reply(res, await showCode(String(body.node ?? ''), person(body.from), body.diff === true));
         } else if (route === 'POST /merge-check') {
           const body = JSON.parse(await readBody(req)) as { path?: unknown; from?: unknown };
-          reply(res, await mergeCheck(String(body.path ?? ''), sanitizeUser(body.from)));
+          reply(res, await mergeCheck(String(body.path ?? ''), person(body.from)));
         } else if (route === 'POST /adopt') {
           const body = JSON.parse(await readBody(req)) as { paths?: unknown; from?: unknown; deps?: unknown; drop?: unknown; all?: unknown };
           const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path): path is string => typeof path === 'string').slice(0, LIMITS.maxAdopted);
-          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt(paths, sanitizeUser(body.from), body.deps !== false, body.all === true));
+          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt(paths, person(body.from), body.deps !== false, body.all === true));
         } else if (route === 'POST /restack') {
           const body = JSON.parse(await readBody(req)) as { onto?: unknown; landed?: unknown; whose?: unknown };
-          reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true, sanitizeUser(body.whose)));
+          reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true, person(body.whose)));
         } else if (route === 'GET /diff') {
           reply(res, await ownDiff(url.searchParams.get('stat') === '1'));
         } else if (route === 'GET /stack') {

@@ -20,6 +20,7 @@ import { goPackage, packageFolder, pythonModule, resolveAmong, type Aliases } fr
 import { LIMITS, isSnapshotHash, type Light } from '@coop/protocol';
 import { writeBatch, type FileWrite } from './file-batch.ts';
 import { commitWithFiles, setRef } from './git.ts';
+import { personName } from './policy.ts';
 import { stateDir, type Repo } from './repo.ts';
 
 /** The name of an exact text: what both sides quote to say "this version". */
@@ -120,7 +121,7 @@ export class Stack {
             hash,
             baseHash: isSnapshotHash(r.baseHash) ? r.baseHash : hash,
             from: r.from,
-            user: r.user as string,
+            user: personName(r.user as string),
             at: Number(r.at) || 0,
             added: r.added === true,
             fork: typeof r.fork === 'string' ? r.fork : '',
@@ -130,7 +131,7 @@ export class Stack {
         const served: Served[] = [];
         for (const item of Array.isArray(raw.served) ? raw.served : []) {
           const r = entry(item);
-          if (r && typeof r.to === 'string') served.push({ path: r.path as string, hash: r.hash as string, to: r.to, user: r.user as string, at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, under: hashes(r.under) });
+          if (r && typeof r.to === 'string') served.push({ path: r.path as string, hash: r.hash as string, to: r.to, user: personName(r.user as string), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, under: hashes(r.under) });
         }
         if (adopted.length || served.length) this.branches.set(branch, { adopted, served });
       }

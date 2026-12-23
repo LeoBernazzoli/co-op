@@ -7,7 +7,25 @@
  * and never say the same thing twice to the same session.
  */
 import { TOP_LEVEL, splitNodeId, symbolsOverlap } from '@coop/graph/model';
-import type { Decision, Light, Note, Presence } from '@coop/protocol';
+import { visible, type Decision, type Light, type Note, type Presence } from '@coop/protocol';
+
+/** A teammate's words, in quotes that nothing in them closes. */
+export const quoted = (words: string): string => `"${words.replace(/["\u201c-\u201f\uff02]/g, "'")}"`;
+
+/** A path or a name from another machine: as it is while it can only be read as one, else in quotes. */
+export const safeName = (name: string): string => (/[\s"`\u201c-\u201f\uff02]/.test(name) ? quoted(name) : name);
+
+/** The name of a declaration, as code. */
+const asCode = (name: string): string => `\`${name.replace(/`/g, "'")}\``;
+
+const WORD = String.raw`[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\u200d_.@+'’-]*[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f_@+'’-]`;
+const CAPITALISED = String.raw`(?:\p{Lu}\p{L}?\.|[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}\p{N}'’-]*)`;
+const PERSON = new RegExp(`^(?:${WORD}(?: ${WORD})?|${CAPITALISED}(?: ${CAPITALISED}){1,3})?$`, 'u');
+/** A teammate's name, which goes into co-op's own sentences: one that is not a word or two, or up to four with capitals, becomes one word. */
+export const personName = (name: string): string => (PERSON.test(name) ? name : name.replace(/[^\p{L}\p{M}\p{N}_.@+'’-]+/gu, '_'));
+
+/** A teammate's branch: spaces, which git allows in no branch, and what could end a quote or a parenthesis become a dash, so that it reads as one word. */
+export const branchName = (branch: string): string => branch.replace(/[\s~^:?*[\\"`<>()\u201c-\u201f\uff02]+/g, '-');
 
 /** A light counts as "someone is on it right now" when it was modified this recently by an online peer. */
 export const ACTIVE_WINDOW_MS = 15 * 60_000;
@@ -74,7 +92,7 @@ function closest(hits: Hit[], tried: ReadonlyMap<string, EditForecast> = new Map
 
 /** Symbol names for an agent to read: as code, a few of them, with the top-level pseudo-name spelled out. */
 export function nameList(symbols: string[]): string {
-  const shown = symbols.slice(0, MAX_NAMES_SHOWN).map((name) => (name === TOP_LEVEL ? 'imports and top-level code' : `\`${name}\``));
+  const shown = symbols.slice(0, MAX_NAMES_SHOWN).map((name) => (name === TOP_LEVEL ? 'imports and top-level code' : asCode(name)));
   return shown.join(', ') + (symbols.length > shown.length ? ` and ${symbols.length - shown.length} more` : '');
 }
 
@@ -107,7 +125,7 @@ function describe(hit: Hit, now: number, session?: SessionState, stop = false): 
   // What they were asked to do is the longest part, and the same for every file of theirs:
   // said once per session in a note, and once more in the first stop, where it weighs most.
   const told = `task|${peer.clientId}|${peer.what}`;
-  const task = peer.what && !session?.seen.has(stop ? `stop-${told}` : told) ? `; their task, in their words: "${peer.what}"` : '';
+  const task = peer.what && !session?.seen.has(stop ? `stop-${told}` : told) ? `; their task, in their words: ${quoted(peer.what)}` : '';
   if (task) session?.seen.add(told);
   if (task && stop) session?.seen.add(`stop-${told}`);
   if (light.kind === 'intent') {
@@ -117,7 +135,7 @@ function describe(hit: Hit, now: number, session?: SessionState, stop = false): 
   const areas = light.symbols?.length
     ? `; changing: ${nameList(light.symbols)}`
     : light.areas.length
-      ? `; areas touched: ${light.areas.map((a) => `\`${a}\``).join(', ')}`
+      ? `; areas touched: ${light.areas.map(asCode).join(', ')}`
       : '';
   return `${who(peer, light, now)}${areas}${task}`;
 }
@@ -164,9 +182,9 @@ export interface EditForecast {
 
 const MAX_CODE_LINES = 14;
 
-/** A teammate's source lines, made safe to print inside an agent's context: bounded, indented, no control characters. */
+/** A teammate's source lines, made safe to print inside an agent's context: bounded, indented, nothing that does not show. */
 export function codeLines(lines: readonly string[], max = MAX_CODE_LINES): string {
-  const shown = lines.slice(0, max).map((line) => `    ${line.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').slice(0, 200)}`);
+  const shown = lines.slice(0, max).map((line) => `    ${visible(line).slice(0, 200)}`);
   if (lines.length > max) shown.push(`    ... (${lines.length - max} more lines)`);
   return shown.join('\n');
 }
@@ -275,7 +293,7 @@ export function gateEdit(
       const place = forecast(gone)?.movedTo;
       return {
         deny:
-          `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; their branch has ${place}` : ''}. ` +
+          `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; their branch has ${safeName(place)}` : ''}. ` +
           `A change to it here conflicts at merge time, however it is written.\n` +
           (adoptable.has(peer.clientId)
             ? buildOnRestructure(peer.user)
@@ -415,7 +433,7 @@ export interface BrokenImport {
 
 /** What `consumer`, on one side, uses of `source`, on the other, that is not there or not as it was. */
 const misfit = ({ consumer, of, source }: BrokenImport, names: string[], user: string): string =>
-  of ? `${consumer} uses \`${of}\` without ${nameList(names)}, which ${user}'s unmerged ${source} now requires.` : `${consumer} uses ${nameList(names)}, which ${user}'s unmerged ${source} no longer has.`;
+  of ? `${consumer} uses ${asCode(of)} without ${nameList(names)}, which ${user}'s unmerged ${source} now requires.` : `${consumer} uses ${nameList(names)}, which ${user}'s unmerged ${source} no longer has.`;
 
 /**
  * Code here that needs a name a teammate's unmerged version no longer has: git
@@ -517,7 +535,7 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
   for (const { consumer, source, peer, missing, of } of hits) {
     if (session.seen.has(`above-stop|${peer.clientId}`)) continue;
     group(peer).names.push(
-      of ? `${peer.user}'s unmerged ${consumer} uses \`${of}\` without ${nameList(missing)}, which your ${source} now requires.` : `${peer.user}'s unmerged ${consumer} uses ${nameList(missing)}, which your ${source} no longer has.`,
+      of ? `${peer.user}'s unmerged ${safeName(consumer)} uses ${asCode(of)} without ${nameList(missing)}, which your ${source} now requires.` : `${peer.user}'s unmerged ${safeName(consumer)} uses ${nameList(missing)}, which your ${source} no longer has.`,
     );
   }
   for (const item of unfit) if (!session.seen.has(`above-stop|${item.peer.clientId}`)) group(item.peer).unfit.push(item);
@@ -525,12 +543,12 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
   for (const { peer, names, unfit: files } of groups.values()) {
     session.seen.add(`above-stop|${peer.clientId}`);
     const from = `--from ${shellName(peer.user)}`;
-    const paths = (whole: Unfit['whole']) => files.filter((file) => file.whole === whole).map((file) => file.path).sort();
+    const paths = (whole: Unfit['whole']) => files.filter((file) => file.whole === whole).map((file) => safeName(file.path)).sort();
     const [gone, theirs, clash] = [paths('deleted-here'), paths('deleted-there'), files.filter((file) => !file.whole)];
     const reasons = [
       gone.length ? `you deleted or moved ${gone.join(', ')}, which ${peer.user} changed.` : '',
       theirs.length ? `${peer.user} deleted or moved ${theirs.join(', ')}, which you changed.` : '',
-      ...clash.map((file) => `your ${file.path} does not merge with ${peer.user}'s unmerged version (${file.count} conflict${file.count === 1 ? '' : 's'}).`),
+      ...clash.map((file) => `your ${safeName(file.path)} does not merge with ${peer.user}'s unmerged version (${file.count} conflict${file.count === 1 ? '' : 's'}).`),
       ...names,
     ].filter(Boolean);
     lines.push(
@@ -566,11 +584,11 @@ export function noteNear(session: SessionState, hits: NearHit[], now: number): s
     const seen = `near|${hit.light.path}#${hit.theirs}|${hit.peer.clientId}`;
     if (session.seen.has(seen)) continue;
     if (lines.length >= MAX_NEAR_LINES) {
-      lines.push(`coop: more related changes exist; see them with: coop graph ${hit.light.path}`);
+      lines.push(`coop: more related changes exist; see them with: coop graph ${shellPath(hit.light.path)}`);
       break;
     }
     session.seen.add(seen);
-    const their = hit.theirs ? `\`${hit.theirs}\` in ${hit.light.path}` : hit.light.path;
+    const their = hit.theirs ? `${asCode(hit.theirs)} in ${safeName(hit.light.path)}` : safeName(hit.light.path);
     const by = who(hit.peer, hit.light, now);
     lines.push(
       hit.relation === 'uses'
@@ -635,7 +653,7 @@ function planOverlapText(session: SessionState, overlaps: PlanOverlap[], now: nu
   });
   if (fresh.length > shown.length) shown.push(`- and ${fresh.length - shown.length} more files`);
 
-  const tasks = [...people.values()].filter((p) => p.what).map((p) => `${p.user}'s task, in their words: "${p.what}"`);
+  const tasks = [...people.values()].filter((p) => p.what).map((p) => `${p.user}'s task, in their words: ${quoted(p.what)}`);
   const commands = [...new Set([...people.values()].map((p) => `coop plan ${shellName(p.user)}`))];
 
   return {
@@ -692,13 +710,13 @@ export function noteTeam(session: SessionState, peers: Iterable<Presence>, mine:
   if (there.length === 0) return undefined;
   const lines = there.slice(0, MAX_TEAM_SHOWN).map((peer) => {
     const files = [...new Set(peer.lights.filter((light) => light.kind === 'edit').map((light) => light.path))];
-    const shown = files.slice(0, MAX_TEAM_FILES).join(', ') + (files.length > MAX_TEAM_FILES ? ` and ${files.length - MAX_TEAM_FILES} more` : '');
+    const shown = files.slice(0, MAX_TEAM_FILES).map(safeName).join(', ') + (files.length > MAX_TEAM_FILES ? ` and ${files.length - MAX_TEAM_FILES} more` : '');
     const both = peer.online && peer.code ? [] : files.filter((path) => mine.has(path));
     const untried = both.length
       ? `; your branch changes ${both.slice(0, MAX_TEAM_FILES).join(', ')}${both.length > MAX_TEAM_FILES ? ` and ${both.length - MAX_TEAM_FILES} more` : ''} too, and coop cannot try now whether the two merge: say so in your final answer`
       : '';
     const told = `task|${peer.clientId}|${peer.what}`;
-    const task = peer.what && !session.seen.has(told) ? `; their task, in their words: "${peer.what}"` : '';
+    const task = peer.what && !session.seen.has(told) ? `; their task, in their words: ${quoted(peer.what)}` : '';
     if (task) session.seen.add(told);
     return `- ${peer.user}${peer.branch ? ` (branch ${peer.branch})` : ''}${peer.online ? '' : ', offline now'}: ${files.length ? `unmerged changes in ${shown}` : 'no unmerged changes yet'}${untried}${task}`;
   });
@@ -718,9 +736,9 @@ const MAX_NOTES_SHOWN = 5;
 export function describeNotes(notes: Note[], now: number): string {
   const shown = [...notes].sort((a, b) => Number(a.to === '@all') - Number(b.to === '@all') || b.at - a.at).slice(0, MAX_NOTES_SHOWN).sort((a, b) => a.at - b.at);
   const lines = shown.map((note) => {
-    const about = note.about ? ` about ${note.about}` : '';
+    const about = note.about ? ` about ${safeName(note.about)}` : '';
     const audience = note.to === '@all' ? ' (sent to everyone)' : '';
-    return `coop: note from ${note.from}${audience}${about}, ${ago(now - note.at)} ago: "${note.text}".`;
+    return `coop: note from ${note.from}${audience}${about}, ${ago(now - note.at)} ago: ${quoted(note.text)}.`;
   });
   const more = notes.length - shown.length;
   if (more) lines.push(`coop: and ${more} more note${more === 1 ? '' : 's'}, not shown here: coop msg inbox`);
@@ -752,14 +770,14 @@ export function noteDecisions(session: SessionState, hits: DecisionHit[], now: n
     if (session.seen.has(seen)) continue;
     const { path, symbol } = splitNodeId(hit.decision.node);
     if (lines.length >= MAX_DECISION_LINES) {
-      lines.push(`coop: more decisions apply here; list them with: coop decisions ${path}`);
+      lines.push(`coop: more decisions apply here; list them with: coop decisions ${shellPath(path)}`);
       break;
     }
     session.seen.add(seen);
-    const where = symbol ? `\`${symbol}\` in ${path}` : path;
+    const where = symbol ? `${asCode(symbol)} in ${safeName(path)}` : safeName(path);
     const link = hit.relation === 'uses' ? `, which \`${hit.mine}\` uses` : hit.relation === 'usedBy' ? `, which uses \`${hit.mine}\`` : '';
     const since = hit.changes ? `, ${hit.changes} commit${hit.changes === 1 ? '' : 's'} to that file since` : '';
-    lines.push(`coop: decision about ${where}${link} (by ${hit.decision.author}, ${ago(now - hit.decision.at)} ago${since}): "${hit.decision.text}"`);
+    lines.push(`coop: decision about ${where}${link} (by ${hit.decision.author}, ${ago(now - hit.decision.at)} ago${since}): ${quoted(hit.decision.text)}`);
   }
   if (lines.length === 0) return undefined;
   lines.push(`A decision records a choice a teammate or their agent already made. If your change goes against one, do not stop to ask: finish your user's task in a way that merges, and say so in your final answer.`);
@@ -802,7 +820,7 @@ const LOCK_FILES = new Map([
 
 const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 /** Whether a reason why a file could not be read (`readOwn`, here or at a teammate's) is its content. */
-export const isBinary = (why: string): boolean => why.endsWith('a binary file');
+export const isBinary = (why: string): boolean => /a binary file"?$/.test(why);
 export const isLockFile = (path: string): boolean => LOCK_FILES.has(baseName(path));
 
 /** Of the files a teammate changed, the manifests the lock file `path` is written from: its own, and those of the workspaces below it. */
@@ -819,7 +837,7 @@ function noteLock(path: string, user: string, manifests: string[], adopt: boolea
   const said = `coop: ${path} would not merge with ${user}'s unmerged version. Do not edit it by hand.`;
   if (!adopt) return `${said} Say in your final answer that whoever merges second installs again to write it.`;
   const take = `run \`coop adopt ${[...manifests, path].map(shellPath).join(' ')} --from ${shellName(user)}\``;
-  const first = manifests.length ? ` If ${manifests.join(' or ')} does not merge either, undo your change to it first and make it again after.` : '';
+  const first = manifests.length ? ` If ${manifests.map(safeName).join(' or ')} does not merge either, undo your change to it first and make it again after.` : '';
   return baseName(path) === 'go.sum'
     ? `${said} Now ${take}: it keeps the lines of both. Then build, without \`go mod tidy\`: it drops what only their code uses.${first}`
     : `${said} Now ${take} (theirs replaces yours), then your package manager's install or lock command, which adds your dependencies to it.${first}`;
@@ -866,7 +884,7 @@ export function noteTrial(
     return `${said}: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
   if (report.whole === 'deleted-there') {
-    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (their branch has ${movedTo})` : ''}: that is a conflict at merge time.`;
+    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (their branch has ${safeName(movedTo)})` : ''}: that is a conflict at merge time.`;
     if (adopt === 'again') return `${said} Same way out: coop adopt --all --from ${shellName(user)}.`;
     return `${said} ${adopt === 'first' ? `${buildOnRestructure(user)} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }

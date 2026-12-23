@@ -86,7 +86,7 @@ test('one git status gives branch, HEAD and new files, in a repository without c
   await gitResult(alice, ['merge', 'other']);
   const conflicted = await treeStatus(alice);
   assert.equal(conflicted.branch, 'feat/alice');
-  assert.deepEqual(await changedFiles(alice, base), ['a b.txt']);
+  assert.deepEqual(await changedFiles(alice, base), { files: ['a b.txt'], gone: [] });
   // Its path is read from the line too: a change there is a change of state.
   utimesSync(join(alice, 'a b.txt'), 1, 1);
   assert.notEqual((await treeStatus(alice)).state, conflicted.state);
@@ -136,6 +136,6 @@ test('git processes run a few at a time, and all of them run', { skip: process.p
     if (line === 'end') ended++;
     most = Math.max(most, now);
   }
-  assert.equal(ended, 30);
+  assert.equal(ended, 31, 'the 30, and the one that asks for core.fsmonitor');
   assert.ok(most > 1 && most <= MAX_GIT_AT_ONCE, `${most} at once`);
 });
