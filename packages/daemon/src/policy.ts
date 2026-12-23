@@ -680,7 +680,7 @@ export interface PlanOverlap {
  * An overlap the agent was already told about (while reading or editing that
  * file, or at an earlier version of the plan) is not repeated.
  */
-function planOverlapText(session: SessionState, overlaps: PlanOverlap[], now: number): { files: string; context: string } | null {
+function planOverlapText(session: SessionState, overlaps: PlanOverlap[], now: number): { files: string; context: string; read: string } | null {
   const told = (path: string, hit: Hit) => (['plan', 'gate', 'note', 'read'] as const).some((kind) => session.seen.has(key(kind, path, hit)));
   const fresh = overlaps.map((o) => ({ path: o.path, hits: o.hits.filter((hit) => !told(o.path, hit)) })).filter((o) => o.hits.length > 0);
   if (fresh.length === 0) return null;
@@ -700,11 +700,13 @@ function planOverlapText(session: SessionState, overlaps: PlanOverlap[], now: nu
   if (fresh.length > shown.length) shown.push(`- and ${fresh.length - shown.length} more files`);
 
   const tasks = [...people.values()].filter((p) => p.what).map((p) => `${p.user}'s task, in their words: ${quoted(p.what)}`);
-  const commands = [...new Set([...people.values()].map((p) => `coop plan ${shellName(p.user)}`))];
+  const commands = [...new Set([...people.values()].filter((p) => p.lights.some((light) => light.kind === 'intent')).map((p) => `coop plan ${shellName(p.user)}`))];
 
   return {
     files: shown.join('\n'),
-    context: (tasks.length ? `${tasks.join('. ')}.\n` : '') + `Read what they intend with: ${commands.join(' ; ')}.`,
+    context: tasks.length ? `${tasks.join('. ')}.\n` : '',
+    // Only of those who have a plan: the command fails for the others.
+    read: commands.length ? `Read what they intend with: ${commands.join(' ; ')}.` : '',
   };
 }
 
@@ -719,7 +721,7 @@ export function gatePlan(session: SessionState, overlaps: PlanOverlap[], now: nu
   return {
     deny:
       `coop: before presenting this plan, know that it touches files other developers are working on:\n${fresh.files}\n` +
-      `${fresh.context} Then adjust the plan, or say in it how each overlap will be handled, and present it again: it will go through.`,
+      `${fresh.context}${fresh.read ? `${fresh.read} Then adjust` : 'Adjust'} the plan, or say in it how each overlap will be handled, and present it again: it will go through.`,
     overlapWith: [],
   };
 }
@@ -736,7 +738,7 @@ export function notePlan(session: SessionState, overlaps: PlanOverlap[], now: nu
   return {
     note:
       `coop: the plan you just wrote touches files other developers are working on:\n${fresh.files}\n` +
-      `${fresh.context} Adjust the plan, or say in it how each overlap will be handled, before presenting it.`,
+      `${fresh.context}${fresh.read && `${fresh.read} `}Adjust the plan, or say in it how each overlap will be handled, before presenting it.`,
     overlapWith: [],
   };
 }
@@ -959,6 +961,9 @@ export function noteTrial(
     `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
     `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. ` +
     `Both sides of each conflict: coop merge-check ${shellPath(path)}` +
-    (adopt === 'first' ? `\n${buildOnTopHint(fromName(report))}` : '')
+    // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
+    (adopt === 'first'
+      ? `\nIf no placement can merge (they rewrote or re-indented the lines yours goes into), build on their version: undo your change to those lines, run \`${adoptAll(fromName(report))}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.`
+      : '')
   );
 }

@@ -198,6 +198,8 @@ test('a trial is spoken of when a file stops merging, conflicts in more places, 
   const first = noteTrial(report(2), undefined);
   assert.match(first, /^coop: src\/a b\.ts as you have it now would not merge with bob's unmerged version: 2 conflicts, in `Toolbar` \(your line 10\); your lines 20-21\./);
   assert.match(first, /Both sides of each conflict: coop merge-check 'src\/a b\.ts'$/);
+  // The change is on disk already, and `coop adopt` refuses while it conflicts (#218).
+  assert.match(noteTrial(report(2), undefined, { adopt: 'first' }), /: undo your change to those lines, run `coop adopt --all --from bob`, then make it again inside theirs; `coop diff` still shows your change alone\.$/);
   assert.equal(noteTrial(report(2), 2), undefined, 'the same as before');
   assert.equal(noteTrial(report(1), 2), undefined, 'fewer than before');
   assert.match(noteTrial(report(6), 2), /6 conflicts, in .*; your lines 40-43, and 2 more\./);

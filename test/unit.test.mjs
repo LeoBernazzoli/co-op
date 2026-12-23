@@ -269,7 +269,7 @@ test('a plan overlap is told once, whether the plan is being written or presente
   const writer = newSessionState();
   const written = notePlan(writer, overlaps(), NOW);
   assert.match(written.note, /a\.ts: alice has unmerged changes \(edited 1 min ago\)/);
-  assert.match(written.note, /coop plan alice/);
+  assert.match(written.note, /\nAdjust the plan, or say in it/);
   assert.equal(written.deny, undefined);
   assert.deepEqual(gatePlan(writer, overlaps(), NOW), { overlapWith: [] }, 'presenting the plan afterwards is not stopped');
 
@@ -281,6 +281,16 @@ test('a plan overlap is told once, whether the plan is being written or presente
   const reader = newSessionState();
   assert.ok(noteRead(reader, 'a.ts', hitsOn('a.ts', [peer()], NOW), NOW).note);
   assert.equal(notePlan(reader, overlaps(), NOW).note, undefined);
+});
+
+test('a crossed plan names `coop plan` only of those who have a plan (#218)', () => {
+  const [alice, bob] = [peer(), { ...peer(), clientId: 'client-bob', user: 'bob', lights: [{ nodeId: 'a.ts', path: 'a.ts', kind: 'intent', areas: [], touchedAt: NOW }] }];
+  const said = (rule, people) => Object.values(rule(newSessionState(), [{ path: 'a.ts', hits: hitsOn('a.ts', people, NOW) }], NOW))[0];
+  for (const rule of [notePlan, gatePlan]) {
+    assert.doesNotMatch(said(rule, [alice]), /coop plan|Read what|Then adjust/);
+    assert.match(said(rule, [alice]), /\nAdjust the plan, or say in it/);
+    assert.match(said(rule, [alice, bob]), /\nRead what they intend with: coop plan bob\. (Then a|A)djust the plan, or say in it/);
+  }
 });
 
 test('a task list is rebuilt from calls that change one task at a time', () => {
