@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, SymbolInfo } from '@coop/graph';
-import { TOP_LEVEL, nodeId, outermost, rootSymbol, shapeOf, symbolsAt } from '@coop/graph/model';
+import { MAX_LINES_PER_RANGE, TOP_LEVEL, nodeId, outermost, rootSymbol, shapeOf, symbolsAt } from '@coop/graph/model';
 import { byNamespace, packageFolder, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
@@ -1064,10 +1064,11 @@ export class LocalGraph {
       let end = 0;
       while (end < most - start && old.at(-1 - end) === next.at(-1 - end)) end++;
       if (start + end === 0 || (start === old.length && start === next.length)) return null;
-      // An insertion counts as a change to the line it goes after.
+      // An insertion counts as a change to the lines around it: a decorator belongs to the one below. No declaration is on line 0.
       const last = old.length - end;
-      ranges.push(last > start ? [start + 1, last] : [Math.max(start, 1), Math.max(start, 1)]);
+      ranges.push(last > start ? [start + 1, last] : [start, start + 1]);
     }
+    if (ranges.some(([first, last]) => last - first > MAX_LINES_PER_RANGE)) return null;
     // All of them: one left out would let through an edit of what a teammate is changing.
     return symbolsAt(info, ranges, Infinity);
   }
