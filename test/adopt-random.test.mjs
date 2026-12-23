@@ -46,6 +46,9 @@ async function story(w, seed, round, rand, seen, name) {
   /** What each developer took out or rewrote on purpose, by file; and what each wrote, and still has. */
   const meant = Object.fromEntries(names.map((who) => [who, new Map(all.map((path) => [path, new Set()]))]));
 
+  /** Files each took as deleted: that deletion may have been merged away on main and still be waited for here. */
+  const goneFor = Object.fromEntries(names.map((who) => [who, new Set()]));
+
   const put = (dir, path, lines) => {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), lines.map((one) => `${one}\n`).join(''));
@@ -101,6 +104,7 @@ async function story(w, seed, round, rand, seen, name) {
     const result = await p.dev.coop('adopt', '--all', '--from', from.who);
     trail.push(`${p.who} adopts from ${from.who}${result.code ? ` (refused: ${result.stderr.trim().slice(0, 100)})` : ''}`);
     seen(result.code ? 'adopt refused' : 'adopt');
+    if (!result.code) for (const path of all) if (!has(from.clone, path) && meant[from.who].get(path).size) goneFor[p.who].add(path);
     return result.code === 0;
   };
   /** Git takes back what was taken: `before` is what the files were, with what had been changed in them on purpose. */
@@ -152,6 +156,55 @@ async function story(w, seed, round, rand, seen, name) {
     }
     if (often(0.5)) await p.dev.who();
   };
+  /** Takes a newer version on top of what is committed, and git goes back to the commit. */
+  const again = async (p, from) => {
+    await commit(p);
+    edit(from, some(files));
+    const before = [...meant[p.who]].map(([path, lines]) => [path, new Set(lines)]);
+    // Of a file that one of the two deleted nothing is written here, so nothing shows that taking it was undone.
+    const written = all.filter((path) => has(p.clone, path) && has(from.clone, path));
+    const diff = async () => (await p.dev.coop('diff')).stdout.split(/^(?=diff --git )/m).filter((part) => written.some((path) => part.startsWith(`diff --git a/${path} `))).join('');
+    const own = await diff();
+    if (!(await adopt(p, from))) return;
+    trail.push(`${p.who} goes back to the last commit`);
+    seen('second undone');
+    await p.g('add', '-A');
+    await p.g('reset', '-q', '--hard');
+    meant[p.who] = new Map(before);
+    // The branch is as it was, and so is what counts as its own.
+    assert.equal(await diff(), own, `${name}\n${trail.join('\n')}`);
+  };
+  /** A sparse checkout hides a file for a while, in which newer versions are taken. */
+  const hide = async (p, from) => {
+    await commit(p);
+    edit(from, some(files));
+    const path = pick(files);
+    trail.push(`${p.who} hides ${path} for a while`);
+    seen('hidden');
+    const takenFrom = async () => Object.entries(await w.stack(p.dev)).find(([, paths]) => paths.includes(path))?.[0];
+    const before = await takenFrom();
+    await p.g('sparse-checkout', 'set', '--no-cone', '/*', `!/${path}`);
+    const there = !has(p.clone, path);
+    await adopt(p, from);
+    if (there) assert.equal(await takenFrom(), before, `${path} while it is hidden: ${name}\n${trail.join('\n')}`);
+    await p.g('sparse-checkout', 'disable');
+  };
+  /** Merges main and gives it up: before the merge is committed, or after. */
+  const giveUp = async (p, from) => {
+    await commit(p);
+    await p.g('fetch', '-q');
+    const head = (await p.g('rev-parse', 'HEAD')).trim();
+    const early = often(0.5);
+    trail.push(`${p.who} merges main and gives it up, ${early ? 'before' : 'after'} the commit`);
+    seen('merge given up');
+    const { code } = await run('git', ['merge', '-q', '--no-ff', early ? '--no-commit' : '--no-edit', 'origin/main'], { cwd: p.clone });
+    await p.dev.who();
+    // Refused while the merge is open.
+    if (!code && from) await adopt(p, from);
+    await p.g('add', '-A');
+    await p.g('reset', '-q', '--hard', head);
+    if (often(0.5)) await p.dev.who();
+  };
   const land = async (p) => {
     await commit(p);
     await p.g('push', '-q', '-f', 'origin', `HEAD:refs/heads/${p.branch}`);
@@ -194,7 +247,7 @@ async function story(w, seed, round, rand, seen, name) {
       const dump = `${where}\nmain:\n${(onMain.get(path) ?? ['(none)']).join('\n')}\nbefore:\n${(before.get(path) ?? ['(none)']).join('\n')}\nafter:\n${lines.join('\n')}`;
       const mainDeleted = files.includes(path) && !onMain.get(path);
       assert.ok(now || !before.get(path) || mainDeleted, `${path} left the branch: ${dump}`);
-      const deleted = now === null && result.carried.includes(path);
+      const deleted = now === null && (result.carried.includes(path) || (!before.get(path) && goneFor[p.who].has(path)));
       assert.equal(new Set(lines).size, lines.length, `doubled in ${path}: ${dump}`);
       for (const one of onMain.get(path) ?? []) {
         // Of a line that was always on main and that this branch does not have, a teammate's version of the file took it out.
@@ -236,6 +289,8 @@ async function story(w, seed, round, rand, seen, name) {
     if (often(0.7)) await undo(p);
     if (often(0.5)) edit(p, some(all));
     if (often(0.2)) await adopt(p, from);
+    if (often(0.3)) await again(p, from);
+    if (often(0.2)) await hide(p, from);
     if (often(0.2)) create(p);
   };
   await build(bob, alice);
@@ -256,6 +311,7 @@ async function story(w, seed, round, rand, seen, name) {
   // Mostly in the order they were built, each restacked on what landed before.
   const order = often(0.2) ? [...names].reverse() : names;
   for (const [i, who] of order.entries()) {
+    if (i && often(0.3)) await giveUp(people[who], people[order[i + 1]]);
     if (i && !(await restack(people[who]))) return seen('ends in a conflict');
     if (i < order.length - 1 && !(await land(people[who]))) return seen('did not land');
   }
