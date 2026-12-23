@@ -844,23 +844,27 @@ export function noteTrial(
   /**
    * `movedTo`, for a file they deleted: where a file of that name is on their branch.
    * `adopt`: whether this checkout can build on their work (`first`: say how; `again`: it was said).
-   * `above`: this branch is already built on theirs, so a file deleted here is this agent's to settle.
+   * `after`: their branch is built on this one, so a file deleted here is theirs to settle.
    * `manifests`, for a lock file: what they changed of the files it is written from.
    */
-  { movedTo = null, adopt = 'no', above = false, manifests = [] }: { movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; above?: boolean; manifests?: string[] } = {},
+  { movedTo = null, adopt = 'no', after = false, manifests = [] }: { movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; after?: boolean; manifests?: string[] } = {},
 ): string | undefined {
   const count = trialCount(report);
   const { path, user } = report;
   if (count === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version.` : undefined;
   if (before !== undefined && count <= before) return undefined;
-  if (report.whole === 'deleted-here' && above) {
+  if (report.whole === 'deleted-here') {
+    const said = `coop: you deleted ${path}, which ${user} is changing`;
     const from = `--from ${shellName(user)}`;
-    return (
-      `coop: you deleted ${path}, which ${user} is changing. Your branch is built on theirs, so theirs is merged first and their changes to it belong in your version: ` +
-      `run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) where that code lives now in your files.`
-    );
+    if (adopt !== 'no') {
+      return (
+        `${said}: that is a conflict at merge time. To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) ` +
+        `where that code lives now in your files. Your branch is then merged after theirs: say so in your final answer.`
+      );
+    }
+    if (after) return `${said}. Their branch is built on yours, so yours is merged first and their change is theirs to move: tell them where that code lives now (coop msg send ${shellName(user)} "...").`;
+    return `${said}: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
-  if (report.whole === 'deleted-here') return `coop: you deleted ${path}, which ${user} is changing: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   if (report.whole === 'deleted-there') {
     const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (their branch has ${movedTo})` : ''}: that is a conflict at merge time.`;
     if (adopt === 'again') return `${said} Same way out: coop adopt --all --from ${shellName(user)}.`;

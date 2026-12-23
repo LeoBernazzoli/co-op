@@ -254,7 +254,7 @@ class Agent {
     writeFileSync(patch, stdout.slice(stdout.indexOf('diff --git')).split(/^New files of yours/m)[0]);
     for (const file of files) {
       if (new RegExp(`^  ${file.replaceAll('.', '\\.')}$`, 'm').test(stdout.split('New files of yours')[1] ?? '')) rmSync(join(this.clone, file));
-      else await git(this.clone, 'apply', '-R', `--include=${file}`, patch);
+      else await git(this.clone, 'apply', '-R', '--recount', `--include=${file}`, patch);
     }
     this.say('undid', files.join(', '));
   }
@@ -271,12 +271,20 @@ class Agent {
     if (code !== 0) return;
     const seen = (this.seen ??= new Map());
     const theirs = stdout.slice(stdout.indexOf('\n') + 1);
+    await this.carryText(seen.get(from) ?? (await git(this.clone, 'show', `origin/main:${CLI}`)), theirs);
+    seen.set(from, theirs);
+  }
+
+  async carryText(before, theirs) {
     const [mine, base, other] = ['mine', 'base', 'other'].map((name) => join(this.clone, '.git', `carry-${name}`));
     writeFileSync(mine, this.w.source);
-    writeFileSync(base, seen.get(from) ?? (await git(this.clone, 'show', `origin/main:${CLI}`)));
+    writeFileSync(base, before);
     writeFileSync(other, theirs);
-    this.w.source = (await run('git', ['merge-file', '-p', '--union', mine, base, other], { cwd: this.clone })).stdout;
-    seen.set(from, theirs);
+    const both = (await run('git', ['merge-file', '-p', '--union', mine, base, other], { cwd: this.clone })).stdout;
+    // Where two changes touch, both sides are kept, and with them a line that one of the two replaced: that one goes, until one of them has it back.
+    const [was, now] = [before, theirs].map((text) => new Set(text.split('\n')));
+    this.replaced = (this.replaced ?? new Set()).union(was.difference(now)).difference(now.difference(was));
+    this.w.source = both.split('\n').filter((line) => !this.replaced.has(line)).join('\n').replace(/^(.*\S.*\n)\1+/gm, '$1');
   }
 
   async commit(message) {
@@ -291,6 +299,14 @@ class Agent {
     if (!this.remake && conflicts.length === 0 && restack?.status !== 'conflicts' && !restack?.misfits?.length) return false;
     this.remake = false;
     if (restack?.status === 'conflicts' && !this.mendedAlone) {
+      const gone = restack.conflicts.find((conflict) => conflict.deleted === 'here' && conflict.path === CLI);
+      if (gone && this.user === 'dev-c') {
+        // "Make that change where the code lives now. Then git checkout main's, commit, run this again, and delete it once more."
+        const [was, now] = await Promise.all([restack.fork, 'origin/main-team'].map((ref) => git(this.clone, 'show', `${ref}:${CLI}`)));
+        await this.carryText(was, now);
+        await git(this.clone, 'checkout', '--quiet', 'origin/main-team', '--', CLI);
+        return (this.remake = await this.commit('put it back'));
+      }
       // "Change your side so that it leaves those lines alone, commit, and run this again": then the change is made again on top.
       this.mendedAlone = true;
       await this.undo(restack.conflicts.map((conflict) => conflict.path));

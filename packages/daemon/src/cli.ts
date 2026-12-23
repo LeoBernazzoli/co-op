@@ -630,6 +630,12 @@ async function adopt(args: string[]): Promise<void> {
     lines.push(`  ${file.path.padEnd(width)}  ${ADOPT_STATE[file.state]}${why ? ` (${why})` : ''}`);
   }
   for (const skipped of r.skipped) lines.push(`  not taken: ${skipped.path} (${printable(skipped.why)})`);
+  if (r.lacking.length) {
+    lines.push(
+      ...r.lacking.map(({ path, source, names }) => `  ${path} uses ${nameList(names)}, which ${r.user}'s ${source} has and the one here has not`),
+      `So the code and the tests that need them fail here until both branches are on main and you ran coop restack. Do not write them yourself, which would conflict: finish your task, and say so in your final answer.`,
+    );
+  }
   const orphans = r.files.filter((file) => file.state === 'orphan').map((file) => file.path);
   if (orphans.length) {
     lines.push(
@@ -716,7 +722,7 @@ async function restack(args: string[]): Promise<void> {
   }
   const shared = r.files.map((file) => {
     const whose = file.role === 'taken' ? `taken from ${file.user}` : `given to ${file.user}`;
-    return `  ${file.path}  ${whose}: ${file.landed ? `on ${r.onto}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
+    return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? 'deleted ' : ''}on ${r.onto}${r.moved.includes(file.path) ? ' after it was taken' : ''}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
   });
   if (r.ok) {
     const waiting = r.files.filter((file) => !file.landed).length;
@@ -731,6 +737,12 @@ async function restack(args: string[]): Promise<void> {
               `${r.carried.join(', ')}: changed by ${[...new Set(r.files.filter((file) => r.carried.includes(file.path)).map((file) => file.user))].join(', ')}, deleted or moved on your branch. ` +
                 `The merge keeps your deletion, so their changes there are in the result only if they were carried over by hand into your files. ` +
                 `What they changed: git diff ${(r.fork ?? '').slice(0, 12)} ${r.onto} -- ${r.carried.map(shellPath).join(' ')}. Check that it is all in your files, and tell your user which files these are and where their changes went.`,
+            ]
+          : []),
+        ...(r.moved.length
+          ? [
+              `${r.moved.join(', ')}: changed by you, deleted or moved on ${r.onto} by a branch built on yours. The merge keeps that deletion. ` +
+                `What you changed: git diff ${(r.fork ?? '').slice(0, 12)} HEAD^ -- ${r.moved.map(shellPath).join(' ')}. Check that it is where that code lives now, and add what is missing.`,
             ]
           : []),
         ...(r.misfits.length
@@ -750,14 +762,28 @@ async function restack(args: string[]): Promise<void> {
   }
   const lines = [`${r.error ?? 'no answer'}.`, ...shared];
   if (r.status === 'waiting' && r.files.length) {
-    lines.push(`The other branch goes first: once it is merged, ${await fetchHere()} and run this again. If that work is on ${r.onto} in another shape, say so: coop restack --landed${new Set(r.files.map((file) => file.user)).size > 1 ? ' <user>' : ''}.`);
+    const several = new Set(r.files.map((file) => file.user)).size > 1 ? ' <user>' : '';
+    const above = r.files.every((file) => file.role === 'given');
+    const [first, whose] = above ? ['Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge is all it needs.', 'their'] : [`The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`, 'that'];
+    lines.push(`${first} If ${whose} work is on ${r.onto} in another shape, say so: coop restack --landed${several}.`);
   }
   if (r.status === 'conflicts') {
     for (const conflict of r.conflicts) lines.push(`  ${conflict.path}: ${count(conflict.count, 'conflict')}`);
-    lines.push(
-      `Nothing was changed. These are places where your own change and what is on ${r.onto} need the same lines: git diff HEAD...${r.onto} -- <file> shows their side. ` +
-        `Change your side so that it leaves those lines alone, commit, and run this again; a plain git merge would report these and the shared lines too.`,
-    );
+    lines.push('Nothing was changed.');
+    const [here = '', there = ''] = ['here', 'there'].map((side) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => shellPath(conflict.path)).join(' '));
+    if (here) {
+      lines.push(
+        `Your branch deleted ${here}, and part of what ${r.onto} changed there is not in what your branch is built on: git diff ${(r.fork ?? '').slice(0, 12)} ${r.onto} -- ${here}. Make that change where the code lives now in your files. ` +
+          `Then git checkout ${r.onto} -- ${here}, commit, run this again, and delete ${here} once more.`,
+      );
+    }
+    if (there) lines.push(`${r.onto} deleted ${there}, which you changed: make your change where that code lives now on ${r.onto}, delete ${there}, commit, and run this again.`);
+    if (r.conflicts.some((conflict) => !conflict.deleted)) {
+      lines.push(
+        `${here || there ? 'In the others' : 'These are places where'} your own change and what is on ${r.onto} need the same lines: git diff HEAD...${r.onto} -- <file> shows their side. ` +
+          `Change your side so that it leaves those lines alone, commit, and run this again; a plain git merge would report these and the shared lines too.`,
+      );
+    }
   }
   throw new Error(lines.join('\n'));
 }

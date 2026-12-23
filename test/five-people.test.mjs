@@ -1,16 +1,17 @@
 // #135: five people at once. The scenario of bench/tasks/five-people played once by the scripts of
-// bench/five-people.mjs, which plays it in many orders; and, as `todo`, what those runs found that co-op does not
-// do yet, each reduced to the few files it takes.
+// bench/five-people.mjs, which plays it in many orders; and what those runs found that co-op did not do,
+// each reduced to the few files it takes (#171 to #176).
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { chance, firstEdit, planOf, playFive, report } from '../bench/five-people.mjs';
+import { madeOf } from '../packages/daemon/src/stack.ts';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const python = await run('python3', ['-c', 'import sys; sys.exit(sys.version_info < (3, 12))']).catch(() => ({ code: 1 }));
 const skip = process.platform === 'win32' ? "the sample app's own tests delete a database that is still open" : python.code === 0 ? false : 'needs python3 3.12';
-// The split goes first here: the orders where it comes last are what the `todo` tests below are about.
+// The split goes first here: what the orders where it comes last need is in the tests below.
 const plan = { work: 'one after another', people: ['dev-c', 'dev-d', 'dev-a', 'dev-b', 'dev-e'], batch: 1, merges: null, wholeFiles: true };
 
 test('five people without co-op: every branch is green, and git cannot merge the five', { skip }, async () => {
@@ -69,7 +70,7 @@ async function wrote(dev, files, others) {
   }
 }
 
-test('a file removed with rm while a teammate changes it: the note says how to keep both', { todo: 'it says "Tell your user, or settle it with coop msg send"; the stop before a Delete tool names coop adopt, and rm has no such stop' }, async () => {
+test('a file removed with rm while a teammate changes it: the note says how to keep both', async () => {
   await team({ 'src/cli.ts': LINES }, ['ann', 'bob'], async ([ann, bob]) => {
     await wrote(bob, { 'src/cli.ts': LINES.replace('n5 = 5', 'n5 = 50') }, [ann]);
     rmSync(join(ann.clone, 'src/cli.ts'));
@@ -81,7 +82,17 @@ test('a file removed with rm while a teammate changes it: the note says how to k
   });
 });
 
-test('the end of a turn on top of a teammate who changed many files: a third one whose new file no longer fits is still named', { todo: 'only 12 files are read (MAX_STOP_TRIALS), those of the branches this one is built on first, so with five people the others are never looked at' }, async () => {
+test('of a file deleted here, main has only what was taken: in any order, and not when a line more was added or removed', () => {
+  const [bob, cleo] = [LINES.replace('n2 = 2;', 'n2 = 2;\nbob();'), LINES.replace('n2 = 2;', 'n2 = 2;\ncleo();')];
+  const main = LINES.replace('n2 = 2;', 'n2 = 2;\ncleo();\n\nbob();');
+  assert.equal(madeOf(LINES, [bob, cleo], main), true);
+  assert.equal(madeOf(LINES, [bob], main), false);
+  assert.equal(madeOf(LINES, [bob, cleo], `${main}dave();\n`), false);
+  assert.equal(madeOf(LINES, [bob, cleo], main.replace('export const n9 = 9;\n', '')), false);
+  assert.equal(madeOf(LINES, [bob, cleo], null), false);
+});
+
+test('the end of a turn on top of a teammate who changed many files: a third one whose new file no longer fits is still named', async () => {
   const fee = 'export function fee(days: number): number {\n  return days * 2;\n}\n';
   const many = Array.from({ length: 12 }, (_, i) => `src/part${i}.ts`);
   await team({ 'src/fee.ts': fee, ...Object.fromEntries(many.map((path) => [path, LINES])) }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
@@ -96,7 +107,7 @@ test('the end of a turn on top of a teammate who changed many files: a third one
   });
 });
 
-test('coop restack when this branch deleted a file that main changed: it says what to do about a file, not about lines', { todo: 'it says "Change your side so that it leaves those lines alone", which a deletion cannot do' }, async () => {
+test('coop restack when this branch deleted a file that main changed: it says what to do about a file, not about lines', async () => {
   await team({ 'src/cli.ts': LINES, 'src/a.ts': LINES }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
     await wrote(bob, { 'src/a.ts': LINES.replace('n5 = 5', 'n5 = 50') }, [ann]);
     await wrote(cleo, { 'src/cli.ts': LINES.replace('n5 = 5', 'n5 = 50') }, [ann]);
@@ -115,10 +126,69 @@ test('coop restack when this branch deleted a file that main changed: it says wh
     assert.match(stderr, /src\/cli\.ts: 1 conflict/);
     assert.match(stderr, /deleted/);
     assert.doesNotMatch(stderr, /leaves those lines alone/);
+    // What it says, done to the letter.
+    const [, base] = /git diff (\w+) origin\/main -- src\/cli\.ts\./.exec(stderr);
+    assert.match(await git(ann.clone, 'diff', base, 'origin/main', '--', 'src/cli.ts'), /\+export const n5 = 50;/);
+    await git(ann.clone, 'checkout', '--quiet', 'origin/main', '--', 'src/cli.ts');
+    await git(ann.clone, 'commit', '--quiet', '-m', 'back');
+    const again = await ann.coop('restack');
+    assert.equal(again.code, 0, again.stderr);
+    await git(ann.clone, 'rm', '--quiet', 'src/cli.ts');
+    await git(ann.clone, 'commit', '--quiet', '-m', 'split');
+    await git(ann.clone, 'push', '--quiet', 'origin', 'HEAD:main');
   });
 });
 
-test('coop restack on the branch a teammate built on: it goes first, and is not told to wait for theirs', { todo: 'it says "The other branch goes first" to both of them, so each waits for the other' }, async () => {
+test('a file deleted here that two teammates change: it is built on both, and merges after either and after both', async () => {
+  await team({ 'src/cli.ts': LINES, 'src/a.ts': LINES }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
+    await wrote(bob, { 'src/cli.ts': LINES.replace('n2 = 2', 'n2 = 20') }, [ann]);
+    await wrote(cleo, { 'src/cli.ts': LINES.replace('n8 = 8', 'n8 = 80') }, [ann]);
+    rmSync(join(ann.clone, 'src/cli.ts'));
+    for (const from of ['bob', 'cleo']) {
+      const { code, stdout, stderr } = await ann.coop('adopt', '--all', '--from', from);
+      assert.equal(code, 0, stderr);
+      assert.match(stdout, /src\/cli\.ts +you deleted or moved it/);
+    }
+    // Taken again when one of them moves: the other stays.
+    await wrote(bob, { 'src/cli.ts': LINES.replace('n2 = 2', 'n2 = 21') }, [ann]);
+    await waitFor(async () => (await ann.coop('show', 'src/cli.ts', '--from', 'bob')).stdout.includes('n2 = 21'), { what: "bob's latest" });
+    assert.equal((await ann.coop('adopt', '--all', '--from', 'bob')).code, 0);
+    assert.match((await ann.coop('stack')).stdout, /bob's unmerged work[^]*src\/cli\.ts[^]*cleo's unmerged work[^]*src\/cli\.ts/);
+    assert.match((await ann.coop('merge-check', 'src/cli.ts')).stdout, /bob's unmerged version: merges cleanly[^]*cleo's unmerged version: merges cleanly/);
+    await git(ann.clone, 'commit', '--quiet', '-am', 'split');
+    for (const dev of [cleo, bob]) {
+      await git(dev.clone, 'commit', '--quiet', '-am', dev.name);
+      await git(dev.clone, 'pull', '--quiet', '--no-rebase', '--no-edit', 'origin', 'main');
+      await git(dev.clone, 'push', '--quiet', 'origin', 'HEAD:main');
+      await git(ann.clone, 'fetch', '--quiet');
+      const { code, stdout, stderr } = await ann.coop('restack');
+      assert.equal(code, 0, `after ${dev.name}: ${stderr}`);
+      assert.match(stdout, /src\/cli\.ts: changed by .*deleted or moved on your branch/);
+    }
+    assert.equal(await git(ann.clone, 'ls-files', 'src/cli.ts'), '');
+  });
+});
+
+test('merged after a branch that was built on it and deleted one of its files: restack keeps the deletion and says what to check', async () => {
+  await team({ 'src/cli.ts': LINES, 'src/a.ts': LINES }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(bob, { 'src/cli.ts': LINES.replace('n5 = 5', 'n5 = 50'), 'src/a.ts': LINES.replace('n5 = 5', 'n5 = 50') }, [ann]);
+    rmSync(join(ann.clone, 'src/cli.ts'));
+    assert.equal((await ann.coop('adopt', '--all', '--from', 'bob')).code, 0);
+    writeFileSync(join(ann.clone, 'src/split.ts'), LINES.replace('n5 = 5', 'n5 = 50'));
+    await waitFor(async () => /src\/cli\.ts/.test((await bob.coop('stack')).stdout), { what: 'bob to know that ann built on his work' });
+    await git(ann.clone, 'add', '-A');
+    for (const dev of [ann, bob]) await git(dev.clone, 'commit', '--quiet', '-am', dev.name);
+    await git(ann.clone, 'push', '--quiet', 'origin', 'HEAD:main');
+    await git(bob.clone, 'fetch', '--quiet');
+    const { code, stdout, stderr } = await bob.coop('restack');
+    assert.equal(code, 0, stderr);
+    assert.match(stdout, /src\/cli\.ts +given to ann: deleted on origin\/main after it was taken/);
+    const [, from, to] = /git diff (\w+) (HEAD\^) -- src\/cli\.ts\./.exec(stdout);
+    assert.match(await git(bob.clone, 'diff', from, to, '--', 'src/cli.ts'), /\+export const n5 = 50;/);
+  });
+});
+
+test('coop restack on the branch a teammate built on: it goes first, and is not told to wait for theirs', async () => {
   await team({ 'src/a.ts': LINES, 'src/b.ts': LINES }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
     await wrote(bob, { 'src/a.ts': LINES.replace('n5 = 5', 'n5 = 50') }, [ann]);
     const taken = await ann.coop('adopt', '--all', '--from', 'bob');
@@ -130,24 +200,32 @@ test('coop restack on the branch a teammate built on: it goes first, and is not 
     await git(bob.clone, 'fetch', '--quiet');
     const { stdout, stderr } = await bob.coop('restack');
     assert.doesNotMatch(stdout + stderr, /The other branch goes first/);
+    assert.match(stderr, /Your branch goes first/);
+    // And to the one on top, that it waits.
+    await git(ann.clone, 'commit', '--quiet', '-am', 'ann');
+    await git(ann.clone, 'fetch', '--quiet');
+    assert.match((await ann.coop('restack')).stderr, /The other branch goes first/);
   });
 });
 
-test('coop adopt that leaves out a file here from another teammate: it names the new files that do not work without it', { todo: 'it lists the file as "not taken"; nothing says that the new file taken next to it needs it, and the hold at the end of a turn blames "still mid-change"' }, async () => {
+test('coop adopt that leaves out a file here from another teammate: it names the new files that do not work without it', async () => {
   await team({ 'src/a.ts': LINES }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
     await wrote(cleo, { 'src/a.ts': LINES.replace('n1 = 1', 'n1 = 10') }, [ann]);
     await wrote(bob, { 'src/a.ts': `${LINES}export const extra = 1;\n`, 'src/new.ts': "import { extra } from './a';\n\nexport const twice = extra * 2;\n" }, [ann]);
     for (const from of ['cleo', 'bob']) {
       const { code, stdout, stderr } = await ann.coop('adopt', '--all', '--from', from);
       assert.equal(code, 0, stderr);
-      if (from === 'cleo') continue;
+      if (from === 'cleo') {
+        assert.doesNotMatch(stdout, /has and the one here has not/);
+        continue;
+      }
       assert.match(stdout, /not taken: src\/a\.ts \(is here as cleo's version/);
       assert.match(stdout, /src\/new\.ts.*`?extra`?/);
     }
   });
 });
 
-test('an edit on top of a teammate\'s version that would conflict with a third one once restacked is stopped', { todo: 'the trial merge takes main as the base, coop restack takes the version that was built on: next to a line the teammate below changed, the trial is clean and the restack is not' }, async () => {
+test('an edit on top of a teammate\'s version that would conflict with a third one once restacked is stopped', async () => {
   const before = 'one()\ntwo()\n\nlast()\nend()\n';
   await team({ 'src/a.ts': before }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
     await wrote(bob, { 'src/a.ts': before.replace('two()', 'two(2)') }, [ann]);
@@ -169,7 +247,7 @@ test('an edit on top of a teammate\'s version that would conflict with a third o
   });
 });
 
-test('two people on top of different versions of a teammate\'s new file, changing lines far apart: no conflict is reported', { todo: 'main has no version of the file, and only the same taken version counts as a common base: everything that differs is called a conflict' }, async () => {
+test('two people on top of different versions of a teammate\'s new file, changing lines far apart: no conflict is reported', async () => {
   await team({ 'src/a.ts': LINES }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
     const has = (dev, from, text) => waitFor(async () => (await dev.coop('show', 'src/new.ts', '--from', from)).stdout.includes(text), { what: `${dev.name} to see ${text} from ${from}` });
     await wrote(cleo, { 'src/new.ts': LINES }, [ann]);
