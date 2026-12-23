@@ -133,7 +133,16 @@ test('a copied checkout is another checkout; a moved one goes on', async () => {
   await connected(before);
   await before.stop();
   const there = join(world.dir, 'hugo-moved');
-  renameSync(hugo, there);
+  // Windows keeps the folder of a process that has just ended busy for a moment.
+  await waitFor(() => {
+    try {
+      renameSync(hugo, there);
+      return true;
+    } catch (error) {
+      if (error.code !== 'EBUSY') throw error;
+      return false;
+    }
+  }, { what: 'the folder to be free' });
   started.splice(started.indexOf(before), 1);
   const moved = dev('hugo', there, relay, TOKEN);
   await moved.hook('SessionStart');
