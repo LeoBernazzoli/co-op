@@ -1,3 +1,4 @@
+import './node.ts';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -76,7 +77,7 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
           `This must be what \`coop status\` shows there after "board:".\n\n` +
           `The next line is a SECRET: whoever has it is ${made.name}. Hand it over privately, never in a prompt or a repository;\n` +
           `it is not shown again. In Claude Code: /plugin configure coop@coop, the whole line as the invite, the address left empty.\n` +
-          `In Codex: the whole line as team_token in ~/.coop/config.json.\n`,
+          `In any other agent: the whole line as team_token in ~/.coop/config.json.\n`,
       );
       console.log(`${address}#${made.secret}`);
     } else if (command === 'people') {
@@ -166,6 +167,9 @@ async function main(): Promise<void> {
     tls,
     log,
   }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+      throw new Error(`port ${port} is in use, perhaps by a relay that already runs: stop it, or choose another --port`);
+    }
     // Node's own words for a pair that does not load are cryptic ("PEM routines::no start line").
     if (tls && error instanceof Error && /PEM|key|cert|asn1|x509/i.test(error.message)) {
       throw new Error(`the TLS certificate and key do not load as a pair: ${error.message}`);

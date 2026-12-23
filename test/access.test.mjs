@@ -1,7 +1,7 @@
 // The relay knows each person (#139): accesses made and taken back by commands, and what one can and cannot do with one.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -93,6 +93,35 @@ test('invite prints one line, people shows no secret, and the database keeps onl
   assert.equal((await command('remove', 'mAYA')).code, 0);
   assert.equal((await command('people')).stdout, '');
   assert.match((await command('invte', 'bob')).stderr, /unknown command/);
+});
+
+test('a port in use, an old Node.js and the warning about SQLite do not get in the way of who sets up a relay', async (t) => {
+  const { dir, db, command, relay } = folder(t);
+  const { port } = await relay();
+  const busy = await run(process.execPath, [SERVER, '--port', port, '--db', db], { env });
+  assert.equal(busy.code, 1);
+  assert.equal(busy.stdout + busy.stderr, `coop-server: port ${port} is in use, perhaps by a relay that already runs: stop it, or choose another --port\n`);
+
+  const preloaded = (name, code, ...args) => {
+    writeFileSync(join(dir, name), code);
+    return run(process.execPath, ['--require', join(dir, name), SERVER, ...args], { env: { ...env, NODE_NO_WARNINGS: '', NODE_OPTIONS: '' } });
+  };
+  // Stands in for an older Node.js, which has no node:sqlite.
+  const old = await preloaded('old.cjs', `
+    Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '22.12.0' } });
+    const Module = require('node:module');
+    const load = Module._load;
+    Module._load = (id, ...rest) => { if (id === 'node:sqlite') throw new Error('No such built-in module'); return load(id, ...rest); };
+  `, '--help');
+  assert.equal(old.code, 1);
+  assert.equal(old.stdout + old.stderr, `coop-server: Node.js 22.13 or newer is needed, and this is 22.12.0 (${process.execPath})\n`);
+
+  const warned = await preloaded('warn.cjs', "setImmediate(() => process.emitWarning('something else', 'ExperimentalWarning'));", 'invite', 'maya', '--repo', SHOP, '--address', ADDRESS, '--db', db);
+  assert.equal(warned.code, 0, warned.stderr);
+  assert.doesNotMatch(warned.stderr, /SQLite/);
+  assert.match(warned.stderr, /ExperimentalWarning: something else/);
+  assert.match(warned.stderr, /In any other agent: the whole line as team_token in ~\/\.coop\/config\.json\./);
+  assert.equal((await command('people')).stderr, '');
 });
 
 test('an access opens its repositories only, under its own name, with the secret or the whole line', async (t) => {

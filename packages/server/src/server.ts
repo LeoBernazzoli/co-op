@@ -446,7 +446,10 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     verifyClient: ({ req }, done) => done(req.headers.origin === undefined, 403, 'coop-server takes no connections from web pages'),
   });
   // The HTTP server's errors come here too: one that nobody listens to ends the process.
-  wss.on('error', (error) => log(`server error: ${error.message}`));
+  wss.on('error', (error) => {
+    // One from before it listens is the caller's to tell.
+    if (http.listening) log(`server error: ${error.message}`);
+  });
 
   wss.on('connection', (ws) => {
     let member: Member | null = null;

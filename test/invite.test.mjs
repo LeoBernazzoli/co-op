@@ -48,7 +48,7 @@ async function session({ env = {}, file, shared }) {
   const home = mkdtempSync(join(world.dir, 'home-'));
   if (file) {
     mkdirSync(join(home, '.coop'));
-    writeFileSync(join(home, '.coop', 'config.json'), JSON.stringify(file));
+    writeFileSync(join(home, '.coop', 'config.json'), typeof file === 'string' ? file : JSON.stringify(file));
   }
   const clone = world.clones.maya;
   if (shared) writeFileSync(join(clone, '.coop.json'), JSON.stringify(shared));
@@ -68,6 +68,8 @@ test('the line alone connects, from each place a setting comes from, and goes to
     "the user's own file": { file: { team_token: line } },
     'an old address left in the option': { env: { CLAUDE_PLUGIN_OPTION_SERVER_URL: elsewhere(), CLAUDE_PLUGIN_OPTION_TEAM_TOKEN: line } },
     'an old address left in the file': { file: { server_url: elsewhere(), team_token: line } },
+    'the line in quotes': { env: { COOP_TOKEN: `"${line}"` } },
+    'the line in quotes in the file': { file: { team_token: `“${line}”` } },
     'the address and the line, as before': { env: { COOP_SERVER: relay.url, COOP_TOKEN: line } },
   };
   for (const [name, settings] of Object.entries(given)) {
@@ -121,7 +123,7 @@ test('a line pasted where an address goes is refused with what to do, contacts n
     for (const place of places) {
       const made = await session(place);
       const status = await waitFor(async () => ((text) => (/^NOT connected to .*secret/.test(text) ? text : null))(await relayLine(made.dev)), { what: `the refusal of ${JSON.stringify(place)}` });
-      assert.match(status, place.shared ? /\.coop\.json holds a secret.*remove that person and invite them again/ : /put the whole invite in the team token instead, and leave the address empty/);
+      assert.match(status, place.shared ? /\.coop\.json holds a secret.*remove that person and invite them again/ : /an invite was pasted as its address.*put the whole line in "Your invite" \(team_token\) and leave the address empty/);
       assert.doesNotMatch(status, /retrying/);
       assert.ok(!(await everything(made)).includes(secret), JSON.stringify(place));
     }
@@ -131,6 +133,45 @@ test('a line pasted where an address goes is refused with what to do, contacts n
   await waitFor(async () => /^NOT connected to \(not shown.*its address is not valid/.test(await relayLine(bare.dev)), { what: 'the refusal' });
   assert.ok(!(await everything(bare)).includes(secret));
   assert.deepEqual(heard, []);
+});
+
+test('an invite that is not whole, and a settings file that is not valid, are said to be, to the person too, without a part of them', async () => {
+  const file = (text) => ({ file: text, env: { CODEX_THREAD_ID: 'x' } });
+  const notWhole = /^NOT connected to your team's relay: an invite is set but it is not whole: paste the entire line, ws:\/\/\.\.\.#\.\.\. .*\(set (it with \/plugin configure coop@coop|team_token in ~\/\.coop\/config\.json), then start a new/;
+  const notValid = /^NOT connected to your team's relay: ~\/\.coop\/config\.json is not valid JSON.*\(fix it, then start a new Codex session\)$/;
+  for (const [place, pattern] of [
+    [{ env: { COOP_TOKEN: secret } }, notWhole],
+    [{ env: { CLAUDE_PLUGIN_OPTION_TEAM_TOKEN: `#${secret}` } }, notWhole],
+    [{ env: { CLAUDE_PLUGIN_OPTION_TEAM_TOKEN: relay.url } }, notWhole],
+    [file({ team_token: 'PASTE YOUR INVITE HERE', share_code: true }), notWhole],
+    [file({ team_token: secret }), notWhole],
+    [file(`{ "team_token": ${line} }`), notValid],
+    [file(`["${line}"]`), notValid],
+  ]) {
+    const made = await session(place);
+    assert.match(await relayLine(made.dev), pattern);
+    const told = (await made.dev.hook('UserPromptSubmit', { prompt: 'hello', session: 'told' })).json.systemMessage;
+    assert.match(told, /^co-op is not connected to your team's relay: (an invite is set but it is not whole|~\/\.coop\/config\.json is not valid)/);
+    const all = told + (await everything(made));
+    assert.ok(!all.includes(secret) && !all.includes('PASTE'), JSON.stringify(place));
+  }
+  // An address and a # without its secret, a line pasted twice, or a repository that names a relay: the same words, and nobody is contacted.
+  for (const place of [{ env: { COOP_TOKEN: `${elsewhere()}#` } }, { env: { COOP_TOKEN: `${elsewhere()}#${secret} ${elsewhere()}#${secret}` } }, { ...file({ team_token: secret }), shared: { server: elsewhere() } }, { ...file('{'), shared: { server: elsewhere() } }]) {
+    const made = await session(place);
+    assert.match(await relayLine(made.dev), /^NOT connected to ws:\/\/127\.0\.0\.1:\d+: (an invite is set but it is not whole|~\/\.coop\/config\.json is not valid)/);
+    assert.ok(!(await everything(made)).includes(secret));
+  }
+  assert.deepEqual(heard, []);
+  // Neither matters to who has an invite elsewhere, and no file at all is no mistake.
+  const fine = await session({ env: { COOP_TOKEN: line }, file: '{' });
+  await waitFor(async () => (await relayLine(fine.dev)) === `connected to ${relay.url}`, { what: 'the invite to connect' });
+  assert.match(await relayLine((await session({})).dev), /^no relay configured/);
+});
+
+test('coop status names first the setting that shares code in this agent', async () => {
+  const code = async (env) => /^code: .*$/m.exec((await (await session({ env })).dev.coop('status')).stdout)[0];
+  assert.match(await code({}), /\(to share: the plugin option share_code \(\/plugin configure coop@coop\), or COOP_SHARE_CODE=true\)$/);
+  assert.match(await code({ CODEX_THREAD_ID: 'x' }), /\(to share: "share_code": true in ~\/\.coop\/config\.json, or COOP_SHARE_CODE=true\)$/);
 });
 
 test('in its right place the secret is shown nowhere either, and one pasted into a prompt does not reach the team', async () => {

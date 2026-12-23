@@ -71,6 +71,9 @@ copyFileSync(join(root, 'packages', 'daemon', 'src', 'view.html'), join(root, 'p
 await build({
   ...common,
   format: 'cjs',
+  // An older Node.js has to be able to parse the file to say that it is too old (packages/server/src/node.ts).
+  target: 'node12',
+  supported: { 'node-colon-prefix-require': true },
   entryPoints: ['packages/server/src/main.ts'],
   banner: { js: '#!/usr/bin/env node' },
   outfile: 'packages/server/dist/coop-server.cjs',

@@ -45,15 +45,17 @@ const REFUSALS: Record<string, string> = {
   checkouts: 'you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)',
 };
 
-const UNREACHABLE = 'cannot reach it';
+const UNREACHABLE = 'cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open';
 /** Trying again does not help with these: the settings or the Node.js have to change. */
 const BAD_ADDRESS = 'its address is not valid: it must start with ws:// or wss://';
 const NO_WEBSOCKET = 'this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer';
 export const SECRET_IN_ADDRESS =
-  'a secret was pasted into its address, which is not kept secret: put the whole invite in the team token instead, and leave the address empty';
+  'an invite was pasted as its address, which is not kept secret: put the whole line in "Your invite" (team_token) and leave the address empty';
 export const SECRET_IN_REPOSITORY =
   "the address in this repository's .coop.json holds a secret, which everyone with the repository can read: take it out, and ask whoever runs the relay to remove that person and invite them again";
-export const isFinal = (problem: string): boolean => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY].includes(problem);
+export const INVITE_NOT_WHOLE = "an invite is set but it is not whole: paste the entire line, ws://...#... (a team token needs the relay's address too)";
+export const FILE_NOT_VALID = '~/.coop/config.json is not valid JSON, or cannot be read: it must look like { "team_token": "ws://...#...", "share_code": true }';
+export const isFinal = (problem: string): boolean => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
 
 /**
  * Why a `wss://` relay could not be reached, in fixed words for the same reason as above.

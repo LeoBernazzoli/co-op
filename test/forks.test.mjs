@@ -56,6 +56,7 @@ before(async () => {
   await invite('nobody', project, 'ws://127.0.0.1:1');
   relay = await startRelay(world.dir, '');
   for (const name of ['pat', 'maya', 'zoe', 'priv', 'late']) invites[name] = await invite(name, project, relay.url);
+  invites.elsewhere = await invite('elsewhere', 'github.com/acme/other', relay.url);
   for (const name of ['maya', 'zoe', 'priv']) devs[name] = developer(name, await fork(name), relay, invites[name], { COOP_SHARE_CODE: 'true' });
   devs.pat = developer('pat', world.clones.pat, relay, invites.pat, { COOP_SHARE_CODE: 'true' });
 });
@@ -69,7 +70,7 @@ after(async () => {
 test('an upstream alone moves nobody: the fork stays on its own board, and status says how to share', async () => {
   const { maya } = devs;
   await maya.hook('SessionStart');
-  await waitFor(async () => /your invite does not open this repository .* with \S+maya in it/.test(await line(maya, 'relay')), { what: "the refusal of the fork's own board" });
+  await waitFor(async () => /your invite does not open this repository \(see the fork: line below\)$/.test(await line(maya, 'relay')), { what: "the refusal of the fork's own board" });
   assert.equal(await line(maya, 'board'), join(world.dir, 'maya'));
   const said = await line(maya, 'fork');
   assert.ok(said.includes(`"board": "${join(world.dir, 'origin')}" and "forks": ["${join(world.dir, 'maya')}"]`), said);
@@ -107,11 +108,17 @@ test('a listed fork without the project as a remote is told what to add', async 
   await late.hook('SessionStart');
   assert.equal(await line(late, 'board'), join(world.dir, 'late'));
   assert.match(await line(late, 'fork'), /git remote add upstream <the project's address>, git fetch upstream/);
+  await waitFor(async () => /your invite does not open this repository \(see the fork: line below\)$/.test(await line(late, 'relay')), { what: 'the refusal' });
+  assert.match((await late.coop('who')).stdout, /does not open this repository \(see the fork: line of coop status\)\n/);
   await git(late.clone, 'remote', 'add', 'upstream', project);
   await git(late.clone, 'fetch', '--quiet', 'upstream');
   await late.hook('SessionStart', { session: 'again' });
   await connected(late);
   assert.equal(await line(late, 'board'), join(world.dir, 'origin'));
+  // On the project's board with an invite made for something else: this one does need another.
+  const wrong = developer('late', late.clone, relay, invites.elsewhere);
+  await wrong.hook('SessionStart', { session: 'elsewhere' });
+  await waitFor(async () => /does not open this repository \(retrying; ask whoever runs the relay for a new invite with \S+origin in it/.test(await line(wrong, 'relay')), { what: 'the refusal on the board' });
   await late.stop();
 });
 

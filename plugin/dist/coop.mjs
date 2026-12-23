@@ -709,12 +709,14 @@ var REFUSALS = {
   user: "it did not accept the user name",
   checkouts: "you have too many checkouts on this board (run coop stop in those not in use: each leaves the board some hours after it disconnects)"
 };
-var UNREACHABLE = "cannot reach it";
+var UNREACHABLE = "cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open";
 var BAD_ADDRESS = "its address is not valid: it must start with ws:// or wss://";
 var NO_WEBSOCKET = "this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer";
-var SECRET_IN_ADDRESS = "a secret was pasted into its address, which is not kept secret: put the whole invite in the team token instead, and leave the address empty";
+var SECRET_IN_ADDRESS = 'an invite was pasted as its address, which is not kept secret: put the whole line in "Your invite" (team_token) and leave the address empty';
 var SECRET_IN_REPOSITORY = "the address in this repository's .coop.json holds a secret, which everyone with the repository can read: take it out, and ask whoever runs the relay to remove that person and invite them again";
-var isFinal = (problem) => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY].includes(problem);
+var INVITE_NOT_WHOLE = "an invite is set but it is not whole: paste the entire line, ws://...#... (a team token needs the relay's address too)";
+var FILE_NOT_VALID = '~/.coop/config.json is not valid JSON, or cannot be read: it must look like { "team_token": "ws://...#...", "share_code": true }';
+var isFinal = (problem) => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
 var UNTRUSTED = "its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment your agent starts with)";
 var TLS_PROBLEMS = {
   DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
@@ -951,7 +953,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+1d8a56be6b" : "dev";
+var BUILD = true ? "1.4.0+634d89b42f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -963,13 +965,13 @@ var option = (key2) => env(`CLAUDE_PLUGIN_OPTION_${key2.toUpperCase()}`, `CLAUDE
 function readJson(path) {
   try {
     const parsed = JSON.parse(readFileSync2(path, "utf8"));
-    return typeof parsed === "object" && parsed !== null ? parsed : {};
-  } catch {
-    return {};
+    return typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch (error) {
+    return error.code === "ENOENT" ? {} : null;
   }
 }
 function inviteOf(token) {
-  const [, address, secret] = /^(.+)#([^#]*)$/s.exec(token ?? "") ?? [];
+  const [, address, secret] = /^(.+)#([^#]*)$/s.exec((token ?? "").replace(/^(["'`“‘])(.*)["'`”’]$/s, "$2")) ?? [];
   return address !== void 0 && secret !== void 0 && (address.includes("://") || /^[\w-]{43}$/.test(secret)) ? { address: address.trim(), secret: secret.trim() } : null;
 }
 function shownAddress(raw) {
@@ -978,27 +980,32 @@ function shownAddress(raw) {
 }
 function ownFile(server) {
   const file = readJson(join2(homedir(), ".coop", "config.json"));
-  const own = (key2) => String(file[key2] ?? "").trim() || void 0;
-  const named = inviteOf(own("team_token"))?.address ?? own("server_url");
-  return named && (!server || server === named) ? own : () => void 0;
+  const read = (key2) => String(file?.[key2] ?? "").trim() || void 0;
+  const named = inviteOf(read("team_token"))?.address ?? read("server_url");
+  return {
+    own: named && (!server || server === named) ? read : () => void 0,
+    problem: !file ? FILE_NOT_VALID : read("team_token") && !named ? INVITE_NOT_WHOLE : null
+  };
 }
 async function resolveConfig(repo) {
-  const shared2 = readJson(join2(repo.root, ".coop.json"));
+  const shared2 = readJson(join2(repo.root, ".coop.json")) ?? {};
   const named = env("COOP_SERVER") ?? option("server_url");
   const given = env("COOP_TOKEN") ?? option("team_token");
-  const own = ownFile(inviteOf(given)?.address ?? named);
+  const { own, problem } = ownFile(inviteOf(given)?.address ?? named);
   const setting = (key2) => option(key2) ?? own(key2);
   const token = given ?? own("team_token") ?? "";
   const invite = inviteOf(token);
   const personal = invite?.address ?? named ?? own("server_url");
   const address = personal ?? (typeof shared2.server === "string" ? shared2.server.trim() : "");
+  const broken = invite ? !invite.secret || invite.address.includes("#") : token && (!address || /^wss?:\/\//.test(token));
+  const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes("#") ? personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY : broken ? INVITE_NOT_WHOLE : token ? null : problem;
   const user = sanitizeUser(env("COOP_USER") ?? setting("display_name") ?? await gitUserName(repo.root) ?? "") || sanitizeUser(userInfo().username) || "someone";
   const enabled = (value) => !["false", "0", "no", "off"].includes((value ?? "true").toLowerCase());
   const asked = (value) => ["true", "1", "yes", "on"].includes((value ?? "").toLowerCase());
   const share = env("COOP_SHARE_CODE") ?? setting("share_code");
   return {
-    server: shownAddress(address) || null,
-    serverProblem: !address.includes("#") ? null : personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY,
+    server: shownAddress(address) || serverProblem && "your team's relay",
+    serverProblem,
     token: invite?.secret ?? token,
     user,
     sharePrompt: enabled(env("COOP_SHARE_PROMPT") ?? option("share_prompt")),
@@ -6209,14 +6216,20 @@ async function daemonHere() {
 async function board() {
   return request(await daemonHere(), "POST", "/rescan", void 0, 2e4);
 }
-function connection(r) {
+var agentHere = () => process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : process.env.OPENCODE ? "OpenCode" : process.env.ANTIGRAVITY_AGENT ? "Antigravity" : "Claude Code");
+var forkOf = (r) => forkNote(findRepo(process.cwd())?.root ?? ".", r.key);
+async function connection(r, fork) {
   if (r.connected) return `connected to ${r.server}`;
-  const agent = process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : process.env.OPENCODE ? "OpenCode" : process.env.ANTIGRAVITY_AGENT ? "Antigravity" : "Claude Code");
+  const agent = agentHere();
   const set = agent === "Claude Code" ? "it with /plugin configure coop@coop" : "team_token in ~/.coop/config.json";
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
   if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
+  if (r.relayProblem === INVITE_NOT_WHOLE) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
   if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
+  if (/does not open/.test(r.relayProblem) && /start a new session/.test((fork === void 0 ? await forkOf(r) : fork) ?? "")) {
+    return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? "below" : "of coop status"})`;
+  }
   const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite (was removed|does not open)|know your invite/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite${/open/.test(r.relayProblem) ? ` with ${r.key} in it` : ""}, set ${set}, ${then}` : "";
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
@@ -6242,7 +6255,7 @@ async function who2(json) {
     console.log(JSON.stringify(r, null, 2));
     return;
   }
-  const lines = [`coop: ${r.user} on ${r.branch}, ${connection(r)}`];
+  const lines = [`coop: ${r.user} on ${r.branch}, ${await connection(r)}`];
   const peers = [...r.peers].sort((a, b) => Number(b.online) - Number(a.online) || a.user.localeCompare(b.user));
   if (r.connected && peers.length === 0) lines.push("", "Nobody else has unmerged work in this repository.");
   for (const peer of peers) {
@@ -6276,7 +6289,7 @@ async function plan(args) {
   const full = args.includes("--full");
   const user = args.find((a) => !a.startsWith("--"));
   const r = await board();
-  if (!r.connected) console.log(`coop: ${connection(r)}`);
+  if (!r.connected) console.log(`coop: ${await connection(r)}`);
   if (!user) {
     const lines = r.plans.map((p) => `${p.user}: ${quoted(p.title || "untitled")} (${progress(p.tasks)}${p.nodes.length ? `; files: ${p.nodes.slice(0, 8).map(safeName).join(", ")}${p.nodes.length > 8 ? ", ..." : ""}` : ""})`);
     if (r.ownPlan) lines.push(`you: "${r.ownPlan.title || "untitled"}" (${progress(r.ownPlan.tasks)})`);
@@ -6705,19 +6718,20 @@ async function restack(args) {
 }
 async function status2() {
   const r = await board();
-  const fork = await forkNote(findRepo(process.cwd())?.root ?? ".", r.key);
+  const fork = await forkOf(r);
+  const option2 = agentHere() === "Claude Code" ? "the plugin option share_code (/plugin configure coop@coop)" : '"share_code": true in ~/.coop/config.json';
   console.log(
     [
       `user:    ${r.user}`,
       `branch:  ${r.branch}`,
-      `relay:   ${connection(r)}`,
+      `relay:   ${await connection(r, fork)}`,
       `board:   ${boardName(r.key)}`,
       ...fork ? [`fork:    ${fork}`] : [],
       `lights:  ${r.own.length} of yours, ${r.peers.reduce((n, p) => n + p.lights.length, 0)} from ${r.peers.length} other checkout(s)`,
       `plans:   ${r.plans.length} shared by others${r.ownPlan ? ", yours is shared" : ""}`,
       `notes:   ${r.notes.filter((n) => !n.shown).length} not yet seen by an agent here`,
       `decided: ${r.decisions} decision(s) recorded for this repository`,
-      `code:    ${r.shareCode ? "teammates may read your unmerged version of the files you changed" : "not shared: your files stay on this machine, teammates see their paths and the names of what changed (COOP_SHARE_CODE=true to share)"}`,
+      `code:    ${r.shareCode ? "teammates may read your unmerged version of the files you changed" : `not shared: your files stay on this machine, teammates see their paths and the names of what changed (to share: ${option2}, or COOP_SHARE_CODE=true)`}`,
       `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total + r.graph.leftOut} source files read${r.graph.leftOut ? ` (${r.graph.leftOut} left out: co-op reads at most ${r.graph.total})` : ""}` : r.graph.loading ? "loading" : "off (lights work per file)"}`,
       `build:   ${r.build}`
     ].join("\n")

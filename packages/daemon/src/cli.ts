@@ -33,7 +33,7 @@ import {
 import { fetchMain, forkNote } from './git.ts';
 import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, codeLines, nameList, personName, quoted, safeName, shellName, shellPath } from './policy.ts';
-import { isFinal } from './relay.ts';
+import { INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import { findRepo, logPath, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDroid, fromOpenCode, toAntigravity, toCopilot, toCursor, toDroid, translate } from './translate.ts';
 
@@ -221,14 +221,25 @@ async function board(): Promise<BoardReport> {
   return request<BoardReport>(await daemonHere(), 'POST', '/rescan', undefined, 20_000);
 }
 
-function connection(r: BoardReport): string {
+const agentHere = (): string =>
+  process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? 'Codex' : process.env.CURSOR_AGENT ? 'Cursor' : process.env.COPILOT_CLI ? 'Copilot' : process.env.OPENCODE ? 'OpenCode' : process.env.ANTIGRAVITY_AGENT ? 'Antigravity' : 'Claude Code');
+
+const forkOf = (r: BoardReport): Promise<string | null> => forkNote(findRepo(process.cwd())?.root ?? '.', r.key);
+
+/** `fork`: the `fork:` line, when the caller shows it below this one. */
+async function connection(r: BoardReport, fork?: string | null): Promise<string> {
   if (r.connected) return `connected to ${r.server}`;
-  const agent = process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? 'Codex' : process.env.CURSOR_AGENT ? 'Cursor' : process.env.COPILOT_CLI ? 'Copilot' : process.env.OPENCODE ? 'OpenCode' : process.env.ANTIGRAVITY_AGENT ? 'Antigravity' : 'Claude Code');
+  const agent = agentHere();
   const set = agent === 'Claude Code' ? 'it with /plugin configure coop@coop' : 'team_token in ~/.coop/config.json';
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
   if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
+  if (r.relayProblem === INVITE_NOT_WHOLE) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
   if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
+  // A checkout that could be on the project's board needs no other invite; one that is on it already does.
+  if (/does not open/.test(r.relayProblem) && /start a new session/.test((fork === undefined ? await forkOf(r) : fork) ?? '')) {
+    return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? 'below' : 'of coop status'})`;
+  }
   const fix = /^no invite or team token/.test(r.relayProblem)
     ? `; set ${set}, ${then}`
     : /wrong team token/.test(r.relayProblem)
@@ -265,7 +276,7 @@ async function who(json: boolean): Promise<void> {
     console.log(JSON.stringify(r, null, 2));
     return;
   }
-  const lines = [`coop: ${r.user} on ${r.branch}, ${connection(r)}`];
+  const lines = [`coop: ${r.user} on ${r.branch}, ${await connection(r)}`];
   const peers = [...r.peers].sort((a, b) => Number(b.online) - Number(a.online) || a.user.localeCompare(b.user));
   if (r.connected && peers.length === 0) lines.push('', 'Nobody else has unmerged work in this repository.');
   for (const peer of peers) {
@@ -306,7 +317,7 @@ async function plan(args: string[]): Promise<void> {
   const full = args.includes('--full');
   const user = args.find((a) => !a.startsWith('--'));
   const r = await board();
-  if (!r.connected) console.log(`coop: ${connection(r)}`);
+  if (!r.connected) console.log(`coop: ${await connection(r)}`);
 
   if (!user) {
     // Overview: one line per plan. The text of a plan is only printed when asked for by name.
@@ -791,19 +802,20 @@ async function restack(args: string[]): Promise<void> {
 
 async function status(): Promise<void> {
   const r = await board();
-  const fork = await forkNote(findRepo(process.cwd())?.root ?? '.', r.key);
+  const fork = await forkOf(r);
+  const option = agentHere() === 'Claude Code' ? 'the plugin option share_code (/plugin configure coop@coop)' : '"share_code": true in ~/.coop/config.json';
   console.log(
     [
       `user:    ${r.user}`,
       `branch:  ${r.branch}`,
-      `relay:   ${connection(r)}`,
+      `relay:   ${await connection(r, fork)}`,
       `board:   ${boardName(r.key)}`,
       ...(fork ? [`fork:    ${fork}`] : []),
       `lights:  ${r.own.length} of yours, ${r.peers.reduce((n, p) => n + p.lights.length, 0)} from ${r.peers.length} other checkout(s)`,
       `plans:   ${r.plans.length} shared by others${r.ownPlan ? ', yours is shared' : ''}`,
       `notes:   ${r.notes.filter((n) => !n.shown).length} not yet seen by an agent here`,
       `decided: ${r.decisions} decision(s) recorded for this repository`,
-      `code:    ${r.shareCode ? 'teammates may read your unmerged version of the files you changed' : 'not shared: your files stay on this machine, teammates see their paths and the names of what changed (COOP_SHARE_CODE=true to share)'}`,
+      `code:    ${r.shareCode ? 'teammates may read your unmerged version of the files you changed' : `not shared: your files stay on this machine, teammates see their paths and the names of what changed (to share: ${option}, or COOP_SHARE_CODE=true)`}`,
       `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total + r.graph.leftOut} source files read${r.graph.leftOut ? ` (${r.graph.leftOut} left out: co-op reads at most ${r.graph.total})` : ''}` : r.graph.loading ? 'loading' : 'off (lights work per file)'}`,
       `build:   ${r.build}`,
     ].join('\n'),
