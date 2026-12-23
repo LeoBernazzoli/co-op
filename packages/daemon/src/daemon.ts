@@ -3160,7 +3160,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const before = stack.adopted(branch).find((item) => item.path === path);
         const previous = before ? stack.snapshot(before.baseHash) : null;
         if (before && previous === null) return fail(`cannot read the previously adopted version of ${path}: nothing was taken`, who);
-        const base = before ? asFile(previous as string) : atFork;
+        // Or the newest commit both branches have, as for `coop merge-check`: what is in it is nobody's change.
+        const shared = before ? undefined : sharedCommit(peer);
+        const atShared = shared ? await adoptionFile(shared, path) : atFork;
+        if (atShared === undefined) return fail(`cannot read ${path} at ${(shared as string).slice(0, 10)}, a commit both branches have: nothing was taken`, who);
+        let base = before ? asFile(previous as string) : atShared;
+        if (shared && atFork !== ancestor && atFork !== null && ancestor !== null && atShared !== null) {
+          const aligned = await mergeFile(atFork, ancestor, atShared);
+          if (!aligned.conflicts) base = aligned.merged;
+        }
         // What theirs was made from, when that is not this fork: main as it is there, and the teammates they build on.
         const under = [...(reply.under ?? [])];
         if (common === fork && peerFork !== fork) {
