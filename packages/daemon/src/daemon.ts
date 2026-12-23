@@ -7,6 +7,7 @@
  * answers the hook handlers and the CLI over a loopback HTTP port. Hooks
  * therefore never touch the network themselves.
  */
+import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, lstatSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 
@@ -1830,8 +1831,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!stat.isFile()) return { error: 'not a regular file' };
       if (!isInside(path)) return { error: 'behind a linked folder' };
       if (stat.size > (isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxCodeBytes)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
-      const text = readFileSync(full, 'utf8');
-      return text.includes('\0') ? { error: 'a binary file' } : { text };
+      const bytes = readFileSync(full);
+      // In another encoding, what cannot be read as UTF-8 would be compared, and written, as one same character.
+      return bytes.includes(0) || !isUtf8(bytes) ? { error: 'a binary file' } : { text: bytes.toString('utf8') };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       return code === 'ENOENT' || code === 'ENOTDIR' ? (hidden.get(path)?.includes('\0') ? { error: 'a binary file' } : { text: hidden.get(path) ?? null }) : { error: 'not readable' };
