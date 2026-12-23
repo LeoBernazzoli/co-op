@@ -149,6 +149,10 @@ test('who shows the board in plain text', async () => {
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /alice, branch feat\/alice, online/);
   assert.match(result.stdout, /src\/Toolbar\.tsx/);
+  // The other tests read the board from the daemon itself: here the command prints that same board.
+  const { now, ...printed } = JSON.parse((await bob.coop('who', '--json')).stdout);
+  const { now: later, ...board } = await bob.who();
+  assert.deepEqual(printed, board);
 });
 
 test('with the relay down every edit passes (fail open)', async () => {
@@ -156,6 +160,9 @@ test('with the relay down every edit passes (fail open)', async () => {
   await waitFor(async () => !(await bob.who()).connected, { what: 'bob to notice the relay is gone' });
   const result = await bob.hook('PreToolUse', { tool: 'Edit', file: TOOLBAR, session: 'bob-after-outage' });
   assert.equal(result.stdout, '');
+  // The tests stop their daemons without the command: this one uses it.
+  assert.match((await bob.coop('stop')).stdout, /daemon stopped/);
+  await waitFor(async () => /no daemon running/.test((await bob.coop('stop')).stdout), { what: "bob's daemon to stop" });
 });
 
 test('outside a git repository the hook does nothing', async () => {
