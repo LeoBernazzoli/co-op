@@ -149,7 +149,7 @@ node packages/server/dist/coop-server.cjs --host 0.0.0.0 \
 - Both files are PEM: the certificate chain and its private key (`COOP_TLS_CERT`, `COOP_TLS_KEY`). The relay does not start if only one is given, if one cannot be read, or if they are not a pair.
 - Each plugin's address then starts with `wss://` and names a host the certificate is for: `wss://relay.example.com:7667`.
 - After a renewal, `kill -HUP <relay pid>`: it reads both files again, for new connections. If the new pair does not load, it keeps the old one and logs why. Windows has no such signal: restart the relay there.
-- A certificate from a private authority, or a self-signed one, is trusted by setting `NODE_EXTRA_CA_CERTS` to its file in the environment Claude Code starts with, then starting a new session.
+- A certificate from a private authority, or a self-signed one, is trusted by setting `NODE_EXTRA_CA_CERTS` to its file in the environment your agent starts with, then starting a new session.
 - A TLS-terminating proxy in front of a plain relay works too.
 
 When a checkout cannot get in, `coop status` says whether the certificate is not trusted, is for another host name or has expired, and whether the address says `ws://` to a relay that speaks TLS, or the other way round.
@@ -189,6 +189,102 @@ What does not:
 - Windows is not tried.
 
 This is checked with Codex 0.179.0: its plugin commands, its hook list and its sandbox were run, and the test suite replays the hook inputs its source describes. A session with a model is not checked yet.
+
+### Cursor
+
+A checkout where Cursor works is on the board like any other.
+
+Paste this into Cursor, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
+2. If ~/.claude/plugins/cache/coop exists, skip this step: Cursor already runs co-op from there. Otherwise run `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.cursor/plugins/local/coop`.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
+   #!/bin/sh
+   exec ~/.cursor/plugins/local/coop/plugin/bin/coop "$@"
+   If you skipped step 2, the second line is instead:
+   exec "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
+5. In this repository's .cursor/permissions.json, add "coop" to terminalAllowlist, and in .cursor/cli.json add "Shell(coop)" to permissions.allow. Keep everything already there. Tell me that terminalAllowlist replaces the command allowlist in Cursor's settings, so that I can copy mine into it.
+6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to restart Cursor, and then to ask you for `coop status`: it should say "relay: connected".
+```
+
+What each step is for:
+
+- **With co-op installed in Claude Code on the same machine**, there is nothing to install: Cursor runs the hooks of the Claude Code plugins it finds, as long as "Include Third-Party Plugins, Skills, and Other Configs" is on in its settings, under Agents (it is unless you changed it).
+- **Without Claude Code**, put co-op in Cursor's folder for local plugins, then restart Cursor: `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.cursor/plugins/local/coop`. To update it, `git -C ~/.cursor/plugins/local/coop pull` and restart; to remove it, delete that folder. Cursor for Enterprise loads no local plugin until an administrator allows it.
+- With both, each call is answered once.
+
+The rest is the same either way:
+
+- **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`. Cursor does not pass on the options you gave the plugin in Claude Code. Without that file, Cursor joins the board only while a Claude Code session has co-op running in the same checkout.
+- **The `coop` command.** Cursor does not put it on the `PATH`. An executable file named `coop` in a folder that is on it does, with these two lines:
+
+  ```sh
+  #!/bin/sh
+  exec ~/.cursor/plugins/local/coop/plugin/bin/coop "$@"
+  ```
+
+  With the Claude Code plugin the second line is `exec "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"`.
+- **Leave to run it.** Cursor runs most of its agent's commands in a sandbox that refuses connections to this machine, so `coop` cannot reach the checkout's daemon there; commands on the allowlist run outside it and without asking. In `.cursor/permissions.json`, in the repository or in your home folder: `{ "terminalAllowlist": ["coop"] }`. This list takes the place of the one in Cursor's settings, so copy into it what you had there. `cursor-agent` reads `.cursor/cli.json` in the repository instead: `{ "permissions": { "allow": ["Shell(coop)"] } }`. Both allow `coop adopt` and `coop restack` too; to approve those yourself, name the others one by one (`"coop who"`, `"coop status"`, as in the [narrower list](#which-coop-commands-an-agent-may-run)). An allowlist your team's administrator set wins over yours.
+
+What works: the board and the live view, the stop before an edit or a deletion, the notes, and the hold at the end of a turn, which Cursor shows as a message sent in your name.
+
+What does not:
+
+- Cursor passes nothing on to its agent at a prompt, or before a call that goes through. Who else is at work, and what there is to know about a file, are told right after the agent's next tool call: for a file, once it has been read or changed. Only a stop comes before.
+- Cursor has no line for you alone, so its agent is asked to tell you when co-op is not connected.
+- Its plan and task list do not reach the board; the current prompt does.
+- In a workspace with several folders, a prompt and the end of a turn count for the first one; an edit counts for the repository of its file.
+- Cloud agents, and the separate terminal program `grok`, are not covered.
+- On Windows the `coop` file above needs Git Bash. `cursor-agent` there has been reported to run Claude Code's hooks through the wrong shell, which makes them fail; the local plugin's commands are written to work in either shell. The hooks were run on Windows through PowerShell 7, without Cursor; through Windows PowerShell 5 the first one of a checkout can take until its timeout ([#162](https://github.com/LeoBernazzoli/co-op/issues/162)).
+
+This follows Cursor's documentation as of December 2026, which now calls it Grok Build, and hook calls its users published; the test suite replays inputs of that shape through the plugin's own hook files. It is not tried in Cursor itself yet.
+
+### Copilot
+
+Paste this into Copilot, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
+2. Run `copilot plugin marketplace add LeoBernazzoli/co-op`, then `copilot plugin install coop@coop`.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
+   #!/bin/sh
+   exec sh "${COPILOT_HOME:-$HOME/.copilot}/installed-plugins/coop/coop/bin/coop" "$@"
+5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to start a new Copilot session here, and to ask you for `coop status`, allowing coop for this repository when asked: it should say "relay: connected".
+```
+
+GitHub Copilot installs the same plugin, and a checkout where it works is on the board like any other: `copilot plugin marketplace add LeoBernazzoli/co-op`, then `copilot plugin install coop@coop`, and a new session. This counts for the Copilot CLI and for VS Code where its agent runs on the CLI. To update it, `copilot plugin update coop`; to remove it, `copilot plugin uninstall coop` and `copilot plugin marketplace remove coop`. Copilot does not run what is installed in Claude Code, so nothing runs twice.
+
+- **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`.
+- **The `coop` command.** An executable file named `coop` in a folder that is on your `PATH`, with these two lines:
+
+  ```sh
+  #!/bin/sh
+  exec sh "${COPILOT_HOME:-$HOME/.copilot}/installed-plugins/coop/coop/bin/coop" "$@"
+  ```
+
+- **Leave to run it.** Copilot asks at the first `coop` command: answer that it need not ask again in this repository. For one session, `copilot --allow-tool='shell(coop:*)'` does it, `coop adopt` and `coop restack` included; to approve those yourself, name the others, `shell(coop who:*)` and so on.
+- **The sandbox** (`/sandbox`) is off unless you or your company switch it on. co-op's hooks run inside it too, and both they and `coop` need a direct connection to this machine. On macOS that takes **Allow local network** on, and no proxy, host rules or credential masking: masking for Git and `gh` is on by default. On Linux it is not possible. Without the connection co-op says nothing and every call goes through.
+
+What works: the board and the live view, the notes at a prompt, at a read and after a tool call, the stop before an edit, whichever of its tools Copilot edits with, and the hold at the end of a turn.
+
+What does not:
+
+- Copilot has no line for you alone, so its agent is asked to tell you when co-op is not connected.
+- Its task list does not reach the board; the current prompt does.
+- A file changed by a shell command is seen after the fact, as in Claude Code.
+- VS Code's older Local agent uses other tools, and co-op does not follow its edits before they are made. The Copilot agent that works on GitHub's servers cannot reach a relay on your network, and is not covered.
+- On Windows the `coop` file above needs Git Bash. The hooks were run there through PowerShell 7, without Copilot.
+
+This is checked against the program of Copilot CLI 1.0.129, which was read and not run, and GitHub's hooks reference; the test suite replays inputs of that shape. A session is not tried yet.
 
 ### Trying it alone
 
@@ -235,7 +331,7 @@ Agents are pointed to these commands by the hook messages themselves, and you ca
 
 For an agent without plugin options, the same names go in [`~/.coop/config.json`](#codex). The environment wins over the plugin options, those over that file, and the file over `.coop.json`.
 
-An environment variable must be in the environment Claude Code starts with, since that is what its hooks get. Settings are read when a session starts: after a change, start a new one.
+An environment variable must be in the environment your agent starts with, since that is what its hooks get. Settings are read when a session starts: after a change, start a new one.
 
 ## The code graph
 
@@ -487,6 +583,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 
 ```
 plugin/              the Claude Code plugin: hooks, the `coop` CLI, a skill, the bundled runtime (dist/)
+.cursor-plugin/      what makes a clone of this repository a Cursor plugin
 packages/protocol/   wire types shared by server and daemon
 packages/daemon/     hook handlers, per-checkout daemon, CLI, the live view
 packages/graph/      the code graph: tree-sitter extraction, edges, lookups

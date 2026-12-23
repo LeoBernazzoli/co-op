@@ -1,10 +1,10 @@
 /**
  * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's.
- * Today: Codex's `apply_patch`, one call that changes several files.
+ * Codex's `apply_patch`, one call that changes several files, and Cursor's and Copilot's inputs and answers.
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { HookInput } from './daemon.ts';
+import type { HookInput, HookOutput } from './daemon.ts';
 
 /** A `Write` here can also have `content: null`, for a file that goes, and `lines`, the ranges it changes in the file as it is now. */
 export type ToolCall = Pick<HookInput, 'tool_name' | 'tool_input'>;
@@ -167,4 +167,85 @@ export function translate(input: HookInput, cwd: string): ToolCall[] | undefined
     }
   }
   return calls;
+}
+
+const CURSOR_EVENTS: Record<string, string> = {
+  sessionStart: 'SessionStart',
+  beforeSubmitPrompt: 'UserPromptSubmit',
+  preToolUse: 'PreToolUse',
+  postToolUse: 'PostToolUse',
+  stop: 'Stop',
+  sessionEnd: 'SessionEnd',
+};
+
+/**
+ * Cursor's hook input (its documentation's "Common schema"), the same whether Cursor loaded this
+ * plugin as its own or found it installed in Claude Code. Null when there is nothing to do.
+ */
+export function fromCursor(sent: HookInput): HookInput | null {
+  const input = sent as HookInput & Record<string, unknown>;
+  if (typeof input.cursor_version !== 'string') return input;
+  // Stopped by the user or by an error: a follow-up would start the agent again.
+  if (input.status !== undefined && input.status !== 'completed') return null;
+  const event = CURSOR_EVENTS[input.hook_event_name ?? ''] ?? input.hook_event_name;
+  // `cwd` comes empty, and the hook runs in the plugin's own folder: only these name the checkout.
+  const root = Array.isArray(input.workspace_roots) ? input.workspace_roots[0] : undefined;
+  const cwd = [input.cwd, root, process.env.CURSOR_PROJECT_DIR].find((dir): dir is string => typeof dir === 'string' && dir !== '');
+  if (!cwd) return null;
+  const call = input.tool_input ?? {};
+  return {
+    ...input,
+    agent: 'cursor',
+    hook_event_name: event,
+    // On Windows: /c:/Users/...
+    cwd: cwd.replace(/^\/(?=[a-z]:)/i, ''),
+    // One call reaches this hook twice when the plugin is installed both in Cursor and in Claude Code.
+    call_id: input.tool_use_id ? `${event} ${input.tool_use_id}` : event === 'Stop' && input.generation_id ? `${event} ${input.generation_id} ${input.loop_count}` : undefined,
+    ...(input.tool_name === 'Delete' ? { tool_name: 'Write', tool_input: { file_path: call.file_path ?? call.path, content: null } } : {}),
+  };
+}
+
+/**
+ * GitHub Copilot's hook input (@github/copilot 1.0.129): Claude Code's events and tool names, with the
+ * arguments of Copilot's own tools, `view`, `create`, `edit`, `str_replace_editor` and `apply_patch`.
+ */
+export function fromCopilot(input: HookInput): HookInput {
+  if (!process.env.COPILOT_PLUGIN_ROOT) return input;
+  const from: HookInput = { ...input, agent: 'copilot' };
+  const call = (input.tool_input ?? {}) as Record<string, unknown> | string;
+  const as = (tool: string, toolInput: HookInput['tool_input']): HookInput => ({ ...from, tool_name: tool, tool_input: toolInput });
+  if (!['Read', 'Write', 'Edit'].includes(input.tool_name ?? '')) return from;
+  const patch = typeof call === 'string' ? call : (call.input ?? call.patch);
+  if (typeof patch === 'string') return as('apply_patch', { command: patch });
+  if (typeof call === 'string' || typeof call.path !== 'string') return from;
+  const { path, command } = call;
+  if (input.tool_name === 'Read' || command === 'view') return as('Read', { file_path: path });
+  if (input.tool_name === 'Write' || command === 'create') return as('Write', { file_path: path, content: call.file_text });
+  if (command !== 'insert') return as('Edit', { file_path: path, old_string: call.old_str, new_string: call.new_str ?? '' });
+  if (input.hook_event_name !== 'PreToolUse') return as('Write', { file_path: path });
+  try {
+    // `new_str` goes after line `insert_line`; the file's line ends stay as they are.
+    const lines = readFileSync(resolve(String(input.cwd ?? ''), path), 'utf8').split('\n');
+    lines.splice(Number(call.insert_line), 0, String(call.new_str ?? ''));
+    return as('Write', { file_path: path, content: lines.join('\n') });
+  } catch {
+    // No such file: the call fails.
+    return from;
+  }
+}
+
+/** What the daemon answers, in the fields Copilot documents. */
+export const toCopilot = ({ hookSpecificOutput, ...rest }: HookOutput): object => {
+  const { hookEventName: _, ...said } = hookSpecificOutput ?? {};
+  return { ...rest, ...said };
+};
+
+/** What the daemon answers, in Cursor's fields. */
+export function toCursor({ hookSpecificOutput: said, decision, reason }: HookOutput): object | null {
+  if (said?.permissionDecision === 'deny') {
+    const text = [said.permissionDecisionReason, said.additionalContext].filter(Boolean).join('\n');
+    return { permission: 'deny', user_message: text, agent_message: text };
+  }
+  if (decision === 'block') return { followup_message: reason };
+  return said?.additionalContext ? { additional_context: said.additionalContext } : null;
 }

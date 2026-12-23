@@ -1,0 +1,10 @@
+{
+  "name": "coop",
+  "description": "A shared board between the coding agents of different developers on the same repository.",
+  "author": { "name": "The co-op contributors" },
+  "homepage": "https://github.com/LeoBernazzoli/co-op",
+  "repository": "https://github.com/LeoBernazzoli/co-op",
+  "license": "MIT",
+  "skills": "./plugin/skills/",
+  "hooks": "./plugin/hooks/cursor.json"
+}

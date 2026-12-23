@@ -60,7 +60,7 @@ export const isFinal = (problem: string): boolean => [BAD_ADDRESS, NO_WEBSOCKET,
  * handshake of our own finds out which one it was.
  */
 const UNTRUSTED =
-  'its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment Claude Code starts with)';
+  'its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment your agent starts with)';
 const TLS_PROBLEMS: Record<string, string> = {
   DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
   SELF_SIGNED_CERT_IN_CHAIN: UNTRUSTED,

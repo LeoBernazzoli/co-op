@@ -641,7 +641,7 @@ var NO_WEBSOCKET = "this Node.js has no WebSocket: co-op needs Node.js 22.13 or 
 var SECRET_IN_ADDRESS = "a secret was pasted into its address, which is not kept secret: put the whole invite in the team token instead, and leave the address empty";
 var SECRET_IN_REPOSITORY = "the address in this repository's .coop.json holds a secret, which everyone with the repository can read: take it out, and ask whoever runs the relay to remove that person and invite them again";
 var isFinal = (problem) => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY].includes(problem);
-var UNTRUSTED = "its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment Claude Code starts with)";
+var UNTRUSTED = "its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment your agent starts with)";
 var TLS_PROBLEMS = {
   DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
   SELF_SIGNED_CERT_IN_CHAIN: UNTRUSTED,
@@ -872,7 +872,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+f02c72ab5f" : "dev";
+var BUILD = true ? "1.3.0+99636a5209" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3675,6 +3675,31 @@ If it changes what you are about to hand over, deal with it now or say so in you
         return null;
     }
   };
+  const answered = /* @__PURE__ */ new Set();
+  const answerHook = async (input) => {
+    if (!input.agent) return handleHook(input);
+    if (input.call_id) {
+      if (answered.has(input.call_id)) return null;
+      answered.add(input.call_id);
+      if (answered.size > 500) answered.delete(answered.values().next().value);
+    }
+    const event = input.hook_event_name;
+    const s = event === "SessionEnd" ? null : session(String(input.session_id ?? "unknown"));
+    if (event === "UserPromptSubmit" && s?.followup && typeof input.prompt === "string" && input.prompt.trim() === s.followup.trim()) input = { ...input, prompt: void 0 };
+    const output = await handleHook(input);
+    if (!s) return null;
+    if (output?.systemMessage) (s.later ??= []).push(`Tell your user: ${output.systemMessage}`);
+    if (output?.decision === "block") s.followup = output.reason;
+    const said = output?.hookSpecificOutput;
+    if (said?.permissionDecision || output?.decision) return output;
+    if (event !== "PostToolUse" && (input.agent === "cursor" || event !== "UserPromptSubmit" && event !== "PreToolUse")) {
+      if (said?.additionalContext) (s.later ??= []).push(said.additionalContext);
+      return null;
+    }
+    const waited = s.later ?? [];
+    s.later = [];
+    return context(event, [...waited, said?.additionalContext]);
+  };
   const sleep2 = (ms) => new Promise((resolve5) => setTimeout(resolve5, ms));
   const digest = (text2) => createHash5("sha1").update(text2).digest("base64url");
   const readOwn = (path) => {
@@ -4959,7 +4984,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     void (async () => {
       try {
         if (route === "GET /ping") reply(res, { ok: true, build: BUILD, settings, origin });
-        else if (route === "POST /hook") reply(res, { output: await handleHook(JSON.parse(await readBody(req))) });
+        else if (route === "POST /hook") reply(res, { output: await answerHook(JSON.parse(await readBody(req))) });
         else if (route === "GET /board") reply(res, board2());
         else if (route === "GET /view/key") reply(res, { key: viewKey });
         else if (route === "GET /view/state") reply(res, await viewState((url.searchParams.get("focus") ?? "").split(",").filter(Boolean)));
@@ -5184,6 +5209,68 @@ function translate(input, cwd) {
   }
   return calls;
 }
+var CURSOR_EVENTS = {
+  sessionStart: "SessionStart",
+  beforeSubmitPrompt: "UserPromptSubmit",
+  preToolUse: "PreToolUse",
+  postToolUse: "PostToolUse",
+  stop: "Stop",
+  sessionEnd: "SessionEnd"
+};
+function fromCursor(sent) {
+  const input = sent;
+  if (typeof input.cursor_version !== "string") return input;
+  if (input.status !== void 0 && input.status !== "completed") return null;
+  const event = CURSOR_EVENTS[input.hook_event_name ?? ""] ?? input.hook_event_name;
+  const root = Array.isArray(input.workspace_roots) ? input.workspace_roots[0] : void 0;
+  const cwd = [input.cwd, root, process.env.CURSOR_PROJECT_DIR].find((dir) => typeof dir === "string" && dir !== "");
+  if (!cwd) return null;
+  const call = input.tool_input ?? {};
+  return {
+    ...input,
+    agent: "cursor",
+    hook_event_name: event,
+    // On Windows: /c:/Users/...
+    cwd: cwd.replace(/^\/(?=[a-z]:)/i, ""),
+    // One call reaches this hook twice when the plugin is installed both in Cursor and in Claude Code.
+    call_id: input.tool_use_id ? `${event} ${input.tool_use_id}` : event === "Stop" && input.generation_id ? `${event} ${input.generation_id} ${input.loop_count}` : void 0,
+    ...input.tool_name === "Delete" ? { tool_name: "Write", tool_input: { file_path: call.file_path ?? call.path, content: null } } : {}
+  };
+}
+function fromCopilot(input) {
+  if (!process.env.COPILOT_PLUGIN_ROOT) return input;
+  const from = { ...input, agent: "copilot" };
+  const call = input.tool_input ?? {};
+  const as = (tool, toolInput) => ({ ...from, tool_name: tool, tool_input: toolInput });
+  if (!["Read", "Write", "Edit"].includes(input.tool_name ?? "")) return from;
+  const patch = typeof call === "string" ? call : call.input ?? call.patch;
+  if (typeof patch === "string") return as("apply_patch", { command: patch });
+  if (typeof call === "string" || typeof call.path !== "string") return from;
+  const { path, command } = call;
+  if (input.tool_name === "Read" || command === "view") return as("Read", { file_path: path });
+  if (input.tool_name === "Write" || command === "create") return as("Write", { file_path: path, content: call.file_text });
+  if (command !== "insert") return as("Edit", { file_path: path, old_string: call.old_str, new_string: call.new_str ?? "" });
+  if (input.hook_event_name !== "PreToolUse") return as("Write", { file_path: path });
+  try {
+    const lines = readFileSync7(resolve3(String(input.cwd ?? ""), path), "utf8").split("\n");
+    lines.splice(Number(call.insert_line), 0, String(call.new_str ?? ""));
+    return as("Write", { file_path: path, content: lines.join("\n") });
+  } catch {
+    return from;
+  }
+}
+var toCopilot = ({ hookSpecificOutput, ...rest }) => {
+  const { hookEventName: _, ...said } = hookSpecificOutput ?? {};
+  return { ...rest, ...said };
+};
+function toCursor({ hookSpecificOutput: said, decision, reason }) {
+  if (said?.permissionDecision === "deny") {
+    const text2 = [said.permissionDecisionReason, said.additionalContext].filter(Boolean).join("\n");
+    return { permission: "deny", user_message: text2, agent_message: text2 };
+  }
+  if (decision === "block") return { followup_message: reason };
+  return said?.additionalContext ? { additional_context: said.additionalContext } : null;
+}
 
 // packages/daemon/src/cli.ts
 var HELP = `coop: a shared board between the coding agents of different developers.
@@ -5239,7 +5326,7 @@ This checkout:
   coop version
 
 Used by the plugin (not by hand):
-  coop hook                         Hook handler for Claude Code and Codex: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code, Codex, Cursor and Copilot: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 var HOOK_DAEMON_START_MS = 2500;
@@ -5269,8 +5356,10 @@ function trace(input, output) {
 async function hook(eventFromArgv) {
   let repo = null;
   try {
-    const input = JSON.parse(await readStdin());
-    input.hook_event_name ??= eventFromArgv;
+    const sent = JSON.parse(await readStdin());
+    sent.hook_event_name ??= eventFromArgv;
+    const input = fromCursor(fromCopilot(sent));
+    if (!input) return;
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
     const call = (input.calls?.[0] ?? input).tool_input;
@@ -5279,12 +5368,14 @@ async function hook(eventFromArgv) {
     repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? findRepo(cwd);
     if (!repo) return;
     const starting = input.hook_event_name === "SessionStart" && input.source !== "compact";
-    const settings = starting ? settingsDigest(await resolveConfig(repo)) : void 0;
+    const config = starting ? await resolveConfig(repo) : null;
+    const settings = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
     const daemon = await ensureDaemon(repo, { start: true, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings });
     if (!daemon) return;
-    const { output } = await request(daemon, "POST", "/hook", input, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
+    const { output: answer } = await request(daemon, "POST", "/hook", input, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
+    const output = answer && (input.agent === "cursor" ? toCursor(answer) : input.agent === "copilot" ? toCopilot(answer) : answer);
     if (output) process.stdout.write(JSON.stringify(output));
-    trace(input, output);
+    trace(sent, output);
   } catch (error) {
     if (repo && process.env.COOP_DEBUG) {
       try {
@@ -5299,11 +5390,13 @@ async function daemonHere() {
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error("not inside a git repository");
   const sandboxed = process.env.CODEX_SANDBOX_NETWORK_DISABLED === "1";
-  const daemon = await ensureDaemon(repo, { start: true, timeoutMs: 1e4, origin: "command" }).catch((error) => {
+  const cursor = Boolean(process.env.CURSOR_SANDBOX);
+  const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: 1e4, origin: "command" }).catch((error) => {
     if (!sandboxed) throw error;
     return null;
   });
   if (!daemon && sandboxed) throw new Error(`Codex's sandbox keeps this command from co-op. Tell your user to allow it with prefix_rule(pattern=["coop"], decision="allow") in .codex/rules/coop.rules, then to start a new session`);
+  if (!daemon && cursor) throw new Error(`Cursor's sandbox keeps this command from co-op. Tell your user to add "coop" to terminalAllowlist in .cursor/permissions.json (with cursor-agent, "Shell(coop)" to permissions.allow in .cursor/cli.json)`);
   if (!daemon) throw new Error("could not start the coop daemon for this checkout");
   return daemon;
 }
@@ -5312,7 +5405,8 @@ async function board() {
 }
 function connection(r) {
   if (r.connected) return `connected to ${r.server}`;
-  const [agent, set] = process.env.CODEX_THREAD_ID ? ["Codex", "team_token in ~/.coop/config.json"] : ["Claude Code", "it with /plugin configure coop@coop"];
+  const agent = process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : "Claude Code";
+  const set = agent === "Claude Code" ? "it with /plugin configure coop@coop" : "team_token in ~/.coop/config.json";
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
   if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;

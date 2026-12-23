@@ -184,10 +184,22 @@ export interface HookInput {
   prompt?: unknown;
   /** Set by the hook when the call is another agent's: what it amounts to (translate.ts). */
   calls?: ToolCall[];
+  /** Set by the hook: which agent called, when what it can be told differs from Claude Code. */
+  agent?: 'cursor' | 'copilot';
+  /** Set by the hook when the same call may come twice: what tells it from the others. */
+  call_id?: string;
   /** On Stop: the agent is already going on because a Stop hook held it. */
   stop_hook_active?: unknown;
   /** On SessionStart: startup, resume, clear or compact. */
   source?: unknown;
+}
+
+/** What the hook answers (only the fields used here). */
+export interface HookOutput {
+  hookSpecificOutput?: { hookEventName: string; permissionDecision?: string; permissionDecisionReason?: string; additionalContext?: string };
+  decision?: string;
+  reason?: string;
+  systemMessage?: string;
 }
 
 export interface DaemonState {
@@ -445,6 +457,9 @@ interface LocalSession extends SessionState {
   tasks: Map<string, PlanTask>;
   /** How many times this session was kept from finishing to hear something. */
   holds: number;
+  /** Cursor and Copilot: what the agent could not be told yet, and what held the last turn. */
+  later?: string[];
+  followup?: string;
 }
 
 interface Notice {
@@ -1543,6 +1558,38 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       default:
         return null;
     }
+  };
+
+  const answered = new Set<string>();
+  /**
+   * The answer for the agent that called. Cursor passes nothing on to its agent at a prompt, or before
+   * a call it lets through: that waits for the end of the next tool call. Neither Cursor nor Copilot has
+   * a line for the person: their agent is asked to pass it on.
+   */
+  const answerHook = async (input: HookInput): Promise<object | null> => {
+    if (!input.agent) return handleHook(input);
+    if (input.call_id) {
+      if (answered.has(input.call_id)) return null;
+      answered.add(input.call_id);
+      if (answered.size > 500) answered.delete(answered.values().next().value as string);
+    }
+    const event = input.hook_event_name;
+    const s = event === 'SessionEnd' ? null : session(String(input.session_id ?? 'unknown'));
+    // What held the last turn comes back as a prompt: not the user's words.
+    if (event === 'UserPromptSubmit' && s?.followup && typeof input.prompt === 'string' && input.prompt.trim() === s.followup.trim()) input = { ...input, prompt: undefined };
+    const output = (await handleHook(input)) as HookOutput | null;
+    if (!s) return null;
+    if (output?.systemMessage) (s.later ??= []).push(`Tell your user: ${output.systemMessage}`);
+    if (output?.decision === 'block') s.followup = output.reason;
+    const said = output?.hookSpecificOutput;
+    if (said?.permissionDecision || output?.decision) return output;
+    if (event !== 'PostToolUse' && (input.agent === 'cursor' || (event !== 'UserPromptSubmit' && event !== 'PreToolUse'))) {
+      if (said?.additionalContext) (s.later ??= []).push(said.additionalContext);
+      return null;
+    }
+    const waited = s.later ?? [];
+    s.later = [];
+    return context(event, [...waited, said?.additionalContext]);
   };
 
   // ---- teammates' unmerged code: read on request, and tried against this checkout's -----------
@@ -3122,7 +3169,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     void (async () => {
       try {
         if (route === 'GET /ping') reply(res, { ok: true, build: BUILD, settings, origin });
-        else if (route === 'POST /hook') reply(res, { output: await handleHook(JSON.parse(await readBody(req)) as HookInput) });
+        else if (route === 'POST /hook') reply(res, { output: await answerHook(JSON.parse(await readBody(req)) as HookInput) });
         else if (route === 'GET /board') reply(res, board());
         else if (route === 'GET /view/key') reply(res, { key: viewKey });
         else if (route === 'GET /view/state') reply(res, await viewState((url.searchParams.get('focus') ?? '').split(',').filter(Boolean)));

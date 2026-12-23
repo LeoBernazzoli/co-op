@@ -2,7 +2,7 @@
 
 **Your Claude Code, meet your teammate's Claude Code.**
 
-When two people on a team each ask their coding agent for a feature, the two agents work blind. Each one changes files without knowing the other is changing them too, and the clash shows up only when you merge. co-op is a Claude Code plugin that lets the agents see each other while they work, so their two branches merge cleanly. A teammate who uses [OpenAI Codex](docs/guide.md#codex) installs the same plugin and is on the same board. (Codex support is new: tested against its hooks, not yet in a live session.)
+When two people on a team each ask their coding agent for a feature, the two agents work blind. Each one changes files without knowing the other is changing them too, and the clash shows up only when you merge. co-op is a Claude Code plugin that lets the agents see each other while they work, so their two branches merge cleanly. Teammates who use [OpenAI Codex](docs/guide.md#codex), [Cursor](docs/guide.md#cursor) or [GitHub Copilot](docs/guide.md#copilot) are on the same board. (These three are new: tested against the hooks each one documents, not yet in a live session.)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -133,7 +133,11 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to quit and start Codex again here, to trust this repository if asked, to open `/hooks` and trust co-op's hooks, and then to ask you for `coop status`: it should say "relay: connected".
 ```
 
-What each step is for, and what works in Codex and what does not: [the guide](docs/guide.md#codex). The rest of this section is about Claude Code.
+What each step is for, and what works in Codex and what does not: [the guide](docs/guide.md#codex).
+
+**You use Cursor or Copilot?** The guide has the prompt to paste for each, and what works there and what does not: [Cursor](docs/guide.md#cursor), [Copilot](docs/guide.md#copilot).
+
+The rest of this section is about Claude Code.
 
 Three things to know about this setup:
 
@@ -183,7 +187,7 @@ claude plugin marketplace update coop
 claude plugin update coop@coop
 ```
 
-In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`.
+In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. Cursor and Copilot: [the guide](docs/guide.md#cursor).
 
 The relay: `cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install`. A relay with one team token, from before 1.4, goes on working: stop it and start it again as you did the first time, or [invite everyone](docs/guide.md#install) and drop the token. The [release notes](https://github.com/LeoBernazzoli/co-op/releases) say when that is needed.
 
