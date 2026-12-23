@@ -1,10 +1,11 @@
 // Unit tests run the TypeScript sources directly (Node strips the types).
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
 import { applyTaskCall } from '../packages/daemon/src/plan.ts';
-import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, newSessionState, notePlan, noteRead, noteTeam } from '../packages/daemon/src/policy.ts';
+import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, newSessionState, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -352,4 +353,12 @@ test('what is copied carries the licences of the packages in it', () => {
   for (const [text, packages] of [[plugin, ['web-tree-sitter', 'tree-sitter-typescript', 'tree-sitter-javascript', 'tree-sitter-python', 'tree-sitter-go', 'tree-sitter-java', 'tree-sitter-c-sharp', 'tree-sitter-rust']], [relay, ['ws']]]) {
     for (const file of ['LICENSE', ...packages.map((name) => `node_modules/${name}/LICENSE`)]) assert.ok(text.includes(read(file).trim()), file);
   }
+});
+
+test('a name in a suggested command reaches it as it is', { skip: process.platform === 'win32' && 'needs sh' }, () => {
+  for (const name of ['maya', 'Jane Doe', "Conor O'Brien", '$(x)', '`x`', 'maya:feat/a-1', "Conor O'Brien:feat/$x"]) {
+    assert.equal(execFileSync('/bin/sh', ['-c', `printf %s ${shellName(name)}`], { encoding: 'utf8' }), name);
+    assert.equal(execFileSync('/bin/sh', ['-c', `printf %s ${shellPath(name)}`], { encoding: 'utf8' }), name);
+  }
+  assert.equal(shellName('maya:feat/a-1'), 'maya:feat/a-1');
 });
