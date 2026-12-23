@@ -34,7 +34,7 @@ import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, codeLines, nameList, shellName, shellPath } from './policy.ts';
 import { isFinal } from './relay.ts';
 import { findRepo, logPath, type Repo } from './repo.ts';
-import { fromAntigravity, fromCopilot, fromCursor, fromDroid, fromOpenCode, toAntigravity, toCopilot, toCursor, toDroid, translate } from './translate.ts';
+import { fromAmp, fromAntigravity, fromCopilot, fromCursor, fromDroid, fromOpenCode, toAntigravity, toCopilot, toCursor, toDroid, translate } from './translate.ts';
 
 const HELP = `coop: a shared board between the coding agents of different developers.
 
@@ -89,7 +89,7 @@ This checkout:
   coop version
 
 Used by the plugin (not by hand):
-  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid and Antigravity: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid, Antigravity and Amp: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 
@@ -151,7 +151,7 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     const antigravity = 'conversationId' in sent;
     // Antigravity wants an answer even when there is nothing to say.
     if (antigravity) output = {};
-    const input = antigravity ? fromAntigravity(sent) : fromCursor(fromCopilot(fromOpenCode(fromDroid(sent))));
+    const input = antigravity ? fromAntigravity(sent) : fromCursor(fromCopilot(fromOpenCode(fromAmp(fromDroid(sent)))));
     if (!input) return;
     const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
@@ -170,7 +170,7 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     // daemon from each other at every compaction.
     const starting = input.hook_event_name === 'SessionStart' && input.source !== 'compact';
     const config = starting ? await resolveConfig(repo) : null;
-    // Cursor, Copilot, OpenCode, Droid and Antigravity get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
+    // Cursor, Copilot, OpenCode, Droid, Antigravity and Amp get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
     const settings = config && (config.token || !input.agent) ? settingsDigest(config) : undefined;
     const daemon = await ensureDaemon(repo, { start: true, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
     if (!daemon) return;

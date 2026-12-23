@@ -1,6 +1,6 @@
 /**
  * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's.
- * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot, OpenCode, Droid and Antigravity.
+ * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot, OpenCode, Droid, Antigravity and Amp.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -253,6 +253,23 @@ export function fromOpenCode(input: HookInput): HookInput {
   if (input.tool_name === 'write') return as('Write', { ...file, content: call.content });
   if (input.tool_name === 'edit') return as('Edit', { ...file, old_string: call.oldString, new_string: call.newString, replace_all: call.replaceAll });
   return from;
+}
+
+/**
+ * What plugin/amp.js sends: Amp's own tool names and arguments (@sourcegraph/amp of 14 May 2026, the last release with readable source;
+ * `path` and `patchText` also in @ampcode/cli of 23 December 2026). Answered as Copilot is, like OpenCode.
+ */
+export function fromAmp(input: HookInput): HookInput {
+  if ((input.agent as string | undefined) !== 'amp') return input;
+  const from: HookInput = { ...input, agent: 'copilot' };
+  const call = (input.tool_input ?? {}) as Record<string, unknown>;
+  const as = (tool: string, toolInput: HookInput['tool_input']): HookInput => ({ ...from, tool_name: tool, tool_input: toolInput });
+  if (input.tool_name === 'apply_patch') return as('apply_patch', { command: call.patchText });
+  const { path } = call;
+  if (typeof path !== 'string') return from;
+  if (input.tool_name === 'create_file') return as('Write', { file_path: path, content: call.content });
+  if (input.tool_name === 'edit_file') return as('Edit', { file_path: path, old_string: call.old_str, new_string: call.new_str, replace_all: call.replace_all });
+  return input.tool_name === 'Read' ? as('Read', { file_path: path }) : from;
 }
 
 /**

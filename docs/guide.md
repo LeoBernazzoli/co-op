@@ -206,6 +206,7 @@ Every agent below is on the same board, with the live view, and is stopped once 
 | [OpenCode](#opencode) | at the prompt | after the call | yes | yes | not yet |
 | [Droid](#droid) | at the prompt | after the call | yes | no | not yet |
 | [Antigravity](#antigravity) | at the prompt | after the call | yes | no | not yet |
+| [Amp](#amp) | at the prompt | after the call | yes | no | not yet |
 
 ### Codex
 
@@ -433,6 +434,46 @@ What does not:
 - On Windows the `coop` file above needs Git Bash.
 
 This follows Google's documentation of December 2026 (app 2.43.0, CLI 1.5.30); the test suite replays inputs of that shape through the plugin's own hook file. It is not tried in Antigravity itself yet.
+
+### Amp
+
+Paste this into Amp, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
+2. Run `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.config/amp/plugins/coop`, then `amp plugins list`: coop must be in it, without an error.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
+   #!/bin/sh
+   exec env COOP_AGENT=Amp ~/.config/amp/plugins/coop/plugin/bin/coop "$@"
+5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to quit Amp and start it again here, and to ask you for `coop status`: it should say "relay: connected".
+```
+
+- **The plugin** is a clone of this repository in `~/.config/amp/plugins/coop`, a folder Amp loads plugins from by itself (`$XDG_CONFIG_HOME/amp/plugins/coop` if you set that variable). To update it, `git -C ~/.config/amp/plugins/coop pull` and start Amp again; to remove it, delete that folder and the `coop` script. Amp does not run the hooks installed in Claude Code, so nothing runs twice.
+- **Node.js.** The plugin starts `node`, which must be on Amp's `PATH`. Without it co-op says nothing and every call goes through.
+- **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`. They are read when a thread first needs them.
+- **Leave to run it.** Amp runs its agent's commands without asking, `coop adopt` and `coop restack` included. `"adopt": false` in the repository's `.coop.json` takes `coop adopt` away.
+- **It approves nothing.** Amp wants an answer from a plugin before every call, and `allow` is the one it takes for a plugin that has no say. co-op's plugin gives that one when it does not stop the call. Amp has no question to you that it would skip, and another plugin's refusal still counts.
+
+What works: the board and the live view, the notes at a prompt and after a tool call, the stop before an edit, whichever of its tools Amp edits with, and the hold at the end of a turn.
+
+What does not:
+
+- What there is to know about a file is told right after the call, not before it. Only a stop comes before.
+- A note goes at the end of a call's result. An edit's result and an image have no place for it: it comes with the next result that has text, or at the next prompt.
+- Amp does not hold a turn that you interrupt or that ends in an error.
+- A subagent that has a thread of its own counts as a session of its own, and its end is not held.
+- Amp's agent is asked to tell you when co-op is not connected.
+- Its task list does not reach the board; the current prompt does.
+- Amp does not say when a thread is over: your task stays on the board until the daemon stops, 30 minutes after the last call.
+- With `amp -x`, the prompt and the end of the turn reach co-op only if you add `--plugin-ready-timeout`.
+- A file changed by a shell command, or by a tool that runs on Amp's servers, is seen after the fact. Threads that run in Amp's cloud are not covered.
+- On Windows the folder is `%USERPROFILE%\.config\amp\plugins\coop`, and the `coop` file above needs Git Bash.
+
+This follows Amp's plugin documentation and types of 23 December 2026. The arguments and results of its tools come from its release of 14 May 2026, the last one whose code can be read; the names of the arguments are also in the current program, which was not run. The test suite loads the plugin and calls it in that shape. It is not tried in a live session yet.
 
 ### Trying it alone
 
@@ -743,6 +784,7 @@ plugin/              the Claude Code plugin: hooks, the `coop` CLI, a skill, the
 .cursor-plugin/      what makes a clone of this repository a Cursor plugin
 .antigravity-plugin/ what makes it an Antigravity plugin, with hooks.json
 plugin/opencode.js   what makes it an OpenCode plugin (named in package.json)
+plugin/amp.js        what makes it an Amp plugin (named in index.js)
 packages/protocol/   wire types shared by server and daemon
 packages/daemon/     hook handlers, per-checkout daemon, CLI, the live view
 packages/graph/      the code graph: tree-sitter extraction, edges, lookups

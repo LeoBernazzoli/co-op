@@ -928,7 +928,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+e765868dda" : "dev";
+var BUILD = true ? "1.4.0+aae20b9b32" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5734,6 +5734,18 @@ function fromOpenCode(input) {
   if (input.tool_name === "edit") return as("Edit", { ...file, old_string: call.oldString, new_string: call.newString, replace_all: call.replaceAll });
   return from;
 }
+function fromAmp(input) {
+  if (input.agent !== "amp") return input;
+  const from = { ...input, agent: "copilot" };
+  const call = input.tool_input ?? {};
+  const as = (tool, toolInput) => ({ ...from, tool_name: tool, tool_input: toolInput });
+  if (input.tool_name === "apply_patch") return as("apply_patch", { command: call.patchText });
+  const { path } = call;
+  if (typeof path !== "string") return from;
+  if (input.tool_name === "create_file") return as("Write", { file_path: path, content: call.content });
+  if (input.tool_name === "edit_file") return as("Edit", { file_path: path, old_string: call.old_str, new_string: call.new_str, replace_all: call.replace_all });
+  return input.tool_name === "Read" ? as("Read", { file_path: path }) : from;
+}
 function fromDroid(input) {
   if (!process.env.DROID_PLUGIN_ROOT) return input;
   const from = { ...input, agent: input.hook_event_name === "PreToolUse" ? "cursor" : "copilot" };
@@ -5860,7 +5872,7 @@ This checkout:
   coop version
 
 Used by the plugin (not by hand):
-  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid and Antigravity: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid, Antigravity and Amp: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 var HOOK_DAEMON_START_MS = 2500;
@@ -5902,7 +5914,7 @@ async function hook(eventFromArgv) {
     sent.hook_event_name ??= eventFromArgv;
     const antigravity = "conversationId" in sent;
     if (antigravity) output = {};
-    const input = antigravity ? fromAntigravity(sent) : fromCursor(fromCopilot(fromOpenCode(fromDroid(sent))));
+    const input = antigravity ? fromAntigravity(sent) : fromCursor(fromCopilot(fromOpenCode(fromAmp(fromDroid(sent)))));
     if (!input) return;
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
