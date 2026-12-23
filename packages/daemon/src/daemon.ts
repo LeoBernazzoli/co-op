@@ -1913,6 +1913,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const sharedSnapshot = (path: string, peer: Presence): string | null | undefined => {
     const mine = within(path);
     let hash = mine.find((on) => on.clientId === peer.clientId)?.hash;
+    // Both took it from the same third one, at different times: the version taken here is closer than main, which may have none (#175).
+    let near: string | undefined;
     // Down from their copy: to a version of this checkout, or to one that both took from a third.
     const seen = new Set<string>();
     for (let at: Presence | undefined = peer; at && !hash && !seen.has(at.clientId); ) {
@@ -1920,8 +1922,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const on: BuiltOn | undefined = buildsOn(at).find((item) => item.files.some((file) => file.path === path));
       const version = on?.files.find((file) => file.path === path)?.hash;
       if (on?.clientId === clientId || mine.some((item) => item.hash === version)) hash = version;
+      near ??= mine.find((item) => item.clientId === on?.clientId)?.hash;
       at = on && peers.get(on.clientId);
     }
+    hash ??= near;
     if (!hash) return undefined;
     if (hash === GONE_HASH) return null;
     return stack.snapshot(hash) ?? undefined;

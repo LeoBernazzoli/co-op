@@ -934,7 +934,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+b07550ee79" : "dev";
+var BUILD = true ? "1.4.0+137688f829" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4425,14 +4425,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const sharedSnapshot = (path, peer) => {
     const mine = within(path);
     let hash = mine.find((on) => on.clientId === peer.clientId)?.hash;
+    let near;
     const seen = /* @__PURE__ */ new Set();
     for (let at = peer; at && !hash && !seen.has(at.clientId); ) {
       seen.add(at.clientId);
       const on = buildsOn(at).find((item) => item.files.some((file) => file.path === path));
       const version2 = on?.files.find((file) => file.path === path)?.hash;
       if (on?.clientId === clientId || mine.some((item) => item.hash === version2)) hash = version2;
+      near ??= mine.find((item) => item.clientId === on?.clientId)?.hash;
       at = on && peers.get(on.clientId);
     }
+    hash ??= near;
     if (!hash) return void 0;
     if (hash === GONE_HASH) return null;
     return stack.snapshot(hash) ?? void 0;

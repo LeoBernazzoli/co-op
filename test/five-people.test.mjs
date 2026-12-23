@@ -247,7 +247,7 @@ test('an edit on top of a teammate\'s version that would conflict with a third o
   });
 });
 
-test('two people on top of different versions of a teammate\'s new file, changing lines far apart: no conflict is reported', { todo: 'main has no version of the file, and only the same taken version counts as a common base: everything that differs is called a conflict' }, async () => {
+test('two people on top of different versions of a teammate\'s new file, changing lines far apart: no conflict is reported', async () => {
   await team({ 'src/a.ts': LINES }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
     const has = (dev, from, text) => waitFor(async () => (await dev.coop('show', 'src/new.ts', '--from', from)).stdout.includes(text), { what: `${dev.name} to see ${text} from ${from}` });
     await wrote(cleo, { 'src/new.ts': LINES }, [ann]);
