@@ -2,7 +2,7 @@
 
 **Your Claude Code, meet your teammate's Claude Code.**
 
-When two people on a team each ask their coding agent for a feature, the two agents work blind. Each one changes files without knowing the other is changing them too, and the clash shows up only when you merge. co-op is a Claude Code plugin that lets the agents see each other while they work, so their two branches merge cleanly.
+When two people on a team each ask their coding agent for a feature, the two agents work blind. Each one changes files without knowing the other is changing them too, and the clash shows up only when you merge. co-op is a Claude Code plugin that lets the agents see each other while they work, so their two branches merge cleanly. A teammate who uses [OpenAI Codex](docs/guide.md#codex) installs the same plugin and is on the same board. (Codex support is new: tested against its hooks, not yet in a live session.)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -111,6 +111,25 @@ Connect this repository to my team's co-op relay at <relay>, using https://githu
 
 That is all. When the agent runs `coop status` in the new session, you want to see `relay:   connected to <relay>`. If it says `NOT connected`, the same line says why: a wrong token, or a relay it cannot reach. Ask for `coop view` to get the link to the board. Everyone whose clone has the same `origin` lands on the same board.
 
+**You use Codex?** Paste this into Codex instead, in your clone of the repository (macOS or Linux). It asks before it writes outside the repository:
+
+```text
+Connect this repository to my team's co-op relay at <relay>, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
+2. Run `codex plugin marketplace add LeoBernazzoli/co-op`, then `codex plugin add coop@coop`.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "server_url": "<relay>", "team_token": "PASTE THE TEAM TOKEN HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
+   #!/bin/sh
+   exec "$(ls -td "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
+5. In this repository, create .codex/rules/coop.rules with this line:
+   prefix_rule(pattern=["coop"], decision="allow")
+6. Do not ask me for the team token, and do not open ~/.coop/config.json again. Tell me to paste the token into it with an editor, to quit and start Codex again here, to trust this repository if asked, to open `/hooks` and trust co-op's hooks, and then to ask you for `coop status`: it should say "relay: connected".
+```
+
+What each step is for, and what works in Codex and what does not: [the guide](docs/guide.md#codex). The rest of this section is about Claude Code.
+
 Three things to know about this setup:
 
 - **`share_code=true`** lets your teammates' agents read your unfinished version of the files you changed, when they ask for it. The trial merges need it, and so do the numbers above. Leave it out and your files stay on your machine: teammates then see only their paths and the names of the functions you changed.
@@ -158,6 +177,8 @@ claude plugin marketplace update coop
 claude plugin update coop@coop
 ```
 
+In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`.
+
 The relay: `cd ~/co-op-relay && git pull && npm install && npm run build`, then stop it and start it again as you did the first time. The [release notes](https://github.com/LeoBernazzoli/co-op/releases) say when that is needed.
 
 To remove it, run these and quit Claude Code:
@@ -166,6 +187,8 @@ To remove it, run these and quit Claude Code:
 claude plugin uninstall coop@coop
 claude plugin marketplace remove coop
 ```
+
+In Codex: `codex plugin remove coop@coop && codex plugin marketplace remove coop`, then delete the `coop` script, `~/.coop/config.json` and `.codex/rules/coop.rules`.
 
 What is left: `"Bash(coop:*)"` in `.claude/settings.json`, and co-op's own files in `.git/coop/`, which you can delete once your branches are merged. A background process that is still running stops by itself after 30 minutes. On the relay's machine, stop the relay and delete `~/co-op-relay` and `~/.coop`.
 

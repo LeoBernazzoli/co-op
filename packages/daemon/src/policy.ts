@@ -144,6 +144,8 @@ export interface EditForecast {
   rewrite?: 'apart' | 'theirs' | 'mine';
   /** Their version has no such file: they deleted or moved it. No placement of the edit merges. */
   gone?: boolean;
+  /** The edit deletes or moves the file, which they are changing. */
+  deletes?: boolean;
   /** With `gone`: the file of the same name they have elsewhere, when there is exactly one. */
   movedTo?: string | null;
 }
@@ -265,6 +267,20 @@ export function gateEdit(
             ? buildOnRestructure(peer.user)
             : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.`) +
           `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.`,
+        overlapWith: [],
+      };
+    }
+    const kept = measured.find((hit) => forecast(hit)?.deletes);
+    if (kept) {
+      const { user } = kept.peer;
+      return {
+        deny:
+          `coop: stop before deleting or moving ${path}. It is changed in a teammate's unmerged work, which makes this a conflict at merge time:\n- ${describe(kept, now, session, true)}\n` +
+          (adoptable.has(kept.peer.clientId)
+            ? `To keep both, run \`${adoptAll(user)}\` first, then delete or move it and make what they changed (coop show ${shellPath(path)} --from ${shellName(user)} --diff) where that code lives now in your files. ` +
+              `Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.`
+            : `Leave the file where it is, or tell your user about the overlap.`) +
+          `\nIf it still has to go as it is, retry it: it will go through and they will be notified.`,
         overlapWith: [],
       };
     }

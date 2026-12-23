@@ -32,6 +32,7 @@ import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, codeLines, nameList, shellName, shellPath } from './policy.ts';
 import { isFinal } from './relay.ts';
 import { findRepo, logPath, type Repo } from './repo.ts';
+import { translate } from './translate.ts';
 
 const HELP = `coop: a shared board between the coding agents of different developers.
 
@@ -86,7 +87,7 @@ This checkout:
   coop version
 
 Used by the plugin (not by hand):
-  coop hook                         Claude Code hook handler: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code and Codex: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 
@@ -135,7 +136,9 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     const input = JSON.parse(await readStdin()) as HookInput;
     input.hook_event_name ??= eventFromArgv;
     const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
-    const raw = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
+    input.calls = translate(input, cwd);
+    const call = (input.calls?.[0] ?? input).tool_input;
+    const raw = call?.file_path ?? call?.notebook_path;
     const file = typeof raw === 'string' ? (isAbsolute(raw) ? raw : resolve(cwd, raw)) : null;
     // The edited file decides which checkout this is about. Plan files live outside
     // any project, and other events carry no file: those belong to the session's directory.
@@ -167,8 +170,14 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
 async function daemonHere() {
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error('not inside a git repository');
+  // Codex's sandbox refuses the connection, and the log a new daemon would open.
+  const sandboxed = process.env.CODEX_SANDBOX_NETWORK_DISABLED === '1';
   // Long enough for a slow or busy machine: it waits only until the daemon answers.
-  const daemon = await ensureDaemon(repo, { start: true, timeoutMs: 10_000, origin: 'command' });
+  const daemon = await ensureDaemon(repo, { start: true, timeoutMs: 10_000, origin: 'command' }).catch((error) => {
+    if (!sandboxed) throw error;
+    return null;
+  });
+  if (!daemon && sandboxed) throw new Error(`Codex's sandbox keeps this command from co-op. Tell your user to allow it with prefix_rule(pattern=["coop"], decision="allow") in .codex/rules/coop.rules, then to start a new session`);
   if (!daemon) throw new Error('could not start the coop daemon for this checkout');
   return daemon;
 }
@@ -182,11 +191,12 @@ function connection(r: BoardReport): string {
   if (!r.server) return 'no relay configured (set COOP_SERVER or the plugin option, or commit a .coop.json)';
   if (r.connected) return `connected to ${r.server}`;
   if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
-  if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, then start a new Claude Code session)`;
+  const [agent, set] = process.env.CODEX_THREAD_ID ? ['Codex', 'team_token in ~/.coop/config.json'] : ['Claude Code', 'it with /plugin configure coop@coop'];
+  if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, then start a new ${agent} session)`;
   const fix = /no team token/.test(r.relayProblem)
-    ? '; set it with /plugin configure coop@coop, then start a new Claude Code session'
+    ? `; set ${set}, then start a new ${agent} session`
     : /token/.test(r.relayProblem)
-      ? '; fix the team token, then start a new Claude Code session'
+      ? `; fix the team token, then start a new ${agent} session`
       : '';
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
