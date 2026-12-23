@@ -872,7 +872,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+2235cf4a8e" : "dev";
+var BUILD = true ? "1.3.0+99636a5209" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3677,7 +3677,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const answered = /* @__PURE__ */ new Set();
   const answerHook = async (input) => {
-    if (input.agent !== "cursor") return handleHook(input);
+    if (!input.agent) return handleHook(input);
     if (input.call_id) {
       if (answered.has(input.call_id)) return null;
       answered.add(input.call_id);
@@ -3691,14 +3691,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (output?.systemMessage) (s.later ??= []).push(`Tell your user: ${output.systemMessage}`);
     if (output?.decision === "block") s.followup = output.reason;
     const said = output?.hookSpecificOutput;
-    if (event !== "PostToolUse") {
-      if (said?.permissionDecision || output?.decision) return output;
+    if (said?.permissionDecision || output?.decision) return output;
+    if (event !== "PostToolUse" && (input.agent === "cursor" || event !== "UserPromptSubmit" && event !== "PreToolUse")) {
       if (said?.additionalContext) (s.later ??= []).push(said.additionalContext);
       return null;
     }
     const waited = s.later ?? [];
     s.later = [];
-    return context("PostToolUse", [...waited, said?.additionalContext]);
+    return context(event, [...waited, said?.additionalContext]);
   };
   const sleep2 = (ms) => new Promise((resolve5) => setTimeout(resolve5, ms));
   const digest = (text2) => createHash5("sha1").update(text2).digest("base64url");
@@ -5217,7 +5217,8 @@ var CURSOR_EVENTS = {
   stop: "Stop",
   sessionEnd: "SessionEnd"
 };
-function fromCursor(input) {
+function fromCursor(sent) {
+  const input = sent;
   if (typeof input.cursor_version !== "string") return input;
   if (input.status !== void 0 && input.status !== "completed") return null;
   const event = CURSOR_EVENTS[input.hook_event_name ?? ""] ?? input.hook_event_name;
@@ -5236,6 +5237,32 @@ function fromCursor(input) {
     ...input.tool_name === "Delete" ? { tool_name: "Write", tool_input: { file_path: call.file_path ?? call.path, content: null } } : {}
   };
 }
+function fromCopilot(input) {
+  if (!process.env.COPILOT_PLUGIN_ROOT) return input;
+  const from = { ...input, agent: "copilot" };
+  const call = input.tool_input ?? {};
+  const as = (tool, toolInput) => ({ ...from, tool_name: tool, tool_input: toolInput });
+  if (!["Read", "Write", "Edit"].includes(input.tool_name ?? "")) return from;
+  const patch = typeof call === "string" ? call : call.input ?? call.patch;
+  if (typeof patch === "string") return as("apply_patch", { command: patch });
+  if (typeof call === "string" || typeof call.path !== "string") return from;
+  const { path, command } = call;
+  if (input.tool_name === "Read" || command === "view") return as("Read", { file_path: path });
+  if (input.tool_name === "Write" || command === "create") return as("Write", { file_path: path, content: call.file_text });
+  if (command !== "insert") return as("Edit", { file_path: path, old_string: call.old_str, new_string: call.new_str ?? "" });
+  if (input.hook_event_name !== "PreToolUse") return as("Write", { file_path: path });
+  try {
+    const lines = readFileSync7(resolve3(String(input.cwd ?? ""), path), "utf8").split("\n");
+    lines.splice(Number(call.insert_line), 0, String(call.new_str ?? ""));
+    return as("Write", { file_path: path, content: lines.join("\n") });
+  } catch {
+    return from;
+  }
+}
+var toCopilot = ({ hookSpecificOutput, ...rest }) => {
+  const { hookEventName: _, ...said } = hookSpecificOutput ?? {};
+  return { ...rest, ...said };
+};
 function toCursor({ hookSpecificOutput: said, decision, reason }) {
   if (said?.permissionDecision === "deny") {
     const text2 = [said.permissionDecisionReason, said.additionalContext].filter(Boolean).join("\n");
@@ -5299,7 +5326,7 @@ This checkout:
   coop version
 
 Used by the plugin (not by hand):
-  coop hook                         Hook handler for Claude Code, Codex and Cursor: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code, Codex, Cursor and Copilot: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 var HOOK_DAEMON_START_MS = 2500;
@@ -5331,7 +5358,7 @@ async function hook(eventFromArgv) {
   try {
     const sent = JSON.parse(await readStdin());
     sent.hook_event_name ??= eventFromArgv;
-    const input = fromCursor(sent);
+    const input = fromCursor(fromCopilot(sent));
     if (!input) return;
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
@@ -5346,7 +5373,7 @@ async function hook(eventFromArgv) {
     const daemon = await ensureDaemon(repo, { start: true, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings });
     if (!daemon) return;
     const { output: answer } = await request(daemon, "POST", "/hook", input, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
-    const output = answer && input.agent === "cursor" ? toCursor(answer) : answer;
+    const output = answer && (input.agent === "cursor" ? toCursor(answer) : input.agent === "copilot" ? toCopilot(answer) : answer);
     if (output) process.stdout.write(JSON.stringify(output));
     trace(sent, output);
   } catch (error) {
@@ -5378,7 +5405,7 @@ async function board() {
 }
 function connection(r) {
   if (r.connected) return `connected to ${r.server}`;
-  const agent = process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : "Claude Code";
+  const agent = process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : "Claude Code";
   const set = agent === "Claude Code" ? "it with /plugin configure coop@coop" : "team_token in ~/.coop/config.json";
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;

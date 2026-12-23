@@ -224,6 +224,33 @@ What does not:
 
 This follows Cursor's documentation as of December 2026, which now calls it Grok Build, and hook calls its users published; the test suite replays inputs of that shape through the plugin's own hook files. It is not tried in Cursor itself yet.
 
+### Copilot
+
+GitHub Copilot installs the same plugin, and a checkout where it works is on the board like any other: `copilot plugin marketplace add LeoBernazzoli/co-op`, then `copilot plugin install coop@coop`, and a new session. This counts for the Copilot CLI and for VS Code where its agent runs on the CLI. To update it, `copilot plugin update coop`; to remove it, `copilot plugin uninstall coop` and `copilot plugin marketplace remove coop`. Copilot does not run what is installed in Claude Code, so nothing runs twice.
+
+- **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`.
+- **The `coop` command.** An executable file named `coop` in a folder that is on your `PATH`, with these two lines:
+
+  ```sh
+  #!/bin/sh
+  exec sh "${COPILOT_HOME:-$HOME/.copilot}/installed-plugins/coop/coop/bin/coop" "$@"
+  ```
+
+- **Leave to run it.** Copilot asks at the first `coop` command: answer that it need not ask again in this repository. For one session, `copilot --allow-tool='shell(coop:*)'` does it, `coop adopt` and `coop restack` included; to approve those yourself, name the others, `shell(coop who:*)` and so on.
+- **The sandbox** (`/sandbox`) is off unless you or your company switch it on. co-op's hooks run inside it too, and both they and `coop` need a direct connection to this machine. On macOS that takes **Allow local network** on, and no proxy, host rules or credential masking: masking for Git and `gh` is on by default. On Linux it is not possible. Without the connection co-op says nothing and every call goes through.
+
+What works: the board and the live view, the notes at a prompt, at a read and after a tool call, the stop before an edit, whichever of its tools Copilot edits with, and the hold at the end of a turn.
+
+What does not:
+
+- Copilot has no line for you alone, so its agent is asked to tell you when co-op is not connected.
+- Its task list does not reach the board; the current prompt does.
+- A file changed by a shell command is seen after the fact, as in Claude Code.
+- VS Code's older Local agent uses other tools, and co-op does not follow its edits before they are made. The Copilot agent that works on GitHub's servers cannot reach a relay on your network, and is not covered.
+- On Windows the `coop` file above needs Git Bash, and none of this is tried there.
+
+This is checked against the program of Copilot CLI 1.0.129, which was read and not run, and GitHub's hooks reference; the test suite replays inputs of that shape. A session is not tried yet.
+
 ### Trying it alone
 
 To try it on one machine, `node scripts/live-world.mjs` creates a small repository with two clones (`alice` and `bob`) and a relay, and prints a command to start Claude Code in each, a prompt to paste into each, and how to merge the two. Leave it running; Ctrl-C stops the relay and the clones' daemons, and deletes the repository and its clones. The commands use this checkout's plugin through `--plugin-dir` and settings from environment variables, which win over an installed plugin's options.

@@ -33,7 +33,7 @@ import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, codeLines, nameList, shellName, shellPath } from './policy.ts';
 import { isFinal } from './relay.ts';
 import { findRepo, logPath, type Repo } from './repo.ts';
-import { fromCursor, toCursor, translate } from './translate.ts';
+import { fromCopilot, fromCursor, toCopilot, toCursor, translate } from './translate.ts';
 
 const HELP = `coop: a shared board between the coding agents of different developers.
 
@@ -88,7 +88,7 @@ This checkout:
   coop version
 
 Used by the plugin (not by hand):
-  coop hook                         Hook handler for Claude Code, Codex and Cursor: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code, Codex, Cursor and Copilot: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 
@@ -134,9 +134,9 @@ function trace(input: unknown, output: unknown): void {
 async function hook(eventFromArgv: string | undefined): Promise<void> {
   let repo: Repo | null = null;
   try {
-    const sent = JSON.parse(await readStdin()) as HookInput & Record<string, unknown>;
+    const sent = JSON.parse(await readStdin()) as HookInput;
     sent.hook_event_name ??= eventFromArgv;
-    const input = fromCursor(sent);
+    const input = fromCursor(fromCopilot(sent));
     if (!input) return;
     const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
@@ -154,12 +154,12 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     // daemon from each other at every compaction.
     const starting = input.hook_event_name === 'SessionStart' && input.source !== 'compact';
     const config = starting ? await resolveConfig(repo) : null;
-    // Cursor gets no plugin options: without settings of its own it uses the daemon Claude Code started, if there is one.
+    // Cursor and Copilot get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
     const settings = config && (config.token || !input.agent) ? settingsDigest(config) : undefined;
     const daemon = await ensureDaemon(repo, { start: true, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
     if (!daemon) return;
     const { output: answer } = await request<{ output: HookOutput | null }>(daemon, 'POST', '/hook', input, input.hook_event_name === 'Stop' ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
-    const output = answer && input.agent === 'cursor' ? toCursor(answer) : answer;
+    const output = answer && (input.agent === 'cursor' ? toCursor(answer) : input.agent === 'copilot' ? toCopilot(answer) : answer);
     if (output) process.stdout.write(JSON.stringify(output));
     trace(sent, output);
   } catch (error) {
@@ -198,7 +198,7 @@ async function board(): Promise<BoardReport> {
 
 function connection(r: BoardReport): string {
   if (r.connected) return `connected to ${r.server}`;
-  const agent = process.env.CODEX_THREAD_ID ? 'Codex' : process.env.CURSOR_AGENT ? 'Cursor' : 'Claude Code';
+  const agent = process.env.CODEX_THREAD_ID ? 'Codex' : process.env.CURSOR_AGENT ? 'Cursor' : process.env.COPILOT_CLI ? 'Copilot' : 'Claude Code';
   const set = agent === 'Claude Code' ? 'it with /plugin configure coop@coop' : 'team_token in ~/.coop/config.json';
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
