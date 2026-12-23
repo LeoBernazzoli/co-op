@@ -115,6 +115,20 @@ test('re-reading one file updates its edges without touching the others', () => 
   assert.deepEqual(local.usedBy('src/Button.tsx#Button'), ['src/Toolbar.tsx#Toolbar']);
 });
 
+test('the same aliases again leave the edges as they are, others do not (#217)', () => {
+  const code = new CodeGraph();
+  const files = { 'a.ts': "import { b } from '@/b';\nexport const a = b;\n", 'src/b.ts': 'export const b = 1;\n', 'lib/b.ts': 'export const b = 2;\n' };
+  const to = (folder) => ({ baseUrl: null, paths: [{ prefix: '@/', suffix: '', targets: [`${folder}/*`] }] });
+  code.setUniverse(Object.keys(files));
+  code.setAliases(to('src'));
+  for (const [path, source] of Object.entries(files)) code.set(path, extract(path, source));
+  assert.deepEqual(code.uses('a.ts#a'), ['src/b.ts#b']);
+  code.setAliases(to('src'));
+  assert.equal(code.stale, false);
+  code.setAliases(to('lib'));
+  assert.deepEqual(code.uses('a.ts#a'), ['lib/b.ts#b']);
+});
+
 test('hunk headers give the changed lines on both sides', () => {
   const diff = ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -3,2 +3 @@ function a() {', '@@ -10,0 +10,4 @@', '@@ -20,3 +23,0 @@ function c() {'].join('\n');
   const hunks = parseHunks(diff, 6, 80).get('a.ts');

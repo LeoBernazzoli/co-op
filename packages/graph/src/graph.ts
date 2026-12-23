@@ -73,6 +73,8 @@ export class CodeGraph {
   }
 
   setAliases(aliases: Aliases): void {
+    // Set again at every sync: every edge would be recomputed at the next edit.
+    if (JSON.stringify(aliases) === JSON.stringify(this.aliases)) return;
     this.aliases = aliases;
     this.stale = true;
   }
