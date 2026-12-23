@@ -294,6 +294,9 @@ export function gateEdit(
       session.seen.add(key('note', path, hit));
       if (forecast(hit)) session.stops.set(pair(hit), (session.stops.get(pair(hit)) ?? 0) + 1);
     }
+    /** The stop speaks of `named`; the others it counts as told are on the file too. */
+    const also = (named: Hit[]): string =>
+      shown.filter((hit) => !named.includes(hit)).map((hit) => `\nAlso changing this file: ${describe(hit, now, session, true)}.`).join('') + (more ? `\nAlso changing this file: ${more} more teammates.` : '');
     const gone = measured.find((hit) => forecast(hit)?.gone);
     if (gone) {
       const { peer } = gone;
@@ -305,7 +308,8 @@ export function gateEdit(
           (adoptable.has(peer.clientId)
             ? buildOnRestructure(fromName(peer))
             : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.`) +
-          `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.`,
+          `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.` +
+          also([gone]),
         overlapWith: [],
       };
     }
@@ -319,7 +323,8 @@ export function gateEdit(
             ? `To keep both, run \`${adoptAll(from)}\` first, then delete or move it and make what they changed (coop show ${shellPath(path)} --from ${shellName(from)} --diff) where that code lives now in your files. ` +
               `Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.`
             : `Leave the file where it is, or tell your user about the overlap.`) +
-          `\nIf it still has to go as it is, retry it: it will go through and they will be notified.`,
+          `\nIf it still has to go as it is, retry it: it will go through and they will be notified.` +
+          also([kept]),
         overlapWith: [],
       };
     }
@@ -345,7 +350,8 @@ export function gateEdit(
         deny:
           head +
           (again ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer))) +
-          `\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.`,
+          `\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.` +
+          also(measured),
         overlapWith: [],
       };
     }
@@ -358,7 +364,8 @@ export function gateEdit(
         `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.` +
         (see.length ? ` Their version: ${see.join(' ; ')}` : '') +
         (hint ? `\n${buildOnTopHint(fromName(hint.peer))}` : '') +
-        `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.`,
+        `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.` +
+        also(measured),
       overlapWith: [],
     };
   }

@@ -228,6 +228,24 @@ test('#3: an edit that rewrites the lines a teammate rewrote is told to build on
   assert.doesNotMatch(gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine'), editKey: 'k' }).deny, /coop adopt|coop diff/);
 });
 
+test('a stop on a measured conflict names the others it counts as told too (#218)', () => {
+  const NOW = 1_800_000_000_000;
+  const person = (user, code) => ({ clientId: `client-${user}`, user, branch: `feat/${user}`, what: '', online: true, code, updatedAt: NOW, version: 1, lights: [{ nodeId: 'a.ts', path: 'a.ts', kind: 'edit', areas: [], symbols: ['Toolbar'], touchedAt: NOW - 60_000 }] });
+  const stop = (session, people, forecast, options = {}) =>
+    gateEdit(session, 'a.ts', hitsOn('a.ts', people, NOW), NOW, ['Toolbar'], { forecasts: new Map([['client-bob', { before: 0, after: 1, theirs: ['  filters,'], ...forecast }]]), editKey: 'k', ...options });
+  const [bob, carol] = [person('bob', true), person('carol', false)];
+  for (const forecast of [{}, { gone: true }, { deletes: true }, { rewrite: 'mine' }]) {
+    const session = newSessionState();
+    const { deny } = stop(session, [bob, carol], forecast, { adoptable: new Set(['client-bob']) });
+    assert.match(deny, /\nAlso changing this file: carol \(branch feat\/carol, edited 1 min ago\); changing: `Toolbar`\.$/, JSON.stringify(forecast));
+    assert.equal(deny.match(/Also changing/g).length, 1);
+    assert.deepEqual(stop(session, [bob, carol], forecast).overlapWith, ['client-bob', 'client-carol'], 'both are told that she goes on');
+    assert.doesNotMatch(stop(newSessionState(), [bob], forecast).deny, /Also changing/);
+  }
+  const crowd = [bob, ...['c', 'd', 'e', 'f', 'g'].map((name) => person(name, false))];
+  assert.match(stop(newSessionState(), crowd, {}).deny, /(\nAlso changing this file: [cdefg] \(.*){3}\nAlso changing this file: 2 more teammates\.$/);
+});
+
 test('what a Go file needs: by the names it uses, of its own package and of those it imports (#114)', () => {
   const light = (path, ...symbols) => ({ path, kind: 'edit', ...(symbols.length ? { symbols } : {}) });
   const lights = [light('app/page.go', 'Page'), light('app/old.go', 'title', '(top level)'), light('app/other.go', 'Other.Close'), light('app/page_test.go', 'title'), light('stock/find.go', 'Ledger.Find'), light('stock/sum.go', 'sum'), light('stock/old_version.go'), light('hooks/init.go', 'init'), light('far/find.go', 'Find'), light('app/page.ts', 'title')];
