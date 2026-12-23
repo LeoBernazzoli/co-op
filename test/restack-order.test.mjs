@@ -109,3 +109,15 @@ test('restack signs its merge commit when commit.gpgsign asks, and changes nothi
   assert.equal(done.code, 0, done.stderr);
   assert.match(await git(alice, 'cat-file', 'commit', 'HEAD'), /^parent .*\nparent .*\n[^]*^gpgsig -----BEGIN SSH SIGNATURE-----/m);
 });
+
+test('restack leaves a change that is not committed alone', async (t) => {
+  const { alice, recipient, land } = await setup(t, 'flow.ts', 'prepare()\nfinish()\n', 'validate()\nprepare()\nfinish()\n');
+  await land();
+  const head = await git(alice, 'rev-parse', 'HEAD');
+  writeFileSync(join(alice, 'feature.ts'), 'not committed\n');
+  const refused = await recipient.coop('restack');
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /commit your work first/);
+  assert.equal(await git(alice, 'rev-parse', 'HEAD'), head);
+  assert.equal(readFileSync(join(alice, 'feature.ts'), 'utf8'), 'not committed\n');
+});

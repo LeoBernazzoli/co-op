@@ -806,7 +806,7 @@ async function restack(args: string[]): Promise<void> {
             ]
           : []),
         ...[true, false].flatMap((kept) => {
-          const those = r.undone.filter((file) => file.kept === kept);
+          const those = r.undone.filter((file) => file.kept === kept && !file.yours);
           if (!those.length) return [];
           const [names, whose] = [those.map((file) => safeName(file.path)).join(', '), [...new Set(those.map((file) => file.user))].join(', ')];
           return kept
@@ -816,6 +816,9 @@ async function restack(args: string[]): Promise<void> {
                   `and put back what you did not take out on purpose before you push.`,
               ];
         }),
+        ...r.undone
+          .filter((file) => file.yours)
+          .map(({ path, user }) => `${safeName(path)}: lines of yours are not in the merge, because ${personName(user)}'s branch, built on yours, was merged without them. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
         ...(r.moved.length
           ? [
               `${r.moved.join(', ')}: changed by you, deleted or moved on ${r.onto} by a branch built on yours. The merge keeps that deletion. ` +
@@ -843,12 +846,15 @@ async function restack(args: string[]): Promise<void> {
   if (r.status === 'waiting' && r.files.length) {
     const several = new Set(r.files.map((file) => file.user)).size > 1 ? ' <user>' : '';
     const above = r.files.every((file) => file.role === 'given');
-    const [first, whose] = above ? ['Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge is all it needs.', 'their'] : [`The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`, 'that'];
+    const [first, whose] = above ? [`Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge takes ${r.onto} in.`, 'their'] : [`The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`, 'that'];
     lines.push(`${first} If ${whose} work is on ${r.onto} in another shape, say so: coop restack --landed${several}.`);
   }
   if (r.status === 'conflicts') {
     for (const conflict of r.conflicts) lines.push(`  ${conflict.path}: ${count(conflict.count, 'conflict')}`);
     lines.push('Nothing was changed.');
+    // Counted as not there by the share of its lines on main: then what conflicts is their work with itself.
+    const unsure = [...new Set(r.files.filter((file) => !file.landed && r.conflicts.some((conflict) => conflict.path === file.path)).map((file) => file.user))];
+    for (const user of unsure) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try coop restack --landed ${shellName(user)}.`);
     const [here = '', there = ''] = ['here', 'there'].map((side) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => shellPath(conflict.path)).join(' '));
     if (here) {
       lines.push(
