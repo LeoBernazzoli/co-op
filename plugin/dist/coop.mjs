@@ -872,7 +872,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+f9693a38ab" : "dev";
+var BUILD = true ? "1.3.0+f02c72ab5f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3541,7 +3541,7 @@ ${state2}`;
     const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
     if (decision.deny) {
       for (const [peerClientId, forecast] of forecasts) {
-        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now() });
+        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now(), from: forecast.from, to: forecast.to });
       }
       return { path, deny: decision.deny, notes: [], overlapWith: [] };
     }
@@ -3982,7 +3982,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const theirs = await theirVersion(peer, light);
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? "theirs is a binary file" : theirs.error.includes("too large") ? "theirs is too large" : "");
       const shared2 = sharedSnapshot(path, peer);
-      const state2 = `${digest(mine.text ?? "\0")}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${ownFork}`;
+      const text2 = digest(mine.text ?? "\0");
+      const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${ownFork}`;
       if (triedAt.get(key3) === state2) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       triedAt.set(key3, state2);
@@ -3994,10 +3995,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
       };
       const count2 = trialCount(report);
       let before = toldTrial.get(key3);
-      if (afterOwnEdit) {
-        const warned = forewarned.get(key3);
+      const warned = forewarned.get(key3);
+      if (warned && warned.from !== text2) {
         forewarned.delete(key3);
-        if (warned && Date.now() - warned.at < FOREWARNED_MS && count2 > 0 && count2 <= warned.count && (before ?? 0) < count2) before = count2;
+        if ((afterOwnEdit || warned.to === text2) && Date.now() - warned.at < FOREWARNED_MS && count2 > 0 && count2 <= warned.count && (before ?? 0) < count2) before = count2;
       }
       const restructure = report.whole === "deleted-there" && canAdoptFrom(peer, path);
       const onTop = !report.whole && count2 > 0 && canAdoptFrom(peer, path);
@@ -4203,6 +4204,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
           rewrite = base === null || next === null ? "mine" : await collision(next, base, theirs.text).catch(() => void 0);
         }
         forecasts.set(peer.clientId, {
+          from: digest(mine.text ?? "\0"),
+          to: digest(next ?? "\0"),
           before: conflictCount(before),
           after: conflictCount(after),
           ...rewrite ? { rewrite } : {},
