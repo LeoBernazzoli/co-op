@@ -1,6 +1,6 @@
 /**
  * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's.
- * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot and OpenCode.
+ * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot, OpenCode and Droid.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -253,6 +253,30 @@ export function fromOpenCode(input: HookInput): HookInput {
   if (input.tool_name === 'write') return as('Write', { ...file, content: call.content });
   if (input.tool_name === 'edit') return as('Edit', { ...file, old_string: call.oldString, new_string: call.newString, replace_all: call.replaceAll });
   return from;
+}
+
+/**
+ * Factory Droid's hook input (docs.factory.com/harness/hooks and the program of @factory/cli 1.40.0): Claude Code's
+ * events and fields, with the names and arguments of Droid's own tools.
+ */
+export function fromDroid(input: HookInput): HookInput {
+  if (!process.env.DROID_PLUGIN_ROOT) return input;
+  // Its agent is told what Copilot's is, except before a call that goes through: that waits for the end of the call, as in Cursor.
+  const from: HookInput = { ...input, agent: input.hook_event_name === 'PreToolUse' ? 'cursor' : 'copilot' };
+  const call = (input.tool_input ?? {}) as Record<string, unknown>;
+  const as = (tool: string, toolInput: HookInput['tool_input']): HookInput => ({ ...from, tool_name: tool, tool_input: toolInput });
+  if (input.tool_name === 'ApplyPatch') return as('apply_patch', { command: call.input });
+  if (input.tool_name === 'Create') return as('Write', { file_path: call.file_path, content: call.content });
+  if (input.tool_name === 'Edit') return as('Edit', { file_path: call.file_path, old_string: call.old_str, new_string: call.new_str, replace_all: call.change_all });
+  return from;
+}
+
+/** What the daemon answers, for Droid: Claude Code's fields, but a stop reaches its agent only as the reason. */
+export function toDroid(output: HookOutput): object {
+  const said = output.hookSpecificOutput;
+  if (said?.permissionDecision !== 'deny' || !said.additionalContext) return output;
+  const { additionalContext, ...stop } = said;
+  return { ...output, hookSpecificOutput: { ...stop, permissionDecisionReason: [stop.permissionDecisionReason, additionalContext].join('\n') } };
 }
 
 /** What the daemon answers, in the fields Copilot documents. */

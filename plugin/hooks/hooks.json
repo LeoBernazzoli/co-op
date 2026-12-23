@@ -24,7 +24,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Read|Delete|ExitPlanMode",
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|ApplyPatch|Read|Delete|ExitPlanMode",
         "hooks": [
           {
             "type": "command",
