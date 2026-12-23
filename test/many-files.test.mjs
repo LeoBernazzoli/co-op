@@ -1,6 +1,6 @@
 // Many files at once, file names, and a daemon that starts, stops or loses its folder (#189).
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
@@ -56,4 +56,44 @@ test('two formatters run over many files: a few conflicts in full, all the other
   await waitFor(async () => (await seesOf(bob, 'alice')()).includes('src/new.ts'), { what: 'her new file' });
   writeFileSync(join(bob.clone, 'src/new.ts'), 'export const his = 1;\n');
   await waitFor(async () => /src\/new\.ts as you have it now would not merge/.test(context(await bob.hook('PostToolUse', { tool: 'Write', file: 'src/new.ts', toolInput: { content: '' } }))), { what: 'the file just edited' });
+});
+
+test('an edit is stopped under any name the disk takes for the file', { skip: process.platform === 'linux' }, async (t) => {
+  const text = 'export function f() {\n  return 1;\n}\n\n\nexport function g() {\n  return 2;\n}\n';
+  const files = ['src/App.ts', ...(process.platform === 'darwin' ? ['src/perché.ts'] : [])];
+  const { alice, bob } = await start(t, Object.fromEntries(files.map((path) => [path, text])));
+  for (const path of files) writeFileSync(join(alice.clone, path), text.replace('return 1', 'return 5'));
+  await alice.who();
+  await waitFor(async () => (await seesOf(bob, 'alice')()).length === files.length, { what: "alice's files" });
+  const decision = async (file, from) =>
+    (await bob.hook('PreToolUse', { session: file + from, tool: 'Edit', file, toolInput: { old_string: from, new_string: 'return 7' } })).json?.hookSpecificOutput?.permissionDecision;
+  for (const path of files) {
+    for (const name of new Set([path, path.replace('App', 'app'), path.replace('src', 'SRC'), path.normalize('NFD')])) {
+      assert.equal(await decision(name, 'return 1'), 'deny', name);
+      assert.notEqual(await decision(name, 'return 2'), 'deny', `${name}, another line`);
+    }
+  }
+  // On disk in another case than git has it, as after a teammate renamed it so: git's name is the file's, and it is still given and taken.
+  for (const { clone } of [alice, bob]) renameSync(join(clone, 'src/App.ts'), join(clone, 'src/app.ts'));
+  await alice.who();
+  assert.deepEqual((await seesOf(bob, 'alice')()).sort(), [...files].sort());
+  for (const name of ['src/App.ts', 'src/app.ts']) {
+    const { json } = await bob.hook('PreToolUse', { session: `renamed ${name}`, tool: 'Edit', file: name, toolInput: { old_string: 'return 1', new_string: 'return 7' } });
+    assert.equal(json?.hookSpecificOutput?.permissionDecision, 'deny', name);
+  }
+  for (const path of files) {
+    assert.match((await bob.coop('show', path, '--from', 'alice')).stdout, /return 5/, path);
+    const { code, stderr } = await bob.coop('adopt', path, '--from', 'alice');
+    assert.equal(code, 0, `${path}: ${stderr}`);
+    assert.match(readFileSync(join(bob.clone, path), 'utf8'), /return 5/);
+  }
+
+  // A new file has no name on disk yet; its folder does.
+  mkdirSync(join(alice.clone, 'src/new'));
+  writeFileSync(join(alice.clone, 'src/new/città.ts'), 'export const hers = 1;\n');
+  await alice.who();
+  await waitFor(async () => (await seesOf(bob, 'alice')()).includes('src/new/città.ts'), { what: 'her new file' });
+  const name = process.platform === 'darwin' ? 'SRC/new/città.ts'.normalize('NFD') : 'SRC/new/città.ts';
+  const { json } = await bob.hook('PreToolUse', { tool: 'Write', file: name, toolInput: { content: 'export const his = 1;\n' } });
+  assert.equal(json?.hookSpecificOutput?.permissionDecision, 'deny');
 });

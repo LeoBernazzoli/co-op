@@ -120,7 +120,7 @@ import {
 } from './policy.ts';
 import { Relay } from './relay.ts';
 import { buildViewGraph, type ViewGraph, type ViewPerson } from './view.ts';
-import { clientIdPath, clientPlacePath, lockPath, logPath, makeStateDir, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
+import { clientIdPath, clientPlacePath, lockPath, logPath, makeStateDir, nameOnDisk, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
 import type { ToolCall } from './translate.ts';
 
 const IDLE_EXIT_MS = 30 * 60_000;
@@ -1469,6 +1469,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null;
   };
 
+  /**
+   * The path of a file a tool call names, as the board has it: git keeps the case a file was added in, whatever it
+   * is on disk by now or in the call.
+   */
+  const pathOf = (file: string): string | null => {
+    const path = repoRelative(repo, file);
+    if (!path || process.platform === 'linux') return path;
+    const known = [own, ...peers.values()].flatMap(({ lights }) => lights.map((light) => light.path));
+    if (known.includes(path)) return path;
+    const fold = (name: string) => name.normalize('NFC').toLowerCase();
+    const [folded, onDisk] = [fold(path), nameOnDisk(repo, file)];
+    return known.find((name) => fold(name) === folded && nameOnDisk(repo, join(repo.root, name)) === onDisk) ?? onDisk;
+  };
+
   /** Whether a teammate's change is a commit this branch has too: the copy here is made from it. */
   const isHere = (light: Light): boolean => light.commit !== undefined && ownCommits.commits.includes(light.commit);
   const hitsOf = (path: string, now: number): Hit[] => hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light));
@@ -1568,10 +1582,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const s = session(sessionId);
     const tool = input.tool_name ?? '';
     const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
-    const path = typeof file === 'string' ? repoRelative(repo, file) : null;
+    const path = typeof file === 'string' ? pathOf(file) : null;
     const edits = (input.calls ?? [input]).flatMap(({ tool_name: name = '', tool_input: call = {} }) => {
       const edited = call.file_path ?? call.notebook_path;
-      const at = EDIT_TOOLS.has(name) && typeof edited === 'string' ? repoRelative(repo, edited) : null;
+      const at = EDIT_TOOLS.has(name) && typeof edited === 'string' ? pathOf(edited) : null;
       return at ? [{ tool: name, call, path: at }] : [];
     });
 

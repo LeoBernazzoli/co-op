@@ -195,13 +195,13 @@ import { delimiter, join as join2 } from "node:path";
 // packages/daemon/src/repo.ts
 import { chmodSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-function realPath(path) {
+function realPath(path, real = realpathSync) {
   const absolute = resolve(path);
   const missing = [];
   let current = absolute;
   for (; ; ) {
     try {
-      return join(realpathSync(current), ...missing.reverse());
+      return join(real(current), ...missing.reverse());
     } catch {
       const parent = dirname(current);
       if (parent === current) return absolute;
@@ -228,12 +228,16 @@ function findRepo(start) {
     dir = parent;
   }
 }
-function repoRelative(repo, file) {
-  const rel = relative(repo.root, realPath(file));
+function repoRelative(repo, file, real = realpathSync) {
+  const rel = relative(realPath(repo.root, real), realPath(file, real));
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
   const posix4 = sep === "/" ? rel : rel.split(sep).join("/");
   if (posix4 === ".git" || posix4.startsWith(".git/")) return null;
   return posix4;
+}
+function nameOnDisk(repo, file) {
+  const path = repoRelative(repo, file, realpathSync.native);
+  return process.platform === "darwin" ? path?.normalize("NFC") ?? null : path;
 }
 var placeOf = (repo) => realpathSync.native(repo.root);
 var stateDir = (repo) => join(repo.gitDir, "coop");
@@ -1054,7 +1058,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+285cb71156" : "dev";
+var BUILD = true ? "1.4.0+ef26d9f1c3" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4151,6 +4155,15 @@ ${state2}`;
     const text2 = lines.filter(Boolean).join("\n");
     return text2 ? { hookSpecificOutput: { hookEventName: event, additionalContext: text2 } } : null;
   };
+  const pathOf = (file) => {
+    const path = repoRelative(repo, file);
+    if (!path || process.platform === "linux") return path;
+    const known = [own, ...peers.values()].flatMap(({ lights }) => lights.map((light) => light.path));
+    if (known.includes(path)) return path;
+    const fold = (name) => name.normalize("NFC").toLowerCase();
+    const [folded, onDisk] = [fold(path), nameOnDisk(repo, file)];
+    return known.find((name) => fold(name) === folded && nameOnDisk(repo, join9(repo.root, name)) === onDisk) ?? onDisk;
+  };
   const isHere = (light) => light.commit !== void 0 && ownCommits.commits.includes(light.commit);
   const hitsOf = (path, now) => hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light));
   const planOverlaps = (now) => (ownPlan?.nodes ?? []).map((node) => ({ path: node, hits: hitsOf(node, now) })).filter((o) => o.hits.length > 0);
@@ -4222,10 +4235,10 @@ ${state2}`;
     const s = session(sessionId);
     const tool = input.tool_name ?? "";
     const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
-    const path = typeof file === "string" ? repoRelative(repo, file) : null;
+    const path = typeof file === "string" ? pathOf(file) : null;
     const edits = (input.calls ?? [input]).flatMap(({ tool_name: name = "", tool_input: call = {} }) => {
       const edited = call.file_path ?? call.notebook_path;
-      const at = EDIT_TOOLS.has(name) && typeof edited === "string" ? repoRelative(repo, edited) : null;
+      const at = EDIT_TOOLS.has(name) && typeof edited === "string" ? pathOf(edited) : null;
       return at ? [{ tool: name, call, path: at }] : [];
     });
     switch (input.hook_event_name) {
