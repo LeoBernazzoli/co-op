@@ -847,9 +847,10 @@ var BAD_ADDRESS = "its address is not valid: it must start with ws:// or wss://"
 var NO_WEBSOCKET = "this Node.js has no WebSocket: co-op needs Node.js 22.13 or newer";
 var SECRET_IN_ADDRESS = 'an invite was pasted as its address, which is not kept secret: put the whole line in "Your invite" (team_token) and leave the address empty';
 var SECRET_IN_REPOSITORY = "the address in this repository's .coop.json holds a secret, which everyone with the repository can read: take it out, and ask whoever runs the relay to remove that person and invite them again";
+var TOKEN_NOT_FOR_REPOSITORY = "this address comes only from the repository's .coop.json, and your team token is not sent there. If the person confirms that it is their team's relay, they set it themselves as the relay address (server_url, or COOP_SERVER)";
 var INVITE_NOT_WHOLE = "an invite is set but it is not whole: paste the entire line, ws://...#... (a team token needs the relay's address too)";
 var FILE_NOT_VALID = '~/.coop/config.json is not valid JSON, or cannot be read: it must look like { "team_token": "ws://...#...", "share_code": true }';
-var isFinal = (problem) => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
+var isFinal = (problem) => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
 var UNTRUSTED = "its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment your agent starts with)";
 var TLS_PROBLEMS = {
   DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
@@ -1086,7 +1087,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+1f90046606" : "dev";
+var BUILD = true ? "1.4.0+6b3d41ea82" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1109,7 +1110,7 @@ function inviteOf(token) {
 }
 function shownAddress(raw) {
   const address = raw.split("#")[0].trim();
-  return !raw || /[.:/]/.test(address) ? address : "(not shown: it does not look like an address)";
+  return !raw || /[.:/]/.test(address) && !/[\s\p{C}]/u.test(address) ? address : "(not shown: it does not look like an address)";
 }
 function ownFile(server) {
   const file = readJson(join3(homedir(), ".coop", "config.json"));
@@ -1131,7 +1132,7 @@ async function resolveConfig(repo) {
   const personal = invite?.address ?? named ?? own("server_url");
   const address = personal ?? (typeof shared2.server === "string" ? shared2.server.trim() : "");
   const broken = invite ? !invite.secret || invite.address.includes("#") : token && (!address || /^wss?:\/\//.test(token));
-  const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes("#") ? personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY : broken ? INVITE_NOT_WHOLE : token ? null : problem;
+  const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes("#") ? personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY : broken ? INVITE_NOT_WHOLE : token ? personal ? null : TOKEN_NOT_FOR_REPOSITORY : problem;
   const user = sanitizeUser(env("COOP_USER") ?? setting("display_name") ?? await gitUserName(repo.root) ?? "") || sanitizeUser(userInfo().username) || "someone";
   const enabled = (value) => !["false", "0", "no", "off"].includes((value ?? "true").toLowerCase());
   const asked = (value) => ["true", "1", "yes", "on"].includes((value ?? "").toLowerCase());
