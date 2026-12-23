@@ -120,7 +120,8 @@ for (const scanned of [true, false]) {
     else {
       assert.equal(w.read(alice, A), all(V1, ADDS, BOB, LATER)(MAIN));
       assert.equal(w.read(alice, N), text(['b0()', 'n1()', 'n2()', 'n3()', 'n4()', 'n5()']));
-      assert.deepEqual(result.undone, []);
+      // A reset may leave the files as they are, so who took the lines out is not known.
+      assert.deepEqual(result.undone, [A, N].map((path) => ({ path, user: 'bob', kept: true, yours: true })));
     }
   });
 }
@@ -258,7 +259,7 @@ test('who took a version out: git, a reset that may have, or a commit without it
   assert.equal(by(['commit: b', 'new'], ['branch: Reset to origin/main', 'old'], ['checkout: moving from x to x', 'old']), 'git');
   assert.equal(by(['checkout: moving from x to y', 'older']), null, 'taken along');
   assert.equal(by(['reset: moving to HEAD', 'old'], ['commit: b', 'old, later']), 'reset');
-  assert.equal(by(['commit: b', 'new'], ['reset: moving to HEAD~1', 'old'], ['cherry-pick: c', 'old, later']), 'git');
+  assert.equal(by(['commit: b', 'new'], ['reset: moving to HEAD~1', 'old'], ['cherry-pick: c', 'old, later']), 'reset', 'the stash may have come back in between');
   assert.equal(by(['commit: b', 'old, later'], ['reset: moving to HEAD', 'old, later']), null, 'rewritten before it was committed');
   assert.equal(by(['commit: other files', 'old'], ['reset: moving to HEAD', 'old']), 'reset');
 });
@@ -449,4 +450,103 @@ test('a line of main that only the base takes out is told apart from one that th
   const own = all(swap('m3()\nm4()\nm5()\nm6()', 'b3()'), BOB)(MAIN);
   assert.equal(await told(own, own), false, 'it wrote its own there');
   assert.equal(await told(all(swap('m3()\n', 'b3()\n'), BOB)(MAIN).replace('b3()\nm4()\nm5()\nm6()', 'b3()\nm6()'), own), true, 'one of them is apart from what it wrote');
+});
+
+for (const between of ['nothing', 'a stash, a merge of main and its pop', 'an unstage, a commit and a merge of main']) {
+  for (const first of ['bob', 'alice']) {
+    test(`a line changed back in an edit of its own is named, whatever git did around it: ${between}, ${first} lands first`, async (t) => {
+      const w = await world(t);
+      const { alice, bob } = w;
+      for (const file of [A, R]) await w.change(alice, file, V1);
+      await w.adopt(bob, '--all', '--from', 'alice');
+      for (const file of [A, R]) await w.change(bob, file, BOB);
+      await w.commit(bob);
+      await w.change(alice, A, ADDS);
+      await w.change(alice, R, REWRITES);
+      await w.adopt(bob, '--all', '--from', 'alice');
+      const main = async () => {
+        for (const file of [A, R]) writeFileSync(join(w.seed, file), swap('m23()', 'z23()')(w.read({ clone: w.seed }, file)));
+        await git(w.seed, 'commit', '-qam', 'main');
+        await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+        await git(bob.clone, 'fetch', '-q');
+      };
+      const takesOut = async () => {
+        await w.change(bob, A, swap('a10new()\n', ''));
+        await w.change(bob, R, swap('a10w()', 'm10()'));
+        await bob.who();
+        for (const file of [A, R]) await w.change(bob, file, LATER);
+      };
+      if (between === 'nothing') await takesOut();
+      else {
+        await main();
+        if (between.startsWith('an')) {
+          await takesOut();
+          await git(bob.clone, 'add', '-A');
+          await git(bob.clone, 'reset', '-q');
+          await w.commit(bob);
+        } else await git(bob.clone, 'stash', '-q');
+        await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+        if (between.startsWith('a stash')) {
+          await git(bob.clone, 'stash', 'pop', '-q');
+          await takesOut();
+        }
+      }
+      for (const dev of [alice, bob]) await dev.who();
+      const [one, other] = first === 'bob' ? [bob, alice] : [alice, bob];
+      await w.lands(one, other);
+      const result = await w.restack(other);
+      assert.equal(result.status, 'done', JSON.stringify(result));
+      assert.deepEqual([...new Set(result.undone.map((file) => file.path))].sort(), [A, R], JSON.stringify(result));
+    });
+  }
+}
+
+test('a line of a teammate rewritten after a stash, a merge of main and its pop: it merges, and is named', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.change(alice, A, V1);
+  await w.adopt(bob, A, '--from', 'alice');
+  await w.commit(bob);
+  await w.change(alice, A, ADDS);
+  await w.adopt(bob, A, '--from', 'alice');
+  writeFileSync(join(w.seed, A), swap('m23()', 'z23()')(MAIN));
+  await git(w.seed, 'commit', '-qam', 'main');
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+  await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'stash', '-q');
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  await git(bob.clone, 'stash', 'pop', '-q');
+  await w.change(bob, A, swap('a10new()', 'b10new()'));
+  await w.lands(alice, bob);
+  const result = await w.restack(bob);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(bob, A), all(V1, ADDS, swap('a10new()', 'b10new()'), swap('m23()', 'z23()'))(MAIN));
+  assert.deepEqual(named(result, false), [A]);
+});
+
+test('a teammate took out the only line he had taken and merged: his author is told how to keep it out, and that does', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  for (const file of [A, R]) await w.change(alice, file, REWRITES);
+  await w.commit(alice);
+  await w.adopt(bob, '--all', '--from', 'alice');
+  for (const file of [A, R]) await w.change(bob, file, all(swap('a10w()', 'm10()'), BOB));
+  await w.lands(bob, alice);
+  const { stderr } = await alice.coop('restack');
+  assert.match(stderr, /src\/adds\.ts: origin\/main has changed it since .* coop restack --landed bob\./);
+  assert.equal((await alice.coop('restack', '--landed', 'bob')).code, 0);
+  for (const file of [A, R]) assert.equal(w.read(alice, file), BOB(MAIN));
+});
+
+test('a file of two is merged by a teammate without the line he had taken: it is named', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.change(alice, A, V1);
+  await w.change(alice, R, REWRITES);
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.change(bob, R, all(swap('a10w()', 'm10()'), BOB));
+  await w.lands(bob, alice);
+  const result = await w.restack(alice);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.deepEqual(result.undone, [{ path: R, user: 'bob', kept: true, yours: true }]);
 });

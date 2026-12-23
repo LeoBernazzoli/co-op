@@ -825,7 +825,9 @@ async function restack(args: string[]): Promise<void> {
         }),
         ...r.undone
           .filter((file) => file.yours)
-          .map(({ path, user }) => `${safeName(path)}: lines of yours are not in the merge, because ${personName(user)}'s branch, built on yours, was merged without them. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
+          .map(({ path, user, kept }) => kept
+            ? `${safeName(path)}: ${personName(user)} built on lines of yours and merged without them. The merge has them, because co-op cannot tell whether that was meant or git did it (a reset, a checkout). See git diff ${r.onto} -- ${shellPath(path)}, and take out what ${personName(user)} took out on purpose before you push.`
+            : `${safeName(path)}: lines of yours are not in the merge, because ${personName(user)}'s branch, built on yours, was merged without them. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
         ...(r.moved.length
           ? [
               `${r.moved.join(', ')}: changed by you, deleted or moved on ${r.onto} by a branch built on yours. The merge keeps that deletion. ` +
@@ -855,6 +857,9 @@ async function restack(args: string[]): Promise<void> {
     const above = r.files.every((file) => file.role === 'given');
     const [first, whose] = above ? [`Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge takes ${r.onto} in.`, 'their'] : [`The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`, 'that'];
     lines.push(`${first} If ${whose} work is on ${r.onto} in another shape, say so: coop restack --landed${several}.`);
+    for (const { path, user } of r.files.filter((file) => file.changed)) {
+      lines.push(`${safeName(path)}: ${r.onto} has changed it since your branch left it. If that was ${personName(user)}'s branch, do not merge with git, which brings back the lines of yours that were taken out there, or conflicts: coop restack --landed ${shellName(user)}.`);
+    }
   }
   if (r.status === 'conflicts') {
     for (const conflict of r.conflicts) lines.push(`  ${conflict.path}: ${count(conflict.count, 'conflict')}`);
