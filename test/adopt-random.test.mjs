@@ -188,8 +188,10 @@ async function story(w, seed, round, rand, seen, name) {
     seen('hidden');
     const takenFrom = async () => Object.entries(await w.stack(p.dev)).find(([, paths]) => paths.includes(path))?.[0];
     const before = await takenFrom();
+    // What its developer deleted is not hidden by it.
+    const had = has(p.clone, path) !== null;
     await p.g('sparse-checkout', 'set', '--no-cone', '/*', `!/${path}`);
-    const there = !has(p.clone, path);
+    const there = had && has(p.clone, path) === null;
     await adopt(p, from);
     if (there) assert.equal(await takenFrom(), before, `${path} while it is hidden: ${name}\n${trail.join('\n')}`);
     await p.g('sparse-checkout', 'disable');
