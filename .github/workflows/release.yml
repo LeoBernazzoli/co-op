@@ -36,7 +36,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - name: plugin/dist is up to date
-        run: git diff --exit-code -- plugin/dist/coop.mjs plugin/dist/graph.mjs plugin/dist/view.html
+        run: git diff --exit-code -- plugin/dist/coop.mjs plugin/dist/graph.mjs plugin/dist/view.html plugin/dist/LICENSES.txt
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
