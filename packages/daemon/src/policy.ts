@@ -475,6 +475,8 @@ export interface BrokenImport {
   of?: string;
   /** Set when their code does not fit this checkout's and neither branch is built on the other. */
   apart?: true;
+  /** Set when their branch is built on this one: it is merged second, and theirs to bring up to date. */
+  follows?: true;
 }
 
 /** What `consumer`, on one side, uses of `source`, on the other, that is not there or not as it was. */
@@ -488,9 +490,9 @@ const misfit = ({ consumer, of, source }: BrokenImport, names: string[], user: s
  * shows up file after file.
  */
 export function noteImports(session: SessionState, hits: BrokenImport[]): string | undefined {
-  const groups = new Map<string, { peer: Presence; reasons: string[]; source: string; adoptable: boolean }>();
+  const groups = new Map<string, { peer: Presence; reasons: string[]; source: string; adoptable: boolean; follows?: true }>();
   for (const hit of hits) {
-    const { source, peer, missing, adoptable, of } = hit;
+    const { source, peer, missing, adoptable, of, follows } = hit;
     const fresh = missing.filter((name) => {
       const key = `import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`;
       if (session.seen.has(key)) return false;
@@ -501,13 +503,17 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
     if (!fresh.length) continue;
     let group = groups.get(peer.clientId);
     if (!group) {
-      group = { peer, reasons: [], source, adoptable };
+      group = { peer, reasons: [], source, adoptable, follows };
       groups.set(peer.clientId, group);
     }
     group.reasons.push(misfit(hit, fresh, peer.user));
   }
   const lines: string[] = [];
-  for (const { peer, reasons, source, adoptable } of groups.values()) {
+  for (const { peer, reasons, source, adoptable, follows } of groups.values()) {
+    if (follows) {
+      lines.push(`coop: ${reasons.join(' ')} Their branch is built on yours, so this is theirs to bring up to date: keep your names, and go on as you were.`);
+      continue;
+    }
     const told = `import-how|${peer.clientId}`;
     const take = `coop adopt --all --from ${shellName(fromName(peer))}`;
     let how: string;
