@@ -394,7 +394,9 @@ export class LocalGraph {
         : tool === 'MultiEdit' && Array.isArray(input.edits)
           ? (input.edits as Record<string, unknown>[]).map((edit) => ({ old: edit?.old_string, all: edit?.replace_all }))
           : [];
-    if (edits.length === 0) return null;
+    // A translated patch says which lines it changes (translate.ts).
+    const known = Array.isArray(input.lines) ? (input.lines as [number, number][]) : [];
+    if (edits.length === 0 && known.length === 0) return null;
     let text: string;
     try {
       text = readFileSync(join(this.repo.root, path), 'utf8');
@@ -413,7 +415,7 @@ export class LocalGraph {
     // Claude Code's Edit matches `\n` against a CRLF file: look in LF, where the lines are the same.
     const crlf = lineEnds(text) === 'crlf';
     if (crlf) text = text.replace(/\r\n/g, '\n');
-    const ranges: [number, number][] = [];
+    const ranges: [number, number][] = [...known];
     for (const edit of edits) {
       const all = edit.all;
       const old = crlf && typeof edit.old === 'string' ? edit.old.replace(/\r\n/g, '\n') : edit.old;

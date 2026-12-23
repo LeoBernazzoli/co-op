@@ -1,7 +1,7 @@
 // packages/daemon/src/cli.ts
 import { spawn as spawn2 } from "node:child_process";
 import { appendFileSync as appendFileSync2 } from "node:fs";
-import { isAbsolute as isAbsolute2, resolve as resolve3 } from "node:path";
+import { isAbsolute as isAbsolute2, resolve as resolve4 } from "node:path";
 
 // packages/daemon/src/client.ts
 import { spawn } from "node:child_process";
@@ -11,7 +11,7 @@ import { request as httpRequest } from "node:http";
 // packages/daemon/src/config.ts
 import { createHash as createHash2 } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { userInfo } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 
 // packages/protocol/src/index.ts
@@ -176,7 +176,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 function git(root, args) {
-  return new Promise((resolve4, reject) => {
+  return new Promise((resolve5, reject) => {
     execFile(
       "git",
       ["-C", root, "-c", "core.quotePath=false", ...args],
@@ -189,17 +189,17 @@ function git(root, args) {
         // never take the index lock out from under them.
         env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }
       },
-      (error, stdout) => error ? reject(error) : resolve4(stdout)
+      (error, stdout) => error ? reject(error) : resolve5(stdout)
     );
   });
 }
 function gitResult(root, args, options = {}) {
-  return new Promise((resolve4) => {
+  return new Promise((resolve5) => {
     const child = execFile(
       "git",
       ["-C", root, "-c", "core.quotePath=false", ...args],
       { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 3e4, windowsHide: true, env: { ...process.env, ...options.env } },
-      (error, stdout, stderr) => resolve4({ code: error ? typeof error.code === "number" ? error.code : -1 : 0, stdout, stderr })
+      (error, stdout, stderr) => resolve5({ code: error ? typeof error.code === "number" ? error.code : -1 : 0, stdout, stderr })
     );
     child.stdin?.on("error", () => {
     });
@@ -253,10 +253,10 @@ function normalizeRemote(url, realHost) {
 function sshHost(url) {
   const remote = splitRemote(url);
   if (!remote?.ssh || remote.host.startsWith("-")) return Promise.resolve(void 0);
-  return new Promise((resolve4) => {
+  return new Promise((resolve5) => {
     execFile("ssh", ["-G", remote.host], { timeout: 2e3, windowsHide: true }, (error, stdout) => {
       const real = error ? void 0 : /^hostname (\S+)$/m.exec(stdout)?.[1];
-      resolve4(real && isIP(real) && remote.host.includes(".") ? void 0 : real);
+      resolve5(real && isIP(real) && remote.host.includes(".") ? void 0 : real);
     });
   });
 }
@@ -564,7 +564,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+b7212f7b94" : "dev";
+var BUILD = true ? "1.3.0+4fb540346e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -573,30 +573,38 @@ function env(...names) {
   return void 0;
 }
 var option = (key2) => env(`CLAUDE_PLUGIN_OPTION_${key2.toUpperCase()}`, `CLAUDE_PLUGIN_OPTION_${key2}`);
-function sharedFile(repo) {
+function readJson(path) {
   try {
-    const parsed = JSON.parse(readFileSync(join(repo.root, ".coop.json"), "utf8"));
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
     return typeof parsed === "object" && parsed !== null ? parsed : {};
   } catch {
     return {};
   }
 }
+function ownFile(server) {
+  const file = readJson(join(homedir(), ".coop", "config.json"));
+  const own = (key2) => String(file[key2] ?? "").trim() || void 0;
+  return own("server_url") && (!server || server === own("server_url")) ? own : () => void 0;
+}
 async function resolveConfig(repo) {
-  const shared2 = sharedFile(repo);
-  const server = env("COOP_SERVER") ?? option("server_url") ?? (typeof shared2.server === "string" ? shared2.server.trim() : "");
-  const user = sanitizeUser(env("COOP_USER") ?? option("display_name") ?? await gitUserName(repo.root) ?? "") || sanitizeUser(userInfo().username) || "someone";
+  const shared2 = readJson(join(repo.root, ".coop.json"));
+  const named = env("COOP_SERVER") ?? option("server_url");
+  const own = ownFile(named);
+  const setting = (key2) => option(key2) ?? own(key2);
+  const server = named ?? own("server_url") ?? (typeof shared2.server === "string" ? shared2.server.trim() : "");
+  const user = sanitizeUser(env("COOP_USER") ?? setting("display_name") ?? await gitUserName(repo.root) ?? "") || sanitizeUser(userInfo().username) || "someone";
   const enabled = (value) => !["false", "0", "no", "off"].includes((value ?? "true").toLowerCase());
   const asked = (value) => ["true", "1", "yes", "on"].includes((value ?? "").toLowerCase());
-  const own = env("COOP_SHARE_CODE") ?? option("share_code");
+  const share = env("COOP_SHARE_CODE") ?? setting("share_code");
   return {
     server: server || null,
-    token: env("COOP_TOKEN") ?? option("team_token") ?? "",
+    token: env("COOP_TOKEN") ?? setting("team_token") ?? "",
     user,
     sharePrompt: enabled(env("COOP_SHARE_PROMPT") ?? option("share_prompt")),
     sharePlan: enabled(env("COOP_SHARE_PLAN") ?? option("share_plan")),
     // A team can switch it on for a repository in `.coop.json`; each developer's own setting wins.
-    shareCode: own === void 0 ? shared2.shareCode === true : asked(own),
-    adopt: shared2.adopt !== false && enabled(env("COOP_ADOPT") ?? option("adopt"))
+    shareCode: share === void 0 ? shared2.shareCode === true : asked(share),
+    adopt: shared2.adopt !== false && enabled(env("COOP_ADOPT") ?? setting("adopt"))
   };
 }
 function settingsDigest(config) {
@@ -667,7 +675,7 @@ function readState(repo) {
   }
 }
 function request(state, method, path, body, timeoutMs) {
-  return new Promise((resolve4, reject) => {
+  return new Promise((resolve5, reject) => {
     const payload = body === void 0 ? void 0 : JSON.stringify(body);
     const req = httpRequest(
       {
@@ -687,7 +695,7 @@ function request(state, method, path, body, timeoutMs) {
         res.on("end", () => {
           if (res.statusCode !== 200) return reject(new Error(`daemon answered ${res.statusCode}`));
           try {
-            resolve4(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+            resolve5(JSON.parse(Buffer.concat(chunks).toString("utf8")));
           } catch (error) {
             reject(error);
           }
@@ -706,7 +714,7 @@ async function ping(repo, timeoutMs) {
   const pong = await request(state, "GET", "/ping", void 0, timeoutMs).catch(() => null);
   return pong?.ok ? { state, build: pong.build, settings: pong.settings ?? "", origin: ORIGINS.includes(pong.origin) ? pong.origin : "start" } : null;
 }
-var sleep = (ms) => new Promise((resolve4) => setTimeout(resolve4, ms));
+var sleep = (ms) => new Promise((resolve5) => setTimeout(resolve5, ms));
 function versionOf(build) {
   const match = /^(\d+)\.(\d+)\.(\d+)/.exec(build);
   return match ? match.slice(1).map(Number) : null;
@@ -921,12 +929,12 @@ function mergeTexts(mine, base, theirs, flags = []) {
   const dir = mkdtempSync(join3(tmpdir(), "coop-merge-"));
   const files = ["mine", "base", "theirs"].map((name) => join3(dir, name));
   [mine, base, theirs].forEach((text2, i) => writeFileSync(files[i], text2, { mode: 384 }));
-  return new Promise((resolve4, reject) => {
+  return new Promise((resolve5, reject) => {
     execFile2("git", ["merge-file", "-p", ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
       rmSync(dir, { recursive: true, force: true });
       const status3 = error ? typeof error.code === "number" ? error.code : -1 : 0;
       if (status3 < 0 || status3 > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
-      else resolve4({ conflicts: status3, merged: stdout });
+      else resolve5({ conflicts: status3, merged: stdout });
     });
   });
 }
@@ -1295,7 +1303,8 @@ var LocalGraph = class _LocalGraph {
   editTargets(tool, input, path) {
     if (!this.supported(path)) return null;
     const edits = tool === "Edit" ? [{ old: input.old_string, all: input.replace_all }] : tool === "MultiEdit" && Array.isArray(input.edits) ? input.edits.map((edit) => ({ old: edit?.old_string, all: edit?.replace_all })) : [];
-    if (edits.length === 0) return null;
+    const known = Array.isArray(input.lines) ? input.lines : [];
+    if (edits.length === 0 && known.length === 0) return null;
     let text2;
     try {
       text2 = readFileSync4(join4(this.repo.root, path), "utf8");
@@ -1312,7 +1321,7 @@ var LocalGraph = class _LocalGraph {
     };
     const crlf = lineEnds(text2) === "crlf";
     if (crlf) text2 = text2.replace(/\r\n/g, "\n");
-    const ranges = [];
+    const ranges = [...known];
     for (const edit of edits) {
       const all = edit.all;
       const old = crlf && typeof edit.old === "string" ? edit.old.replace(/\r\n/g, "\n") : edit.old;
@@ -1968,6 +1977,17 @@ If this edit is still needed as it is, retry it: it will go through and they wil
         overlapWith: []
       };
     }
+    const kept = measured.find((hit) => forecast(hit)?.deletes);
+    if (kept) {
+      const { user } = kept.peer;
+      return {
+        deny: `coop: stop before deleting or moving ${path}. It is changed in a teammate's unmerged work, which makes this a conflict at merge time:
+- ${describe(kept, now, session, true)}
+` + (adoptable.has(kept.peer.clientId) ? `To keep both, run \`${adoptAll(user)}\` first, then delete or move it and make what they changed (coop show ${shellPath(path)} --from ${shellName(user)} --diff) where that code lives now in your files. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.` : `Leave the file where it is, or tell your user about the overlap.`) + `
+If it still has to go as it is, retry it: it will go through and they will be notified.`,
+        overlapWith: []
+      };
+    }
     const who3 = measured.map((hit) => {
       const { before, after, theirs } = forecast(hit);
       const added = after - before;
@@ -2348,7 +2368,7 @@ function tlsProblem(url, timeoutMs = 5e3) {
   if (!secure && target.protocol !== "ws:") return Promise.resolve(null);
   const host = target.hostname.replace(/^\[|\]$/g, "");
   const port = Number(target.port || (secure ? 443 : 80));
-  return new Promise((resolve4) => {
+  return new Promise((resolve5) => {
     const socket = connect({
       host,
       port,
@@ -2361,7 +2381,7 @@ function tlsProblem(url, timeoutMs = 5e3) {
     const done = (problem) => {
       clearTimeout(timer);
       socket.destroy();
-      resolve4(problem);
+      resolve5(problem);
     };
     const timer = setTimeout(() => done(null), timeoutMs);
     socket.once("secureConnect", () => done(secure ? null : SPEAKS_TLS));
@@ -2688,7 +2708,7 @@ function loadClientId(repo, place) {
   }
 }
 function readBody(req) {
-  return new Promise((resolve4, reject) => {
+  return new Promise((resolve5, reject) => {
     const chunks = [];
     let size2 = 0;
     req.on("data", (chunk) => {
@@ -2698,7 +2718,7 @@ function readBody(req) {
         req.destroy();
       } else chunks.push(chunk);
     });
-    req.on("end", () => resolve4(Buffer.concat(chunks).toString("utf8")));
+    req.on("end", () => resolve5(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
 }
@@ -3146,11 +3166,11 @@ async function runDaemon(repo, origin) {
   };
   const askRelay = (id, message) => {
     if (!relay?.connected) return Promise.resolve("not connected to the relay");
-    return new Promise((resolve4) => {
+    return new Promise((resolve5) => {
       const done = (error) => {
         clearTimeout(timer);
         awaitingDecided.delete(id);
-        resolve4(error);
+        resolve5(error);
       };
       const timer = setTimeout(() => done("the relay did not answer"), SEND_TIMEOUT_MS);
       awaitingDecided.set(id, done);
@@ -3257,11 +3277,11 @@ async function runDaemon(repo, origin) {
   const sendNote = (to, text2, about) => {
     if (!relay?.connected) return Promise.resolve({ ok: false, online: 0, error: "not connected to the relay" });
     const id = randomBytes(9).toString("hex");
-    return new Promise((resolve4) => {
+    return new Promise((resolve5) => {
       const done = (result) => {
         clearTimeout(timer);
         awaitingSent.delete(id);
-        resolve4(result);
+        resolve5(result);
       };
       const timer = setTimeout(() => done({ ok: false, online: 0, error: "the relay did not answer" }), SEND_TIMEOUT_MS);
       awaitingSent.set(id, done);
@@ -3335,12 +3355,50 @@ async function runDaemon(repo, origin) {
   const deny = (reason) => ({
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason }
   });
+  const checkEdit = async (s, { tool, call, path }, now) => {
+    const hits = hitsOn(path, peers.values(), now);
+    const builtOn = new Set(within(path).map((on) => on.clientId));
+    const targets = code?.editTargets(tool, call, path) ?? null;
+    const deadline = sleep2(TRIAL_WAIT_MS);
+    const [forecasts, broken] = await Promise.all([
+      Promise.race([forecastEdit(tool, call, path), deadline.then(() => /* @__PURE__ */ new Map())]),
+      checkImports(deadline, { path, tool, call })
+    ]);
+    await noteLanded([path], deadline, (id) => builtOn.add(id));
+    const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
+    const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path)).map((hit) => hit.peer.clientId));
+    const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
+    if (decision.deny) {
+      for (const [peerClientId, forecast] of forecasts) {
+        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now() });
+      }
+      return { path, deny: decision.deny, notes: [], overlapWith: [] };
+    }
+    const near = nearHits(path, targets);
+    const landed = /* @__PURE__ */ new Set();
+    await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline, (id, other) => landed.add(`${id}|${other}`));
+    return {
+      path,
+      notes: [
+        decision.note,
+        noteImports(s, broken),
+        noteNear(s, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
+        noteDecisions(s, await decisionHits(s, path, targets, true), now)
+      ],
+      overlapWith: decision.overlapWith
+    };
+  };
   const handleHook = async (input) => {
     const sessionId = typeof input.session_id === "string" ? input.session_id : "unknown";
     const s = session(sessionId);
     const tool = input.tool_name ?? "";
     const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
     const path = typeof file === "string" ? repoRelative(repo, file) : null;
+    const edits = (input.calls ?? [input]).flatMap(({ tool_name: name = "", tool_input: call = {} }) => {
+      const edited = call.file_path ?? call.notebook_path;
+      const at = EDIT_TOOLS.has(name) && typeof edited === "string" ? repoRelative(repo, edited) : null;
+      return at ? [{ tool: name, call, path: at }] : [];
+    });
     switch (input.hook_event_name) {
       case "UserPromptSubmit": {
         if (typeof input.prompt === "string" && !isSystemPrompt(input.prompt)) {
@@ -3389,47 +3447,31 @@ If it changes what you are about to hand over, deal with it now or say so in you
           if (typeof input.tool_input?.plan === "string" && input.tool_input.plan.trim()) await setPlanText(sessionId, input.tool_input.plan);
           if (!ownPlan || !relay?.connected) return null;
           const now2 = serverNow();
-          const decision2 = gatePlan(s, planOverlaps(now2), now2);
-          return decision2.deny ? deny(decision2.deny) : null;
+          const decision = gatePlan(s, planOverlaps(now2), now2);
+          return decision.deny ? deny(decision.deny) : null;
         }
-        if (!path || !relay?.connected) return null;
+        if (!relay?.connected) return null;
         const now = serverNow();
-        const hits = hitsOn(path, peers.values(), now);
-        const builtOn = new Set(within(path).map((on) => on.clientId));
-        if (tool === "Read") {
+        if (tool === "Read" && path) {
+          const builtOn = new Set(within(path).map((on) => on.clientId));
           for (const { peer, light } of sharingOn(path)) void theirVersion(peer, light);
           await noteLanded([path], sleep2(TRIAL_WAIT_MS), (id) => builtOn.add(id));
-          return context("PreToolUse", [...takeMail(s), noteRead(s, path, hits, now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
+          return context("PreToolUse", [...takeMail(s), noteRead(s, path, hitsOn(path, peers.values(), now), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
-        if (!EDIT_TOOLS.has(tool)) return null;
-        const targets = code?.editTargets(tool, input.tool_input ?? {}, path) ?? null;
-        const call = input.tool_input ?? {};
-        const deadline = sleep2(TRIAL_WAIT_MS);
-        const [forecasts, broken] = await Promise.all([
-          Promise.race([forecastEdit(tool, call, path), deadline.then(() => /* @__PURE__ */ new Map())]),
-          checkImports(deadline, { path, tool, call })
-        ]);
-        await noteLanded([path], deadline, (id) => builtOn.add(id));
-        const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
-        const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path)).map((hit) => hit.peer.clientId));
-        const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
-        if (decision.deny) {
-          for (const [peerClientId, forecast] of forecasts) {
-            if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now() });
+        if (!edits.length) return null;
+        const verdicts = await Promise.all(edits.map((edit) => checkEdit(s, edit, now)));
+        const stops = verdicts.flatMap((verdict) => verdict.deny ?? []);
+        const notes = verdicts.flatMap((verdict) => verdict.notes);
+        for (const { path: edited, overlapWith } of verdicts) {
+          for (const peerClientId of overlapWith) {
+            if (stops.length) s.pendingAck.add(`${edited}|${peerClientId}`);
+            else relay.send({ t: "overlap", path: edited, peerClientId });
           }
-          return deny(decision.deny);
         }
-        for (const peerClientId of decision.overlapWith) relay.send({ t: "overlap", path, peerClientId });
-        const near = nearHits(path, targets);
-        const landed = /* @__PURE__ */ new Set();
-        await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline, (id, other) => landed.add(`${id}|${other}`));
-        return context("PreToolUse", [
-          ...takeMail(s),
-          decision.note,
-          noteImports(s, broken),
-          noteNear(s, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
-          noteDecisions(s, await decisionHits(s, path, targets, true), now)
-        ]);
+        if (!stops.length) return context("PreToolUse", [...takeMail(s), ...notes]);
+        const stop2 = deny(stops.join("\n\n"));
+        const more2 = notes.filter(Boolean).join("\n");
+        return more2 ? { hookSpecificOutput: { ...stop2.hookSpecificOutput, additionalContext: more2 } } : stop2;
       }
       case "PostToolUse": {
         let planNote;
@@ -3452,16 +3494,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
         } else if (tool === "TaskCreate" || tool === "TaskUpdate") {
           if (applyTaskCall(s.tasks, tool, input.tool_input ?? {}, input.tool_response)) setPlanTasks(sessionId, [...s.tasks.values()]);
         }
-        if (path && EDIT_TOOLS.has(tool)) written.add(path);
+        for (const edit of edits) written.add(edit.path);
         scheduleRescan();
-        if (path && EDIT_TOOLS.has(tool) && relay?.connected && sharingOn(path).length > 0) await Promise.race([trialsFor(path, true), sleep2(TRIAL_WAIT_MS)]);
+        const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
+        if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, true))), sleep2(TRIAL_WAIT_MS)]);
         return context("PostToolUse", [takeTeam(s, true), ...takeMail(s), planNote]);
       }
       default:
         return null;
     }
   };
-  const sleep2 = (ms) => new Promise((resolve4) => setTimeout(resolve4, ms));
+  const sleep2 = (ms) => new Promise((resolve5) => setTimeout(resolve5, ms));
   const digest = (text2) => createHash5("sha1").update(text2).digest("base64url");
   const readOwn = (path) => {
     const full = join7(repo.root, path);
@@ -3543,18 +3586,18 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
     if ((quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
     if (!relay?.send({ t: "code-request", to: peer.clientId, id, path, symbol, want, ...want === "adopt" ? { gone: true, stack: true } : {} })) return Promise.resolve(failed("not connected to the relay"));
-    return new Promise((resolve4) => {
+    return new Promise((resolve5) => {
       const timer = setTimeout(() => {
         awaitingCode.delete(id);
         quietUntil.set(peer.clientId, Date.now() + QUIET_AFTER_TIMEOUT_MS);
-        resolve4(failed(`${peer.user}'s checkout did not answer in time`));
+        resolve5(failed(`${peer.user}'s checkout did not answer in time`));
       }, CODE_TIMEOUT_MS);
       awaitingCode.set(id, {
         from: peer.clientId,
         done: (answer) => {
           clearTimeout(timer);
           awaitingCode.delete(id);
-          resolve4(answer);
+          resolve5(answer);
         }
       });
     });
@@ -3713,7 +3756,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     );
   };
   const afterEdit = (tool, input, current) => {
-    if (tool === "Write") return typeof input.content === "string" ? input.content : void 0;
+    if (tool === "Write") return typeof input.content === "string" || input.content === null ? input.content : void 0;
     const edits = tool === "Edit" ? [input] : tool === "MultiEdit" && Array.isArray(input.edits) ? input.edits : [];
     if (edits.length === 0 || current === null) return void 0;
     const crlf = lineEnds(current) === "crlf";
@@ -3861,7 +3904,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const mine = readOwn(path);
     if ("error" in mine) return forecasts;
     const next = afterEdit(tool, input, mine.text);
-    if (next === void 0 || Buffer.byteLength(next) > LIMITS.maxCodeBytes) return forecasts;
+    if (next === void 0 || Buffer.byteLength(next ?? "") > LIMITS.maxCodeBytes) return forecasts;
     await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
@@ -3872,13 +3915,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
         let rewrite;
         if (!after.whole && after.conflicts.length > before.conflicts.length && theirs.status !== "deleted") {
           const base = await sharedBase(path, theirs, peer);
-          rewrite = base === null ? "mine" : await collision(next, base, theirs.text).catch(() => void 0);
+          rewrite = base === null || next === null ? "mine" : await collision(next, base, theirs.text).catch(() => void 0);
         }
         forecasts.set(peer.clientId, {
           before: conflictCount(before),
           after: conflictCount(after),
           ...rewrite ? { rewrite } : {},
           theirs: added.flatMap((conflict, i) => i > 0 && conflict.theirs.length ? ["...", ...conflict.theirs] : conflict.theirs),
+          ...after.whole === "deleted-here" ? { deletes: true } : {},
           ...after.whole === "deleted-there" ? { gone: true, movedTo: movedTo(peer, path) } : {}
         });
       })
@@ -4693,9 +4737,9 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     log(`fatal: ${error.stack ?? String(error)}`);
     shutdown();
   });
-  await new Promise((resolve4, reject) => {
+  await new Promise((resolve5, reject) => {
     http.once("error", reject);
-    http.listen(0, "127.0.0.1", () => resolve4());
+    http.listen(0, "127.0.0.1", () => resolve5());
   });
   const state = { pid: process.pid, port: http.address().port, secret, build: BUILD, root: place };
   writeFileSync4(statePath(repo), JSON.stringify(state), { mode: 384 });
@@ -4720,6 +4764,134 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     if (owner?.pid !== process.pid) shutdown(true);
     else if (Date.now() - lastActivity > IDLE_EXIT_MS) shutdown();
   }, 6e4);
+}
+
+// packages/daemon/src/translate.ts
+import { readFileSync as readFileSync7 } from "node:fs";
+import { resolve as resolve3 } from "node:path";
+function parsePatch(patch) {
+  let lines = patch.trim().split(/\r?\n/);
+  if (lines.length >= 4 && /^<<(['"]?)EOF\1$/.test(lines[0]) && lines.at(-1)?.endsWith("EOF")) lines = lines.slice(1, -1);
+  if (lines.length < 2 || lines[0]?.trim() !== "*** Begin Patch" || lines.at(-1)?.trim() !== "*** End Patch") return null;
+  lines = lines.slice(lines[1]?.trim().startsWith("*** Environment ID:") ? 2 : 1, -1);
+  const hunks = [];
+  for (const line of lines) {
+    const hunk = hunks.at(-1);
+    const head = hunk?.kind === "update" ? line.trimEnd() : line.trim();
+    const [, verb, path] = /^\*\*\* (Add|Delete|Update) File: (.+)$/.exec(head) ?? [];
+    if (verb && path) {
+      hunks.push(verb === "Add" ? { kind: "add", path, content: "" } : verb === "Delete" ? { kind: "delete", path } : { kind: "update", path, chunks: [] });
+    } else if (hunk?.kind === "add" && line.startsWith("+")) hunk.content += `${line.slice(1)}
+`;
+    else if (hunk?.kind === "update") {
+      const chunk = hunk.chunks.at(-1);
+      if (!chunk && !hunk.to && head.startsWith("*** Move to: ")) hunk.to = head.slice(13);
+      else if (head === "@@" || head.startsWith("@@ ")) hunk.chunks.push({ ...head === "@@" ? {} : { after: head.slice(3) }, lines: [], atEnd: false });
+      else if (head === "*** End of File" && chunk) chunk.atEnd = true;
+      else if (chunk?.atEnd && !head) continue;
+      else if (!chunk?.atEnd && (!line || " +-".includes(line[0]))) {
+        if (!chunk) hunk.chunks.push({ lines: [line || " "], atEnd: false });
+        else chunk.lines.push(line || " ");
+      } else return null;
+    } else return null;
+  }
+  return hunks.some((hunk) => hunk.kind === "update" && (!hunk.chunks.length || hunk.chunks.some((chunk) => !chunk.lines.length))) ? null : hunks;
+}
+var plain = (text2) => text2.trim().replace(/[\u2010-\u2015\u2212]/g, "-").replace(/[\u2018-\u201b]/g, "'").replace(/[\u201c-\u201f]/g, '"').replace(/[\u00a0\u2002-\u200a\u202f\u205f\u3000]/g, " ");
+function seek(lines, wanted, start, atEnd = false) {
+  const last = lines.length - wanted.length;
+  for (const same of [(text2) => text2, (text2) => text2.trimEnd(), (text2) => text2.trim(), plain]) {
+    const goal = wanted.map(same);
+    for (let at = atEnd ? Math.max(last, start) : start; at <= last; at++) if (goal.every((line, i) => same(lines[at + i]) === line)) return at;
+  }
+  return -1;
+}
+function applyChunks(text2, chunks) {
+  const full = text2.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? [];
+  const bare = full.map((line) => line.replace(/[\r\n]+$/, ""));
+  const end = /\r\n|\r|\n/.exec(text2)?.[0] ?? "\n";
+  const edits = [];
+  let from = 0;
+  for (const { after, lines, atEnd } of chunks) {
+    if (after !== void 0) {
+      const found = seek(bare, [after], from);
+      if (found < 0) return null;
+      from = found + 1;
+    }
+    let marked = lines;
+    let old = marked.filter((line) => line[0] !== "+").map((line) => line.slice(1));
+    if (!old.length) {
+      edits.push({ at: bare.length, removed: 0, added: marked.map((line) => line.slice(1)) });
+      continue;
+    }
+    let at = seek(bare, old, from, atEnd);
+    if (at < 0 && old.at(-1) === "") {
+      old = old.slice(0, -1);
+      const lastOld = marked.findLastIndex((line) => line[0] !== "+");
+      const lastNew = marked.findLastIndex((line) => line[0] !== "-");
+      marked = marked.flatMap((line, i) => {
+        if (i === lastNew && line.length === 1) return [];
+        return i !== lastOld ? [line] : line[0] === " " ? ["+"] : [];
+      });
+      at = seek(bare, old, from, atEnd);
+    }
+    if (at < 0) return null;
+    from = at + old.length;
+    let edit = null;
+    for (const line of marked) {
+      if (line[0] === " ") {
+        edit = null;
+        at++;
+        continue;
+      }
+      if (!edit) edits.push(edit = { at, removed: 0, added: [] });
+      if (line[0] === "+") edit.added.push(line.slice(1));
+      else {
+        edit.removed++;
+        at++;
+      }
+    }
+  }
+  edits.sort((a, b) => a.at - b.at);
+  const out = [];
+  let done = 0;
+  for (const { at, removed, added } of edits) {
+    out.push(...full.slice(done, at), ...added.map((line) => line + end));
+    done = at + removed;
+  }
+  out.push(...full.slice(done));
+  return {
+    content: out.map((line) => /[\r\n]$/.test(line) ? line : line + end).join(""),
+    // An insertion counts as a change to the line it goes after.
+    lines: edits.map(({ at, removed }) => removed ? [at + 1, at + removed] : [Math.max(at, 1), Math.max(at, 1)])
+  };
+}
+function translate(input, cwd) {
+  if (input.tool_name !== "apply_patch") return void 0;
+  const patch = input.tool_input?.command;
+  const hunks = typeof patch === "string" ? parsePatch(patch) : null;
+  const before = input.hook_event_name === "PreToolUse";
+  const calls = [];
+  const write = (path, rest) => calls.push({ tool_name: "Write", tool_input: { file_path: resolve3(cwd, path), ...rest } });
+  for (const hunk of hunks ?? []) {
+    if (hunk.kind === "add") write(hunk.path, { content: hunk.content });
+    else if (hunk.kind === "delete") write(hunk.path, { content: null });
+    else {
+      let result = null;
+      if (before) {
+        try {
+          result = applyChunks(readFileSync7(resolve3(cwd, hunk.path), "utf8"), hunk.chunks);
+        } catch {
+        }
+        if (!result) return [];
+      }
+      if (hunk.to) {
+        write(hunk.path, { content: null });
+        write(hunk.to, { content: result?.content });
+      } else write(hunk.path, { ...result });
+    }
+  }
+  return calls;
 }
 
 // packages/daemon/src/cli.ts
@@ -4776,7 +4948,7 @@ This checkout:
   coop version
 
 Used by the plugin (not by hand):
-  coop hook                         Claude Code hook handler: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code and Codex: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 var HOOK_DAEMON_START_MS = 2500;
@@ -4809,8 +4981,10 @@ async function hook(eventFromArgv) {
     const input = JSON.parse(await readStdin());
     input.hook_event_name ??= eventFromArgv;
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
-    const raw = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
-    const file = typeof raw === "string" ? isAbsolute2(raw) ? raw : resolve3(cwd, raw) : null;
+    input.calls = translate(input, cwd);
+    const call = (input.calls?.[0] ?? input).tool_input;
+    const raw = call?.file_path ?? call?.notebook_path;
+    const file = typeof raw === "string" ? isAbsolute2(raw) ? raw : resolve4(cwd, raw) : null;
     repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? findRepo(cwd);
     if (!repo) return;
     const starting = input.hook_event_name === "SessionStart" && input.source !== "compact";
@@ -4833,7 +5007,12 @@ async function hook(eventFromArgv) {
 async function daemonHere() {
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error("not inside a git repository");
-  const daemon = await ensureDaemon(repo, { start: true, timeoutMs: 1e4, origin: "command" });
+  const sandboxed = process.env.CODEX_SANDBOX_NETWORK_DISABLED === "1";
+  const daemon = await ensureDaemon(repo, { start: true, timeoutMs: 1e4, origin: "command" }).catch((error) => {
+    if (!sandboxed) throw error;
+    return null;
+  });
+  if (!daemon && sandboxed) throw new Error(`Codex's sandbox keeps this command from co-op. Tell your user to allow it with prefix_rule(pattern=["coop"], decision="allow") in .codex/rules/coop.rules, then to start a new session`);
   if (!daemon) throw new Error("could not start the coop daemon for this checkout");
   return daemon;
 }
@@ -4844,8 +5023,9 @@ function connection(r) {
   if (!r.server) return "no relay configured (set COOP_SERVER or the plugin option, or commit a .coop.json)";
   if (r.connected) return `connected to ${r.server}`;
   if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
-  if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, then start a new Claude Code session)`;
-  const fix = /no team token/.test(r.relayProblem) ? "; set it with /plugin configure coop@coop, then start a new Claude Code session" : /token/.test(r.relayProblem) ? "; fix the team token, then start a new Claude Code session" : "";
+  const [agent, set] = process.env.CODEX_THREAD_ID ? ["Codex", "team_token in ~/.coop/config.json"] : ["Claude Code", "it with /plugin configure coop@coop"];
+  if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, then start a new ${agent} session)`;
+  const fix = /no team token/.test(r.relayProblem) ? `; set ${set}, then start a new ${agent} session` : /token/.test(r.relayProblem) ? `; fix the team token, then start a new ${agent} session` : "";
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
 function boardName(key2) {

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { userInfo } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { sanitizeUser } from '@coop/protocol';
 import { gitUserName } from './git.ts';
@@ -13,7 +13,7 @@ export const BUILD: string = typeof __COOP_BUILD__ === 'string' ? __COOP_BUILD__
 export interface Config {
   /** WebSocket URL of the team's relay, or null when none is configured (the daemon then stays local). */
   server: string | null;
-  /** Team token. Only ever read from the environment: it is never written to disk by coop. */
+  /** Team token. Read from the environment, or from the file the user keeps it in (see ownFile): it is never written to disk by coop. */
   token: string;
   /** How teammates' agents see this developer. */
   user: string;
@@ -46,9 +46,9 @@ function env(...names: string[]): string | undefined {
 const option = (key: string): string | undefined =>
   env(`CLAUDE_PLUGIN_OPTION_${key.toUpperCase()}`, `CLAUDE_PLUGIN_OPTION_${key}`);
 
-function sharedFile(repo: Repo): Record<string, unknown> {
+function readJson(path: string): Record<string, unknown> {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(join(repo.root, '.coop.json'), 'utf8'));
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
     return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
   } catch {
     return {};
@@ -56,28 +56,42 @@ function sharedFile(repo: Repo): Record<string, unknown> {
 }
 
 /**
- * Precedence: COOP_* environment, then the plugin's options, then `.coop.json`
+ * `~/.coop/config.json`, which a user of an agent without plugin options (Codex) makes: the same
+ * keys. It counts for the relay it names and no other, so that its token never reaches the address
+ * a repository's `.coop.json` gives.
+ */
+function ownFile(server: string | undefined): (key: string) => string | undefined {
+  const file = readJson(join(homedir(), '.coop', 'config.json'));
+  const own = (key: string) => String(file[key] ?? '').trim() || undefined;
+  return own('server_url') && (!server || server === own('server_url')) ? own : () => undefined;
+}
+
+/**
+ * Precedence: COOP_* environment, then the plugin's options, then the user's own file, then `.coop.json`
  * committed at the repo root (the server URL, `shareCode` and `adopt`, so a team shares them by cloning).
  */
 export async function resolveConfig(repo: Repo): Promise<Config> {
-  const shared = sharedFile(repo);
-  const server = env('COOP_SERVER') ?? option('server_url') ?? (typeof shared.server === 'string' ? shared.server.trim() : '');
+  const shared = readJson(join(repo.root, '.coop.json'));
+  const named = env('COOP_SERVER') ?? option('server_url');
+  const own = ownFile(named);
+  const setting = (key: string) => option(key) ?? own(key);
+  const server = named ?? own('server_url') ?? (typeof shared.server === 'string' ? shared.server.trim() : '');
   const user =
-    sanitizeUser(env('COOP_USER') ?? option('display_name') ?? (await gitUserName(repo.root)) ?? '') ||
+    sanitizeUser(env('COOP_USER') ?? setting('display_name') ?? (await gitUserName(repo.root)) ?? '') ||
     sanitizeUser(userInfo().username) ||
     'someone';
   const enabled = (value: string | undefined) => !['false', '0', 'no', 'off'].includes((value ?? 'true').toLowerCase());
   const asked = (value: string | undefined) => ['true', '1', 'yes', 'on'].includes((value ?? '').toLowerCase());
-  const own = env('COOP_SHARE_CODE') ?? option('share_code');
+  const share = env('COOP_SHARE_CODE') ?? setting('share_code');
   return {
     server: server || null,
-    token: env('COOP_TOKEN') ?? option('team_token') ?? '',
+    token: env('COOP_TOKEN') ?? setting('team_token') ?? '',
     user,
     sharePrompt: enabled(env('COOP_SHARE_PROMPT') ?? option('share_prompt')),
     sharePlan: enabled(env('COOP_SHARE_PLAN') ?? option('share_plan')),
     // A team can switch it on for a repository in `.coop.json`; each developer's own setting wins.
-    shareCode: own === undefined ? shared.shareCode === true : asked(own),
-    adopt: shared.adopt !== false && enabled(env('COOP_ADOPT') ?? option('adopt')),
+    shareCode: share === undefined ? shared.shareCode === true : asked(share),
+    adopt: shared.adopt !== false && enabled(env('COOP_ADOPT') ?? setting('adopt')),
   };
 }
 

@@ -1,0 +1,170 @@
+/**
+ * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's.
+ * Today: Codex's `apply_patch`, one call that changes several files.
+ */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import type { HookInput } from './daemon.ts';
+
+/** A `Write` here can also have `content: null`, for a file that goes, and `lines`, the ranges it changes in the file as it is now. */
+export type ToolCall = Pick<HookInput, 'tool_name' | 'tool_input'>;
+
+interface Chunk {
+  /** A line to find first, from which the search for `old` goes on. */
+  after?: string;
+  /** Each line with its mark: ' ' kept, '-' removed, '+' added. */
+  lines: string[];
+  atEnd: boolean;
+}
+
+type Hunk = { path: string; to?: string } & ({ kind: 'add'; content: string } | { kind: 'delete' } | { kind: 'update'; chunks: Chunk[] });
+
+/**
+ * The files a patch names, by the rules of Codex's own parser (codex-rs/apply-patch, 0.179.0).
+ * Null when it is malformed: Codex refuses it then, so there is nothing to say about it.
+ */
+function parsePatch(patch: string): Hunk[] | null {
+  let lines = patch.trim().split(/\r?\n/);
+  if (lines.length >= 4 && /^<<(['"]?)EOF\1$/.test(lines[0] as string) && lines.at(-1)?.endsWith('EOF')) lines = lines.slice(1, -1);
+  if (lines.length < 2 || lines[0]?.trim() !== '*** Begin Patch' || lines.at(-1)?.trim() !== '*** End Patch') return null;
+  lines = lines.slice(lines[1]?.trim().startsWith('*** Environment ID:') ? 2 : 1, -1);
+
+  const hunks: Hunk[] = [];
+  for (const line of lines) {
+    const hunk = hunks.at(-1);
+    // Within an update a leading space marks a kept line, whatever follows it.
+    const head = hunk?.kind === 'update' ? line.trimEnd() : line.trim();
+    const [, verb, path] = /^\*\*\* (Add|Delete|Update) File: (.+)$/.exec(head) ?? [];
+    if (verb && path) {
+      hunks.push(verb === 'Add' ? { kind: 'add', path, content: '' } : verb === 'Delete' ? { kind: 'delete', path } : { kind: 'update', path, chunks: [] });
+    } else if (hunk?.kind === 'add' && line.startsWith('+')) hunk.content += `${line.slice(1)}\n`;
+    else if (hunk?.kind === 'update') {
+      const chunk = hunk.chunks.at(-1);
+      if (!chunk && !hunk.to && head.startsWith('*** Move to: ')) hunk.to = head.slice(13);
+      else if (head === '@@' || head.startsWith('@@ ')) hunk.chunks.push({ ...(head === '@@' ? {} : { after: head.slice(3) }), lines: [], atEnd: false });
+      else if (head === '*** End of File' && chunk) chunk.atEnd = true;
+      else if (chunk?.atEnd && !head) continue;
+      else if (!chunk?.atEnd && (!line || ' +-'.includes(line[0] as string))) {
+        if (!chunk) hunk.chunks.push({ lines: [line || ' '], atEnd: false });
+        else chunk.lines.push(line || ' ');
+      } else return null;
+    } else return null;
+  }
+  return hunks.some((hunk) => hunk.kind === 'update' && (!hunk.chunks.length || hunk.chunks.some((chunk) => !chunk.lines.length))) ? null : hunks;
+}
+
+const plain = (text: string): string =>
+  text
+    .trim()
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/[\u2018-\u201b]/g, "'")
+    .replace(/[\u201c-\u201f]/g, '"')
+    .replace(/[\u00a0\u2002-\u200a\u202f\u205f\u3000]/g, ' ');
+
+/** Where `wanted` is in `lines` from `start` on, exactly or, failing that, by looser and looser comparisons, as Codex looks for it; -1 when it is not. */
+function seek(lines: string[], wanted: string[], start: number, atEnd = false): number {
+  const last = lines.length - wanted.length;
+  for (const same of [(text: string) => text, (text: string) => text.trimEnd(), (text: string) => text.trim(), plain]) {
+    const goal = wanted.map(same);
+    for (let at = atEnd ? Math.max(last, start) : start; at <= last; at++) if (goal.every((line, i) => same(lines[at + i] as string) === line)) return at;
+  }
+  return -1;
+}
+
+/** `text` with the chunks applied as Codex applies them, and the lines of `text` they change; null when one does not fit, which makes the patch fail. */
+function applyChunks(text: string, chunks: Chunk[]): { content: string; lines: [number, number][] } | null {
+  const full = text.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? [];
+  const bare = full.map((line) => line.replace(/[\r\n]+$/, ''));
+  const end = /\r\n|\r|\n/.exec(text)?.[0] ?? '\n';
+  const edits: { at: number; removed: number; added: string[] }[] = [];
+  let from = 0;
+  for (const { after, lines, atEnd } of chunks) {
+    if (after !== undefined) {
+      const found = seek(bare, [after], from);
+      if (found < 0) return null;
+      from = found + 1;
+    }
+    let marked = lines;
+    let old = marked.filter((line) => line[0] !== '+').map((line) => line.slice(1));
+    if (!old.length) {
+      edits.push({ at: bare.length, removed: 0, added: marked.map((line) => line.slice(1)) });
+      continue;
+    }
+    let at = seek(bare, old, from, atEnd);
+    if (at < 0 && old.at(-1) === '') {
+      // A last empty line can stand for the line end the file closes with.
+      old = old.slice(0, -1);
+      const lastOld = marked.findLastIndex((line) => line[0] !== '+');
+      const lastNew = marked.findLastIndex((line) => line[0] !== '-');
+      marked = marked.flatMap((line, i) => {
+        if (i === lastNew && line.length === 1) return [];
+        return i !== lastOld ? [line] : line[0] === ' ' ? ['+'] : [];
+      });
+      at = seek(bare, old, from, atEnd);
+    }
+    if (at < 0) return null;
+    from = at + old.length;
+    let edit: (typeof edits)[number] | null = null;
+    for (const line of marked) {
+      if (line[0] === ' ') {
+        // Kept as the file has it, which the patch may spell with other spaces.
+        edit = null;
+        at++;
+        continue;
+      }
+      if (!edit) edits.push((edit = { at, removed: 0, added: [] }));
+      if (line[0] === '+') edit.added.push(line.slice(1));
+      else {
+        edit.removed++;
+        at++;
+      }
+    }
+  }
+  edits.sort((a, b) => a.at - b.at);
+  const out: string[] = [];
+  let done = 0;
+  for (const { at, removed, added } of edits) {
+    out.push(...full.slice(done, at), ...added.map((line) => line + end));
+    done = at + removed;
+  }
+  out.push(...full.slice(done));
+  return {
+    content: out.map((line) => (/[\r\n]$/.test(line) ? line : line + end)).join(''),
+    // An insertion counts as a change to the line it goes after.
+    lines: edits.map(({ at, removed }) => (removed ? [at + 1, at + removed] : [Math.max(at, 1), Math.max(at, 1)])),
+  };
+}
+
+/**
+ * The calls `input` amounts to: one `Write` per file for a patch, none when the patch would fail.
+ * Undefined for a call that needs no translation.
+ */
+export function translate(input: HookInput, cwd: string): ToolCall[] | undefined {
+  if (input.tool_name !== 'apply_patch') return undefined;
+  const patch = input.tool_input?.command;
+  const hunks = typeof patch === 'string' ? parsePatch(patch) : null;
+  // After the call the files are as the patch left them: only which ones matters.
+  const before = input.hook_event_name === 'PreToolUse';
+  const calls: ToolCall[] = [];
+  const write = (path: string, rest: object) => calls.push({ tool_name: 'Write', tool_input: { file_path: resolve(cwd, path), ...rest } });
+  for (const hunk of hunks ?? []) {
+    if (hunk.kind === 'add') write(hunk.path, { content: hunk.content });
+    else if (hunk.kind === 'delete') write(hunk.path, { content: null });
+    else {
+      let result: ReturnType<typeof applyChunks> = null;
+      if (before) {
+        try {
+          result = applyChunks(readFileSync(resolve(cwd, hunk.path), 'utf8'), hunk.chunks);
+        } catch {
+          // No such file: the patch fails.
+        }
+        if (!result) return [];
+      }
+      if (hunk.to) {
+        write(hunk.path, { content: null });
+        write(hunk.to, { content: result?.content });
+      } else write(hunk.path, { ...result });
+    }
+  }
+  return calls;
+}

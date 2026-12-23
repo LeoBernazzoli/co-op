@@ -119,6 +119,26 @@ That rule lets the agent run every command below without asking, including the o
 
 `adopt=false` (below) takes `coop adopt` away altogether.
 
+### Codex
+
+OpenAI Codex installs the same plugin, and a checkout where Codex works is on the board like any other. The [README](../README.md#2-join-everyone-in-your-repository) has the prompt that sets it up. It does what Claude Code does by itself or with a plugin option:
+
+- **Settings.** Codex plugins have no options, so co-op reads `~/.coop/config.json`, a file you make: `server_url`, `team_token`, `display_name`, `share_code` and `adopt`, as in [Settings](#settings). It counts for the relay it names and no other: its token is not sent to the address in a repository's `.coop.json`, nor to one in `COOP_SERVER`. The token is there in plain text, and an agent that can read your files can read it: keep it readable by you alone (`chmod 600`). To have no such file, start Codex with `COOP_SERVER`, `COOP_TOKEN` and `COOP_SHARE_CODE` in its environment instead.
+- **The `coop` command.** Codex does not put a plugin's commands on the `PATH`: the two-line script does, and finds the installed version after an update.
+- **The rule in `.codex/rules/coop.rules`.** Codex runs the model's commands in a sandbox without a network, this machine's own ports included, so `coop` could not reach the checkout's daemon. The rule lets commands that start with `coop`, and nothing else, run outside it and without asking, `coop adopt` and `coop restack` included. To approve those yourself, name the others: `prefix_rule(pattern=["coop", ["who", "plan", "graph", "show", "merge-check", "diff", "stack", "msg", "status", "view"]], decision="allow")`. The rule counts once you have trusted the repository in Codex. Opening the sandbox's network (`network_access = true`) works too, but for every command and to the whole internet. Without either, the notes and the stops still work, since hooks run outside the sandbox: only the commands they name do not.
+- **`/hooks`.** Codex runs a plugin's hooks only after you have trusted them there, and asks again after every update.
+
+What works: the board and the live view, the stop before an edit, with one answer for all the files of a patch, the notes at a prompt and after a tool call, and the hold at the end of a turn. A patch that deletes or moves a file a teammate is changing is stopped once too.
+
+What does not:
+
+- Codex reads files through its shell, so nothing is said at a read: a teammate's work on a file, or a decision about it, is told at the edit.
+- Its plan and task list do not reach the board; the current prompt does.
+- A file changed by a shell command is seen after the fact, as in Claude Code.
+- Windows is not tried.
+
+This is checked with Codex 0.179.0: its plugin commands, its hook list and its sandbox were run, and the test suite replays the hook inputs its source describes. A session with a model is not checked yet.
+
 ### Trying it alone
 
 To try it on one machine, `node scripts/live-world.mjs` creates a small repository with two clones (`alice` and `bob`) and a relay, and prints a command to start Claude Code in each, a prompt to paste into each, and how to merge the two. Leave it running; Ctrl-C stops the relay and the clones' daemons, and deletes the repository and its clones. The commands use this checkout's plugin through `--plugin-dir` and settings from environment variables, which win over an installed plugin's options.
@@ -161,6 +181,8 @@ Agents are pointed to these commands by the hook messages themselves, and you ca
 | `COOP_SHARE_CODE=true` | `share_code` | let teammates' agents read your version of the files you changed (default: off) |
 | `COOP_ADOPT=off` | `adopt` | never write a teammate's unmerged files into this checkout (`coop adopt`); also `"adopt": false` in `.coop.json` |
 | `COOP_GRAPH=off` | | do not build the code graph: everything works per file |
+
+For an agent without plugin options, the same names go in [`~/.coop/config.json`](#codex). The environment wins over the plugin options, those over that file, and the file over `.coop.json`.
 
 An environment variable must be in the environment Claude Code starts with, since that is what its hooks get. Settings are read when a session starts: after a change, start a new one.
 
@@ -395,7 +417,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 
 ## Security model
 
-- **The team token is the trust boundary.** Everyone who has it can read the board of every repository on that relay and write to it: lights, plans, decisions, notes. co-op never writes the token to disk. It crosses the network unencrypted unless the relay speaks [TLS](#tls).
+- **The team token is the trust boundary.** Everyone who has it can read the board of every repository on that relay and write to it: lights, plans, decisions, notes. co-op never writes the token to disk; if you keep it in `~/.coop/config.json`, for an agent without plugin options, that file is yours to protect. It crosses the network unencrypted unless the relay speaks [TLS](#tls).
 - **What the relay sees**: user and branch names, whose work a branch is built on or is taking at that moment, file paths, names of the declarations that changed in TypeScript, JavaScript and Python files (from the code graph; never a name shaped like a key or a token; for any other file, and for a file whose name says it holds secrets, only its path), plans, prompts (unless switched off), decisions and notes. File contents and diffs only from checkouts that switched code sharing on, and then only in passing: see the next point.
 - **Code sharing is off by default and narrow when on.** A checkout that switches it on answers requests for the files it has changed against `main`, and nothing else; never for a file whose [name says it holds secrets](#unmerged-code-on-request), which is a check of the path, not of what is in the file. For a file that is itself built on a teammate's version, `coop adopt` also gets that version, whose lines the file and its diff already show; it is given only while the teammate's checkout shares code too, and a file taken from a teammate and not changed is never passed on. The refusal is made by the checkout that owns the code, not by the relay, so a client that speaks the protocol directly gets no further than the command does. The text crosses the relay in memory and is never written to its database; anyone with the team token can ask for it. Give the relay a certificate ([TLS](#tls)) before code travels outside your network.
 - **`coop adopt` writes a teammate's unmerged code into your working tree.** Only when an agent or a person in your checkout runs it; nothing a teammate sends can start it. It writes source files that their checkout changed against `main`, and removes a file that their checkout deleted when your copy of it has no change of yours (one you changed is left as it is), and nothing else. Your changes stay in every file, except in a lock file that does not merge, which theirs replaces; the install that follows can run the install scripts of packages they added. It never writes a hidden file or directory (`.github/`, `.claude/`, `.gitignore`), never a file an agent reads as instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`), never a file whose name says it holds secrets, a file git ignores here, or a path that leaves the repository through a link. At most 40 files at a time, none of them committed or staged, so `git diff` shows all of it, removals included, before anything is kept (`git checkout -- <file>` brings a removed file back). What arrives is code nobody has reviewed, from anyone who holds the team token: the agent is told to read it as data, and you should read it as you would a pull request. `COOP_ADOPT=off`, the plugin option `adopt`, or `"adopt": false` in `.coop.json` switches it off for a checkout or a repository.

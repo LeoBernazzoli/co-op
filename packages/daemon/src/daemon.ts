@@ -103,6 +103,7 @@ import {
 import { Relay } from './relay.ts';
 import { buildViewGraph, type ViewGraph, type ViewPerson } from './view.ts';
 import { clientIdPath, clientPlacePath, lockPath, logPath, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
+import type { ToolCall } from './translate.ts';
 
 const IDLE_EXIT_MS = 30 * 60_000;
 const RESCAN_MS = 20_000;
@@ -166,6 +167,8 @@ export interface HookInput {
   tool_input?: { file_path?: unknown; notebook_path?: unknown; plan?: unknown; todos?: unknown } & Record<string, unknown>;
   tool_response?: unknown;
   prompt?: unknown;
+  /** Set by the hook when the call is another agent's: what it amounts to (translate.ts). */
+  calls?: ToolCall[];
   /** On Stop: the agent is already going on because a Stop hook held it. */
   stop_hook_active?: unknown;
   /** On SessionStart: startup, resume, clear or compact. */
@@ -1317,6 +1320,47 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
   });
 
+  /** One file about to be edited: why to stop, or what to say about it. */
+  const checkEdit = async (
+    s: LocalSession,
+    { tool, call, path }: { tool: string; call: Record<string, unknown>; path: string },
+    now: number,
+  ): Promise<{ path: string; deny?: string; notes: (string | undefined)[]; overlapWith: string[] }> => {
+    const hits = hitsOn(path, peers.values(), now);
+    const builtOn = new Set(within(path).map((on) => on.clientId));
+    const targets = code?.editTargets(tool, call, path) ?? null;
+    // With a teammate who shares their code, the edit is tried against their version before it is made.
+    const deadline = sleep(TRIAL_WAIT_MS);
+    const [forecasts, broken] = await Promise.all([
+      Promise.race([forecastEdit(tool, call, path), deadline.then(() => new Map<string, EditForecast>())]),
+      checkImports(deadline, { path, tool, call }),
+    ]);
+    await noteLanded([path], deadline, (id) => builtOn.add(id));
+    const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
+    const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path)).map((hit) => hit.peer.clientId));
+    const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
+    if (decision.deny) {
+      // What the stop just said is not said again when the edit goes through as it is.
+      for (const [peerClientId, forecast] of forecasts) {
+        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now() });
+      }
+      return { path, deny: decision.deny, notes: [], overlapWith: [] };
+    }
+    const near = nearHits(path, targets);
+    const landed = new Set<string>();
+    await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline, (id, other) => landed.add(`${id}|${other}`));
+    return {
+      path,
+      notes: [
+        decision.note,
+        noteImports(s, broken),
+        noteNear(s, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
+        noteDecisions(s, await decisionHits(s, path, targets, true), now),
+      ],
+      overlapWith: decision.overlapWith,
+    };
+  };
+
   /**
    * Returns what the hook should print for Claude Code, or null for nothing.
    * Never returns `permissionDecision: "allow"`: coop may stop a tool call, but
@@ -1328,6 +1372,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const tool = input.tool_name ?? '';
     const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
     const path = typeof file === 'string' ? repoRelative(repo, file) : null;
+    const edits = (input.calls ?? [input]).flatMap(({ tool_name: name = '', tool_input: call = {} }) => {
+      const edited = call.file_path ?? call.notebook_path;
+      const at = EDIT_TOOLS.has(name) && typeof edited === 'string' ? repoRelative(repo, edited) : null;
+      return at ? [{ tool: name, call, path: at }] : [];
+    });
 
     switch (input.hook_event_name) {
       case 'UserPromptSubmit': {
@@ -1389,47 +1438,30 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const decision = gatePlan(s, planOverlaps(now), now);
           return decision.deny ? deny(decision.deny) : null;
         }
-        if (!path || !relay?.connected) return null;
+        if (!relay?.connected) return null;
         const now = serverNow();
-        const hits = hitsOn(path, peers.values(), now);
-        const builtOn = new Set(within(path).map((on) => on.clientId));
-        if (tool === 'Read') {
+        if (tool === 'Read' && path) {
+          const builtOn = new Set(within(path).map((on) => on.clientId));
           // An edit follows a read: their version is asked for now, so that the trial at the edit does not wait for the link (#43).
           for (const { peer, light } of sharingOn(path)) void theirVersion(peer, light);
           await noteLanded([path], sleep(TRIAL_WAIT_MS), (id) => builtOn.add(id));
-          return context('PreToolUse', [...takeMail(s), noteRead(s, path, hits, now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
+          return context('PreToolUse', [...takeMail(s), noteRead(s, path, hitsOn(path, peers.values(), now), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
-        if (!EDIT_TOOLS.has(tool)) return null;
-        const targets = code?.editTargets(tool, input.tool_input ?? {}, path) ?? null;
-        // With a teammate who shares their code, the edit is tried against their version before it is made.
-        const call = input.tool_input ?? {};
-        const deadline = sleep(TRIAL_WAIT_MS);
-        const [forecasts, broken] = await Promise.all([
-          Promise.race([forecastEdit(tool, call, path), deadline.then(() => new Map<string, EditForecast>())]),
-          checkImports(deadline, { path, tool, call }),
-        ]);
-        await noteLanded([path], deadline, (id) => builtOn.add(id));
-        const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
-        const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path)).map((hit) => hit.peer.clientId));
-        const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
-        if (decision.deny) {
-          // What the stop just said is not said again when the edit goes through as it is.
-          for (const [peerClientId, forecast] of forecasts) {
-            if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now() });
+        if (!edits.length) return null;
+        const verdicts = await Promise.all(edits.map((edit) => checkEdit(s, edit, now)));
+        const stops = verdicts.flatMap((verdict) => verdict.deny ?? []);
+        const notes = verdicts.flatMap((verdict) => verdict.notes);
+        for (const { path: edited, overlapWith } of verdicts) {
+          for (const peerClientId of overlapWith) {
+            // One call, one answer: a file let through waits for the ones stopped with it, and is reported when it goes.
+            if (stops.length) s.pendingAck.add(`${edited}|${peerClientId}`);
+            else relay.send({ t: 'overlap', path: edited, peerClientId });
           }
-          return deny(decision.deny);
         }
-        for (const peerClientId of decision.overlapWith) relay.send({ t: 'overlap', path, peerClientId });
-        const near = nearHits(path, targets);
-        const landed = new Set<string>();
-        await noteLanded(new Set(near.map((hit) => hit.light.path)), deadline, (id, other) => landed.add(`${id}|${other}`));
-        return context('PreToolUse', [
-          ...takeMail(s),
-          decision.note,
-          noteImports(s, broken),
-          noteNear(s, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
-          noteDecisions(s, await decisionHits(s, path, targets, true), now),
-        ]);
+        if (!stops.length) return context('PreToolUse', [...takeMail(s), ...notes]);
+        const stop = deny(stops.join('\n\n')) as { hookSpecificOutput: object };
+        const more = notes.filter(Boolean).join('\n');
+        return more ? { hookSpecificOutput: { ...stop.hookSpecificOutput, additionalContext: more } } : stop;
       }
       case 'PostToolUse': {
         let planNote: string | undefined;
@@ -1453,10 +1485,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         } else if (tool === 'TaskCreate' || tool === 'TaskUpdate') {
           if (applyTaskCall(s.tasks, tool, input.tool_input ?? {}, input.tool_response)) setPlanTasks(sessionId, [...s.tasks.values()]);
         }
-        if (path && EDIT_TOOLS.has(tool)) written.add(path);
+        for (const edit of edits) written.add(edit.path);
         scheduleRescan();
         // The file just changed here: does it still merge with the teammates' versions of it?
-        if (path && EDIT_TOOLS.has(tool) && relay?.connected && sharingOn(path).length > 0) await Promise.race([trialsFor(path, true), sleep(TRIAL_WAIT_MS)]);
+        const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
+        if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, true))), sleep(TRIAL_WAIT_MS)]);
         return context('PostToolUse', [takeTeam(s, true), ...takeMail(s), planNote]);
       }
       default:
@@ -1789,9 +1822,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     );
   };
 
-  /** The file as it would be after the edit a tool call describes; undefined when that cannot be told. */
-  const afterEdit = (tool: string, input: Record<string, unknown>, current: string | null): string | undefined => {
-    if (tool === 'Write') return typeof input.content === 'string' ? input.content : undefined;
+  /** The file as it would be after the edit a tool call describes, null when it would be gone; undefined when that cannot be told. */
+  const afterEdit = (tool: string, input: Record<string, unknown>, current: string | null): string | null | undefined => {
+    if (tool === 'Write') return typeof input.content === 'string' || input.content === null ? input.content : undefined;
     const edits = tool === 'Edit' ? [input] : tool === 'MultiEdit' && Array.isArray(input.edits) ? (input.edits as Record<string, unknown>[]) : [];
     if (edits.length === 0 || current === null) return undefined;
     // Claude Code's Edit matches `\n` against a CRLF file and writes CRLF back: do the same, in LF.
@@ -1974,7 +2007,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const mine = readOwn(path);
     if ('error' in mine) return forecasts;
     const next = afterEdit(tool, input, mine.text);
-    if (next === undefined || Buffer.byteLength(next) > LIMITS.maxCodeBytes) return forecasts;
+    if (next === undefined || Buffer.byteLength(next ?? '') > LIMITS.maxCodeBytes) return forecasts;
     await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
@@ -1988,13 +2021,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!after.whole && after.conflicts.length > before.conflicts.length && theirs.status !== 'deleted') {
           // A file both sides created never merges, wherever its lines are put.
           const base = await sharedBase(path, theirs, peer);
-          rewrite = base === null ? 'mine' : await collision(next, base, theirs.text).catch(() => undefined);
+          rewrite = base === null || next === null ? 'mine' : await collision(next, base, theirs.text).catch(() => undefined);
         }
         forecasts.set(peer.clientId, {
           before: conflictCount(before),
           after: conflictCount(after),
           ...(rewrite ? { rewrite } : {}),
           theirs: added.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
+          ...(after.whole === 'deleted-here' ? { deletes: true } : {}),
           ...(after.whole === 'deleted-there' ? { gone: true, movedTo: movedTo(peer, path) } : {}),
         });
       }),
