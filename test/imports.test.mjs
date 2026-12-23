@@ -193,6 +193,44 @@ test('adopting one Python file brings the files of theirs it imports, new ones i
   }
 });
 
+test('imports are followed in the layouts of real repositories: a backend/ folder, workspaces, a tsconfig that references others (#217)', async (t) => {
+  const files = {
+    'backend/shop/__init__.py': '',
+    'backend/shop/models.py': 'def total(x):\n    return x\n',
+    'backend/shop/typing.py': 'from typing import Any\nfrom typing import cast\n\nAnyDict = dict[str, Any]\n',
+    'backend/orders/__init__.py': '',
+    'shop/models.py': 'def total(x):\n    return x\n\ndef tax(x):\n    return x\n',
+    'package.json': '{ "private": true, "workspaces": ["packages/*", "apps/*"] }',
+    'packages/ui/package.json': '{ "name": "@acme/ui", "exports": { ".": "./src/index.ts" } }',
+    'packages/ui/src/index.ts': 'export const badge = String;\nexport const dot = String;\n',
+    'apps/web/tsconfig.json': '{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }',
+    'apps/web/tsconfig.app.json': '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }',
+    'apps/web/src/money.ts': 'export const euros = String;\n',
+  };
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  const his = {
+    'backend/shop/models.py': files['backend/shop/models.py'].replace('total', 'grand_total'),
+    'backend/shop/typing.py': files['backend/shop/typing.py'].replace('from typing import cast\n', ''),
+    'backend/shop/extra.py': 'more = 1\n',
+    'backend/orders/new.py': 'from shop.extra import more\n',
+    'shop/models.py': files['shop/models.py'].replace('tax', 'vat'),
+    'packages/ui/src/index.ts': files['packages/ui/src/index.ts'].replace('badge', 'chip'),
+    'apps/web/src/money.ts': 'export const amount = String;\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  await waitFor(async () => { const { graph } = await alice.who(); return graph.indexed === graph.total; });
+  assert.equal(await propose('backend/shop/lang.py', 'from typing import cast\n\nx = cast(int, 1)\n'), '', 'the module of the language, not the file beside it');
+  assert.equal(await propose('backend/orders/tax.py', 'from shop.models import tax\n\nprint(tax(1))\n'), '', 'of backend/shop, not of shop/ at the root');
+  assert.equal(await propose('apps/web/src/dot.ts', "import { dot } from '@acme/ui';\nexport const a = dot(1);\n"), '');
+  const views = 'from shop.models import total\n\nprint(total(1))\n';
+  assert.match(await propose('backend/orders/views.py', views), /`total`, which bob's unmerged backend\/shop\/models\.py no longer has/);
+  assert.match(await propose('apps/web/src/a.ts', "import { badge } from '@acme/ui';\nexport const a = badge(1);\n"), /`badge`, which bob's unmerged packages\/ui\/src\/index\.ts no longer has/);
+  assert.match(await propose('apps/web/src/b.ts', "import { euros } from '@/money';\nexport const b = euros(1);\n"), /`euros`, which bob's unmerged apps\/web\/src\/money\.ts no longer has/);
+  const taken = JSON.parse((await alice.coop('adopt', 'backend/orders/new.py', '--from', 'bob', '--json')).stdout);
+  assert.deepEqual(taken.files.map((file) => file.path).sort(), ['backend/orders/new.py', 'backend/shop/extra.py']);
+});
+
 test('Python: whoever finishes last is held while a renamed field or a new parameter does not fit the other side (#107)', async (t) => {
   const loan = 'from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass Loan:\n    id: str\n    taken: int\n    due: int\n\n    @property\n    def late(self):\n        return self.due < 0\n';
   const fees = 'from shed.models import Loan\n\n\ndef late_fee(loan: Loan, today: int) -> int:\n    return today - loan.due\n';
