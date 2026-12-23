@@ -1,0 +1,140 @@
+// `coop-server install` (#138). Nothing is installed here: the platform's own command is a stand-in, the only
+// program on the PATH, that starts what the service's file says; home is a temporary folder.
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { launchdPlist, systemdUnit } from '../packages/server/src/service.ts';
+import { SERVER, removeTree, run, waitFor } from './helpers.mjs';
+
+const MAC = process.platform === 'darwin';
+const supported = MAC || process.platform === 'linux';
+const skip = !supported && 'install covers macOS and Linux';
+
+const STAND_IN = String.raw`
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFileSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+const [dir, program, ...args] = process.argv.slice(2);
+appendFileSync(dir + '/calls', [program, ...args].join(' ') + '\n');
+const pid = dir + '/pid';
+const inPlist = (file) => JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file], { encoding: 'utf8' })).ProgramArguments;
+const inUnit = (file) =>
+  [.../^ExecStart=(.*)$/m.exec(readFileSync(file, 'utf8'))[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/([$%])\1/g, '$1').replace(/\\(.)/g, '$1'));
+if (args.includes('bootout') || args.includes('disable')) {
+  if (!existsSync(pid)) process.exit(1);
+  process.kill(Number(readFileSync(pid, 'utf8')));
+  rmSync(pid);
+} else if (args.includes('bootstrap') || (program === 'systemctl' && args.includes('enable'))) {
+  const command = program === 'launchctl' ? inPlist(args.at(-1)) : inUnit(process.env.HOME + '/.config/systemd/user/coop-server.service');
+  const log = openSync(dir + '/log', 'a');
+  const child = spawn(command[0], command.slice(1), { detached: true, stdio: ['ignore', log, log] });
+  writeFileSync(pid, String(child.pid));
+  child.unref();
+}
+`;
+
+const freePort = () =>
+  new Promise((resolve) => {
+    const server = createServer().listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(String(port)));
+    });
+  });
+
+function machine(t) {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'coop-service-'));
+  const bin = join(home, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'stand-in.mjs'), STAND_IN);
+  for (const program of ['launchctl', 'systemctl', 'loginctl']) {
+    writeFileSync(join(bin, program), `#!/bin/sh\nexec "${process.execPath}" "${join(bin, 'stand-in.mjs')}" "${bin}" ${program} "$@"\n`);
+    chmodSync(join(bin, program), 0o755);
+  }
+  const pid = () => (existsSync(join(bin, 'pid')) ? Number(readFileSync(join(bin, 'pid'), 'utf8')) : 0);
+  t.after(() => {
+    if (pid()) process.kill(pid());
+    removeTree(home);
+  });
+  const env = { HOME: home, PATH: bin, XDG_CONFIG_HOME: '', COOP_TOKEN: '', COOP_DB: '', COOP_ADDRESS: '', COOP_PORT: '', COOP_HOST: '', COOP_TLS_CERT: '', COOP_TLS_KEY: '', NODE_NO_WARNINGS: '1' };
+  return {
+    home,
+    pid,
+    file: MAC ? join(home, 'Library/LaunchAgents/io.github.leobernazzoli.coop-server.plist') : join(home, '.config/systemd/user/coop-server.service'),
+    calls: () => readFileSync(join(bin, 'calls'), 'utf8'),
+    log: () => readFileSync(join(bin, 'log'), 'utf8'),
+    server: (...args) => run(process.execPath, [SERVER, ...args], { env, cwd: home }),
+    installed: (...args) => run(process.execPath, [join(home, '.coop', 'coop-server.cjs'), ...args], { env, cwd: home }),
+  };
+}
+
+test('install starts the relay, says where everything is, keeps its options and people when run again, and is undone', { skip }, async (t) => {
+  const m = machine(t);
+  const port = await freePort();
+  mkdirSync(join(m.home, 'a & $b %h'));
+  const db = join('a & $b %h', 'board.db');
+  const first = await m.server('install', '--host', '127.0.0.1', '--port', port, '--db', db);
+  assert.equal(first.code, 0, first.stderr);
+  for (const said of [`ws://127.0.0.1:${port}\n`, m.file, join(m.home, '.coop', 'coop-server.cjs'), join(m.home, '.coop', 'service.json'), join(m.home, db)]) assert.ok(first.stdout.includes(said), said);
+  if (MAC) execFileSync('/usr/bin/plutil', ['-lint', m.file]);
+  assert.match(m.log(), /only people who were invited get in/, 'nobody invited yet, and it is not open');
+  assert.equal(statSync(join(m.home, '.coop')).mode & 0o077, 0);
+
+  // Its address and database are known from then on.
+  const invite = await m.installed('invite', 'maya', '--repo', 'github.com/acme/shop');
+  assert.match(invite.stdout, new RegExp(`^ws://127\\.0\\.0\\.1:${port}#[\\w-]{43}\\n$`));
+
+  // Again, without options, from the installed copy and from a new one: the same relay, replaced.
+  for (const again of [m.installed, m.server]) {
+    const before = m.pid();
+    const unit = readFileSync(m.file, 'utf8');
+    const second = await again('install');
+    assert.equal(second.code, 0, second.stderr);
+    assert.notEqual(m.pid(), before);
+    assert.equal(readFileSync(m.file, 'utf8'), unit);
+    assert.match((await m.installed('people')).stdout, /^maya\n/);
+  }
+  const moved = await m.installed('install', '--address', 'wss://relay.example.com');
+  assert.match(moved.stdout, /address +wss:\/\/relay\.example\.com\n/);
+  assert.match((await m.installed('invite', 'zoe', '--repo', 'github.com/acme/shop')).stdout, /^wss:\/\/relay\.example\.com#/);
+
+  const undone = await m.installed('uninstall');
+  assert.equal(undone.code, 0, undone.stderr);
+  await waitFor(() => fetch(`http://127.0.0.1:${port}/health`).then(() => false, () => true), { what: 'the relay to stop' });
+  for (const path of [m.file, join(m.home, '.coop', 'service.json'), join(m.home, '.coop', 'coop-server.cjs')]) assert.ok(!existsSync(path), path);
+  assert.ok(undone.stdout.includes(join(m.home, db)) && existsSync(join(m.home, db)));
+  assert.match((await m.server('uninstall')).stderr, /nothing to uninstall/);
+  assert.match(m.calls(), MAC ? /launchctl bootstrap gui\/\d+ / : /systemctl --user enable --now coop-server/);
+});
+
+test('install refuses what would not work, and leaves nothing behind', { skip }, async (t) => {
+  const m = machine(t);
+  const busy = createServer();
+  await new Promise((resolve) => busy.listen(0, '127.0.0.1', resolve));
+  t.after(() => busy.close());
+  const refused = async (pattern, ...args) => {
+    const { code, stderr } = await m.server('install', '--host', '127.0.0.1', ...args);
+    assert.equal(code, 1);
+    assert.match(stderr, pattern);
+    assert.ok(!existsSync(m.file) && !existsSync(join(m.home, '.coop')));
+  };
+  await refused(/port \d+ is in use/, '--port', String(busy.address().port));
+  await refused(/unset COOP_TOKEN/, '--token', 'x');
+  await refused(/--port that stays the same/, '--port', '0');
+  await refused(/cannot read the TLS certificate/, '--tls-cert', 'nope', '--tls-key', 'nope');
+  await refused(/--address/, '--address', 'http://relay');
+  await refused(/options only/, 'relay');
+});
+
+test("each platform's file says what to run, whatever the paths hold", () => {
+  const command = ['/opt/n ode/bin/node', '/home/a"b\\c/%h/$HOME/<&>.cjs', '--port', '7667'];
+  assert.match(systemdUnit(command), /^ExecStart="\/opt\/n ode\/bin\/node" "\/home\/a\\"b\\\\c\/%%h\/\$\$HOME\/<&>\.cjs" "--port" "7667"$/m);
+  const plist = launchdPlist(command, '/tmp/<log>');
+  if (MAC) {
+    const read = spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '-'], { input: plist, encoding: 'utf8' });
+    assert.equal(read.status, 0, read.stderr);
+    assert.deepEqual(JSON.parse(read.stdout).ProgramArguments, command);
+  } else assert.match(plist, /<string>\/home\/a"b\\c\/%h\/\$HOME\/&lt;&amp;&gt;\.cjs<\/string>/);
+});

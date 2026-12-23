@@ -1,0 +1,4 @@
+# Caddy gets the certificate for the name and renews it, and passes WebSockets on.
+{$COOP_DOMAIN} {
+	reverse_proxy relay:7667
+}

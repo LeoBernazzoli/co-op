@@ -68,6 +68,7 @@ await build({
   ...common,
   format: 'cjs',
   entryPoints: ['packages/server/src/main.ts'],
+  banner: { js: '#!/usr/bin/env node' },
   outfile: 'packages/server/dist/coop-server.cjs',
 });
 

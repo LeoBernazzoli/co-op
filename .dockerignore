@@ -1,0 +1,8 @@
+**
+!package.json
+!package-lock.json
+!packages
+!scripts
+!plugin
+**/node_modules
+**/dist

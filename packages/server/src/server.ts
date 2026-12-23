@@ -32,6 +32,8 @@ export interface ServerOptions {
    * Empty: only who was invited gets in; where nobody ever was, anyone, which is only allowed on loopback.
    */
   token: string;
+  /** Nobody gets in without an invite, also while nobody has one: such a relay can start, on a network too. */
+  invitedOnly?: boolean;
   /** SQLite file, or `:memory:`. */
   dbPath: string;
   /** How long the lights of a disconnected checkout are kept: its changes are still unmerged. */
@@ -332,7 +334,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const http = secure ?? createServer(respond);
   const db = openDatabase(options.dbPath);
   const people = new People(db);
-  if (!options.token && !isLoopback(options.host) && people.list().length === 0) {
+  const closed = () => options.invitedOnly || people.any();
+  if (!options.token && !options.invitedOnly && !isLoopback(options.host) && people.list().length === 0) {
     db.close();
     throw new Error(`refusing to listen on ${options.host} without a team token or anyone invited: run coop-server invite first (with the same --db), or set COOP_TOKEN`);
   }
@@ -368,7 +371,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     const onHello = (msg: Extract<ClientMessage, { t: 'hello' }>) => {
       if (msg.v !== PROTOCOL_VERSION) return fail('version', `server speaks protocol ${PROTOCOL_VERSION}`);
       if (options.token && !sameSecret(String(msg.token ?? ''), options.token)) return fail('auth', 'wrong team token');
-      const access = !options.token && people.any() ? secretHash(String(msg.token ?? '')) : undefined;
+      const access = !options.token && closed() ? secretHash(String(msg.token ?? '')) : undefined;
       const person = access ? people.find(access) : null;
       const refused = access && refusal(person, String(msg.room));
       if (refused) return fail(...refused);
@@ -596,7 +599,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   }, LIVENESS_MS);
 
   const removed = setInterval(() => {
-    if (options.token || !people.changed() || !people.any()) return;
+    if (options.token || !people.changed() || !closed()) return;
     for (const [room, peers] of rooms) {
       for (const { ws, access } of peers.values()) {
         const refused = refusal(access ? people.find(access) : null, room);
@@ -626,7 +629,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   log(
     options.token
       ? 'started with a team token: whoever has it reads and writes every board, names are not checked, and personal accesses (coop-server invite) are not used'
-      : people.any()
+      : closed()
         ? 'only people who were invited get in, each under their own name'
         : 'no team token and nobody invited: anyone on this machine gets in, under any name',
   );
