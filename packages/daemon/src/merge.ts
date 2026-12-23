@@ -131,7 +131,7 @@ function mergeTexts(mine: string, base: string, theirs: string, flags: string[] 
   const files = ['mine', 'base', 'theirs'].map((name) => join(dir, name));
   [mine, base, theirs].forEach((text, i) => writeFileSync(files[i] as string, text, { mode: 0o600 }));
   return new Promise((resolve, reject) => {
-    const merge = (how: string[]): void => runGit(['merge-file', '-p', ...how, ...flags, `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
+    const merge = (how: string[]): void => runGit(['-c', 'merge.conflictStyle=merge', 'merge-file', '-p', ...how, ...flags, `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
       if (error?.code === 129 && how.length) return merge((aligned = []));
       rmSync(dir, { recursive: true, force: true });
       underWay.delete(dir);

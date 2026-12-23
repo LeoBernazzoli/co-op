@@ -293,3 +293,16 @@ test('a git too old to be told the algorithm is asked again without, once per pr
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a conflict is placed whatever merge.conflictStyle the user's git has (#214)", async () => {
+  const file = (line) => ['a', 'b', 'c', 'd'].map((name) => `function ${name}() {\n  start();\n  ${name === 'd' && line ? line : 'work();'}\n  end();\n}\n\n`).join('');
+  const env = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'merge.conflictStyle', GIT_CONFIG_VALUE_0: 'zdiff3' };
+  const [trial, kind] = await inProcess(
+    `import { collision, trialMerge } from ${JSON.stringify(MERGE)};
+    const sides = ${JSON.stringify([file('mine();'), file(), file('theirs();')])};
+    console.log(JSON.stringify([await trialMerge(...sides), await collision(...sides)]));`,
+    env,
+  );
+  assert.deepEqual(trial.conflicts, [{ lines: [21, 21], ours: ['  mine();'], theirs: ['  theirs();'] }]);
+  assert.equal(kind, 'mine', 'where the base is asked for, it is still given');
+});
