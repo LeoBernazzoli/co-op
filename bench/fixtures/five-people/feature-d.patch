@@ -1,0 +1,193 @@
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+index 68037e0..691b511 100644
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@ -32,5 +32,8 @@ class CliTest(unittest.TestCase):
+         self.assertEqual(self.toolshed("overdue"), ["L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $1.50"])
+         self.assertEqual(self.toolshed("usage")[0], "Cordless drill  1 loans, 20 days out")
+ 
++    def test_a_return_with_a_note(self) -> None:
++        self.assertEqual(self.toolshed("return", "L0002", "--note", "no charger"), ["L0002  returned 2026-03-20, fee $0.00"])
++
+     def test_an_error_is_one_line_and_exit_code_1(self) -> None:
+         self.assertEqual(self.toolshed("lend", "T0001", "M0002", code=1), ["error: Cordless drill is already on loan"])
+diff --git a/tests/test_http.py b/tests/test_http.py
+index 9564afe..d134701 100644
+--- a/tests/test_http.py
++++ b/tests/test_http.py
+@@ -30,7 +30,7 @@ class HttpTest(unittest.TestCase):
+ 
+     def test_a_loan_from_start_to_end(self) -> None:
+         status, loan = self.request("POST", "/loans", {"item": "T0001", "member": "M0001"})
+-        self.assertEqual((status, loan), (201, {"id": "L0001", "item": "T0001", "member": "M0001", "taken": "2026-03-20", "due": "2026-04-03", "returned": None, "renewals": 0}))
++        self.assertEqual((status, loan), (201, {"id": "L0001", "item": "T0001", "member": "M0001", "taken": "2026-03-20", "due": "2026-04-03", "returned": None, "renewals": 0, "note": ""}))
+         self.assertEqual(self.request("POST", "/loans/L0001/renew")[1]["renewals"], 1)
+         status, loan = self.request("POST", "/loans/L0001/return")
+         self.assertEqual((status, loan["returned"], loan["fee"]), (200, "2026-03-20", 0))
+diff --git a/tests/test_notes.py b/tests/test_notes.py
+new file mode 100644
+index 0000000..ecad43e
+--- /dev/null
++++ b/tests/test_notes.py
+@@ -0,0 +1,42 @@
++import io
++import json
++import tempfile
++import unittest
++from pathlib import Path
++
++from tests.helpers import TODAY, make_storage
++from toolshed.cli import main
++from toolshed.http import create_app
++from toolshed.models import Item, Member
++from toolshed.services import LoanService
++from toolshed.storage import SqliteStorage
++
++
++class NoteTest(unittest.TestCase):
++    def test_both_storages_keep_the_note(self) -> None:
++        sqlite = SqliteStorage(":memory:")
++        self.addCleanup(sqlite.close)
++        sqlite.save_item(Item("T0001", "Cordless drill", "power"))
++        sqlite.save_member(Member("M0001", "Amara Okafor"))
++        for storage in (make_storage(), sqlite):
++            loans = LoanService(storage)
++            self.assertEqual(loans.lend("T0001", "M0001", TODAY).note, "")
++            loans.give_back("L0001", TODAY, "no charger")
++            self.assertEqual(loans.get("L0001").note, "no charger")
++
++    def test_the_command(self) -> None:
++        with tempfile.TemporaryDirectory() as folder:
++            db, out = str(Path(folder) / "shed.db"), io.StringIO()
++            for command in (["seed"], ["return", "L0002", "--note", "no charger"]):
++                self.assertEqual(main(["--db", db, "--today", "2026-03-20", *command], out), 0)
++            storage = SqliteStorage(db)
++            self.addCleanup(storage.close)
++            self.assertEqual(LoanService(storage).get("L0002").note, "no charger")
++
++    def test_the_endpoint(self) -> None:
++        storage = make_storage()
++        LoanService(storage).lend("T0001", "M0001", TODAY)
++        body = json.dumps({"note": "no charger"}).encode()
++        environ = {"REQUEST_METHOD": "POST", "PATH_INFO": "/loans/L0001/return", "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body)}
++        answer = b"".join(create_app(storage, today=lambda: TODAY)(environ, lambda status, headers: None))
++        self.assertEqual(json.loads(answer)["note"], "no charger")
+diff --git a/toolshed/cli.py b/toolshed/cli.py
+index 87f2a8b..92abe61 100644
+--- a/toolshed/cli.py
++++ b/toolshed/cli.py
+@@ -39,6 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
+ 
+     give_back = commands.add_parser("return", help="take an item back")
+     give_back.add_argument("loan")
++    give_back.add_argument("--note", default="", help="the state it came back in")
+ 
+     renew = commands.add_parser("renew", help="extend a loan")
+     renew.add_argument("loan")
+@@ -66,7 +67,7 @@ def run(args: argparse.Namespace, storage: Storage, out: TextIO) -> None:
+         loan = LoanService(storage).lend(args.item, args.member, today)
+         print(f"{loan.id}  due {loan.due}", file=out)
+     elif args.command == "return":
+-        loan, fee = LoanService(storage).give_back(args.loan, today)
++        loan, fee = LoanService(storage).give_back(args.loan, today, args.note)
+         print(f"{loan.id}  returned {loan.returned}, fee {format_cents(fee)}", file=out)
+     elif args.command == "renew":
+         loan = LoanService(storage).renew(args.loan, today)
+diff --git a/toolshed/http/app.py b/toolshed/http/app.py
+index b2e4524..0c0e9bd 100644
+--- a/toolshed/http/app.py
++++ b/toolshed/http/app.py
+@@ -38,7 +38,8 @@ class Api:
+         return 201, loan_json(self._loans.lend(body["item"], body["member"], self._today()))
+ 
+     def give_back(self, query: dict[str, str], body: Any, id: str) -> tuple[int, Any]:
+-        loan, fee = self._loans.give_back(id, self._today())
++        note = str(body.get("note", "")) if isinstance(body, dict) else ""
++        loan, fee = self._loans.give_back(id, self._today(), note)
+         return 200, {**loan_json(loan), "fee": fee}
+ 
+     def renew(self, query: dict[str, str], body: Any, id: str) -> tuple[int, Any]:
+diff --git a/toolshed/http/serialize.py b/toolshed/http/serialize.py
+index ecea124..a8b36f4 100644
+--- a/toolshed/http/serialize.py
++++ b/toolshed/http/serialize.py
+@@ -23,6 +23,7 @@ def loan_json(loan: Loan) -> dict[str, Any]:
+         "due": loan.due.isoformat(),
+         "returned": loan.returned.isoformat() if loan.returned else None,
+         "renewals": loan.renewals,
++        "note": loan.note,
+     }
+ 
+ 
+diff --git a/toolshed/models/loan.py b/toolshed/models/loan.py
+index 3a62e5a..1ee1a3b 100644
+--- a/toolshed/models/loan.py
++++ b/toolshed/models/loan.py
+@@ -13,6 +13,7 @@ class Loan:
+     due: date
+     returned: date | None = None
+     renewals: int = 0
++    note: str = ""
+ 
+     @property
+     def is_open(self) -> bool:
+diff --git a/toolshed/services/loans.py b/toolshed/services/loans.py
+index 0193037..f282756 100644
+--- a/toolshed/services/loans.py
++++ b/toolshed/services/loans.py
+@@ -42,12 +42,12 @@ class LoanService:
+         self._storage.save_loan(loan)
+         return loan
+ 
+-    def give_back(self, loan_id: str, today: date) -> tuple[Loan, int]:
++    def give_back(self, loan_id: str, today: date, note: str = "") -> tuple[Loan, int]:
+         """Closes the loan. Returns it with the late fee in cents."""
+         loan = self.get(loan_id)
+         if not loan.is_open:
+             raise Conflict(f"loan {loan.id} was returned on {loan.returned}")
+-        closed = replace(loan, returned=today)
++        closed = replace(loan, returned=today, note=note)
+         self._storage.save_loan(closed)
+         return closed, late_fee(closed, today)
+ 
+diff --git a/toolshed/storage/schema.py b/toolshed/storage/schema.py
+index 0564772..fa05c09 100644
+--- a/toolshed/storage/schema.py
++++ b/toolshed/storage/schema.py
+@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS loans (
+     taken TEXT NOT NULL,
+     due TEXT NOT NULL,
+     returned TEXT,
+-    renewals INTEGER NOT NULL
++    renewals INTEGER NOT NULL,
++    note TEXT NOT NULL
+ );
+ CREATE INDEX IF NOT EXISTS loans_by_member ON loans(member_id);
+ CREATE INDEX IF NOT EXISTS loans_by_item ON loans(item_id);
+diff --git a/toolshed/storage/sqlite.py b/toolshed/storage/sqlite.py
+index 944dae9..7b207e9 100644
+--- a/toolshed/storage/sqlite.py
++++ b/toolshed/storage/sqlite.py
+@@ -36,7 +36,7 @@ class SqliteStorage:
+ 
+     def save_loan(self, loan: Loan) -> None:
+         self._write(
+-            "INSERT OR REPLACE INTO loans (id, item_id, member_id, taken, due, returned, renewals) VALUES (?, ?, ?, ?, ?, ?, ?)",
++            "INSERT OR REPLACE INTO loans (id, item_id, member_id, taken, due, returned, renewals, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             (
+                 loan.id,
+                 loan.item_id,
+@@ -45,6 +45,7 @@ class SqliteStorage:
+                 loan.due.isoformat(),
+                 loan.returned.isoformat() if loan.returned else None,
+                 loan.renewals,
++                loan.note,
+             ),
+         )
+ 
+@@ -81,4 +82,5 @@ def _loan(row: sqlite3.Row) -> Loan:
+         due=date.fromisoformat(row["due"]),
+         returned=date.fromisoformat(row["returned"]) if row["returned"] else None,
+         renewals=row["renewals"],
++        note=row["note"],
+     )

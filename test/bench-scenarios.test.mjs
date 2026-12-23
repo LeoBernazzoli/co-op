@@ -1,4 +1,4 @@
-// #4: the benchmark's scenarios, each a pair of tasks in bench/tasks/<name>/.
+// #4: the benchmark's scenarios, each a pair of tasks (or five) in bench/tasks/<name>/.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,10 +14,10 @@ const BENCH = join(dirname(fileURLToPath(import.meta.url)), '..', 'bench');
 const TASKS = join(BENCH, 'tasks');
 // The first three share bench/app; the others bring an app of their own.
 const SHARED = ['field-rename', 'module-split', 'toolbar'];
-const OWN = ['go-inventory', 'py-service', 'ts-monorepo'];
+const OWN = ['five-people', 'go-inventory', 'py-service', 'ts-monorepo'];
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
-test('the six scenarios bench/README.md describes are there, and nothing else is', () => {
+test('the seven scenarios bench/README.md describes are there, and nothing else is', () => {
   const names = readdirSync(TASKS, { withFileTypes: true }).map((entry) => `${entry.name}${entry.isDirectory() ? '/' : ''}`).sort();
   assert.deepEqual(names, [...SHARED, ...OWN].map((name) => `${name}/`).sort());
   for (const name of SHARED) assert.deepEqual(readdirSync(join(TASKS, name)).sort(), ['feature-a.md', 'feature-b.md']);
@@ -33,6 +33,15 @@ test('a scenario without an app of its own gets bench/app and npm; one with its 
     for (const command of [app.build, app.test]) assert.ok(app.allowedTools.some((rule) => rule === `Bash(${command})` || (rule.endsWith(':*)') && command.startsWith(rule.slice(5, -3)))), `${name}: ${command}`);
   }
   assert.equal((await loadScenario('py-service')).app.install, null);
+});
+
+test('five-people has five tasks, on py-service\'s app and with its first two; the others stay pairs', async () => {
+  const five = await loadScenario('five-people');
+  const pair = await loadScenario('py-service');
+  assert.deepEqual(Object.keys(five.prompts), ['feature-a', 'feature-b', 'feature-c', 'feature-d', 'feature-e']);
+  assert.deepEqual(five.app, pair.app);
+  for (const feature of ['feature-a', 'feature-b']) assert.equal(five.prompts[feature], pair.prompts[feature]);
+  for (const name of [...SHARED, ...OWN.slice(1)]) assert.equal(Object.keys((await loadScenario(name)).prompts).length, 2, name);
 });
 
 test('tests are counted in the output of unittest and of go test -v', () => {
@@ -78,7 +87,7 @@ test('every prompt asks for what the runner measures: a build and tests that pas
     for (const [feature, prompt] of Object.entries(scenario.prompts)) {
       const { build, test: tests } = scenario.app;
       assert.ok(prompt.includes(`\`${build}\` and \`${tests}\` must both pass when you are done. Leave the changes uncommitted`), `${name}/${feature}`);
-      assert.match(prompt, /Do not add dependencies\./, `${name}/${feature}`);
+      assert.match(prompt, /Do not add dependencies( other than that extra)?\./, `${name}/${feature}`);
       assert.doesNotMatch(prompt, /co-?op|other (agent|developer|branch)/i, `${name}/${feature} must not hint at the other side`);
     }
   }
@@ -114,7 +123,7 @@ test('the command line refuses an unknown scenario, for a dry run too, before st
   const script = join(BENCH, 'run.mjs');
   const unknown = await run(process.execPath, [script, '--scenario', 'nope']);
   assert.equal(unknown.code, 2);
-  assert.match(unknown.stderr, /Unknown scenario "nope".*Available: field-rename, go-inventory, module-split, py-service, toolbar, ts-monorepo/);
+  assert.match(unknown.stderr, /Unknown scenario "nope".*Available: field-rename, five-people, go-inventory, module-split, py-service, toolbar, ts-monorepo/);
   const dry = await run(process.execPath, [script, '--dry-run', '--scenario', 'nope']);
   assert.equal(dry.code, 2);
   assert.match(dry.stderr, /Unknown scenario "nope"/);

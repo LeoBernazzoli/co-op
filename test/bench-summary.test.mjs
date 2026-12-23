@@ -349,8 +349,8 @@ test('the command line writes every scenario to the summary, and fails when one 
     const two = await run(process.execPath, [script, join(dir, 'toolbar.json'), join(dir, 'rename.json'), '--history', dir,
       '--reference', join(dir, 's.json'), '--reference', join(dir, 'main-rename.json'), '--reference', join(dir, 'missing.json')]);
     assert.equal(two.code, 0, two.stderr);
-    assert.match(two.stdout, /### Scenario `toolbar`[^#]*\| Cost of the two sessions, mean \| – \| \$2\.00 \| \$2\.00 \| \+0% \|/, 'no baseline: the history holds only runs with co-op');
-    assert.match(two.stdout, /### Scenario `field-rename`[^#]*\| Cost of the two sessions, mean \| – \| \$18\.00 \| \$2\.00 \| −89% \|/, 'the last file with the scenario counts');
+    assert.match(two.stdout, /### Scenario `toolbar`[^#]*\| Cost of the sessions, mean \| – \| \$2\.00 \| \$2\.00 \| \+0% \|/, 'no baseline: the history holds only runs with co-op');
+    assert.match(two.stdout, /### Scenario `field-rename`[^#]*\| Cost of the sessions, mean \| – \| \$18\.00 \| \$2\.00 \| −89% \|/, 'the last file with the scenario counts');
     assert.match(two.stderr, /no reference: .*missing\.json/);
 
     writeFileSync(join(dir, 'failed.json'), JSON.stringify({ ...shapedReport({ scenario: 'module-split', withCoop: true }), runs: [{ index: 1, error: 'boom' }] }));
@@ -397,7 +397,7 @@ test('runs whose second session started later are compared only with runs starte
     assert.equal(loadReference(join(dir, 's.json'), 'field-rename', 60).costUsd, 6);
     assert.equal(loadReference(join(dir, 's.json'), 'field-rename').costUsd, 14);
     const compared = await run(process.execPath, [script, join(dir, 'coop-later.json'), '--history', dir, '--reference', join(dir, 's.json')]);
-    assert.match(compared.stdout, /\| Cost of the two sessions, mean \| \$10\.00 \| \$6\.00 \| \$6\.00 \| \+0% \|/);
+    assert.match(compared.stdout, /\| Cost of the sessions, mean \| \$10\.00 \| \$6\.00 \| \$6\.00 \| \+0% \|/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
