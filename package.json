@@ -22,6 +22,7 @@
     "@types/node": "^24.0.0",
     "@types/ws": "^8.5.13",
     "esbuild": "^0.25.0",
+    "tree-sitter-c-sharp": "^0.25.0",
     "tree-sitter-go": "^0.25.0",
     "tree-sitter-java": "^0.23.5",
     "tree-sitter-python": "^0.25.0",

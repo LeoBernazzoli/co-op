@@ -5103,14 +5103,16 @@ var GRAMMARS = {
   ".cjs": "tsx",
   ".py": "python",
   ".go": "go",
-  ".java": "java"
+  ".java": "java",
+  ".cs": "c_sharp"
 };
 var PACKAGES = {
   typescript: "tree-sitter-typescript",
   tsx: "tree-sitter-typescript",
   python: "tree-sitter-python",
   go: "tree-sitter-go",
-  java: "tree-sitter-java"
+  java: "tree-sitter-java",
+  c_sharp: "tree-sitter-c-sharp"
 };
 var grammarOf = (path) => GRAMMARS[extname(path).toLowerCase()];
 var isSupported = (path) => grammarOf(path) !== void 0 && !/(^|\/)vendor\/.*\.go$/i.test(path);
@@ -5141,7 +5143,7 @@ function loadExtractor() {
       try {
         if (check && tree.rootNode.hasError) return null;
         if (grammar === "go") return extractGo(tree.rootNode, check);
-        if (grammar === "java") return extractTypes(tree.rootNode, grammar, check);
+        if (grammar === "java" || grammar === "c_sharp") return extractTypes(tree.rootNode, grammar, check);
         return grammar === "python" ? extractPython(tree.rootNode, check) : extract(tree.rootNode, check);
       } finally {
         tree.delete();

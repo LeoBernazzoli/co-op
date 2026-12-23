@@ -400,6 +400,24 @@ const LANGUAGES = {
     said: [/`Level\.reserved`/, /`Ledger\.Ledger` without `size`/, /`Sizes`/],
     needs: { 'src/shed/desk/Till.java': 'package shed.desk;\n\nimport shed.kit.Coin;\n\nclass Till { Coin coin; }\n', 'src/shed/kit/Coin.java': 'package shed.kit;\n\npublic class Coin { Mint mint; }\n', 'src/shed/kit/Mint.java': 'package shed.kit;\n\nclass Mint { }\n', 'src/shed/kit/Spare.java': 'package shed.kit;\n\nclass Spare { }\n' },
   },
+  'C#': {
+    files: {
+      'Stock/Ledger.cs': 'namespace Shed.Stock;\n\npublic class Ledger\n{\n    public Ledger(string name) { }\n    public string Title() => "";\n    public string Name { get; set; }\n    public int Pages;\n    public int Count() => 1;\n}\n',
+      'Stock/Plus.cs': 'namespace Shed.Stock;\n\npublic static class Plus { public static int Count(this object any) => 1; }\n',
+      'Stock/Level.cs': 'namespace Shed.Stock;\n\npublic class Level\n{\n    public int OnHand;\n    public int Reserved { get; set; }\n    public int Free(int less) => OnHand - less;\n}\n\npublic class Size { public int Max; }\n',
+    },
+    his: {
+      // `Title` becomes an extension method, `Count` leaves the one there was, `Pages` is there in one build, `Size` moves to a file of its own, `Free` asks for more and may be given more.
+      'Stock/Ledger.cs': 'namespace Shed.Stock;\n\npublic class Ledger\n{\n    public Ledger(string name) { }\n    public string Label { get; set; }\n#if OLD\n#else\n    public int Pages;\n#endif\n}\n',
+      'Stock/Text.cs': 'namespace Shed.Stock;\n\npublic static class Text { public static string Title(this Ledger ledger) => ""; }\n',
+      'Stock/Level.cs': 'namespace Shed.Stock;\n\npublic class Level\n{\n    public int OnHand;\n    public int Held { get; set; }\n    public int Free(int less, int more, int far = 1) => OnHand - less;\n}\n',
+      'Stock/Size.cs': 'namespace Shed.Stock;\n\npublic class Size { public int Max; }\n',
+    },
+    fits: ['Desk/Ok.cs', 'using Shed.Stock;\nnamespace Shed.Desk;\n\nclass Ok { int F(Ledger l, Level v, Size s) { l.Title(); l.Count(); return l.Pages + v.OnHand + s.Max; } }\n'],
+    breaks: ['Desk/Desk.cs', 'using Shed.Stock;\nnamespace Shed.Desk;\n\nclass Desk { int F(Level v, Size s) { new Ledger("a") { Name = "b" }; return v.Reserved + v.Free(1) + s.Max; } }\n'],
+    said: [/`Level\.Reserved`/, /`Level\.Free` without `more`/, /`Ledger\.Name`/],
+    needs: { 'Desk/Till.cs': 'namespace Shed.Desk;\n\nclass Till { Coin coin; }\n', 'Kit/Coin.cs': 'namespace Shed;\n\nclass Coin { Mint mint; }\n', 'Kit/Mint.cs': 'namespace Shed;\n\nclass Mint { }\n', 'Kit/Spare.cs': 'namespace Shed;\n\nclass Spare { }\n' },
+  },
 };
 
 for (const [language, { files, his, fits, breaks, said, needs }] of Object.entries(LANGUAGES)) {

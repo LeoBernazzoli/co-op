@@ -57,6 +57,7 @@ for (const [pkg, file] of [
   ['tree-sitter-python', 'tree-sitter-python.wasm'],
   ['tree-sitter-go', 'tree-sitter-go.wasm'],
   ['tree-sitter-java', 'tree-sitter-java.wasm'],
+  ['tree-sitter-c-sharp', 'tree-sitter-c_sharp.wasm'],
 ]) {
   copyFileSync(join(root, 'node_modules', pkg, file), join(root, 'plugin', 'dist', file));
   // Copied with its mode, which some packages ship as executable: it is data.

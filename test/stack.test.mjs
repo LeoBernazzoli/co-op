@@ -237,8 +237,10 @@ test('what a Go file needs: by the names it uses, of its own package and of thos
   assert.deepEqual(needs('app/page.go', 'package app\n'), []);
 });
 
-test('what a Java file needs of what someone changed (#140)', () => {
+test('what a Java or a C# file needs of what someone changed (#140)', () => {
   const light = (path, ...symbols) => ({ path, kind: 'edit', ...(symbols.length ? { symbols } : {}) });
   const java = ['a/src/shed/stock/Ledger.java', 'a/src/shed/stock/Level.java', 'b/src/shed/far/Ledger.java', 'b/src/shed/desk/Clerk.java', 'b/src/shed/kit/Kit.java', 'b/src/shed/desk/Clerk.cs'].map((path) => light(path));
   assert.deepEqual(typeNeeds('b/src/shed/desk/Desk.java', 'package shed.desk;\nimport shed.stock.Ledger;\nimport static shed.kit.Kit.open;\nimport java.util.*;\nclass Desk { Clerk clerk; Ledger ledger; }\n', java), ['a/src/shed/stock/Ledger.java', 'b/src/shed/desk/Clerk.java', 'b/src/shed/kit/Kit.java']);
+  const sharp = [light('Stock/Ledger.cs', 'Ledger.Find'), light('Stock/Ledger.Text.cs', 'Ledger.Name'), light('Stock/Types.cs', 'Level', 'Size'), light('Stock/Other.cs', 'Other'), light('Stock/Shelf.cs')];
+  assert.deepEqual(typeNeeds('Desk.cs', 'class Desk { Ledger ledger; Size size; Shelf shelf; }', sharp), ['Stock/Ledger.cs', 'Stock/Ledger.Text.cs', 'Stock/Types.cs', 'Stock/Shelf.cs']);
 });

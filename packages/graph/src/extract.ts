@@ -18,7 +18,7 @@ import type { FileInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
 import { extractTypes } from './types.ts';
 
-type Grammar = 'typescript' | 'tsx' | 'python' | 'go' | 'java';
+type Grammar = 'typescript' | 'tsx' | 'python' | 'go' | 'java' | 'c_sharp';
 
 /** The TSX grammar also reads plain JavaScript and JSX. */
 const GRAMMARS: Record<string, Grammar> = {
@@ -33,6 +33,7 @@ const GRAMMARS: Record<string, Grammar> = {
   '.py': 'python',
   '.go': 'go',
   '.java': 'java',
+  '.cs': 'c_sharp',
 };
 /** The npm package each grammar's .wasm comes from: scripts/build.mjs copies it from there. */
 const PACKAGES: Record<Grammar, string> = {
@@ -41,6 +42,7 @@ const PACKAGES: Record<Grammar, string> = {
   python: 'tree-sitter-python',
   go: 'tree-sitter-go',
   java: 'tree-sitter-java',
+  c_sharp: 'tree-sitter-c-sharp',
 };
 
 const grammarOf = (path: string): Grammar | undefined => GRAMMARS[extname(path).toLowerCase()];
@@ -86,7 +88,7 @@ export function loadExtractor(): Promise<Extractor> {
         // A half-written declaration is not evidence that an export is gone.
         if (check && tree.rootNode.hasError) return null;
         if (grammar === 'go') return extractGo(tree.rootNode, check);
-        if (grammar === 'java') return extractTypes(tree.rootNode, grammar, check);
+        if (grammar === 'java' || grammar === 'c_sharp') return extractTypes(tree.rootNode, grammar, check);
         return grammar === 'python' ? extractPython(tree.rootNode, check) : extract(tree.rootNode, check);
       } finally {
         tree.delete();

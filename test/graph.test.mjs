@@ -51,7 +51,7 @@ let graph;
 
 before(async () => {
   extract = await loadExtractor();
-  await loadGrammars(['a.ts', 'a.tsx', 'a.py', 'a.go', 'a.java']);
+  await loadGrammars(['a.ts', 'a.tsx', 'a.py', 'a.go', 'a.java', 'a.cs']);
   graph = new CodeGraph();
   graph.setUniverse(Object.keys(FILES));
   graph.setAliases({ baseUrl: null, paths: [{ prefix: '@/', suffix: '', targets: ['src/*'] }] });
@@ -780,4 +780,70 @@ test('Java: what a file uses, by the types it declares; silent where the text do
 
   assert.deepEqual(asked('A.java', 'class A { A(int a) {} void f(int b, String... c) {} void g(int d) {} void g() {} int h(final int e, A i) { return 1; } record R(int j, int k) {} }'), { 'A.A': 'a', 'A.h': 'e,i', 'A.R.R': 'j,k' });
   assert.deepEqual(extract('A.java', 'class A extends b.B<C> implements D { } @Data class E { } interface F extends G, H { }').bases, { A: ['b.B', 'D'], E: ['?'], F: ['G', 'H'] });
+});
+
+const SHARP = {
+  'src/Stock/Ledger.cs': [
+    'using System;',
+    'namespace Shed.Stock',
+    '{',
+    '    [Serializable]',
+    '    public partial class Ledger<T> : ICounter where T : Level',
+    '    {',
+    '        private readonly int size, spare;',
+    '        public Ledger(int size) { }',
+    '        public Level Best { get; set; }',
+    '        public event Action Changed;',
+    '        public Level this[int at] => Best;',
+    '#if DEBUG',
+    '        public Level Find(string sku)',
+    '        {',
+    '            return new Level(1);',
+    '        }',
+    '#endif',
+    '        enum Kind { In = 1, Out }',
+    '    }',
+    '    public delegate void Moved(Level level);',
+    '}',
+    '',
+  ].join('\n'),
+  'src/Stock/Ledger.Text.cs': 'namespace Shed.Stock;\n\npublic partial class Ledger<T>\n{\n    public string Name(Level level) => level.Kind;\n}\n',
+  'src/Stock/Level.cs': 'namespace Shed.Stock;\n\npublic record struct Level(int OnHand);\n\ninterface ICounter { int Count(); }\n',
+  'src/Kind.cs': 'namespace Shed;\n\nenum Kind { A }\n',
+  'src/Web/Globals.cs': 'global using Shed.Stock;\n',
+  'src/Web/Page.cs': 'using L = Shed.Stock.Level;\n\nclass Page { Ledger<L> ledger; }\n',
+  'src/Far/Page.cs': 'namespace Far;\n\nclass Page { Level level; }\n',
+};
+
+test('C#: declarations by their type, uses through the namespaces a file sees (#140)', () => {
+  const { code, names } = graphOf(SHARP);
+  assert.deepEqual(names('src/Stock/Ledger.cs'), [
+    'class Ledger 4-19', 'field Ledger.size 7-7', 'field Ledger.spare 7-7', 'method Ledger.Ledger 8-8', 'field Ledger.Best 9-9', 'field Ledger.Changed 10-10', 'method Ledger.this 11-11',
+    'method Ledger.Find 13-16', 'enum Ledger.Kind 18-18', 'field Ledger.Kind.In 18-18', 'field Ledger.Kind.Out 18-18', 'type Moved 20-20',
+  ]);
+  assert.deepEqual(names('src/Stock/Level.cs'), ['class Level 3-3', 'field Level.OnHand 3-3', 'interface ICounter 5-5', 'method ICounter.Count 5-5']);
+  assert.deepEqual(code.uses('src/Stock/Ledger.cs#Ledger.Find'), ['src/Stock/Level.cs#Level']);
+  assert.deepEqual(code.uses('src/Stock/Ledger.Text.cs#Ledger.Name'), ['src/Stock/Level.cs#Level'], 'the property `Kind` is not the enum around');
+  assert.deepEqual(code.uses('src/Web/Page.cs#Page'), ['src/Stock/Ledger.Text.cs#Ledger', 'src/Stock/Ledger.cs#Ledger', 'src/Stock/Level.cs#Level'], 'a global using, an alias, and both parts of the class');
+  assert.deepEqual(code.uses('src/Far/Page.cs#Page'), [], 'a namespace it does not see');
+  assert.deepEqual(code.usedBy('src/Stock/Level.cs#Level').filter((id) => !id.startsWith('src/Stock/')), ['src/Web/Page.cs#Page', 'src/Web/Page.cs#Page.ledger']);
+});
+
+test('C#: what a file uses, by the types it declares; silent where the text does not tell (#140)', () => {
+  const inside = (body, head = 'class Desk') => usedTypes('Desk.cs', `using Shed.Stock;\nnamespace App;\n${head} {\n${body}\n}\n`).filter((name) => name !== 'Ledger');
+  assert.deepEqual(inside('Ledger own; Ledger? Prop { get; } void F(Ledger l) { l.A(1); own.B = 1; Prop?.C(); this.own.D(); l!.E<int>(); }'), ['Ledger.A(1)', 'Ledger.B', 'Ledger.C(0)', 'Ledger.D(0)', 'Ledger.E(0)']);
+  assert.deepEqual(inside('void F(object o) { var l = new Ledger(1) { A = 2 }; l.B(); if (o is Ledger m) m.C(); (o as Ledger).D(); foreach (Ledger n in o) n.E(); G(out Ledger p); p.H(); }'), ['Ledger.Ledger(1)', 'Ledger.A', 'Ledger.B(0)', 'Ledger.C(0)', 'Ledger.D(0)', 'Ledger.E(0)', 'Ledger.H(0)']);
+  assert.deepEqual(inside('void F() { Kind.In.X(); }', 'class Desk : Table'), ['Table', 'Kind.In?', 'Kind.In.X?(0)', 'Kind?'], 'in a class with a base `Kind` may be a property of it');
+  for (const body of [
+    'void F(Ledger[] ls, List<Ledger> all, params Ledger[] more) { ls.X(); all.X(); more.X(); }',
+    'Ledger own; void F() { all.ForEach(own => own.X()); }',
+    'Ledger own; Func<int, int> F = own => own.X();',
+    'void F() { foreach (var l in all) l.X(); var (a, b) = c; a.X(); }',
+    'Ledger l; void F() { var r = from l in all select l.X(); }',
+  ]) assert(!inside(body).some((name) => name.startsWith('Ledger.')), `${body}: ${inside(body)}`);
+
+  assert.deepEqual(asked('A.cs', 'class A(int a) { void F(int b, int c = 1) {} void G(params int[] d) {} void H(out int e, [X] A f) {} } record R(int G);'), { 'A.A': 'a', 'A.F': 'b', 'A.H': 'e,f', 'R.R': 'G' });
+  const api = extract('A.cs', 'class A : B, IC { } partial class D { } static class E { static int Sum(this A a) => 1; }', 'exports');
+  assert.deepEqual([api.bases, api.extensions], [{ A: ['B'], D: ['?'], E: [] }, ['Sum']]);
+  assert.deepEqual(extract('A.cs', 'class A {\n#if X\n  int F;\n#else\n  int G;\n#endif\n}\n', 'exports').extensions, ['else', 'int', 'G'], 'not parsed, so only known to be there');
 });
