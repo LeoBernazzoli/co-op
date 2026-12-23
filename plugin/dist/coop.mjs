@@ -1058,7 +1058,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+11e936a80f" : "dev";
+var BUILD = true ? "1.4.0+44448ea049" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1193,15 +1193,17 @@ function serves(build) {
 function spawnDaemon(repo, script, origin) {
   makeStateDir(repo);
   const out = openSync(logPath(repo), "a", 384);
-  spawn(process.execPath, [script, "daemon", "--root", repo.root, "--origin", origin], {
+  const child = spawn(process.execPath, [script, "daemon", "--root", repo.root, "--origin", origin], {
     cwd: repo.root,
     detached: true,
     // On Windows a detached process gets a console window of its own unless told otherwise.
     windowsHide: true,
     stdio: ["ignore", out, out],
     env: process.env
-  }).unref();
+  });
+  child.unref();
   closeSync(out);
+  return child;
 }
 var MAX_RESPAWNS = 2;
 async function ensureDaemon(repo, options) {
@@ -1217,21 +1219,23 @@ async function ensureDaemon(repo, options) {
   const script = process.argv[1];
   if (!script) return null;
   if (running2) await request(running2.state, "POST", "/stop", void 0, 300).catch(() => null);
-  spawnDaemon(repo, script, options.origin);
+  let child = spawnDaemon(repo, script, options.origin);
   let respawns = 0;
   let spawnedAt = Date.now();
   const deadline = Date.now() + options.timeoutMs;
   while (Date.now() < deadline) {
     await sleep(40);
+    const failed = Boolean(child.exitCode);
     let found = await ping(repo, 200);
     if (found && found.state.pid === running2?.state.pid) found = null;
     if (found && fits(found)) return found.state;
+    if (failed && !found) return null;
     if (!starting) continue;
     if (found?.origin === "start" && found.build === BUILD && found.settings) return found.state;
     const settled = found ? found.build !== BUILD || found.settings !== "" : Date.now() - spawnedAt > 1e3;
     if (!settled || respawns >= MAX_RESPAWNS) continue;
     if (found) await request(found.state, "POST", "/stop", void 0, 300).catch(() => null);
-    spawnDaemon(repo, script, options.origin);
+    child = spawnDaemon(repo, script, options.origin);
     respawns++;
     spawnedAt = Date.now();
   }
@@ -1272,7 +1276,7 @@ function symbolsAt(info, ranges, limit = 24) {
 
 // packages/daemon/src/daemon.ts
 import { createHash as createHash5, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSync3, lstatSync as lstatSync2, readFileSync as readFileSync7, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { appendFileSync, existsSync as existsSync3, lstatSync as lstatSync2, readFileSync as readFileSync7, rmSync as rmSync4, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { createServer } from "node:http";
 import { basename as basename2, extname, join as join9 } from "node:path";
 
@@ -3412,16 +3416,25 @@ var LIMIT_SAID_MS = 60 * 6e4;
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 function acquireLock(repo) {
   const path = lockPath(repo);
+  const noRoom = (error) => ["ENOSPC", "EDQUOT"].includes(error.code ?? "");
+  const take = (flag) => {
+    try {
+      writeFileSync5(path, String(process.pid), { flag });
+      return true;
+    } catch (error) {
+      if (noRoom(error)) rmSync4(path, { force: true });
+      throw error;
+    }
+  };
   try {
-    writeFileSync5(path, String(process.pid), { flag: "wx" });
-    return true;
-  } catch {
+    return take("wx");
+  } catch (error) {
+    if (noRoom(error)) throw error;
     try {
       if (Date.now() - statSync4(path).mtimeMs < LOCK_GRACE_MS) return false;
     } catch {
     }
-    writeFileSync5(path, String(process.pid));
-    return true;
+    return take("w");
   }
 }
 function loadClientId(repo, place) {
@@ -3464,6 +3477,8 @@ async function runDaemon(repo, origin) {
   makeStateDir(repo);
   if (await ping(repo, 500)) return;
   if (!acquireLock(repo)) return;
+  const unlock = () => rmSync4(lockPath(repo), { force: true });
+  process.on("exit", unlock);
   const log = (line) => {
     try {
       appendFileSync(logPath(repo), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
@@ -5864,6 +5879,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   });
   const state = { pid: process.pid, port: http.address().port, secret, build: BUILD, root: place };
   writeFileSync5(statePath(repo), JSON.stringify(state), { mode: 384 });
+  process.off("exit", unlock);
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === "start" ? "a session starting" : `a ${origin}`})`);
   void findGit();
   recall();
@@ -6875,7 +6891,10 @@ async function main() {
       const repo = findRepo(args.includes("--root") && root ? root : process.cwd());
       if (!repo) throw new Error("daemon: not a git repository");
       const origin = args[args.indexOf("--origin") + 1];
-      return runDaemon(repo, args.includes("--origin") && ORIGINS.includes(origin) ? origin : "start");
+      return runDaemon(repo, args.includes("--origin") && ORIGINS.includes(origin) ? origin : "start").catch((error) => {
+        console.error(`coop: the daemon could not start: ${String(error)}`);
+        process.exit(1);
+      });
     }
     case "who":
       return who2(args.includes("--json"));

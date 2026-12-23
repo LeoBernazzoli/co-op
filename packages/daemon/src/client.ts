@@ -1,5 +1,5 @@
 /** Talking to the checkout's daemon from a short-lived process (a hook or a CLI command). */
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, openSync, readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { BUILD } from './config.ts';
@@ -110,18 +110,20 @@ function serves(build: string): boolean {
   return true;
 }
 
-function spawnDaemon(repo: Repo, script: string, origin: Origin): void {
+function spawnDaemon(repo: Repo, script: string, origin: Origin): ChildProcess {
   makeStateDir(repo);
   const out = openSync(logPath(repo), 'a', 0o600);
-  spawn(process.execPath, [script, 'daemon', '--root', repo.root, '--origin', origin], {
+  const child = spawn(process.execPath, [script, 'daemon', '--root', repo.root, '--origin', origin], {
     cwd: repo.root,
     detached: true,
     // On Windows a detached process gets a console window of its own unless told otherwise.
     windowsHide: true,
     stdio: ['ignore', out, out],
     env: process.env,
-  }).unref();
+  });
+  child.unref();
   closeSync(out);
+  return child;
 }
 
 /** Replacements a session starting may make while it waits for its daemon (see below). */
@@ -157,16 +159,19 @@ export async function ensureDaemon(
   if (!script) return null;
   // A daemon left over from an older plugin version, started with other settings, or by a command: replace it.
   if (running) await request(running.state, 'POST', '/stop', undefined, 300).catch(() => null);
-  spawnDaemon(repo, script, options.origin);
+  let child = spawnDaemon(repo, script, options.origin);
 
   let respawns = 0;
   let spawnedAt = Date.now();
   const deadline = Date.now() + options.timeoutMs;
   while (Date.now() < deadline) {
     await sleep(40);
+    // One that ends with 0 left the checkout to another daemon, which may still be starting.
+    const failed = Boolean(child.exitCode);
     let found = await ping(repo, 200);
     if (found && found.state.pid === running?.state.pid) found = null;
     if (found && fits(found)) return found.state;
+    if (failed && !found) return null;
     if (!starting) continue;
     // Between the stop above and the new daemon taking the checkout, a hook of another session open
     // here, or a `coop` command, can find no daemon and start one with its own settings. That one is
@@ -176,7 +181,7 @@ export async function ensureDaemon(
     const settled = found ? found.build !== BUILD || found.settings !== '' : Date.now() - spawnedAt > 1_000;
     if (!settled || respawns >= MAX_RESPAWNS) continue;
     if (found) await request(found.state, 'POST', '/stop', undefined, 300).catch(() => null);
-    spawnDaemon(repo, script, options.origin);
+    child = spawnDaemon(repo, script, options.origin);
     respawns++;
     spawnedAt = Date.now();
   }

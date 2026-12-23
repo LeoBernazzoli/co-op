@@ -127,3 +127,22 @@ test('of more files than the board holds, the ones changed last stay on it when 
   const after = await board();
   assert.ok(after.includes('zz/new.txt') && after.includes('zz/last.txt'));
 });
+
+test('a daemon that cannot start costs a hook no wait, and the first one that can start does', async (t) => {
+  const { alice } = await start(t, { 'a.txt': 'one\n' });
+  await alice.stop();
+  // As on a full disk: its state file cannot be written.
+  const state = join(alice.clone, '.git/coop/daemon.json');
+  mkdirSync(state);
+  for (let i = 0; i < 2; i++) {
+    const before = Date.now();
+    assert.equal((await alice.hook('PostToolUse', { tool: 'Bash', toolInput: {} })).json, null);
+    assert.ok(Date.now() - before < 2_000, `${Date.now() - before} ms`);
+  }
+  assert.equal(existsSync(join(alice.clone, '.git/coop/daemon.lock')), false);
+  rmSync(state, { recursive: true });
+  // Several at once: one daemon starts, and those that leave it the checkout are waited for as before.
+  await Promise.all([1, 2, 3].map((session) => alice.hook('PostToolUse', { session: `s${session}`, tool: 'Bash', toolInput: {} })));
+  assert.ok(existsSync(state));
+  await waitFor(async () => (await alice.who()).connected, { what: 'the daemon to serve' });
+});

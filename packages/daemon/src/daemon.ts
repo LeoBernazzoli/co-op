@@ -8,7 +8,7 @@
  * therefore never touch the network themselves.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -517,17 +517,27 @@ interface Notice {
  */
 function acquireLock(repo: Repo): boolean {
   const path = lockPath(repo);
+  const noRoom = (error: unknown) => ['ENOSPC', 'EDQUOT'].includes((error as NodeJS.ErrnoException).code ?? '');
+  const take = (flag: 'wx' | 'w'): true => {
+    try {
+      writeFileSync(path, String(process.pid), { flag });
+      return true;
+    } catch (error) {
+      // Left there empty, it would pass for a daemon that is starting.
+      if (noRoom(error)) rmSync(path, { force: true });
+      throw error;
+    }
+  };
   try {
-    writeFileSync(path, String(process.pid), { flag: 'wx' });
-    return true;
-  } catch {
+    return take('wx');
+  } catch (error) {
+    if (noRoom(error)) throw error;
     try {
       if (Date.now() - statSync(path).mtimeMs < LOCK_GRACE_MS) return false;
     } catch {
       // Vanished in between: fall through and take it.
     }
-    writeFileSync(path, String(process.pid));
-    return true;
+    return take('w');
   }
 }
 
@@ -587,6 +597,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   // A healthy daemon already serves this checkout (its lock is old, so the lock alone cannot tell).
   if (await ping(repo, 500)) return;
   if (!acquireLock(repo)) return;
+  // One that fails before it serves leaves no lock behind: the next would take it for a daemon that is starting.
+  const unlock = (): void => rmSync(lockPath(repo), { force: true });
+  process.on('exit', unlock);
 
   const log = (line: string) => {
     try {
@@ -3569,6 +3582,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   });
   const state: DaemonState = { pid: process.pid, port: (http.address() as AddressInfo).port, secret, build: BUILD, root: place };
   writeFileSync(statePath(repo), JSON.stringify(state), { mode: 0o600 });
+  process.off('exit', unlock);
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === 'start' ? 'a session starting' : `a ${origin}`})`);
 
   void findGit();
