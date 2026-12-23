@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [{ "command": "node ./plugin/dist/coop.mjs hook sessionStart", "timeout": 8 }],
+    "beforeSubmitPrompt": [{ "command": "node ./plugin/dist/coop.mjs hook beforeSubmitPrompt", "timeout": 8 }],
+    "preToolUse": [{ "command": "node ./plugin/dist/coop.mjs hook preToolUse", "matcher": "Write|Read|Delete", "timeout": 8 }],
+    "postToolUse": [{ "command": "node ./plugin/dist/coop.mjs hook postToolUse", "timeout": 8 }],
+    "stop": [
+      {
+        "command": "node -e \"const f=process.env.CURSOR_PLUGIN_ROOT+'/plugin/dist/coop.mjs';process.argv.splice(1,0,f);import(require('url').pathToFileURL(f))\" hook stop",
+        "timeout": 10
+      }
+    ],
+    "sessionEnd": [{ "command": "node ./plugin/dist/coop.mjs hook sessionEnd", "timeout": 8 }]
+  }
+}

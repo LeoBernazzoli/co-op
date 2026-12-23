@@ -18,6 +18,7 @@ import {
   type GraphActivity,
   type GraphReport,
   type HookInput,
+  type HookOutput,
   type ListedDecision,
   type MergeCheckReport,
   type OwnDiff,
@@ -32,7 +33,7 @@ import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, codeLines, nameList, shellName, shellPath } from './policy.ts';
 import { isFinal } from './relay.ts';
 import { findRepo, logPath, type Repo } from './repo.ts';
-import { translate } from './translate.ts';
+import { fromCursor, toCursor, translate } from './translate.ts';
 
 const HELP = `coop: a shared board between the coding agents of different developers.
 
@@ -87,7 +88,7 @@ This checkout:
   coop version
 
 Used by the plugin (not by hand):
-  coop hook                         Hook handler for Claude Code and Codex: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code, Codex and Cursor: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 
@@ -133,8 +134,10 @@ function trace(input: unknown, output: unknown): void {
 async function hook(eventFromArgv: string | undefined): Promise<void> {
   let repo: Repo | null = null;
   try {
-    const input = JSON.parse(await readStdin()) as HookInput;
-    input.hook_event_name ??= eventFromArgv;
+    const sent = JSON.parse(await readStdin()) as HookInput & Record<string, unknown>;
+    sent.hook_event_name ??= eventFromArgv;
+    const input = fromCursor(sent);
+    if (!input) return;
     const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
     const call = (input.calls?.[0] ?? input).tool_input;
@@ -150,12 +153,15 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     // when it started: two sessions open here with different settings would otherwise take the
     // daemon from each other at every compaction.
     const starting = input.hook_event_name === 'SessionStart' && input.source !== 'compact';
-    const settings = starting ? settingsDigest(await resolveConfig(repo)) : undefined;
+    const config = starting ? await resolveConfig(repo) : null;
+    // Cursor gets no plugin options: without settings of its own it uses the daemon Claude Code started, if there is one.
+    const settings = config && (config.token || !input.agent) ? settingsDigest(config) : undefined;
     const daemon = await ensureDaemon(repo, { start: true, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
     if (!daemon) return;
-    const { output } = await request<{ output: object | null }>(daemon, 'POST', '/hook', input, input.hook_event_name === 'Stop' ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
+    const { output: answer } = await request<{ output: HookOutput | null }>(daemon, 'POST', '/hook', input, input.hook_event_name === 'Stop' ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
+    const output = answer && input.agent === 'cursor' ? toCursor(answer) : answer;
     if (output) process.stdout.write(JSON.stringify(output));
-    trace(input, output);
+    trace(sent, output);
   } catch (error) {
     if (repo && process.env.COOP_DEBUG) {
       try {
@@ -172,12 +178,15 @@ async function daemonHere() {
   if (!repo) throw new Error('not inside a git repository');
   // Codex's sandbox refuses the connection, and the log a new daemon would open.
   const sandboxed = process.env.CODEX_SANDBOX_NETWORK_DISABLED === '1';
+  // Cursor's refuses it too, and a daemon started in there would reach nobody.
+  const cursor = Boolean(process.env.CURSOR_SANDBOX);
   // Long enough for a slow or busy machine: it waits only until the daemon answers.
-  const daemon = await ensureDaemon(repo, { start: true, timeoutMs: 10_000, origin: 'command' }).catch((error) => {
+  const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: 10_000, origin: 'command' }).catch((error) => {
     if (!sandboxed) throw error;
     return null;
   });
   if (!daemon && sandboxed) throw new Error(`Codex's sandbox keeps this command from co-op. Tell your user to allow it with prefix_rule(pattern=["coop"], decision="allow") in .codex/rules/coop.rules, then to start a new session`);
+  if (!daemon && cursor) throw new Error('Cursor\'s sandbox keeps this command from co-op. Tell your user to add "coop" to terminalAllowlist in .cursor/permissions.json (with cursor-agent, "Shell(coop)" to permissions.allow in .cursor/cli.json)');
   if (!daemon) throw new Error('could not start the coop daemon for this checkout');
   return daemon;
 }
@@ -189,7 +198,8 @@ async function board(): Promise<BoardReport> {
 
 function connection(r: BoardReport): string {
   if (r.connected) return `connected to ${r.server}`;
-  const [agent, set] = process.env.CODEX_THREAD_ID ? ['Codex', 'team_token in ~/.coop/config.json'] : ['Claude Code', 'it with /plugin configure coop@coop'];
+  const agent = process.env.CODEX_THREAD_ID ? 'Codex' : process.env.CURSOR_AGENT ? 'Cursor' : 'Claude Code';
+  const set = agent === 'Claude Code' ? 'it with /plugin configure coop@coop' : 'team_token in ~/.coop/config.json';
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
   if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;

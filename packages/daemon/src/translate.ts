@@ -1,10 +1,10 @@
 /**
  * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's.
- * Today: Codex's `apply_patch`, one call that changes several files.
+ * Codex's `apply_patch`, one call that changes several files, and Cursor's events, inputs and answers.
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { HookInput } from './daemon.ts';
+import type { HookInput, HookOutput } from './daemon.ts';
 
 /** A `Write` here can also have `content: null`, for a file that goes, and `lines`, the ranges it changes in the file as it is now. */
 export type ToolCall = Pick<HookInput, 'tool_name' | 'tool_input'>;
@@ -167,4 +167,49 @@ export function translate(input: HookInput, cwd: string): ToolCall[] | undefined
     }
   }
   return calls;
+}
+
+const CURSOR_EVENTS: Record<string, string> = {
+  sessionStart: 'SessionStart',
+  beforeSubmitPrompt: 'UserPromptSubmit',
+  preToolUse: 'PreToolUse',
+  postToolUse: 'PostToolUse',
+  stop: 'Stop',
+  sessionEnd: 'SessionEnd',
+};
+
+/**
+ * Cursor's hook input (its documentation's "Common schema"), the same whether Cursor loaded this
+ * plugin as its own or found it installed in Claude Code. Null when there is nothing to do.
+ */
+export function fromCursor(input: HookInput & Record<string, unknown>): HookInput | null {
+  if (typeof input.cursor_version !== 'string') return input;
+  // Stopped by the user or by an error: a follow-up would start the agent again.
+  if (input.status !== undefined && input.status !== 'completed') return null;
+  const event = CURSOR_EVENTS[input.hook_event_name ?? ''] ?? input.hook_event_name;
+  // `cwd` comes empty, and the hook runs in the plugin's own folder: only these name the checkout.
+  const root = Array.isArray(input.workspace_roots) ? input.workspace_roots[0] : undefined;
+  const cwd = [input.cwd, root, process.env.CURSOR_PROJECT_DIR].find((dir): dir is string => typeof dir === 'string' && dir !== '');
+  if (!cwd) return null;
+  const call = input.tool_input ?? {};
+  return {
+    ...input,
+    agent: 'cursor',
+    hook_event_name: event,
+    // On Windows: /c:/Users/...
+    cwd: cwd.replace(/^\/(?=[a-z]:)/i, ''),
+    // One call reaches this hook twice when the plugin is installed both in Cursor and in Claude Code.
+    call_id: input.tool_use_id ? `${event} ${input.tool_use_id}` : event === 'Stop' && input.generation_id ? `${event} ${input.generation_id} ${input.loop_count}` : undefined,
+    ...(input.tool_name === 'Delete' ? { tool_name: 'Write', tool_input: { file_path: call.file_path ?? call.path, content: null } } : {}),
+  };
+}
+
+/** What the daemon answers, in Cursor's fields. */
+export function toCursor({ hookSpecificOutput: said, decision, reason }: HookOutput): object | null {
+  if (said?.permissionDecision === 'deny') {
+    const text = [said.permissionDecisionReason, said.additionalContext].filter(Boolean).join('\n');
+    return { permission: 'deny', user_message: text, agent_message: text };
+  }
+  if (decision === 'block') return { followup_message: reason };
+  return said?.additionalContext ? { additional_context: said.additionalContext } : null;
 }

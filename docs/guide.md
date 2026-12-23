@@ -149,7 +149,7 @@ node packages/server/dist/coop-server.cjs --host 0.0.0.0 \
 - Both files are PEM: the certificate chain and its private key (`COOP_TLS_CERT`, `COOP_TLS_KEY`). The relay does not start if only one is given, if one cannot be read, or if they are not a pair.
 - Each plugin's address then starts with `wss://` and names a host the certificate is for: `wss://relay.example.com:7667`.
 - After a renewal, `kill -HUP <relay pid>`: it reads both files again, for new connections. If the new pair does not load, it keeps the old one and logs why. Windows has no such signal: restart the relay there.
-- A certificate from a private authority, or a self-signed one, is trusted by setting `NODE_EXTRA_CA_CERTS` to its file in the environment Claude Code starts with, then starting a new session.
+- A certificate from a private authority, or a self-signed one, is trusted by setting `NODE_EXTRA_CA_CERTS` to its file in the environment your agent starts with, then starting a new session.
 - A TLS-terminating proxy in front of a plain relay works too.
 
 When a checkout cannot get in, `coop status` says whether the certificate is not trusted, is for another host name or has expired, and whether the address says `ws://` to a relay that speaks TLS, or the other way round.
@@ -189,6 +189,40 @@ What does not:
 - Windows is not tried.
 
 This is checked with Codex 0.179.0: its plugin commands, its hook list and its sandbox were run, and the test suite replays the hook inputs its source describes. A session with a model is not checked yet.
+
+### Cursor
+
+A checkout where Cursor works is on the board like any other.
+
+- **With co-op installed in Claude Code on the same machine**, there is nothing to install: Cursor runs the hooks of the Claude Code plugins it finds, as long as "Include Third-Party Plugins, Skills, and Other Configs" is on in its settings, under Agents (it is unless you changed it).
+- **Without Claude Code**, put co-op in Cursor's folder for local plugins, then restart Cursor: `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.cursor/plugins/local/coop`. To update it, `git -C ~/.cursor/plugins/local/coop pull` and restart; to remove it, delete that folder. Cursor for Enterprise loads no local plugin until an administrator allows it.
+- With both, each call is answered once.
+
+The rest is the same either way:
+
+- **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`. Cursor does not pass on the options you gave the plugin in Claude Code. Without that file, Cursor joins the board only while a Claude Code session has co-op running in the same checkout.
+- **The `coop` command.** Cursor does not put it on the `PATH`. An executable file named `coop` in a folder that is on it does, with these two lines:
+
+  ```sh
+  #!/bin/sh
+  exec ~/.cursor/plugins/local/coop/plugin/bin/coop "$@"
+  ```
+
+  With the Claude Code plugin the second line is `exec "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"`.
+- **Leave to run it.** Cursor runs most of its agent's commands in a sandbox that refuses connections to this machine, so `coop` cannot reach the checkout's daemon there; commands on the allowlist run outside it and without asking. In `.cursor/permissions.json`, in the repository or in your home folder: `{ "terminalAllowlist": ["coop"] }`. This list takes the place of the one in Cursor's settings, so copy into it what you had there. `cursor-agent` reads `.cursor/cli.json` in the repository instead: `{ "permissions": { "allow": ["Shell(coop)"] } }`. Both allow `coop adopt` and `coop restack` too; to approve those yourself, name the others one by one (`"coop who"`, `"coop status"`, as in the [narrower list](#which-coop-commands-an-agent-may-run)). An allowlist your team's administrator set wins over yours.
+
+What works: the board and the live view, the stop before an edit or a deletion, the notes, and the hold at the end of a turn, which Cursor shows as a message sent in your name.
+
+What does not:
+
+- Cursor passes nothing on to its agent at a prompt, or before a call that goes through. Who else is at work, and what there is to know about a file, are told right after the agent's next tool call: for a file, once it has been read or changed. Only a stop comes before.
+- Cursor has no line for you alone, so its agent is asked to tell you when co-op is not connected.
+- Its plan and task list do not reach the board; the current prompt does.
+- In a workspace with several folders, a prompt and the end of a turn count for the first one; an edit counts for the repository of its file.
+- Cloud agents, and the separate terminal program `grok`, are not covered.
+- On Windows the `coop` file above needs Git Bash. `cursor-agent` there has been reported to run Claude Code's hooks through the wrong shell, which makes them fail; the local plugin's commands are written to work in either shell. None of this is tried on Windows.
+
+This follows Cursor's documentation as of December 2026, which now calls it Grok Build, and hook calls its users published; the test suite replays inputs of that shape through the plugin's own hook files. It is not tried in Cursor itself yet.
 
 ### Trying it alone
 
@@ -235,7 +269,7 @@ Agents are pointed to these commands by the hook messages themselves, and you ca
 
 For an agent without plugin options, the same names go in [`~/.coop/config.json`](#codex). The environment wins over the plugin options, those over that file, and the file over `.coop.json`.
 
-An environment variable must be in the environment Claude Code starts with, since that is what its hooks get. Settings are read when a session starts: after a change, start a new one.
+An environment variable must be in the environment your agent starts with, since that is what its hooks get. Settings are read when a session starts: after a change, start a new one.
 
 ## The code graph
 
@@ -487,6 +521,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 
 ```
 plugin/              the Claude Code plugin: hooks, the `coop` CLI, a skill, the bundled runtime (dist/)
+.cursor-plugin/      what makes a clone of this repository a Cursor plugin
 packages/protocol/   wire types shared by server and daemon
 packages/daemon/     hook handlers, per-checkout daemon, CLI, the live view
 packages/graph/      the code graph: tree-sitter extraction, edges, lookups

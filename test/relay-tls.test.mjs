@@ -88,7 +88,7 @@ test('status says why a wss:// relay cannot be reached, in fixed words', { skip:
   await waitFor(async () => /not trusted/.test(await relayLine(untrusting)), { what: 'the untrusted certificate to be reported' });
   assert.equal(
     await relayLine(untrusting),
-    `NOT connected to ${relay.url}: its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment Claude Code starts with) (retrying)`,
+    `NOT connected to ${relay.url}: its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment your agent starts with) (retrying)`,
   );
 
   // A trusted certificate, for another name.
