@@ -94,6 +94,33 @@ const EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mts', '.mjs', '.cts
 /** TypeScript sources are imported by the name of the file they compile to. */
 const COMPILED_FROM: Record<string, string[]> = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
 
+/**
+ * Python's own modules, 3.14, before any of the repository's in an absolute import. Those with modules inside are apart:
+ * `code.utils` can only be of the repository. Left out: `test`
+ * and `compression`, more often the repository's.
+ */
+const PYTHON_PACKAGES = new Set(
+  (
+    'asyncio collections concurrent ctypes curses dbm email encodings ensurepip html http importlib json logging ' +
+    'multiprocessing os pathlib pydoc_data re sqlite3 string sysconfig tkinter tomllib turtledemo unittest urllib venv wsgiref xml ' +
+    'xmlrpc zipfile zoneinfo'
+  ).split(' '),
+);
+const PYTHON_MODULES = new Set(
+  (
+    '__future__ abc annotationlib antigravity argparse array ast atexit base64 bdb binascii bisect builtins bz2 cProfile calendar cmath ' +
+    'cmd code codecs codeop colorsys compileall configparser contextlib contextvars copy copyreg csv dataclasses datetime decimal ' +
+    'difflib dis doctest enum errno faulthandler fcntl filecmp fileinput fnmatch fractions ftplib functools gc genericpath getopt ' +
+    'getpass gettext glob graphlib grp gzip hashlib heapq hmac imaplib inspect io ipaddress itertools keyword linecache locale lzma ' +
+    'mailbox marshal math mimetypes mmap modulefinder msvcrt netrc nt ntpath nturl2path numbers opcode operator optparse pdb pickle ' +
+    'pickletools pkgutil platform plistlib poplib posix posixpath pprint profile pstats pty pwd py_compile pyclbr pydoc pyexpat queue ' +
+    'quopri random readline reprlib resource rlcompleter runpy sched secrets select selectors shelve shlex shutil signal site smtplib ' +
+    'socket socketserver sre_compile sre_constants sre_parse ssl stat statistics stringprep struct subprocess symtable sys syslog ' +
+    'tabnanny tarfile tempfile termios textwrap this threading time timeit token tokenize trace traceback tracemalloc tty turtle types ' +
+    'typing unicodedata uuid warnings wave weakref webbrowser winreg winsound zipapp zipimport zlib'
+  ).split(' '),
+);
+
 /** `a.b` -> `a/b`, `.mod` -> `./mod`, `..pkg.mod` -> `../pkg/mod`: the form `resolveAmong` takes. */
 export function pythonModule(name: string): string {
   const [, dots = '', rest = ''] = /^(\.*)(.*)$/.exec(name.replace(/[\s\\]/g, '')) ?? [];
@@ -113,6 +140,7 @@ export function resolveAmong(from: string, specifier: string, candidates: Readon
   if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
     bases.push(posix.join(posix.dirname(from), specifier));
   } else if (python) {
+    if (PYTHON_MODULES.has(specifier) || PYTHON_PACKAGES.has(specifier.split('/', 1)[0] as string)) return null;
     // From the folders above the file, the nearest first, and the `src/` of each. What is in a package is never imported by its bare name.
     const own = posix.dirname(from);
     const dirs = ['.'];
