@@ -63,6 +63,7 @@ import {
   knownFiles,
   isUnmerged,
   mainRef,
+  merging,
   repoKey,
   resolveCommit,
   roomFor,
@@ -838,7 +839,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const asked = treeStatus(repo.root);
       const [{ branch, head: at, untracked, state }, fork] = await Promise.all([asked, baseCommit(repo.root, asked.then((status) => status.head))]);
       head = at;
-      if (fork) await settleLanded(branch, fork);
+      // A merge can still be aborted: what it brings counts as landed once it is committed.
+      if (fork && !merging(repo.root).length) await settleLanded(branch, fork);
       // What the branch builds on is not this checkout's change: it is measured from there.
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;

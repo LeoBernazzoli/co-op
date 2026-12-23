@@ -181,22 +181,84 @@ import { request as httpRequest } from "node:http";
 
 // packages/daemon/src/config.ts
 import { createHash as createHash2 } from "node:crypto";
-import { readFileSync as readFileSync2 } from "node:fs";
+import { readFileSync as readFileSync3 } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 
 // packages/daemon/src/git.ts
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync as readFileSync2, statSync as statSync2 } from "node:fs";
 import { isIP } from "node:net";
-import { delimiter, join } from "node:path";
+import { delimiter, join as join2 } from "node:path";
+
+// packages/daemon/src/repo.ts
+import { chmodSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+function realPath(path) {
+  const absolute = resolve(path);
+  const missing = [];
+  let current = absolute;
+  for (; ; ) {
+    try {
+      return join(realpathSync(current), ...missing.reverse());
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return absolute;
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+function findRepo(start) {
+  let dir = realPath(start);
+  for (; ; ) {
+    const dotGit = join(dir, ".git");
+    try {
+      const stat = statSync(dotGit);
+      if (stat.isDirectory()) return { root: dir, gitDir: dotGit };
+      if (stat.isFile()) {
+        const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, "utf8"));
+        if (match?.[1]) return { root: dir, gitDir: resolve(dir, match[1]) };
+      }
+    } catch {
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+function repoRelative(repo, file) {
+  const rel = relative(repo.root, realPath(file));
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  const posix4 = sep === "/" ? rel : rel.split(sep).join("/");
+  if (posix4 === ".git" || posix4.startsWith(".git/")) return null;
+  return posix4;
+}
+var placeOf = (repo) => realpathSync.native(repo.root);
+var stateDir = (repo) => join(repo.gitDir, "coop");
+var statePath = (repo) => join(stateDir(repo), "daemon.json");
+var lockPath = (repo) => join(stateDir(repo), "daemon.lock");
+var logPath = (repo) => join(stateDir(repo), "daemon.log");
+var clientIdPath = (repo) => join(stateDir(repo), "client-id");
+var clientPlacePath = (repo) => join(stateDir(repo), "client-place");
+function makeStateDir(repo) {
+  mkdirSync(stateDir(repo), { recursive: true, mode: 448 });
+  for (const [path, mode] of [[stateDir(repo), 448], [logPath(repo), 384], [clientIdPath(repo), 384], [clientPlacePath(repo), 384]]) {
+    try {
+      chmodSync(path, mode);
+    } catch {
+    }
+  }
+}
+
+// packages/daemon/src/git.ts
 var program = "git";
 async function findGit() {
-  const first = (process.env.PATH ?? "").split(delimiter).find((dir2) => existsSync(join(dir2, "git")));
+  const first = (process.env.PATH ?? "").split(delimiter).find((dir2) => existsSync(join2(dir2, "git")));
   if (process.platform !== "darwin" || first !== "/usr/bin") return program;
   const dir = await new Promise((resolve5) => execFile("git", ["--exec-path"], { timeout: 15e3 }, (error, stdout) => resolve5(error ? "" : stdout.trim())));
-  if (dir && existsSync(join(dir, "git"))) program = join(dir, "git");
+  if (dir && existsSync(join2(dir, "git"))) program = join2(dir, "git");
   return program;
 }
 var MAX_GIT_AT_ONCE = 8;
@@ -279,7 +341,7 @@ async function treeStatus(root) {
   }
   if (branch === "(detached)") branch = head ? `detached@${(await tryGit(root, ["rev-parse", "--short", head]))?.trim() || head.slice(0, 7)}` : "no-commits";
   const stamps = tracked.map((path) => {
-    const stat = statSync(join(root, path), { throwIfNoEntry: false });
+    const stat = statSync2(join2(root, path), { throwIfNoEntry: false });
     return stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : "";
   });
   return { branch, head, untracked, state: [out, ...stamps].join("\n") };
@@ -381,7 +443,7 @@ async function forkNote(root, key2) {
   }
   let here = null;
   try {
-    here = readFileSync(join(root, ".coop.json"), "utf8");
+    here = readFileSync2(join2(root, ".coop.json"), "utf8");
   } catch {
   }
   const listed = boardFor(origin, here);
@@ -398,6 +460,13 @@ function roomFor(key2) {
 }
 var refsOf = (remote, names) => ["remotes/" + remote, "heads"].flatMap((where) => names.map((name) => `refs/${where}/${name}`));
 var lastTrunk = null;
+function merging(root) {
+  try {
+    return readFileSync2(join2(findRepo(root)?.gitDir ?? root, "MERGE_HEAD"), "utf8").split("\n").filter(Boolean);
+  } catch {
+    return [];
+  }
+}
 async function trunkOf(root, knownHead) {
   const remote = (await projectOf(root))?.remote ?? "origin";
   const remoteHead = `refs/remotes/${remote}/HEAD`;
@@ -408,7 +477,8 @@ async function trunkOf(root, knownHead) {
   ]);
   if (!head) return null;
   const listed = refs ?? "";
-  const key2 = `${head}
+  const heads = [head, ...merging(root)];
+  const key2 = `${heads}
 ${listed}`;
   if (lastTrunk?.key === key2) return lastTrunk.trunk;
   const tips = /* @__PURE__ */ new Map();
@@ -418,9 +488,9 @@ ${listed}`;
     if (name === remoteHead) defaultRef = target || name;
     if (tip) tips.set(name === remoteHead ? defaultRef : name, tip);
   }
-  const mergeBase = async (tip) => (await tryGit(root, ["merge-base", head, tip]))?.trim() ?? "";
+  const mergeBase = async (tip) => (await tryGit(root, ["merge-base", tip, ...heads]))?.trim() ?? "";
   const leftAt = async (tip) => {
-    const missing = await tryGit(root, ["rev-list", "--first-parent", "--parents", tip, `^${head}`]);
+    const missing = await tryGit(root, ["rev-list", "--first-parent", "--parents", tip, ...heads.map((commit) => `^${commit}`)]);
     return missing === "" ? tip : missing?.trim().split("\n").pop()?.split(" ")[1];
   };
   const mains = [defaultRef, ...mainRefs].filter((ref) => tips.has(ref));
@@ -970,7 +1040,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+feb78c03b6" : "dev";
+var BUILD = true ? "1.4.0+e338531a8b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -981,7 +1051,7 @@ function env(...names) {
 var option = (key2) => env(`CLAUDE_PLUGIN_OPTION_${key2.toUpperCase()}`, `CLAUDE_PLUGIN_OPTION_${key2}`);
 function readJson(path) {
   try {
-    const parsed = JSON.parse(readFileSync2(path, "utf8"));
+    const parsed = JSON.parse(readFileSync3(path, "utf8"));
     return typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch (error) {
     return error.code === "ENOENT" ? {} : null;
@@ -996,7 +1066,7 @@ function shownAddress(raw) {
   return !raw || /[.:/]/.test(address) ? address : "(not shown: it does not look like an address)";
 }
 function ownFile(server) {
-  const file = readJson(join2(homedir(), ".coop", "config.json"));
+  const file = readJson(join3(homedir(), ".coop", "config.json"));
   const read = (key2) => String(file?.[key2] ?? "").trim() || void 0;
   const named = inviteOf(read("team_token"))?.address ?? read("server_url");
   return {
@@ -1005,7 +1075,7 @@ function ownFile(server) {
   };
 }
 async function resolveConfig(repo) {
-  const shared2 = readJson(join2(repo.root, ".coop.json")) ?? {};
+  const shared2 = readJson(join3(repo.root, ".coop.json")) ?? {};
   const named = env("COOP_SERVER") ?? option("server_url");
   const given = env("COOP_TOKEN") ?? option("team_token");
   const { own, problem } = ownFile(inviteOf(given)?.address ?? named);
@@ -1037,66 +1107,6 @@ function settingsDigest(config) {
   const graph2 = process.env.COOP_GRAPH?.trim() ?? "";
   const ca = process.env.NODE_EXTRA_CA_CERTS?.trim() ?? "";
   return createHash2("sha256").update(JSON.stringify({ ...config, graph: graph2, ...ca ? { ca } : {} })).digest("hex").slice(0, 24);
-}
-
-// packages/daemon/src/repo.ts
-import { chmodSync, mkdirSync, readFileSync as readFileSync3, realpathSync, statSync as statSync2 } from "node:fs";
-import { basename, dirname, isAbsolute, join as join3, relative, resolve, sep } from "node:path";
-function realPath(path) {
-  const absolute = resolve(path);
-  const missing = [];
-  let current = absolute;
-  for (; ; ) {
-    try {
-      return join3(realpathSync(current), ...missing.reverse());
-    } catch {
-      const parent = dirname(current);
-      if (parent === current) return absolute;
-      missing.push(basename(current));
-      current = parent;
-    }
-  }
-}
-function findRepo(start) {
-  let dir = realPath(start);
-  for (; ; ) {
-    const dotGit = join3(dir, ".git");
-    try {
-      const stat = statSync2(dotGit);
-      if (stat.isDirectory()) return { root: dir, gitDir: dotGit };
-      if (stat.isFile()) {
-        const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync3(dotGit, "utf8"));
-        if (match?.[1]) return { root: dir, gitDir: resolve(dir, match[1]) };
-      }
-    } catch {
-    }
-    const parent = dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
-  }
-}
-function repoRelative(repo, file) {
-  const rel = relative(repo.root, realPath(file));
-  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
-  const posix4 = sep === "/" ? rel : rel.split(sep).join("/");
-  if (posix4 === ".git" || posix4.startsWith(".git/")) return null;
-  return posix4;
-}
-var placeOf = (repo) => realpathSync.native(repo.root);
-var stateDir = (repo) => join3(repo.gitDir, "coop");
-var statePath = (repo) => join3(stateDir(repo), "daemon.json");
-var lockPath = (repo) => join3(stateDir(repo), "daemon.lock");
-var logPath = (repo) => join3(stateDir(repo), "daemon.log");
-var clientIdPath = (repo) => join3(stateDir(repo), "client-id");
-var clientPlacePath = (repo) => join3(stateDir(repo), "client-place");
-function makeStateDir(repo) {
-  mkdirSync(stateDir(repo), { recursive: true, mode: 448 });
-  for (const [path, mode] of [[stateDir(repo), 448], [logPath(repo), 384], [clientIdPath(repo), 384], [clientPlacePath(repo), 384]]) {
-    try {
-      chmodSync(path, mode);
-    } catch {
-    }
-  }
 }
 
 // packages/daemon/src/client.ts
@@ -3612,7 +3622,7 @@ async function runDaemon(repo, origin) {
       const asked = treeStatus(repo.root);
       const [{ branch, head: at, untracked, state: state2 }, fork] = await Promise.all([asked, baseCommit(repo.root, asked.then((status3) => status3.head))]);
       head = at;
-      if (fork) await settleLanded(branch, fork);
+      if (fork && !merging(repo.root).length) await settleLanded(branch, fork);
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
       ownFork = fork;

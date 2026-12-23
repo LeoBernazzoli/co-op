@@ -123,3 +123,40 @@ test('the same change made twice, without a common commit, is still compared fro
   await settled(alice, bob);
   assert.equal(await stopped(alice, A, 'a = 111', 'a = 1112'), true);
 });
+
+for (const share of [true, false]) {
+  test(`a merge of main stopped by a conflict: what main changed is not hers, ${share ? 'with' : 'without'} code sharing`, async (t) => {
+    const { world, alice, bob } = await start(t, { share });
+    put(alice, A, LINE, HERS);
+    await commit(alice);
+    await onMain(world, { [A]: FILES[A].replace(LINE, LINE.replace('1;', '9;')), [B]: FILES[B].replace('return 1', 'return 9') });
+    await git(alice.clone, 'fetch', '-q');
+    await alice.who();
+    assert.equal((await run('git', ['merge', 'origin/main'], { cwd: alice.clone })).code, 1);
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'reset', '-q', '--hard', 'origin/main');
+    assert.deepEqual((await alice.who()).own.map((light) => light.path), [A], 'the file she is resolving');
+    await settled(bob, alice);
+    assert.equal(await stopped(bob, B, 'return 9', 'return 10'), false);
+    // She changes that file too, before she commits the merge.
+    put(alice, B, 'return 9', 'return 11');
+    await settled(bob, alice);
+    assert.equal(await stopped(bob, B, 'return 9', 'return 10'), true);
+  });
+}
+
+test('work taken from a teammate is still remembered after a merge of main that is aborted', async (t) => {
+  const { world, alice, bob } = await start(t);
+  put(alice, A, LINE, HERS);
+  await settled(bob, alice);
+  assert.equal((await bob.coop('adopt', A, '--from', 'alice')).code, 0);
+  put(bob, B, 'return 1', 'return 5');
+  await commit(bob);
+  await onMain(world, { [A]: FILES[A].replace(LINE, HERS), [B]: FILES[B].replace('return 1', 'return 9') });
+  await git(bob.clone, 'fetch', '-q');
+  assert.equal((await run('git', ['merge', 'origin/main'], { cwd: bob.clone })).code, 1);
+  await bob.who();
+  await git(bob.clone, 'merge', '--abort');
+  await bob.who();
+  assert.equal(JSON.parse((await bob.coop('stack', '--json')).stdout).builtOn?.user, 'alice');
+});

@@ -4,6 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
+import { findRepo } from './repo.ts';
 
 /** The git that is run: the one on PATH, or the one behind Apple's launcher once `findGit` knows it. */
 let program = 'git';
@@ -319,6 +320,15 @@ interface Trunk {
 /** The last answer, by the commits it was worked out from: this is asked at every scan and hook. */
 let lastTrunk: { key: string; trunk: Trunk } | null = null;
 
+/** The commits being merged into this checkout, while a merge waits for its conflicts to be resolved. */
+export function merging(root: string): string[] {
+  try {
+    return readFileSync(join(findRepo(root)?.gitDir ?? root, 'MERGE_HEAD'), 'utf8').split('\n').filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The main branch, or `develop` when this checkout forked from that. Which one is told by their first-parent
  * histories, where each one's own commits are: a branch forked from the one it has the later commit of. Work forked
@@ -336,7 +346,9 @@ async function trunkOf(root: string, knownHead?: Promise<string | null>): Promis
   ]);
   if (!head) return null;
   const listed = refs ?? '';
-  const key = `${head}\n${listed}`;
+  // What main brings in a merge that is not committed yet is not this checkout's change.
+  const heads = [head, ...merging(root)];
+  const key = `${heads}\n${listed}`;
   if (lastTrunk?.key === key) return lastTrunk.trunk;
   const tips = new Map<string, string>();
   let defaultRef = '';
@@ -345,10 +357,10 @@ async function trunkOf(root: string, knownHead?: Promise<string | null>): Promis
     if (name === remoteHead) defaultRef = target || name;
     if (tip) tips.set(name === remoteHead ? defaultRef : name, tip);
   }
-  const mergeBase = async (tip: string): Promise<string> => (await tryGit(root, ['merge-base', head, tip]))?.trim() ?? '';
+  const mergeBase = async (tip: string): Promise<string> => (await tryGit(root, ['merge-base', tip, ...heads]))?.trim() ?? '';
   /** The newest commit of a branch's first-parent history that this checkout has. */
   const leftAt = async (tip: string): Promise<string | undefined> => {
-    const missing = await tryGit(root, ['rev-list', '--first-parent', '--parents', tip, `^${head}`]);
+    const missing = await tryGit(root, ['rev-list', '--first-parent', '--parents', tip, ...heads.map((commit) => `^${commit}`)]);
     return missing === '' ? tip : missing?.trim().split('\n').pop()?.split(' ')[1];
   };
 
