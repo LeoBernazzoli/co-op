@@ -309,6 +309,7 @@ export interface ViewState extends ViewGraph {
   branch: string;
   server: string | null;
   connected: boolean;
+  relayProblem: string | null;
   now: number;
   graph: GraphState;
   /** This checkout first. */
@@ -3937,6 +3938,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       branch: b.branch,
       server: b.server,
       connected: b.connected,
+      relayProblem: b.relayProblem,
       now,
       graph: b.graph,
       people,

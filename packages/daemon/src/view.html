@@ -302,7 +302,7 @@ function renderHeader() {
   const items = [];
   if (!state.server) items.push(['warn', '▲', 'No relay configured: only this checkout is shown']);
   else if (state.connected) items.push(['good', '●', 'Connected to the relay']);
-  else items.push(['bad', '✕', 'Relay unreachable: nothing current is known about the others']);
+  else items.push(['bad', '✕', state.relayProblem ? `Not connected to the relay, and nothing current is known about the others: ${state.relayProblem}` : 'Relay unreachable: nothing current is known about the others']);
   const g = state.graph;
   if (g.available) items.push(['', '', g.indexing ? `Reading the code: ${g.indexed} of ${g.total} files` : `${g.indexed} files in the code graph`]);
   else items.push(['', '', g.loading ? 'Reading the code…' : 'Code graph off: shown per file']);
