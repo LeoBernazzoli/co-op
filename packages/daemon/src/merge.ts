@@ -3,7 +3,7 @@
  * unmerged version of it merge, and if not, where? It is what git itself would
  * say at merge time, asked now, while both sides can still move.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runGit } from './git.ts';
@@ -126,6 +126,8 @@ process.on('exit', () => {
 let aligned = ['--diff-algorithm=histogram'];
 
 function mergeTexts(mine: string, base: string, theirs: string, flags: string[] = []): Promise<{ conflicts: number; merged: string }> {
+  // The one of the session that started the daemon may have been deleted since.
+  mkdirSync(tmpdir(), { recursive: true });
   const dir = mkdtempSync(join(tmpdir(), 'coop-merge-'));
   underWay.add(dir);
   const files = ['mine', 'base', 'theirs'].map((name) => join(dir, name));

@@ -318,3 +318,22 @@ test('merge=union keeps the lines of both, and a file git may not merge is one c
   assert.deepEqual((await trialMerge(...apart, 'ours-driver')).conflicts, [], 'a driver of their own: as text');
   assert.equal(await collision(...apart), 'mine', 'no conflict in the lines: no placement helps');
 });
+
+test('a temporary folder that was deleted is made again (#214)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-gone-'));
+  try {
+    const gone = join(dir, 'job');
+    const found = await inProcess(
+      `import { rmSync } from 'node:fs';
+      import { trialMerge } from ${JSON.stringify(MERGE)};
+      import { pack, unpack } from ${JSON.stringify(DELTA)};
+      const conflicts = (await trialMerge('a\\n', 'b\\n', 'c\\n')).conflicts.length;
+      rmSync(${JSON.stringify(gone)}, { recursive: true });
+      console.log(JSON.stringify([conflicts, unpack('a\\n', await pack('a\\n', ['b\\n']))]));`,
+      { ...process.env, TMPDIR: gone, TEMP: gone, TMP: gone },
+    );
+    assert.deepEqual(found, [1, ['b\n']]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
