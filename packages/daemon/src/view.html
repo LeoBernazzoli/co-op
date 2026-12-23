@@ -287,8 +287,26 @@ function whoLine(cls, person, light, now) {
   return h('span', { class: cls }, dot(person, light), h('span', {}, `${nameOf(person)} · ${what}`), when && h('span', { class: 'when' }, when));
 }
 
+/** Runs `draw`, then gives the keyboard focus and the scroll of an open plan back to what stands for the same thing (`data-key`). */
+function keepPlace(draw) {
+  const focused = document.activeElement;
+  const tops = new Map([...document.querySelectorAll('.plan-text')].map((el) => [el.dataset.key, el.scrollTop]));
+  draw();
+  for (const el of document.querySelectorAll('.plan-text')) if (tops.get(el.dataset.key)) el.scrollTop = tops.get(el.dataset.key);
+  if (focused?.dataset.key && !focused.isConnected) document.querySelector(`[data-key="${CSS.escape(focused.dataset.key)}"]`)?.focus({ preventScroll: true });
+}
+
+/** Puts `fresh` in place of the children, and leaves those that would not change. What a handler acts on is in the `data-key`, so an equal node has the right one. */
+function patch(parent, fresh) {
+  keepPlace(() => {
+    const old = [...parent.children];
+    fresh.forEach((el, i) => { if (!old[i]) parent.append(el); else if (!old[i].isEqualNode(el)) old[i].replaceWith(el); });
+    for (const el of old.slice(fresh.length)) el.remove();
+  });
+}
+
 function keepOpen(id, summary, ...body) {
-  const el = h('details', { open: openDetails.has(id) }, h('summary', {}, summary), ...body);
+  const el = h('details', { open: openDetails.has(id) }, h('summary', { 'data-key': id }, summary), ...body);
   el.addEventListener('toggle', () => (el.open ? openDetails.add(id) : openDetails.delete(id)));
   return el;
 }
@@ -320,9 +338,18 @@ function renderPeople() {
       'button',
       {
         class: 'person-h',
+        'data-key': `person|${person.id}`,
         'aria-pressed': String(personFilter === person.id),
         title: 'Show only this person in the picture',
-        onclick: () => { personFilter = personFilter === person.id ? null : person.id; renderPeople(); paint(); },
+        onclick: () => {
+          personFilter = personFilter === person.id ? null : person.id;
+          for (const button of document.querySelectorAll('.person-h')) {
+            const on = button.dataset.key === `person|${personFilter}`;
+            button.setAttribute('aria-pressed', String(on));
+            button.parentElement.classList.toggle('filter', on);
+          }
+          paint();
+        },
       },
       h('i', { class: `dot ${slot(person)}${person.online ? '' : ' off'}` }),
       h('span', { class: 'name' }, person.user || 'someone', person.own ? ' (you)' : ''),
@@ -341,7 +368,7 @@ function renderPeople() {
           person.plan.tasks.length > 0 &&
             h('ul', { class: 'tasks' }, person.plan.tasks.map((t) =>
               h('li', { class: t.status }, h('span', { class: 'box', 'aria-hidden': 'true' }, t.status === 'completed' ? '[x]' : t.status === 'in_progress' ? '[~]' : '[ ]'), h('span', { class: 'txt' }, t.text, t.status === 'in_progress' ? ' (in progress)' : '')))),
-          person.plan.text && h('pre', { class: 'plan-text' }, person.plan.text),
+          person.plan.text && h('pre', { class: 'plan-text', 'data-key': `text|${person.id}` }, person.plan.text),
         ),
       );
     }
@@ -362,7 +389,7 @@ function renderPeople() {
     } else el.append(h('div', { class: 'line muted' }, 'Nothing differs from main.'));
     return el;
   });
-  $('people').replaceChildren(h('h2', {}, 'People'), ...cards);
+  patch($('people'), [h('h2', {}, 'People'), ...cards]);
 }
 
 // ---- the picture ----------------------------------------------------------------------------
@@ -459,6 +486,7 @@ function renderDiagram() {
       const said = [label(node), node.kind !== 'unknown' && node.kind !== 'top' ? node.kind : '', path];
       const row = h('button', {
         class: `row${node.context ? ' context' : ''}`,
+        'data-key': `row|${node.id}`,
         title: node.lines ? `${node.id} · lines ${node.lines[0]}–${node.lines[1]}` : node.id,
         onclick: () => select(node.id),
         onpointerenter: () => { hovered = i; paint(); },
@@ -598,7 +626,7 @@ function overlapItem({ uses, ids, lights }) {
 }
 
 function nodeLink(id) {
-  return h('button', { class: 'link', onclick: () => select(id) }, id);
+  return h('button', { class: 'link', 'data-key': `link|${id}`, onclick: () => select(id) }, id);
 }
 
 function renderSide() {
@@ -653,7 +681,7 @@ function renderSide() {
           h('div', { class: 'quote' }, n.text),
           n.about && h('div', { class: 'meta mono' }, `about ${n.about}`)))));
 
-  $('side').replaceChildren(...sections);
+  patch($('side'), sections);
 }
 
 function decisionItem(d, plain) {
@@ -713,7 +741,7 @@ document.addEventListener('click', (event) => { if (!event.target.closest('.sear
 function render() {
   renderHeader();
   renderPeople();
-  renderDiagram();
+  keepPlace(renderDiagram);
   renderSide();
 }
 
@@ -751,7 +779,7 @@ async function poll() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 let resizeTimer = 0;
-window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => state && renderDiagram(), 150); });
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => state && keepPlace(renderDiagram), 150); });
 poll();
 </script>
 </body>
