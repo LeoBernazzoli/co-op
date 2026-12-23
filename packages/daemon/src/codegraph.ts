@@ -9,8 +9,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import type { Aliases, CodeGraph, Extractor, FileInfo, GoModule, ImportInfo } from '@coop/graph';
-import { TOP_LEVEL, nodeId, outermost, rootSymbol, symbolsAt } from '@coop/graph/model';
+import type { Aliases, CodeGraph, Extractor, FileInfo, GoModule, Heir, ImportInfo } from '@coop/graph';
+import { TOP_LEVEL, nodeId, outermost, rootSymbol, shapeOf, symbolsAt } from '@coop/graph/model';
 import { byNamespace, packageFolder, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
@@ -212,6 +212,8 @@ const inSpaces = (info: FileInfo | null, name: string, spaces: string[] | undefi
 const spaceIn = (path: string, text: string): string | null =>
   path.endsWith('.razor') ? (/^\uFEFF?@namespace[ \t]+([\w.]+)/m.exec(text)?.[1] ?? null) : [...text.matchAll(/^\uFEFF?package[ \t]+([^\s;{]+)/gm)].map((match) => match[1]).join('.').replaceAll('`', '');
 
+const lacks = (heir: Heir, label: string): boolean => !heir.members.includes(shapeOf(label));
+
 export class LocalGraph {
   /** Every file git lists, those the graph does not read too. */
   private known: string[] = [];
@@ -329,7 +331,7 @@ export class LocalGraph {
     const result = new Map<string, ImportInfo[]>();
     const info = this.inspect(path, text, 'imports');
     const before = [...also].filter((file) => file !== path && posix.extname(file) === posix.extname(path));
-    for (const { name, calls, bare } of info?.uses ?? []) {
+    for (const { name, calls, bare, heir } of info?.uses ?? []) {
       const [first = '', ...rest] = name.split('.');
       const imported = [info!.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join('.');
       const root = rootSymbol(imported);
@@ -338,7 +340,7 @@ export class LocalGraph {
       if (bare && !files.some((file) => this.graph.symbol(nodeId(file, root))?.kind === 'enum')) continue;
       // One that is nowhere may have been in what changed here, in one of those namespaces.
       const lost = files.length ? [] : before.filter((file) => this.graph.file(file)?.symbols.some((symbol) => spaces.includes(symbol.namespace ?? '')) ?? true);
-      for (const source of files.length ? files : lost) result.set(source, [...(result.get(source) ?? []), { local: first, imported, from: '', spaces, calls }]);
+      for (const source of files.length ? files : lost) result.set(source, [...(result.get(source) ?? []), { local: first, imported, from: '', spaces, calls, heir }]);
     }
     return result;
   }
@@ -423,12 +425,13 @@ export class LocalGraph {
   }
 
   /**
-   * Go: the part of `names`, gone from `source` (or, for `asks`, with parameters added there), that the package has nowhere
+   * Go: the part of `names`, gone from `source` (or, with `asks`, that ask for more there: what `gained` found, less what
+   * a type here has from elsewhere), that the package has nowhere
    * once both sides are together. A declaration may have moved to the file next to it, be there once per platform, or come
    * from an embedded type. `theirs`: a teammate's versions of files, null for one they deleted; `changed`: the files changed here.
    * Whatever cannot be read leaves nothing to say.
    */
-  settled(path: string, text: string, source: string, names: string[], uses: ImportInfo[], theirs: ReadonlyMap<string, string | null>, changed: ReadonlySet<string>, asks = false): string[] {
+  settled(path: string, text: string, source: string, names: string[], uses: ImportInfo[], theirs: ReadonlyMap<string, string | null>, changed: ReadonlySet<string>, asks?: Map<string, string[]>): string[] {
     const info = this.inspect(path, text, 'imports');
     if (!info) return [];
     const types = byNamespace(source);
@@ -493,6 +496,8 @@ export class LocalGraph {
 
   /** Rust: the same for one name. What a path names is in that file or nowhere; but a type may have a function from an `impl` in another file, or a member through a trait, a `Deref` or a macro. */
   private rustSettled(name: string, path: string, source: string, uses: ImportInfo[], versions: { file: string; one: FileInfo }[]): boolean {
+    // An `impl` writes what its trait declares and nothing else.
+    if (uses.some((item) => item.imported === name && item.heir && name.includes('.'))) return versions.some(({ file, one }) => file === source && one.symbols.some((symbol) => symbol.name === rootSymbol(name) && symbol.kind === 'interface'));
     const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf('.') + 1)];
     const has = (one: FileInfo, name: string) => one.symbols.some((symbol) => symbol.name === name);
     // Passed on by another module, which may take it from another file by now.
@@ -508,7 +513,8 @@ export class LocalGraph {
   }
 
   /** Java, C#: the same for one name. A type may be declared by another file by now, or a member come from a type it extends, from code a tool writes, or in C# from an extension method. */
-  private typeSettled(name: string, path: string, info: FileInfo, source: string, uses: ImportInfo[], theirs: string[], versionsOf: (file: string) => (FileInfo | null)[], asks: boolean): boolean {
+  private typeSettled(name: string, path: string, info: FileInfo, source: string, uses: ImportInfo[], theirs: string[], versionsOf: (file: string) => (FileInfo | null)[], asks?: Map<string, string[]>): boolean {
+    const java = source.endsWith('.java');
     const spaces = new Set(uses.flatMap((item) => item.spaces ?? []));
     const dot = name.lastIndexOf('.');
     const [owner, last] = [name.slice(0, Math.max(0, dot)), name.slice(dot + 1)];
@@ -522,18 +528,25 @@ export class LocalGraph {
     };
     const isInterface = (one: FileInfo, type: string): boolean => one.symbols.some((symbol) => symbol.name === type && symbol.kind === 'interface');
     /** Whether `type` may have the member from a type it extends; any of that name will do. In C# a class does not lend those of its interfaces. */
-    const inherits = (one: FileInfo, type: string, lent = source.endsWith('.java') || isInterface(one, type), depth = 0): boolean =>
-      (one.bases?.[type] ?? []).some((base) => {
-        const from = depth < 8 ? versions(base) : [];
-        if (from.length) return from.some((other) => ((lent || !isInterface(other, base)) && declares(other, `${base}.${last}`)) || inherits(other, base, lent, depth + 1));
-        if (Object.hasOwn(GIVEN, base)) return (GIVEN[base] as string).split(' ').includes(last);
-        return lent || ENUMERABLE.test(base) || !/(^|\.)I\p{Lu}/u.test(base);
-      });
+    const inherits = (one: FileInfo, type: string, lent = java || isInterface(one, type), depth = 0): boolean => (one.bases?.[type] ?? []).some((base) => lends(base, last, lent, depth));
+    const lends = (base: string, member: string, lent: boolean, depth = 0): boolean => {
+      const from = depth < 8 ? versions(base) : [];
+      if (from.length) return from.some((other) => ((lent || !isInterface(other, base)) && declares(other, `${base}.${member}`)) || (other.bases?.[base] ?? []).some((next) => lends(next, member, lent, depth + 1)));
+      if (Object.hasOwn(GIVEN, base)) return (GIVEN[base] as string).split(' ').includes(member);
+      return lent || ENUMERABLE.test(base) || !/(^|\.)I\p{Lu}/u.test(base);
+    };
     if (declares(info, rootSymbol(name))) return false;
     const holding = versions(name).filter((one) => declares(one, name, spaces));
     if (asks ? holding.length !== 1 : holding.length > 0) return false;
+    const heirs = uses.flatMap((item) => item.heir ?? []);
+    if (asks && heirs.length) {
+      const parts = (asks.get(name) ?? []).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ''), java))));
+      asks.set(name, parts);
+      return parts.length > 0;
+    }
     if (others.flatMap(versionsOf).some((one) => one?.extensions?.includes(last))) return false;
     if (!owner) return true;
+    if (heirs.length && uses.every((item) => item.heir?.bases.some((base) => lends(base, last, java)))) return false;
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
     if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(id.slice(0, id.indexOf('#')))?.extensions?.includes(last))) return false;
     // A constructor is never one of another type, but a tool may write one more.
@@ -602,8 +615,14 @@ export class LocalGraph {
     const before = from?.signatures;
     const after = before && this.inspect(path, now, 'exports')?.signatures;
     if (!before || !after) return found;
-    for (const { imported, jsx = [], calls = [], spaces } of imports) {
+    for (const { imported, jsx = [], calls = [], spaces, heir } of imports) {
       if (!inSpaces(from, imported, spaces)) continue;
+      const needed = heir && from?.needs?.get(imported);
+      if (needed) {
+        const had = new Set(needed.map(shapeOf));
+        const parts = (this.inspect(path, now, 'exports')?.needs?.get(imported) ?? []).filter((part) => !had.has(shapeOf(part)) && lacks(heir, part));
+        if (parts.length) found.set(imported, [...new Set([...(found.get(imported) ?? []), ...parts])]);
+      }
       const old = before.get(imported);
       const next = after.get(imported);
       if (!old || !next) continue;

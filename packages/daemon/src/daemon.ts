@@ -2343,12 +2343,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!(movesFreely(source) || source.endsWith('.rs')) || (!missing.length && !gained.size)) return { missing, gained };
     const theirs = new Map<string, string | null>();
     const hit = uses.filter((item) => missing.includes(item.imported) || gained.has(item.imported));
-    const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name)]).map(rootSymbol));
+    const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name), ...(item.heir?.bases ?? [])]).map(rootSymbol));
     /** A member of the same name: of a type it extends or a trait, or in C# an extension method. */
     const lastOf = (name: string) => name.slice(name.lastIndexOf('.') + 1);
     /** A new file names its types alone: an extension method or a trait's is not on the board. */
     const hidden = /\.(cs|rs)$/.test(source) && missing.some((name) => name.includes('.'));
-    const lasts = new Set(hit.map((item) => lastOf(item.imported)));
+    const lasts = new Set([...hit.map((item) => lastOf(item.imported)), ...[...gained.values()].flat().map((part) => part.replace(/\(.*/s, ''))]);
     const folders = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
     const anywhere = !source.endsWith('.go');
     const asked = (peer?.lights ?? []).filter((light) => {
@@ -2364,9 +2364,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       theirs.set(light.path, reply.status === 'deleted' ? null : reply.text);
     }
     const mine = new Set(own.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
-    const settled = (names: string[], asks: boolean) => graph.settled(file.path, file.text, source, names, uses, theirs, mine, asks);
-    const still = new Set(settled([...gained.keys()], true));
-    return { missing: settled(missing, false), gained: new Map([...gained].filter(([name]) => still.has(name))) };
+    const settled = (names: string[], asks?: Map<string, string[]>) => graph.settled(file.path, file.text, source, names, uses, theirs, mine, asks);
+    const still = new Set(settled([...gained.keys()], gained));
+    return { missing: settled(missing), gained: new Map([...gained].filter(([name]) => still.has(name))) };
   };
 
   /**

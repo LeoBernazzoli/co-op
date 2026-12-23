@@ -568,3 +568,57 @@ for (const [language, { was, now, other, uses }] of Object.entries(CONVERTED)) {
     assert.match((await alice.hook('Stop')).json?.reason ?? '', /uses `Level`/);
   });
 }
+
+/** Per language: what a type asks of those made on it, and what it asks for in his version; a file that gives it, by itself or by another type, and one that does not. */
+const HEIRS = {
+  Java: {
+    files: {
+      'src/shed/Watch.java': 'package shed;\n\npublic interface Watch {\n  void onOpen(String id);\n  void onClose();\n}\n',
+      'src/shed/Base.java': 'package shed;\n\npublic abstract class Base implements Watch {\n  public void onOpen(String id) { }\n  public void onClose() { }\n}\n',
+    },
+    his: {
+      'src/shed/Watch.java': 'package shed;\n\npublic interface Watch {\n  void onOpen(String id, int at);\n  void onFree(String... ids);\n  default void onIdle() { }\n  static void none() { }\n  String toString();\n}\n',
+      'src/shed/Base.java': 'package shed;\n\npublic abstract class Base implements Watch {\n  public void onOpen(String id, int at) { }\n  public void onFree(String... ids) { }\n}\n',
+    },
+    fits: ['src/shed/Desk.java', 'package shed;\n\nclass Desk extends Base implements Watch { }\n\nabstract class Half implements Watch { }\n\ninterface Wide extends Watch { }\n\nrecord Whole(int size) implements Watch {\n  @Override public void onOpen(String id, int at) { }\n  @Override public void onFree(String... ids) { }\n}\n'],
+    breaks: ['src/shed/Desk.java', 'package shed;\n\nclass Desk implements Watch {\n  @Override public void onOpen(String id) { }\n  @Override public void onClose() { }\n  Object bell = new Watch() {\n    public void onOpen(String id) { }\n    public void onClose() { }\n  };\n}\n'],
+    said: [/`Watch\.onClose`/, /`Watch` without `onOpen\(id, at\)`, `onFree\(ids\)`, which/],
+  },
+  'C#': {
+    files: {
+      'IWatch.cs': 'namespace Shed;\n\npublic interface IWatch\n{\n    int Size { get; }\n    void OnOpen(string id);\n}\n\npublic abstract class Bell\n{\n    public virtual void Ring() { }\n    public virtual void Stop() { }\n}\n',
+      'Base.cs': 'namespace Shed;\n\npublic class Base : IWatch\n{\n    public int Size => 1;\n    public void OnOpen(string id) { }\n}\n',
+    },
+    his: {
+      'IWatch.cs': 'namespace Shed;\n\npublic interface IWatch\n{\n    int Size { get; }\n    int Width { get; }\n    int Height => 1;\n    void OnOpen(string id, params int[] at);\n}\n\npublic abstract class Bell\n{\n    public virtual void Stop() { }\n    protected abstract void Hang();\n}\n',
+      'Base.cs': 'namespace Shed;\n\npublic class Base : IWatch\n{\n    public int Size => 1;\n    public int Width => 1;\n    public void OnOpen(string id, params int[] at) { }\n}\n',
+    },
+    fits: ['Desk.cs', 'namespace Shed;\n\nclass Desk : Base, IWatch { }\n\npartial class Half : IWatch { }\n\nclass Tower : Bell\n{\n    public override void Stop() { }\n    protected override void Hang() { }\n}\n\nrecord Whole(int Size, int Width) : IWatch\n{\n    void IWatch.OnOpen(string id, params int[] at) { }\n}\n'],
+    breaks: ['Desk.cs', 'namespace Shed;\n\nclass Desk : IWatch\n{\n    public int Size => 1;\n    public void OnOpen(string id) { }\n}\n\nclass Tower : Bell\n{\n    public override void Ring() { }\n}\n'],
+    said: [/`Bell\.Ring`/, /`IWatch` without `Width`, `OnOpen\(id, at\)`, which/, /`Bell` without `Hang\(\)`/],
+  },
+  Rust: {
+    files: {
+      'src/lib.rs': 'pub mod desk;\npub mod watch;\n',
+      'src/desk.rs': '\n',
+      'src/watch.rs': 'pub trait Watch {\n    fn on_open(&self, id: &str);\n    fn on_close(&self);\n}\n',
+    },
+    his: {
+      'src/watch.rs': 'pub trait Watch {\n    type Id;\n    const SIZE: u32 = 1;\n    fn on_open(&self, id: &str, at: u32);\n    fn on_idle(&self) {}\n    #[cfg(windows)]\n    fn on_key(&self);\n}\n',
+    },
+    fits: ['src/desk.rs', 'use crate::watch::Watch;\n\npub struct Desk;\n\nimpl Watch for Desk {\n    type Id = u32;\n    fn on_open(&self, id: &str, at: u32) {}\n}\n\npub struct Made;\n\nimpl Watch for Made {\n    watch!(Made);\n}\n'],
+    breaks: ['src/desk.rs', 'use crate::watch::Watch;\n\npub struct Desk;\n\nimpl Watch for Desk {\n    fn on_open(&self, id: &str) {}\n    fn on_close(&self) {}\n}\n'],
+    said: [/`Watch\.on_close`/, /`Watch` without `Id`, `on_open\(self, id, at\)`, which/],
+  },
+};
+
+for (const [language, { files, his, fits, breaks, said }] of Object.entries(HEIRS)) {
+  test(`${language}: what a type now asks of those made on it is named, not what they have (#140)`, async (t) => {
+    const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+    await put(bob, his);
+    await sees(alice, his);
+    assert.equal(await propose(...fits), '');
+    const context = await propose(...breaks);
+    for (const name of said) assert.match(context, name);
+  });
+}

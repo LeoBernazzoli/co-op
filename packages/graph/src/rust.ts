@@ -3,7 +3,7 @@
  * `store::open` of an expression. Both are recorded as `Loan` or `open` from the path before it: see `rustModule`.
  */
 import type { Node } from 'web-tree-sitter';
-import type { FileInfo, ImportInfo, SymbolKind } from './model.ts';
+import { shapeOf, type FileInfo, type ImportInfo, type SymbolKind } from './model.ts';
 import { emptyInfo, named, namesUnder, symbolOf, type At } from './syntax.ts';
 
 const ITEMS: Record<string, SymbolKind> = {
@@ -172,9 +172,22 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
 /** Attributes and derives that give a type no function of a name of its own. */
 const PLAIN = /^(derive|doc|allow|expect|warn|deny|cfg|repr|non_exhaustive|must_use|serde|error|default|Debug|Clone|Copy|PartialEq|Eq|PartialOrd|Ord|Hash|Default|Serialize|Deserialize|Error|thiserror)$/;
 
+/** What the body of a trait or of an `impl` declares, a function with its parameters; null when a macro may declare more. */
+function membersOf(node: Node): { node: Node; label: string }[] | null {
+  const items = named(node.childForFieldName('body'));
+  if (items.some((item) => item.type === 'macro_invocation')) return null;
+  return items.flatMap((item) => {
+    const name = item.childForFieldName('name')?.text;
+    if (!name) return [];
+    const params = item.childForFieldName('parameters');
+    return [{ node: item, label: params ? `${name}(${named(params).filter((param) => /^(self_)?parameter$/.test(param.type)).map((param) => (param.type === 'parameter' ? (param.childForFieldName('pattern')?.text.replace(/,\s*/g, ' ') ?? '_') : 'self')).join(', ')})` : name }];
+  });
+}
+
 /** The names others can use from this file, `Type.member` too, but for what a type has by a trait: that is not its own to lose. */
 function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): void {
   const names = (info.namedExports = new Map<string, null>());
+  const needs: NonNullable<FileInfo['needs']> = (info.needs = new Map());
   const signatures = (info.signatures = new Map());
   // What a macro declares, or `use other::*` brings, is not written here.
   if (named(root).some((node) => /^macro_invocation|expression_statement$/.test(node.type)) || info.imports.some((item) => item.local === '*' && item.from !== 'self')) names.set('*', null);
@@ -203,6 +216,13 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
     attributes = [];
     if (node.type === 'foreign_mod_item') for (const item of named(node.childForFieldName('body'))) names.set(item.childForFieldName('name')?.text ?? '', null);
     if (name && (ITEMS[node.type] || node.type === 'mod_item')) callable(node, name);
+    const members = name && node.type === 'trait_item' ? membersOf(node) : null;
+    if (name && members) {
+      for (const { label } of members) names.set(`${name}.${label.replace(/\(.*/s, '')}`, null);
+      // One that is there in some builds only is not asked for.
+      const always = members.filter(({ node: item }) => /^(function_signature_item|associated_type|const_item)$/.test(item.type) && !item.childForFieldName('value') && item.previousNamedSibling?.type !== 'attribute_item');
+      needs.set(name, needs.has(name) ? null : always.map(({ label }) => label));
+    }
     if (!type || node.childForFieldName('trait')) continue;
     if (!/^(struct|enum|union|impl)_item$/.test(node.type)) continue;
     for (const item of named(node.childForFieldName('body'))) {
@@ -216,6 +236,7 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
 /** What the paths of a file name in a type (`Loan::new`, `Kind::Open`), the calls of what it imports, and the members of values whose type is written in the same function, or in the struct of `self`. */
 function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>): void {
   const found = new Map<string, ImportInfo>();
+  const heirs: ImportInfo[] = [];
   /** Declared here: no import, whatever its name. */
   const own = new Set(info.symbols.map((symbol) => symbol.name.slice(symbol.name.lastIndexOf('.') + 1)));
   for (const node of root.descendantsOfType('type_parameter')) own.add(node?.childForFieldName('name')?.text ?? '');
@@ -281,7 +302,13 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>): void
     // `super` in a module written in this file is another module: only what the file itself says is followed.
     if (node.type === 'mod_item') return;
     const outer = { names, self };
-    if (node.type === 'impl_item') self = /^\w+/.exec(node.childForFieldName('type')?.text ?? '')?.[0] ?? '';
+    if (node.type === 'impl_item') {
+      self = /^\w+/.exec(node.childForFieldName('type')?.text ?? '')?.[0] ?? '';
+      const trait = typePath(node.childForFieldName('trait')?.text);
+      const members = trait && trait.length > 1 && !/^(std|core|alloc)$/.test(trait[0] as string) ? membersOf(node) : null;
+      const heir = { members: (members ?? []).map(({ label }) => shapeOf(label)), bases: [] };
+      for (const label of members ? ['', ...members.map((member) => `.${member.label.replace(/\(.*/s, '')}`)] : []) heirs.push({ local: '', imported: `${trait!.at(-1)}${label}`, from: trait!.slice(0, -1).join('::'), heir });
+    }
     if (node.type === 'function_item' && parent.type !== 'block') collect(node, (names = new Map()));
     const called = parent.type === 'generic_function' ? parent.parent : parent;
     const args = called?.type === 'call_expression' && called.childForFieldName('function')?.startIndex === node.startIndex && called.childForFieldName('function')?.endIndex === (parent.type === 'generic_function' ? parent : node).endIndex ? named(called.childForFieldName('arguments')).filter((arg) => arg.type !== 'attribute_item').length : undefined;
@@ -312,5 +339,5 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>): void
     ({ names, self } = outer);
   };
   for (const child of named(root)) visit(child, root);
-  info.imports = [...info.imports.filter((item) => item.local !== '*' && item.imported !== '*' && !item.local.includes('::')), ...found.values()];
+  info.imports = [...info.imports.filter((item) => item.local !== '*' && item.imported !== '*' && !item.local.includes('::')), ...found.values(), ...heirs];
 }
