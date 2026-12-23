@@ -1083,7 +1083,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+b73570a405" : "dev";
+var BUILD = true ? "1.4.1+a85ab41975" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4010,7 +4010,7 @@ async function runDaemon(repo, origin) {
     if (range !== ownCommits.range) ownCommits = { range, ...fork && at && fork !== at ? await branchCommits(repo.root, fork, at) : { commits: [], last: /* @__PURE__ */ new Map() } };
   };
   let readingCommits = null;
-  const freshCommits = () => readingCommits ??= Promise.all([baseCommit(repo.root), headCommit(repo.root)]).then(([fork, at]) => readCommits(fork, at)).finally(() => readingCommits = null);
+  const freshCommits = () => readingCommits ??= Promise.all([baseCommit(repo.root), headCommit(repo.root)]).then(([fork, at]) => readCommits(fork, at).then(() => fork)).finally(() => readingCommits = null);
   const scanOnce = async () => {
     try {
       const asked = treeStatus(repo.root);
@@ -4073,11 +4073,13 @@ ${state2}`;
           graphSyncedAt = Date.now();
           await code.sync();
         }
-        for (const path of files) {
-          if (gone.has(path) ? existsSync3(join9(repo.root, path)) : !isInside(path)) continue;
-          const names = await code.changedSymbols(path, base, hunks.get(path));
+        const graph2 = code;
+        const name = async (path) => {
+          if (gone.has(path) ? existsSync3(join9(repo.root, path)) : !isInside(path)) return;
+          const names = await graph2.changedSymbols(path, base, hunks.get(path));
           if (names) symbols.set(path, names);
-        }
+        };
+        for (let i = 0; i < files.length; i += MAX_GIT_AT_ONCE) await Promise.all(files.slice(i, i + MAX_GIT_AT_ONCE).map(name));
       }
       const now = Date.now();
       const lights = files.map((path) => {
@@ -4294,7 +4296,7 @@ ${state2}`;
         const answer = sanitizeCodeReply(message);
         const waiting2 = answer ? awaitingCode.get(answer.id) : void 0;
         if (answer && waiting2 && waiting2.from === message.from) waiting2.done(answer.ok || !message.user ? answer : { ...answer, error: `${person(message.user)}'s checkout says ${quoted(answer.error)}` });
-        else if (answer && !waiting2) heardFrom(message.from);
+        if (answer && (!waiting2 || waiting2.late)) heardFrom(message.from);
         break;
       }
       case "welcome":
@@ -4786,7 +4788,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored` });
     const disk = ignored ? { text: null } : onDisk;
     if (await isUnmerged(repo.root, request2.path)) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
-    const base = await baseCommit(repo.root) ?? "";
+    const base = await (request2.want === "adopt" ? baseCommit(repo.root) : freshCommits()) ?? "";
     const before = base ? await fileAt(repo.root, base, request2.path) : null;
     const sent = disk.text !== null && disk.text.length > LIMITS.maxCodeBytes && lineEnds(disk.text) === "crlf" ? toLf(disk.text) : disk.text;
     const status3 = disk.text === null ? "deleted" : before === null ? "added" : "modified";
@@ -4860,7 +4862,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       return { ...answer, ok: false, text: "", error: `${peer.user}'s ${path} is too large to be sent whole, and what changed in it does not apply to main as this checkout knows it: ${await fetchMain(repo.root)}` };
     }
   };
-  const askCode = (peer, path, symbol, want, toMerge = want === "adopt") => {
+  const askCode = (peer, path, symbol, want, toMerge = want === "adopt", late) => {
     const have = toMerge && isLockFile(path) ? ownFork : null;
     const id = randomBytes(12).toString("base64url");
     const failed = (error) => {
@@ -4872,9 +4874,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
     if ((quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
     if (!relay?.send({ t: "code-request", to: peer.clientId, id, path, symbol, want, ...want === "adopt" ? { gone: true, stack: true } : {}, ...have ? { have } : {} })) return Promise.resolve(failed("not connected to the relay"));
+    const read = async (answer) => have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer;
     return new Promise((resolve5) => {
       const timer = setTimeout(() => {
         awaitingCode.delete(id);
+        if (late) {
+          awaitingCode.set(id, { from: peer.clientId, late: true, done: (answer) => (awaitingCode.delete(id), void read(answer).then(late)) });
+          setTimeout(() => awaitingCode.delete(id), QUIET_AFTER_TIMEOUT_MS);
+        }
         quietUntil.set(peer.clientId, Date.now() + QUIET_AFTER_TIMEOUT_MS);
         resolve5(failed(`${peer.user}'s checkout did not answer in time`));
       }, CODE_TIMEOUT_MS);
@@ -4883,7 +4890,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         done: (answer) => {
           clearTimeout(timer);
           awaitingCode.delete(id);
-          resolve5(have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer);
+          resolve5(read(answer));
         }
       });
     });
@@ -4904,13 +4911,16 @@ If it changes what you are about to hand over, deal with it now or say so in you
     for (const [, file] of files) file.again++;
     for (const [path] of files) {
       if ((quietUntil.get(id) ?? 0) > Date.now()) break;
-      const adopted = stack.adopted(own.branch).some((item) => item.from === id && item.path === path);
-      if (!adopted && !own.lights.some((light) => light.kind === "edit" && light.path === path)) missed.get(id)?.delete(path);
-      else await trialsFor(path);
-      if (adopted) await checkAdopted(id, path).catch((error) => log(`could not compare ${path} with the version it was taken from: ${String(error)}`));
+      await tryMissed(id, path);
     }
     askingAgain.delete(id);
     askAgainLater(id);
+  };
+  const tryMissed = async (id, path) => {
+    const adopted = stack.adopted(own.branch).some((item) => item.from === id && item.path === path);
+    if (!adopted && !own.lights.some((light) => light.kind === "edit" && light.path === path)) missed.get(id)?.delete(path);
+    else await trialsFor(path);
+    if (adopted) await checkAdopted(id, path).catch((error) => log(`could not compare ${path} with the version it was taken from: ${String(error)}`));
   };
   const heardFrom = (id, back = false) => {
     if (quietUntil.delete(id) || back) void askAgain(id);
@@ -4922,7 +4932,24 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const flight = `${key3}|${light.touchedAt}`;
     const asked = fetching.get(flight);
     if (asked) return asked;
-    const asking = askCode(peer, light.path, "", "text", true).then((answer) => {
+    const keep = (reply2) => {
+      theirVersions.delete(key3);
+      if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value);
+      theirVersions.set(key3, { touchedAt: light.touchedAt, reply: reply2, at: Date.now() });
+      let bytes = [...theirVersions.values()].reduce((sum, { reply: reply3 }) => sum + reply3.text.length, 0);
+      for (const [old, { reply: reply3 }] of theirVersions) {
+        if (bytes <= MAX_THEIR_BYTES) break;
+        bytes -= reply3.text.length;
+        theirVersions.delete(old);
+      }
+    };
+    const late = (answer) => {
+      if (!answer.ok || (theirVersions.get(key3)?.touchedAt ?? 0) >= light.touchedAt) return;
+      keep(answer);
+      missed.get(peer.clientId)?.delete(light.path);
+      void tryMissed(peer.clientId, light.path);
+    };
+    const asking = askCode(peer, light.path, "", "text", true, late).then((answer) => {
       fetching.delete(flight);
       if (answer.ok) missed.get(peer.clientId)?.delete(light.path);
       else {
@@ -4936,17 +4963,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         log(`the relay refused a request for ${peer.user}'s ${light.path}: ${answer.error}`);
         addNotice(`limit|${limitSaidAt}`, "coop: the relay's hourly limit on requests for teammates' code is reached. Until it frees up, some edits here are not tried against teammates' latest versions, so a conflict with them may go unsaid. `coop who` still shows who is changing what.");
       }
-      if (!unanswered.has(answer)) {
-        theirVersions.delete(key3);
-        if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value);
-        theirVersions.set(key3, { touchedAt: light.touchedAt, reply: answer, at: Date.now() });
-        let bytes = [...theirVersions.values()].reduce((sum, { reply: reply2 }) => sum + reply2.text.length, 0);
-        for (const [old, { reply: reply2 }] of theirVersions) {
-          if (bytes <= MAX_THEIR_BYTES) break;
-          bytes -= reply2.text.length;
-          theirVersions.delete(old);
-        }
-      }
+      if (!unanswered.has(answer)) keep(answer);
       return answer;
     });
     fetching.set(flight, asking);
@@ -5013,7 +5030,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const sameText = (base, theirs) => toLf(base) === (theirs.status === "deleted" ? null : toLf(theirs.text));
   const startOf = (path) => {
     let asked;
-    return () => asked ??= Promise.all([baseCommit(repo.root), freshCommits()]).then(async ([ours]) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : checkedOutAt(repo.root, ours, path)) : null }));
+    return () => asked ??= freshCommits().then(async (ours) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : checkedOutAt(repo.root, ours, path)) : null }));
   };
   const sharedCommit = (peer) => ownCommits.commits.find((commit) => peer.commits?.includes(commit));
   const sharedBase = async (path, theirs, peer, startHere = startOf(path)) => {

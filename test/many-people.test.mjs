@@ -185,6 +185,24 @@ test('a teammate who never answers is asked a bounded number of times, however m
   assert.ok(asked.length <= 6 + 5, `${asked.length} requests`);
 });
 
+test('a teammate whose answers all come late is heard on every file, and not asked for them all again', async (t) => {
+  const files = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`src/f${i}.ts`, START]));
+  const { alice, teammate } = await setup(t, files, { COOP_CODE_TIMEOUT_MS: '300', COOP_REFUSAL_MS: '60000' });
+  const theirs = START.replace('  row10,', '  theirs,');
+  let asked = 0;
+  await teammate('slow', Object.fromEntries(Object.keys(files).map((path) => [path, theirs])), { delay: 900, answer: () => (asked++, {}) });
+  for (const path of Object.keys(files)) writeFileSync(join(alice.clone, path), START.replace('  row10,', '  mine,'));
+  let said = '';
+  let count = 0;
+  await waitFor(async () => {
+    said += await told(alice, { tool: 'Bash' });
+    count = (said.match(/as you have it now would not merge/g)?.length ?? 0) + [...said.matchAll(/(\d+) more files? here would not merge/g)].reduce((sum, [, n]) => sum + Number(n), 0);
+    return count >= 6;
+  }, { timeoutMs: 20_000, what: 'every conflict to be told' });
+  assert.equal(count, 6, 'none told twice');
+  assert.ok(asked < 12, `${asked} requests`);
+});
+
 test('what changed here while a teammate was offline is tried when they are back', async (t) => {
   const { alice, teammate } = await setup(t, { [FILE]: START });
   const theirs = { [FILE]: START.replace('  row10,', '  theirs,') };

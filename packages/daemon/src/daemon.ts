@@ -65,6 +65,7 @@ import {
   knownFiles,
   isUnmerged,
   mainRef,
+  MAX_GIT_AT_ONCE,
   merging,
   repoKey,
   resolveCommit,
@@ -650,7 +651,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const awaitingDecided = new Map<string, (error?: string) => void>();
   const changesSince = new Map<string, number | null>();
   /** Requests for a teammate's code that are waiting for their answer. */
-  const awaitingCode = new Map<string, { from: string; done: (reply: CodeReply) => void }>();
+  const awaitingCode = new Map<string, { from: string; done: (reply: CodeReply) => void; late?: true }>();
   /** Answers made up here because none came: never kept. */
   const unanswered = new WeakSet<CodeReply>();
   /** A teammate's version of a file, kept until their light on it says it changed. Key: `clientId|path`. */
@@ -870,11 +871,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const range = `${fork}..${at}`;
     if (range !== ownCommits.range) ownCommits = { range, ...(fork && at && fork !== at ? await branchCommits(repo.root, fork, at) : { commits: [], last: new Map() }) };
   };
-  let readingCommits: Promise<void> | null = null;
-  /** The same for a hook: a commit or a pull since the last scan is one a teammate may have too. */
-  const freshCommits = (): Promise<void> =>
+  let readingCommits: Promise<string | null> | null = null;
+  /**
+   * The same for a hook: a commit or a pull since the last scan is one a teammate may have too. Gives the base commit,
+   * looked up once for all who ask at the same time: many files are tried, and asked for, at once.
+   */
+  const freshCommits = (): Promise<string | null> =>
     (readingCommits ??= Promise.all([baseCommit(repo.root), headCommit(repo.root)])
-      .then(([fork, at]) => readCommits(fork, at))
+      .then(([fork, at]) => readCommits(fork, at).then(() => fork))
       .finally(() => (readingCommits = null)));
 
   const scanOnce = async (): Promise<void> => {
@@ -946,11 +950,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           graphSyncedAt = Date.now();
           await code.sync();
         }
-        for (const path of files) {
-          if (gone.has(path) ? existsSync(join(repo.root, path)) : !isInside(path)) continue;
-          const names = await code.changedSymbols(path, base, hunks.get(path));
+        const graph = code;
+        const name = async (path: string) => {
+          if (gone.has(path) ? existsSync(join(repo.root, path)) : !isInside(path)) return;
+          const names = await graph.changedSymbols(path, base, hunks.get(path));
           if (names) symbols.set(path, names);
-        }
+        };
+        // A few at a time: each may start a git, and all at once would keep a hook's waiting.
+        for (let i = 0; i < files.length; i += MAX_GIT_AT_ONCE) await Promise.all(files.slice(i, i + MAX_GIT_AT_ONCE).map(name));
       }
       const now = Date.now();
       const lights: Light[] = files.map((path) => {
@@ -1224,7 +1231,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Why not, in their words; what the relay refuses comes without a name.
         if (answer && waiting && waiting.from === message.from) waiting.done(answer.ok || !message.user ? answer : { ...answer, error: `${person(message.user)}'s checkout says ${quoted(answer.error)}` });
         // Too late for whoever asked, but they answer again.
-        else if (answer && !waiting) heardFrom(message.from);
+        if (answer && (!waiting || waiting.late)) heardFrom(message.from);
         break;
       }
       case 'welcome':
@@ -1842,7 +1849,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const disk = ignored ? { text: null } : onDisk;
     // On disk it holds conflict markers, or half of each side: nobody's version.
     if (await isUnmerged(repo.root, request.path)) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
-    const base = (await baseCommit(repo.root)) ?? '';
+    // What is built on needs the base of this very moment.
+    const base = (await (request.want === 'adopt' ? baseCommit(repo.root) : freshCommits())) ?? '';
     const before = base ? await fileAt(repo.root, base, request.path) : null;
     // As git stores it: with CRLF, as Windows checks files out, every line of a large lock file would have changed.
     const sent = disk.text !== null && disk.text.length > LIMITS.maxCodeBytes && lineEnds(disk.text) === 'crlf' ? toLf(disk.text) : disk.text;
@@ -1931,8 +1939,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
   };
 
-  /** Ask a teammate's checkout for its unmerged code. Always resolves: a refusal or a silence is an answer with `ok: false`. */
-  const askCode = (peer: Presence, path: string, symbol: string, want: CodeRequest['want'], toMerge = want === 'adopt'): Promise<CodeReply> => {
+  /**
+   * Ask a teammate's checkout for its unmerged code. Always resolves: a refusal or a silence is an answer with
+   * `ok: false`. `late` is given what comes after that: asking again would only add to what a slow checkout has to do.
+   */
+  const askCode = (peer: Presence, path: string, symbol: string, want: CodeRequest['want'], toMerge = want === 'adopt', late?: (answer: CodeReply) => void): Promise<CodeReply> => {
     // Only to compare or build on: `coop show` never prints megabytes of a lock file.
     const have = toMerge && isLockFile(path) ? ownFork : null;
     const id = randomBytes(12).toString('base64url');
@@ -1945,9 +1956,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
     if ((quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
     if (!relay?.send({ t: 'code-request', to: peer.clientId, id, path, symbol, want, ...(want === 'adopt' ? { gone: true, stack: true } : {}), ...(have ? { have } : {}) })) return Promise.resolve(failed('not connected to the relay'));
+    const read = async (answer: CodeReply): Promise<CodeReply> => (have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         awaitingCode.delete(id);
+        if (late) {
+          awaitingCode.set(id, { from: peer.clientId, late: true, done: (answer) => (awaitingCode.delete(id), void read(answer).then(late)) });
+          setTimeout(() => awaitingCode.delete(id), QUIET_AFTER_TIMEOUT_MS);
+        }
         quietUntil.set(peer.clientId, Date.now() + QUIET_AFTER_TIMEOUT_MS);
         resolve(failed(`${peer.user}'s checkout did not answer in time`));
       }, CODE_TIMEOUT_MS);
@@ -1956,7 +1972,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         done: (answer) => {
           clearTimeout(timer);
           awaitingCode.delete(id);
-          resolve(have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer);
+          resolve(read(answer));
         },
       });
     });
@@ -1984,14 +2000,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const [, file] of files) file.again++;
     for (const [path] of files) {
       if ((quietUntil.get(id) ?? 0) > Date.now()) break;
-      const adopted = stack.adopted(own.branch).some((item) => item.from === id && item.path === path);
-      // Nothing of this checkout's to try: whoever wanted to read it asks when they need it.
-      if (!adopted && !own.lights.some((light) => light.kind === 'edit' && light.path === path)) missed.get(id)?.delete(path);
-      else await trialsFor(path);
-      if (adopted) await checkAdopted(id, path).catch((error) => log(`could not compare ${path} with the version it was taken from: ${String(error)}`));
+      await tryMissed(id, path);
     }
     askingAgain.delete(id);
     askAgainLater(id);
+  };
+
+  /** One of the files whose version was missed, once it can be had. */
+  const tryMissed = async (id: string, path: string): Promise<void> => {
+    const adopted = stack.adopted(own.branch).some((item) => item.from === id && item.path === path);
+    // Nothing of this checkout's to try: whoever wanted to read it asks when they need it.
+    if (!adopted && !own.lights.some((light) => light.kind === 'edit' && light.path === path)) missed.get(id)?.delete(path);
+    else await trialsFor(path);
+    if (adopted) await checkAdopted(id, path).catch((error) => log(`could not compare ${path} with the version it was taken from: ${String(error)}`));
   };
 
   /** A word from a checkout that had stopped answering: it is asked again now, not when its quiet time is over. */
@@ -2009,7 +2030,25 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const flight = `${key}|${light.touchedAt}`;
     const asked = fetching.get(flight);
     if (asked) return asked;
-    const asking = askCode(peer, light.path, '', 'text', true).then((answer) => {
+    const keep = (reply: CodeReply): void => {
+      theirVersions.delete(key);
+      if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value as string);
+      theirVersions.set(key, { touchedAt: light.touchedAt, reply, at: Date.now() });
+      let bytes = [...theirVersions.values()].reduce((sum, { reply }) => sum + reply.text.length, 0);
+      for (const [old, { reply }] of theirVersions) {
+        if (bytes <= MAX_THEIR_BYTES) break;
+        bytes -= reply.text.length;
+        theirVersions.delete(old);
+      }
+    };
+    const late = (answer: CodeReply): void => {
+      // A refusal is asked again as any other; a version read after this one stays.
+      if (!answer.ok || (theirVersions.get(key)?.touchedAt ?? 0) >= light.touchedAt) return;
+      keep(answer);
+      missed.get(peer.clientId)?.delete(light.path);
+      void tryMissed(peer.clientId, light.path);
+    };
+    const asking = askCode(peer, light.path, '', 'text', true, late).then((answer) => {
       fetching.delete(flight);
       if (answer.ok) missed.get(peer.clientId)?.delete(light.path);
       else {
@@ -2023,17 +2062,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         log(`the relay refused a request for ${peer.user}'s ${light.path}: ${answer.error}`);
         addNotice(`limit|${limitSaidAt}`, "coop: the relay's hourly limit on requests for teammates' code is reached. Until it frees up, some edits here are not tried against teammates' latest versions, so a conflict with them may go unsaid. `coop who` still shows who is changing what.");
       }
-      if (!unanswered.has(answer)) {
-        theirVersions.delete(key);
-        if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value as string);
-        theirVersions.set(key, { touchedAt: light.touchedAt, reply: answer, at: Date.now() });
-        let bytes = [...theirVersions.values()].reduce((sum, { reply }) => sum + reply.text.length, 0);
-        for (const [old, { reply }] of theirVersions) {
-          if (bytes <= MAX_THEIR_BYTES) break;
-          bytes -= reply.text.length;
-          theirVersions.delete(old);
-        }
-      }
+      if (!unanswered.has(answer)) keep(answer);
       return answer;
     });
     fetching.set(flight, asking);
@@ -2120,7 +2149,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Where this checkout's work on `path` started: git is asked when it is first needed, once for all the teammates on the file. */
   const startOf = (path: string) => {
     let asked: Promise<{ ours: string | null; text: string | null }> | undefined;
-    return () => (asked ??= Promise.all([baseCommit(repo.root), freshCommits()]).then(async ([ours]) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : checkedOutAt(repo.root, ours, path)) : null })));
+    return () => (asked ??= freshCommits().then(async (ours) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : checkedOutAt(repo.root, ours, path)) : null })));
   };
 
   /** The newest commit both branches have besides main's: one developer pushed it, the other pulled, merged or checked it out. */
