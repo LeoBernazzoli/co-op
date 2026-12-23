@@ -120,6 +120,31 @@ test('five people on one file: the edit is tried against all four others, and me
   assert.match((await alice.coop('merge-check', '--from', 'frank')).stdout, /1 conflict/);
 });
 
+test('a command about more files than fit says so, and merge-check tries them all', async (t) => {
+  const names = Array.from({ length: 45 }, (_, i) => `f${String(i).padStart(2, '0')}.ts`);
+  const files = Object.fromEntries(names.map((path) => [path, 'one()\ntwo()\nthree()\nfour()\n']));
+  const { alice, teammate } = await setup(t, files);
+  await teammate('bob', Object.fromEntries(names.map((path) => [path, files[path].replace('four()', 'theirs()')])));
+
+  const all = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(all.code, 1);
+  assert.match(all.stderr, /bob changed more than 40 files: take the ones you need by name, up to 40 at a time.*coop adopt <file>\.\.\. --from bob /);
+  const named = await alice.coop('adopt', ...names, '--from', 'bob');
+  assert.equal(named.code, 1);
+  assert.match(named.stderr, /that is more than 40 files: name fewer/);
+  assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
+  assert.equal((await alice.coop('adopt', ...names.slice(0, 40), '--from', 'bob')).code, 0);
+  assert.equal((await alice.coop('adopt', ...names.slice(40), '--from', 'bob')).code, 0);
+  assert.match((await alice.coop('adopt', '--drop', ...names)).stdout, /f00\.ts.*f44\.ts: no longer/);
+
+  for (const path of names) writeFileSync(join(alice.clone, path), files[path].replace('one()', 'mine()'));
+  writeFileSync(join(alice.clone, 'f44.ts'), files['f44.ts'].replace('four()', 'mine()'));
+  const { stdout } = await alice.coop('merge-check');
+  assert.match(stdout, /^f44\.ts with bob's unmerged version: 1 conflict$/m);
+  assert.equal(stdout.match(/merges cleanly$/gm).length, 40);
+  assert.match(stdout, /^and 4 more merge cleanly$/m);
+});
+
 test('after an edit, slow teammates are tried in the time of one, and one who does not answer hides nobody', async (t) => {
   const { alice, teammate } = await setup(t, { [FILE]: START });
   const theirs = (user) => ({ [FILE]: START.replace('  row10,', `  ${user},`) });
