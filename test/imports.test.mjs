@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
@@ -263,4 +263,117 @@ test('Python: whoever finishes last is held while a renamed field or a new param
     'shed/test_statement.py': his['shed/test_statement.py'].replace('taken=', 'lent_on=').replace('due=', 'due_on='),
   });
   assert.equal((await alice.hook('Stop', { session: 'alice-later' })).json, null, 'the two sides fit');
+});
+
+const shed = {
+  'go.mod': 'module example.com/shed\n\ngo 1.24\n',
+  'stock/ledger.go': 'package stock\n\ntype Ledger struct {\n\tLevels map[string]*Level\n\tname   string\n}\n\nfunc New(name string) *Ledger { return &Ledger{name: name} }\n\nfunc clean(s string) string { return s }\n',
+  'stock/level.go': 'package stock\n\ntype Level struct {\n\tOnHand   int\n\tReserved int\n}\n\nfunc (l *Level) Free() int { return l.OnHand - l.Reserved }\n',
+  'stock/find.go': 'package stock\n\nfunc (l *Ledger) Find(sku string) *Level { return l.Levels[sku] }\n\nfunc (l *Ledger) Name() string { return clean(l.name) }\n',
+  'stock/os_darwin.go': 'package stock\n\nfunc root() string { return "/" }\n',
+  'stock/os_linux.go': 'package stock\n\nfunc root() string { return "/" }\n',
+  'main.go': 'package main\n\nfunc main() {}\n',
+};
+
+async function goSetup(t, options = {}) {
+  const world = await makeWorld(shed, ['alice', 'bob']);
+  const relay = await startRelay(world.dir, 'go');
+  const [alice, bob] = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'go', { COOP_SHARE_CODE: 'true', ...options }));
+  t.after(async () => {
+    await Promise.allSettled([alice.stop(), bob.stop()]);
+    await relay.stop();
+    world.cleanup();
+  });
+  await Promise.all([alice.hook('SessionStart'), bob.hook('SessionStart')]);
+  /** Null deletes. */
+  const put = async (dev, files, ago = 0) => {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dev.clone, file)), { recursive: true });
+      if (text === null) rmSync(join(dev.clone, file));
+      else {
+        writeFileSync(join(dev.clone, file), text);
+        utimesSync(join(dev.clone, file), Date.now() / 1000 - ago, Date.now() / 1000 - ago);
+      }
+    }
+    await dev.hook('PostToolUse', { tool: 'Bash' });
+  };
+  const sees = (dev, files, ago = 0) =>
+    waitFor(async () => {
+      const board = await dev.who();
+      return (options.COOP_GRAPH === 'false' || board.graph.indexed > 0) && Object.keys(files).every((file) => board.peers.some((p) => p.lights.some((l) => l.path === file && l.touchedAt <= Date.now() - ago * 1000)));
+    });
+  const propose = async (file, content) => (await alice.hook('PreToolUse', { tool: 'Write', file, toolInput: { content } })).json?.hookSpecificOutput?.additionalContext ?? '';
+  return { alice, bob, put, sees, propose };
+}
+
+test('Go: names a teammate removed are named, those moved to another file of the package are not (#114)', async (t) => {
+  const { bob, alice, put, sees, propose } = await goSetup(t);
+  const his = {
+    // `clean` and `Level.Free` move to another file, `Reserved` and `Ledger.Find` get a new name, `New` asks for more.
+    'stock/ledger.go': shed['stock/ledger.go'].replace(/\nfunc clean.*\n/, '').replace('New(name string)', 'New(size int, name string)'),
+    'stock/level.go': 'package stock\n\ntype Level struct {\n\tOnHand int\n\tHeld   int\n}\n',
+    'stock/text.go': 'package stock\n\nfunc clean(s string) string { return s }\n\nfunc (l *Level) Free() int { return l.OnHand - l.Held }\n',
+    'stock/find.go': null,
+    'stock/lookup.go': shed['stock/find.go'].replace('Find', 'Lookup'),
+    'stock/os_linux.go': 'package stock\n',
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  const light = (await alice.who()).peers.find((p) => p.user === 'bob').lights.find((l) => l.path === 'stock/level.go');
+  for (const name of ['Level.Held', 'Level.Reserved', 'Level.Free']) assert(light.symbols.includes(name), `the declarations that changed are named: ${light.symbols}`);
+
+  assert.equal(await propose('stock/ok.go', 'package stock\n\nfunc ok(l *Level) (string, int, string) { return clean(root()), l.Free() + l.OnHand, (&Ledger{}).Name() }\n'), '', 'moved to another file, or there for one platform');
+  assert.equal(await propose('ok.go', 'package main\n\nimport "example.com/shed/other/stock"\n\nfunc ok(l *stock.Level) int { return l.Reserved }\n'), '', 'a package of the same name');
+  const inside = await propose('stock/sum.go', 'package stock\n\nfunc sum(l *Ledger) int { return l.Find("a").Reserved + l.Find("b").Free() }\n');
+  assert.match(inside, /stock\/sum\.go/);
+  assert.match(inside, /`Ledger\.Find`/, 'no import is needed to use it');
+  assert.doesNotMatch(inside, /Free|OnHand/);
+  const outside = await propose('report.go', 'package main\n\nimport "example.com/shed/stock"\n\nfunc report(l stock.Level) int {\n\tstock.New("a")\n\treturn l.Reserved + l.OnHand\n}\n');
+  assert.match(outside, /`Level\.Reserved`/);
+  assert.match(outside, /`New` without `size`/);
+  assert.doesNotMatch(outside, /OnHand/);
+});
+
+test('Go: whoever finishes last is held while the two sides do not fit (#114)', async (t) => {
+  const { alice, bob, put, sees } = await goSetup(t);
+  const his = { 'report.go': 'package main\n\nimport "example.com/shed/stock"\n\nfunc report() int { return stock.New("a").Find("b").Reserved }\n', 'stock/new.go': 'package stock\n\nfunc shout(s string) string { return clean(s) }\n' };
+  const hers = {
+    'stock/level.go': shed['stock/level.go'].replaceAll('Reserved', 'Held'),
+    'stock/ledger.go': shed['stock/ledger.go'].replace('clean', 'tidy'),
+    'stock/find.go': shed['stock/find.go'].replace('clean', 'tidy'),
+  };
+  await put(bob, his, 90);
+  await sees(alice, his, 80);
+  await put(alice, hers);
+  const held = (await alice.hook('Stop')).json;
+  assert.equal(held?.decision, 'block');
+  assert.match(held.reason, /bob's unmerged report\.go uses `Level\.Reserved`, which your stock\/level\.go no longer has/);
+  assert.match(held.reason, /stock\/new\.go uses `clean`, which your stock\/ledger\.go no longer has/);
+  await sees(bob, hers);
+  const stopped = (await bob.hook('Stop')).json;
+  assert.equal(stopped?.decision, 'block');
+  assert.match(stopped.reason, /report\.go uses `Level\.Reserved`, which alice's unmerged stock\/level\.go no longer has/);
+});
+
+test('adopting one Go file brings what it needs of its own package and of those it imports (#114)', async (t) => {
+  for (const graph of ['true', 'false']) {
+    const { alice, bob, put, sees } = await goSetup(t, { COOP_GRAPH: graph });
+    const theirs = {
+      'report.go': 'package main\n\nimport "example.com/shed/stock"\n\nfunc report() string { return title(stock.Total()) }\n',
+      'title.go': 'package main\n\nfunc title(n int) string { return "" }\n',
+      'title_test.go': 'package main\n\nfunc report2() { title(1) }\n',
+      'stock/total.go': 'package stock\n\nfunc Total() int { return limit }\n',
+      'stock/limit.go': 'package stock\n\nconst limit = 3\n',
+      'stock/unrelated.go': 'package stock\n\nfunc other() {}\n',
+      'far/total.go': 'package far\n\nfunc Total() int { return 1 }\n',
+    };
+    await put(bob, theirs);
+    await sees(alice, theirs);
+    const taken = JSON.parse((await alice.coop('adopt', 'report.go', '--from', 'bob', '--json')).stdout);
+    // Which declarations a file changed is told by bob's graph: without it, all he changed in those packages.
+    const all = graph === 'false' ? [['stock/unrelated.go', 'report.go']] : [];
+    const because = Object.fromEntries(taken.files.map((f) => [f.path, f.because]));
+    assert.deepEqual(Object.keys(because).sort(), ['report.go', 'stock/limit.go', 'stock/total.go', 'title.go', ...all.map(([path]) => path)].sort(), `graph ${graph}`);
+    assert.equal(because['stock/total.go'], 'report.go');
+  }
 });

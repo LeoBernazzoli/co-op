@@ -36,7 +36,7 @@ import {
 import { ping, readState, type Origin } from './client.ts';
 import { BUILD, resolveConfig, settingsDigest, type Config } from './config.ts';
 import { TOP_LEVEL, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap, type ImportInfo } from '@coop/graph/model';
-import { resolveAmong } from '@coop/graph/resolve';
+import { packageFolder, resolveAmong } from '@coop/graph/resolve';
 import { LocalGraph, loadAliases } from './codegraph.ts';
 import {
   baseCommit,
@@ -71,7 +71,7 @@ import {
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
 import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, importSpecifiers, landedShare, siblingsOf, snapshotHash } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, goNeeds, importSpecifiers, landedShare, siblingsOf, snapshotHash } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   describeNote,
@@ -2074,6 +2074,36 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /**
+   * What `file` uses of `source` and is not there any more, or asks for more, between two versions of it. In Go the
+   * declaration may be in another file of the package by now: those that `peer` changed are asked for too.
+   */
+  const misfit = async (graph: LocalGraph, file: { path: string; text: string }, source: string, was: string, now: string, uses: ImportInfo[], peer?: Presence, deadline?: Promise<void>): Promise<{ missing: string[]; gained: Map<string, string[]> }> => {
+    const missing = graph.removed(source, was, now, uses);
+    const gained = graph.gained(source, was, now, uses);
+    if (!source.endsWith('.go') || (!missing.length && !gained.size)) return { missing, gained };
+    const theirs = new Map<string, string | null>();
+    const hit = uses.filter((item) => missing.includes(item.imported) || gained.has(item.imported));
+    const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name)]).map(rootSymbol));
+    const folders = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
+    const asked = (peer?.lights ?? []).filter((light) => {
+      if (light.kind !== 'edit' || !light.path.endsWith('.go') || light.path === file.path || !folders.has(packageFolder(light.path))) return false;
+      return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)));
+    });
+    const unknown = { missing: [], gained: new Map<string, string[]>() };
+    if (asked.length > MAX_STOP_TRIALS) return unknown;
+    const replies = await Promise.all(asked.map((light) => Promise.race([theirVersion(peer as Presence, light), deadline])));
+    for (const [i, light] of asked.entries()) {
+      const reply = replies[i];
+      if (!reply?.ok || reply.truncated) return unknown;
+      theirs.set(light.path, reply.status === 'deleted' ? null : reply.text);
+    }
+    const mine = new Set(own.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
+    const settled = (names: string[], asks: boolean) => graph.settled(file.path, file.text, source, names, uses, theirs, mine, asks);
+    const still = new Set(settled([...gained.keys()], true));
+    return { missing: settled(missing, false), gained: new Map([...gained].filter(([name]) => still.has(name))) };
+  };
+
+  /**
    * A clean text merge can still remove a name this edit needs. Check the
    * proposed text first, then recent consumers in case the rename came later.
    * Only ask for directly imported files that a sharing peer actually changed.
@@ -2098,7 +2128,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const pending = new Map<string, Promise<string | null>>();
     for (const consumer of consumers) {
       if (!graph.isSupported(consumer) || unsafeToWrite(consumer)) continue;
-      const near = () => graph.code.file(consumer)?.imports.some((i) => sources.has(graph.code.resolve(consumer, i.from) ?? '')) || graph.code.uses(consumer).some((id) => sources.has(splitNodeId(id).path));
+      const near = () => graph.code.reaches(consumer, sources) || graph.code.uses(consumer).some((id) => sources.has(splitNodeId(id).path));
       if (consumer !== edit?.path && !near()) continue;
       const disk = readOwn(consumer);
       if ('error' in disk) continue;
@@ -2116,7 +2146,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (!version) {
             if (pending.size >= (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
             version = theirVersion(peer, light).then(async (reply) => {
-              if (!reply.ok || reply.truncated || reply.status !== 'modified' || reply.path !== source) return null;
+              // In Go another file of the package may have what a deleted one had: `settled` looks.
+              if (!reply.ok || reply.truncated || !(reply.status === 'modified' || (reply.status === 'deleted' && source.endsWith('.go'))) || reply.path !== source) return null;
               // An older branch may simply never have had a name introduced on main.
               if (reply.base !== ownBase && (!reply.base || (await fileAt(repo.root, reply.base, source)) !== local)) return null;
               return reply.text;
@@ -2128,19 +2159,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               if (there == null) return [];
               const told = (names: string[]) => names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source) };
-              const against = (uses: ImportInfo[]): BrokenImport[] =>
-                [
-                  { ...how, missing: told(graph.removed(source, local, there, uses)) },
-                  ...[...graph.gained(source, local, there, uses)].map(([of, parts]) => ({ ...how, missing: told(parts), of })),
-                ].filter((hit) => hit.missing.length);
-              const hits = against(imports);
+              const against = async (uses: ImportInfo[], as: string): Promise<BrokenImport[]> => {
+                const { missing, gained } = await misfit(graph, { path: consumer, text: as }, source, local, there, uses, peer, deadline);
+                return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
+              };
+              const hits = await against(imports, text);
               const both = hits.length ? peer.lights.find((l) => l.kind === 'edit' && l.path === consumer) : undefined;
               if (!both) return hits;
               // They changed the consumer too, and may have brought these very lines up to date: what counts is what the merge makes of it.
               const theirs = await Promise.race([theirVersion(peer, both), deadline]);
               if (!theirs?.ok || theirs.truncated) return [];
               const { merged } = await tryMerge(consumer, text, theirs, peer);
-              return merged === undefined ? hits : against(graph.imports(consumer, merged).get(source) ?? []);
+              return merged === undefined ? hits : against(graph.imports(consumer, merged).get(source) ?? [], merged);
             }),
           );
         }
@@ -2177,8 +2207,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const isApart = (peer: Presence) => !taken.some((item) => item.from === peer.clientId);
     /** A file that may use what changed here: one this checkout does not have, or one that uses it here too. */
     const mayUse = (path: string): boolean => {
-      const file = graph?.code.file(path);
-      return !file || file.imports.some((i) => mine.has(graph?.code.resolve(path, i.from) ?? ''));
+      return !graph?.code.file(path) || graph.code.reaches(path, mine);
     };
     // Only so many files are read: those of the branch this one is built on first, then those that may matter, whoever's they are.
     const files: { peer: Presence; light: Light; apart: boolean; rank: number }[] = [];
@@ -2215,17 +2244,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...(trial.whole ? { whole: trial.whole } : {}) });
           }
           if (item || !graph?.isSupported(light.path) || reply.status === 'deleted') return;
-          for (const [source, imports] of graph.imports(light.path, text)) {
+          for (const [source, imports] of graph.imports(light.path, text, mine)) {
             if (!mine.has(source)) continue;
             const here = readOwn(source);
-            if ('error' in here || here.text === null) continue;
+            if ('error' in here || (here.text === null && !source.endsWith('.go'))) continue;
             if (!before.has(source)) before.set(source, fileAt(repo.root, base, source));
             const was = await before.get(source);
             if (was == null) continue;
-            const missing = graph.removed(source, was, here.text, imports).filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+            const fits = await misfit(graph, { path: light.path, text }, source, was, here.text ?? '', imports, peer, deadline);
+            const missing = fits.missing.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
             const how = { adoptable: true, ...(apart ? { apart } : {}) };
             if (missing.length) hits.push({ consumer: light.path, source, peer, missing, ...how });
-            for (const [of, parts] of graph.gained(source, was, here.text, imports)) {
+            for (const [of, parts] of fits.gained) {
               const asked = parts.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               if (asked.length) hits.push({ consumer: light.path, source, peer, missing: asked, ...how, of });
             }
@@ -2563,7 +2593,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         got.set(path, { reply, because });
         if (!deps || all) continue;
-        for (const specifier of importSpecifiers(reply.text, path.endsWith('.py'))) {
+        if (path.endsWith('.go')) queue.push(...goNeeds(path, reply.text, peer.lights, aliases).filter((needs) => !got.has(needs)).map((needs) => ({ path: needs, because: path, named: false })));
+        else for (const specifier of importSpecifiers(reply.text, path.endsWith('.py'))) {
           const needs = resolveAmong(path, specifier, theirs, aliases);
           if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path, named: false });
         }
@@ -2800,16 +2831,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const file = readOwn(path);
         if ('error' in file || file.text === null) continue;
         for (const source of graph.lost(path, file.text, gone)) misfits.push({ path, own, source, missing: [] });
-        for (const [source, imports] of graph.imports(path, file.text)) {
+        for (const [source, imports] of graph.imports(path, file.text, sources)) {
           if (!sources.has(source)) continue;
           const now = readOwn(source);
-          if ('error' in now || now.text === null) continue;
+          if ('error' in now || (now.text === null && !source.endsWith('.go'))) continue;
           if (!before.has(source)) before.set(source, await fileAt(repo.root, side, source));
           const was = before.get(source);
           if (was == null) continue;
-          const missing = graph.removed(source, was, now.text, imports);
+          const { missing, gained } = await misfit(graph, { path, text: file.text }, source, was, now.text ?? '', imports);
           if (missing.length) misfits.push({ path, own, source, missing });
-          for (const [of, parts] of graph.gained(source, was, now.text, imports)) misfits.push({ path, own, source, missing: parts, of });
+          for (const [of, parts] of gained) misfits.push({ path, own, source, missing: parts, of });
         }
       }
     }

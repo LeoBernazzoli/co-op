@@ -201,3 +201,31 @@ test('after her last turn he imports files she moved, and she one he deleted: re
   ], said.restack);
   assert.doesNotMatch(said.restack, / uses |fits\./);
 });
+
+test('Go: restack names what no file of the package has any more, not what moved to the one next to it (#114)', async (t) => {
+  const { alice, bob, sees, adopt, land, said } = await setup(t, {
+    'go.mod': 'module example.com/shed\n',
+    'stock/ledger.go': 'package stock\n\nfunc Total() int { return 1 }\n\nfunc Count() int { return 1 }\n\nfunc clean() {}\n',
+    'stock/his.go': 'package stock\n\nfunc His() int { return 1 }\n',
+    'stock/level.go': 'package stock\n\ntype Level struct{ OnHand int }\n',
+  });
+  put(bob.clone, 'src/components/Row.tsx', row.replace('<td>{title}</td>', '<td className="title">{title}</td>'));
+  await bob.hook('PostToolUse', { tool: 'Edit', file: 'src/components/Row.tsx' });
+  await sees(alice, bob, ['src/components/Row.tsx']);
+  assert.equal((await adopt(alice, '--all', '--from', 'bob')).code, 0);
+  rmSync(join(alice.clone, 'stock/ledger.go'));
+  put(alice.clone, 'stock/count.go', 'package stock\n\nfunc Count() int { return 1 }\n');
+  put(alice.clone, 'stock/level.go', 'package stock\n\ntype Level struct{ Held int }\n');
+  put(alice.clone, 'cmd/hers.go', 'package main\n\nimport "example.com/shed/stock"\n\nfunc main() { stock.His() }\n');
+  await alice.stop();
+  put(bob.clone, 'stock/more.go', 'package stock\n\nfunc more(l Level) int { clean(); return l.OnHand + Count() }\n');
+  put(bob.clone, 'report/report.go', 'package report\n\nimport "example.com/shed/stock"\n\nvar Sum = stock.Total() + stock.Count()\n');
+  put(bob.clone, 'stock/his.go', 'package stock\n\nfunc Theirs() int { return 1 }\n');
+  await land();
+  assert.deepEqual(said.restack.split('\n').filter((line) => line.includes('.go ')).sort(), [
+    '  report/report.go from origin/main uses `Total`, which your stock/ledger.go no longer has',
+    '  stock/more.go from origin/main uses `Level.OnHand`, which your stock/level.go no longer has',
+    '  stock/more.go from origin/main uses `clean`, which your stock/ledger.go no longer has',
+    '  your cmd/hers.go uses `His`, which stock/his.go on origin/main no longer has',
+  ], said.restack);
+});

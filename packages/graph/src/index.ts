@@ -1,8 +1,9 @@
-export { isSupported, loadExtractor, type Extractor } from './extract.ts';
+export { isSupported, loadExtractor, loadGrammars, type Extractor } from './extract.ts';
 export { CodeGraph } from './graph.ts';
 export {
   TOP_LEVEL,
   nodeId,
+  outermost,
   rootSymbol,
   splitNodeId,
   symbolsAt,
@@ -13,5 +14,7 @@ export {
   type Signature,
   type SymbolInfo,
   type SymbolKind,
+  type Use,
 } from './model.ts';
-export type { Aliases } from './resolve.ts';
+export { goType } from './go.ts';
+export type { Aliases, GoModule } from './resolve.ts';

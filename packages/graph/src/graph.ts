@@ -8,9 +8,13 @@
  * Edges are kept per file in a raw form ("this symbol uses the name N imported
  * from file F") and turned into node ids when asked, so re-reading one file
  * after an edit never means recomputing the others.
+ *
+ * Where a package is a folder and its files share their names without an import
+ * (Go), such a name is an edge to the folder (`internal/stock/`), and which file
+ * declares it is looked up when asked.
  */
-import { nodeId, rootSymbol, splitNodeId, type FileInfo, type SymbolInfo } from './model.ts';
-import { resolveAmong, type Aliases } from './resolve.ts';
+import { nodeId, rootSymbol, splitNodeId, type FileInfo, type ImportInfo, type SymbolInfo } from './model.ts';
+import { packageFolder, resolveAmong, type Aliases } from './resolve.ts';
 
 const MAX_REEXPORT_DEPTH = 5;
 
@@ -39,6 +43,8 @@ export class CodeGraph {
   private incoming = new Map<string, Map<string, Set<string>>>();
   /** file -> files that re-export from it */
   private reexporters = new Map<string, Set<string>>();
+  /** Go: folder -> its files, and the name of the package others import from it */
+  private folders = new Map<string, { files: Set<string>; name: string | null }>();
   /** What import paths resolve to has changed: every file's edges are recomputed at the next question. */
   private stale = false;
 
@@ -47,7 +53,7 @@ export class CodeGraph {
     const next = new Set(paths);
     if (next.size === this.universe.size && [...next].every((path) => this.universe.has(path))) return;
     this.universe = next;
-    for (const path of [...this.entries.keys()]) if (!next.has(path)) this.entries.delete(path);
+    for (const path of [...this.entries.keys()]) if (!next.has(path)) this.forget(path);
     this.stale = true;
   }
 
@@ -61,6 +67,16 @@ export class CodeGraph {
     const top = new Map<string, SymbolInfo>();
     for (const symbol of info.symbols) if (!top.has(symbol.name)) top.set(symbol.name, symbol);
     this.entries.set(path, { info, top, out: new Map(), fileOut: [], reexportFrom: [] });
+    if (info.package) {
+      const folder = packageFolder(path);
+      let known = this.folders.get(folder);
+      if (!known) this.folders.set(folder, (known = { files: new Set(), name: null }));
+      known.files.add(path);
+      if (!path.endsWith('_test.go') && info.package !== 'main' && known.name !== info.package) {
+        known.name = info.package;
+        this.stale = true;
+      }
+    }
     if (!this.universe.has(path)) {
       this.universe.add(path);
       this.stale = true;
@@ -71,7 +87,12 @@ export class CodeGraph {
   delete(path: string): void {
     if (!this.entries.has(path)) return;
     if (!this.stale) this.unlink(path);
+    this.forget(path);
+  }
+
+  private forget(path: string): void {
     this.entries.delete(path);
+    if (path.endsWith('.go')) this.folders.get(packageFolder(path))?.files.delete(path);
   }
 
   has(path: string): boolean {
@@ -101,6 +122,8 @@ export class CodeGraph {
     const found = new Set<string>();
     for (const target of raw) {
       const resolved = this.canonical(target.file, target.name, 0);
+      // A name no file of the package declares: a predeclared one, or one that is not there yet.
+      if (resolved.endsWith('/')) continue;
       if (resolved !== id && splitNodeId(resolved).path !== (symbol ? '' : path)) found.add(resolved);
     }
     return [...found].sort();
@@ -115,7 +138,9 @@ export class CodeGraph {
     const { path, symbol } = splitNodeId(id);
     const found = new Set<string>();
     if (!symbol) {
-      for (const users of this.incoming.get(path)?.values() ?? []) for (const user of users) if (splitNodeId(user).path !== path) found.add(user);
+      const folder = this.incoming.get(packageFolder(path));
+      const shared = folder ? [...(this.entries.get(path)?.top.keys() ?? [])].map((name) => folder.get(name) ?? []) : [];
+      for (const users of [...(this.incoming.get(path)?.values() ?? []), ...shared]) for (const user of users) if (splitNodeId(user).path !== path) found.add(user);
       return [...found].sort();
     }
     const root = rootSymbol(symbol);
@@ -174,6 +199,7 @@ export class CodeGraph {
     const entry = this.entries.get(path);
     if (!entry) return;
     const { info } = entry;
+    const folder = info.package ? packageFolder(path) : null;
 
     const imports = new Map<string, RawTarget>();
     entry.fileOut = [];
@@ -183,7 +209,7 @@ export class CodeGraph {
       const file = module ?? this.resolve(path, item.from);
       if (!file || file === path) continue;
       const target = { file, name: module || item.imported === '*' ? '' : item.imported };
-      imports.set(item.local, target);
+      imports.set(item.local || this.packageName(item, file), target);
       entry.fileOut.push(target);
     }
 
@@ -201,13 +227,15 @@ export class CodeGraph {
         this.use(file, name, user);
       };
       for (const ref of symbol.refs) {
-        if (ref === root) continue;
+        // A Go method may be in another file than its type.
+        if (ref === root && !(folder && !entry.top.has(root))) continue;
         // A declaration of this file wins over an import of the same name.
         if (entry.top.has(ref)) add(path, ref);
         else {
           const imported = imports.get(ref);
           // A namespace import counts as a use of the file only when no member of it can be named.
           if (imported && (imported.name !== '' || !symbol.memberRefs.some((member) => member.startsWith(`${ref}.`)))) add(imported.file, imported.name);
+          else if (folder && !imported) add(folder, ref);
         }
       }
       for (const member of symbol.memberRefs) {
@@ -244,6 +272,35 @@ export class CodeGraph {
     return resolveAmong(from, specifier, among, this.aliases);
   }
 
+  /** The files of a Go package, as `packageFolder` writes it. */
+  filesOf(folder: string): string[] {
+    return [...(this.folders.get(folder)?.files ?? [])];
+  }
+
+  /** The name an import has when none is written: that of the package, or by custom the end of its path. */
+  private packageName({ from }: ImportInfo, folder?: string | null): string {
+    return (folder && this.folders.get(folder)?.name) || (from.replace(/\/v\d+$/, '').split('/').at(-1) as string);
+  }
+
+  /** Go: the folder of the package that `qualifier` stands for in a file with these imports; null when it is not in this repository. */
+  qualified(path: string, imports: readonly ImportInfo[], qualifier: string): string | null {
+    for (const item of imports) {
+      if (item.local && item.local !== qualifier) continue;
+      const folder = this.resolve(path, item.from);
+      if (item.local || this.packageName(item, folder) === qualifier) return folder;
+    }
+    return null;
+  }
+
+  /** Whether this file may use something of one of `sources`: it imports one, or is of the same package. */
+  reaches(path: string, sources: ReadonlySet<string>): boolean {
+    const info = this.file(path);
+    if (!info) return false;
+    const targets = new Set(info.imports.map((item) => this.resolve(path, item.from)));
+    if (info.package) targets.add(packageFolder(path));
+    return [...sources].some((source) => targets.has(source) || (source.endsWith('.go') && targets.has(packageFolder(source))));
+  }
+
   /** Where `name`, imported from `file`, is declared, by the files of this checkout; an empty symbol when that cannot be told. */
   origin(file: string, name: string): { path: string; symbol: string } {
     this.refresh();
@@ -253,6 +310,11 @@ export class CodeGraph {
   /** The node that `name`, as exported by `file`, really is: follows default exports, aliases and re-exports. */
   private canonical(file: string, name: string, depth: number): string {
     const entry = this.entries.get(file);
+    if (name && file.endsWith('/')) {
+      const files = [...(this.folders.get(file)?.files ?? [])].filter((path) => this.entries.get(path)?.top.has(name)).sort();
+      const found = files.find((path) => !path.endsWith('_test.go')) ?? files[0];
+      return found ? nodeId(found, name) : file;
+    }
     if (!name || !entry || depth > MAX_REEXPORT_DEPTH) return file;
     const { info } = entry;
     if (name === 'default' && info.defaultExport && entry.top.has(info.defaultExport)) return nodeId(file, info.defaultExport);
@@ -278,6 +340,7 @@ export class CodeGraph {
     const found = new Map<string, [string, string]>();
     let frontier: [string, string][] = [[path, symbol]];
     const entry = this.entries.get(path);
+    if (entry?.info.package) frontier.push([packageFolder(path), symbol]);
     if (entry?.info.defaultExport === symbol) frontier.push([path, 'default']);
     for (const [exported, local] of Object.entries(entry?.info.exportAliases ?? {})) if (local === symbol) frontier.push([path, exported]);
 

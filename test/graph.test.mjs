@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path';
 import { loadAliases } from '../packages/daemon/src/codegraph.ts';
 import { parseHunks } from '../packages/daemon/src/git.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
-import { CodeGraph, TOP_LEVEL, loadExtractor, symbolsAt } from '../packages/graph/src/index.ts';
+import { CodeGraph, TOP_LEVEL, isSupported, loadExtractor, loadGrammars, outermost, symbolsAt } from '../packages/graph/src/index.ts';
+import { goPackage } from '../packages/graph/src/resolve.ts';
 import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -50,6 +51,7 @@ let graph;
 
 before(async () => {
   extract = await loadExtractor();
+  await loadGrammars(['a.ts', 'a.tsx', 'a.py', 'a.go']);
   graph = new CodeGraph();
   graph.setUniverse(Object.keys(FILES));
   graph.setAliases({ baseUrl: null, paths: [{ prefix: '@/', suffix: '', targets: ['src/*'] }] });
@@ -545,7 +547,7 @@ test('tsconfig: a relative extends is followed, the child wins, and a file takes
     writeFileSync(join(root, path), text);
   }
   const aliases = loadAliases(root, Object.keys(configs));
-  assert.deepEqual({ ...aliases, nested: undefined }, { baseUrl: '.', paths: [{ prefix: '@/', suffix: '', exact: false, targets: ['src/*'] }], nested: undefined });
+  assert.deepEqual({ ...aliases, nested: undefined, modules: undefined }, { baseUrl: '.', paths: [{ prefix: '@/', suffix: '', exact: false, targets: ['src/*'] }], nested: undefined, modules: undefined });
   assert.deepEqual(aliases.nested.map(([dir]) => dir), ['packages/api', 'packages/ui']);
 
   const code = new CodeGraph();
@@ -560,4 +562,131 @@ test('tsconfig: a relative extends is followed, the child wins, and a file takes
   assert.equal(code.resolve('packages/ui/src/Button.tsx', '@/a'), null, 'the root config is not this package\'s');
   assert.equal(code.resolve('packages/api/server.ts', '@/a'), null);
   assert.deepEqual(loadAliases(root), { ...aliases, nested: [] });
+});
+
+const GO = {
+  'go.mod': 'module example.com/shed // ours\n\ngo 1.24\n',
+  'stock/ledger.go': [
+    'package stock',
+    '',
+    'import "errors"',
+    '',
+    'var ErrEmpty, errOther = errors.New("empty"), errors.New("other")',
+    '',
+    'const (',
+    '\tKindIn = iota',
+    '\tkindOut',
+    ')',
+    '',
+    '// Ledger counts.',
+    'type Ledger struct {',
+    '\tLevels map[string]*Level',
+    '\tname, note string',
+    '\tLevel',
+    '}',
+    '',
+    'func New(size int) (*Ledger, error) {',
+    '\treturn &Ledger{name: clean("x")}, ErrEmpty',
+    '}',
+    '',
+  ].join('\n'),
+  'stock/level.go': 'package stock\n\ntype Level struct{ OnHand int }\n\ntype Counter interface {\n\tCount(n int) int\n}\n\ntype List[T any] []T\n',
+  'stock/ledger_methods.go': 'package stock\n\nfunc (l *Ledger) Find(sku string) *Level {\n\treturn l.Levels[sku]\n}\n\nfunc (l List[T]) Len() int { return len(l) }\n\nfunc clean(s string) string { return s }\n',
+  'stock/ledger_test.go': 'package stock_test\n\nimport "example.com/shed/stock"\n\nfunc helper() { stock.New(1) }\n',
+  'cmd/main.go': 'package main\n\nimport (\n\t"fmt"\n\tst "example.com/shed/stock"\n)\n\nfunc main() {\n\tl, _ := st.New(3)\n\tfmt.Println(l.Find("a").OnHand, st.KindIn)\n}\n',
+};
+const goAliases = [{ dir: '.', sees: [['example.com/shed', '.']] }];
+
+test('Go: declarations by their type, uses through the package a folder is (#114)', () => {
+  const go = new CodeGraph();
+  const paths = Object.keys(GO).filter((path) => path.endsWith('.go'));
+  go.setUniverse(paths);
+  go.setAliases({ baseUrl: null, paths: [], modules: goAliases });
+  for (const path of paths) go.set(path, extract(path, GO[path]));
+  const names = (path) => go.file(path).symbols.map((s) => `${s.kind} ${s.name} ${s.startLine}-${s.endLine}${s.exported ? ' exported' : ''}`);
+  assert.deepEqual(names('stock/ledger.go'), [
+    'variable ErrEmpty 5-5 exported', 'variable errOther 5-5', 'variable KindIn 8-8 exported', 'variable kindOut 9-9',
+    'type Ledger 13-17 exported', 'field Ledger.Levels 14-14 exported', 'field Ledger.name 15-15', 'field Ledger.note 15-15', 'field Ledger.Level 16-16 exported',
+    'function New 19-21 exported',
+  ]);
+  assert.deepEqual(names('stock/level.go'), ['type Level 3-3 exported', 'field Level.OnHand 3-3 exported', 'interface Counter 5-7 exported', 'method Counter.Count 6-6 exported', 'type List 9-9 exported']);
+  assert.deepEqual(names('stock/ledger_methods.go'), ['method Ledger.Find 3-5 exported', 'method List.Len 7-7 exported', 'function clean 9-9']);
+  assert.deepEqual(symbolsAt(go.file('stock/ledger_methods.go'), [[4, 4]]), ['Ledger.Find']);
+  assert.deepEqual(outermost(go.file('stock/ledger_methods.go')), ['Ledger.Find', 'List.Len', 'clean'], 'a new file of methods names them');
+  assert.deepEqual(outermost(go.file('stock/level.go')), ['Level', 'Counter', 'List']);
+
+  assert.deepEqual(go.uses('stock/ledger.go#New'), ['stock/ledger.go#ErrEmpty', 'stock/ledger.go#Ledger', 'stock/ledger_methods.go#clean'], 'a file next to it needs no import');
+  assert.deepEqual(go.uses('stock/ledger_methods.go#Ledger.Find'), ['stock/ledger.go#Ledger', 'stock/level.go#Level'], 'a method is near its type');
+  assert.deepEqual(go.uses('cmd/main.go#main'), ['stock/ledger.go#KindIn', 'stock/ledger.go#New']);
+  assert.deepEqual(go.usedBy('stock/ledger.go#New'), ['cmd/main.go#main', 'stock/ledger_test.go#helper']);
+  assert.deepEqual(go.usedBy('stock/level.go'), ['stock/ledger.go#Ledger', 'stock/ledger.go#Ledger.Level', 'stock/ledger.go#Ledger.Levels', 'stock/ledger_methods.go#Ledger.Find', 'stock/ledger_methods.go#List.Len']);
+  assert.equal(go.reaches('cmd/main.go', new Set(['stock/level.go'])), true);
+  assert.equal(go.reaches('stock/level.go', new Set(['cmd/main.go'])), false);
+  // The declaration moves to another file: the edges follow.
+  go.set('stock/ledger_methods.go', extract('stock/ledger_methods.go', 'package stock\n'));
+  go.set('stock/level.go', extract('stock/level.go', `${GO['stock/level.go']}\nfunc clean(s string) string { return s }\n`));
+  assert(go.uses('stock/ledger.go#New').includes('stock/level.go#clean'));
+  assert.equal(isSupported('vendor/x/y.go'), false);
+});
+
+test('Go: modules, go.work and replace say which import paths are of this repository (#114)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-modules-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = {
+    'go.mod': 'module example.com/shed\n\nrequire example.com/lib v1.0.0\nreplace (\n\texample.com/lib v1.0.0 => ./lib // local\n\texample.com/far => example.com/fork v1.0.0\n)\n',
+    'lib/go.mod': 'module example.com/lib\n',
+    'tools/go.mod': 'module example.com/shed/tools/v2\n',
+    'w/go.work': 'go 1.24\n\nuse (\n\t./a\n\t./b\n)\n',
+    'w/a/go.mod': 'module example.com/a\n',
+    'w/b/go.mod': 'module example.com/b\n',
+    'w/c/go.mod': 'module example.com/c\nreplace example.com/a => ../a\nreplace example.com/out => ../../../out\n',
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  const { modules } = loadAliases(root, Object.keys(files));
+  const at = (from, specifier) => goPackage(from, specifier, modules);
+  assert.equal(at('main.go', 'example.com/shed'), './');
+  assert.equal(at('cmd/x/main.go', 'example.com/shed/stock'), 'stock/');
+  assert.equal(at('main.go', 'example.com/lib/deep'), 'lib/deep/', 'replaced by a folder');
+  assert.equal(at('main.go', 'example.com/shedding'), null);
+  assert.equal(at('main.go', 'example.com/shed/tools/x'), null, 'another module, of which a published version is built');
+  assert.equal(at('main.go', 'example.com/far'), null);
+  assert.equal(at('main.go', 'fmt'), null);
+  assert.equal(at('tools/x/main.go', 'example.com/shed/tools/v2/gen'), 'tools/gen/');
+  assert.equal(at('tools/main.go', 'example.com/shed/stock'), null, 'not required from here');
+  assert.equal(at('w/a/main.go', 'example.com/b/x'), 'w/b/x/', 'side by side in go.work');
+  assert.equal(at('w/c/main.go', 'example.com/b'), null, 'not in go.work');
+  assert.equal(at('w/c/main.go', 'example.com/a'), 'w/a/');
+  assert.equal(at('w/c/main.go', 'example.com/out'), null, 'out of the repository');
+});
+
+test('Go: what a file uses, by scope and by type; silent where the syntax does not tell (#114)', () => {
+  const head = 'package app\n\nimport (\n\t"fmt"\n\t"example.com/shed/stock"\n\tm "example.com/shed/models"\n)\n\n';
+  const used = (code) => (extract('app/use.go', head + code, 'imports').uses ?? []).map((u) => `${u.of && `${u.of}.`}${u.name}${u.held ? '!' : ''}${(u.steps ?? []).map((s) => ` ${s}`).join('')}${u.calls ? `(${u.calls})` : ''}`).filter((u) => !/^(stock|m|fmt)$/.test(u));
+  assert.deepEqual(used('func f(l *stock.Ledger, all []m.Loan) { l.Add(1, 2); for _, x := range all { fmt.Println(x.Due) } }'), ['stock.Ledger', 'm.Loan', 'stock.Ledger.Add(2)', 'fmt.Println(1)', 'm.Loan.Due']);
+  assert.deepEqual(used('func f() { l, err := stock.New(3); l.Name = err.Error() }'), ['stock.New(1)', 'stock.New! () Name']);
+  assert.deepEqual(used('func (s *Server) f() { s.app.Orders()[0].ID++ }'), ['Server', 'Server app Orders () [] ID', 'Server app Orders(0)', 'Server.app'], 'a chain is followed by the declarations');
+  assert.deepEqual(used('var x = m.Loan{Due: due, Items: []m.Item{{SKU: 1}}}'), ['m.Loan', 'm.Loan.Due', 'due', 'm.Loan.Items', 'm.Item', 'm.Item.SKU']);
+  assert.deepEqual(used('var x = map[string]int{key: 1}'), ['key']);
+  // Not known: what the name is bound to, or whether it is a field.
+  for (const code of [
+    'func f(stock box) { stock.New(1) }',
+    'func f[Ledger any](l Ledger) { l.Add() }',
+    'func f() { type Ledger struct{ A int }; var l Ledger; l.A = 1 }',
+    'func f(v any) { switch l := v.(type) { case *m.Loan, *m.Item: l.Due() } }',
+    'func f(l *m.Loan) { { l := other(); l.Due = 1 } }',
+    'func f(l *m.Loan) { g := func(l any) { l.Due() } }',
+    'func f(l **m.Loan) { l.Due() }',
+    'var h = Headers{key: 1}',
+  ]) assert(!used(code).some((u) => /^stock\.|^Ledger|^m\.\w+\.|^key/.test(u)), `${code}: ${used(code)}`);
+  assert.deepEqual(used('func f() { fmt.Println(g()); g(xs...) }'), ['fmt.Println', 'g(0)', 'xs'], 'as many arguments as g returns');
+  assert.deepEqual(extract('gen.go', '//go:build ignore\n\npackage main\n\nfunc main() { gone() }\n', 'imports').uses, []);
+  assert.equal(extract('a.go', 'package a\nfunc f( {\n', 'imports'), null);
+
+  const api = extract('a.go', 'package a\ntype T struct { A, B int }\nfunc F(a, b int, _ string, rest ...int) {}\nfunc (t T) M(x int) {}\nfunc G(int, string) {}\n', 'exports');
+  assert.deepEqual([...api.namedExports.keys()], ['T', 'T.A', 'T.B', 'F', 'T.M', 'G']);
+  assert.deepEqual([...api.signatures].map(([name, { params }]) => [name, params]), [['F', ['a', 'b', 'argument 3']], ['T.M', ['x']], ['G', ['argument 1', 'argument 2']]]);
+  assert.deepEqual(extract('a.go', 'package a\ntype A struct { io.Reader }\ntype B = C\ntype D C\ntype E interface { F; G() }\ntype H int\ntype I []C\n').open, ['A', 'B', 'D', 'E']);
 });

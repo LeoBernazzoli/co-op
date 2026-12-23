@@ -15,8 +15,8 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { pythonModule } from '@coop/graph/resolve';
-import { LIMITS, isSnapshotHash } from '@coop/protocol';
+import { goPackage, packageFolder, pythonModule, type Aliases } from '@coop/graph/resolve';
+import { LIMITS, isSnapshotHash, type Light } from '@coop/protocol';
 import { writeBatch, type FileWrite } from './file-batch.ts';
 import { commitWithFiles, setRef } from './git.ts';
 import { stateDir, type Repo } from './repo.ts';
@@ -471,6 +471,32 @@ export function importSpecifiers(text: string, python = false): string[] {
   const pattern = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|@import\s+(?:url\(\s*)?)(['"])([^'"\n]{1,300})\1/g;
   for (const match of text.matchAll(pattern)) found.add(match[2] as string);
   return [...found];
+}
+
+/**
+ * The same for a Go file, whose imports name folders and which needs no import for the files next to it: of what someone
+ * changed (`lights`), the files of those packages where they changed a declaration whose name is in `text`. A declaration
+ * moved to `text` is one of them, and has to go where it was. All of a package that is imported for its effect only.
+ */
+export function goNeeds(path: string, text: string, lights: readonly Light[], aliases: Aliases): string[] {
+  const words = new Set(text.match(/[\p{L}_][\p{L}\p{N}_]*/gu));
+  const own = packageFolder(path);
+  const folders = new Set<string | null>([own]);
+  const whole = new Set<string | null>();
+  for (const [, name, from] of text.matchAll(/^[ \t]*(?:import[ \t]*\(?[ \t]*)?([\p{L}_.][\p{L}\p{N}_]*[ \t]+)?["`]([^"`\s]+)["`][ \t]*(?:[;)/].*)?\r?$/gmu)) {
+    const folder = goPackage(path, from as string, aliases.modules);
+    folders.add(folder);
+    if (name?.trim() === '_') whole.add(folder);
+  }
+  return lights
+    .filter((light) => {
+      const folder = packageFolder(light.path);
+      if (light.kind !== 'edit' || !light.path.endsWith('.go') || light.path === path || !folders.has(folder)) return false;
+      if (light.path.endsWith('_test.go') && (folder !== own || !path.endsWith('_test.go'))) return false;
+      const names = light.symbols;
+      return !names || names.length >= LIMITS.maxSymbols || whole.has(folder) || names.some((name) => words.has(name.slice(name.lastIndexOf('.') + 1)));
+    })
+    .map((light) => light.path);
 }
 
 /** Files that go with `path` by name (`Toolbar.test.tsx`, `Toolbar.css` for `Toolbar.tsx`), among `candidates`. */

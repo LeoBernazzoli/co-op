@@ -13,10 +13,11 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Language, Parser, type Node } from 'web-tree-sitter';
 import { declaredFields, importedFields, importedPythonFields, pythonFields, pythonSignature, signatures } from './fields.ts';
+import { extractGo } from './go.ts';
 import type { FileInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
 
-type Grammar = 'typescript' | 'tsx' | 'python';
+type Grammar = 'typescript' | 'tsx' | 'python' | 'go';
 
 /** The TSX grammar also reads plain JavaScript and JSX. */
 const GRAMMARS: Record<string, Grammar> = {
@@ -29,9 +30,20 @@ const GRAMMARS: Record<string, Grammar> = {
   '.mjs': 'tsx',
   '.cjs': 'tsx',
   '.py': 'python',
+  '.go': 'go',
+};
+/** The npm package each grammar's .wasm comes from: scripts/build.mjs copies it from there. */
+const PACKAGES: Record<Grammar, string> = {
+  typescript: 'tree-sitter-typescript',
+  tsx: 'tree-sitter-typescript',
+  python: 'tree-sitter-python',
+  go: 'tree-sitter-go',
 };
 
-export const isSupported = (path: string): boolean => extname(path).toLowerCase() in GRAMMARS;
+const grammarOf = (path: string): Grammar | undefined => GRAMMARS[extname(path).toLowerCase()];
+
+/** Not the code of others that Go keeps in `vendor/`, often committed: nobody works on it. */
+export const isSupported = (path: string): boolean => grammarOf(path) !== undefined && !/(^|\/)vendor\/.*\.go$/i.test(path);
 
 /** Parses a file's text; null when the language is not supported or the text cannot be parsed. */
 export type Extractor = (path: string, source: string, check?: 'imports' | 'exports') => FileInfo | null;
@@ -43,23 +55,34 @@ function wasm(file: string, pkg: string): string {
 }
 
 let loading: Promise<Extractor> | null = null;
+const parsers = new Map<Grammar, Parser>();
 
+/** Load what these files need and is not loaded yet: a repository pays for its own languages only. True when there was something to load. */
+export async function loadGrammars(paths: Iterable<string>): Promise<boolean> {
+  await loadExtractor();
+  const packages = new Set([...paths].map(grammarOf).map((grammar) => grammar && PACKAGES[grammar]));
+  // Both of TypeScript's at once: the first .tsx of a repository is checked before it is written.
+  const missing = (Object.keys(PACKAGES) as Grammar[]).filter((grammar) => packages.has(PACKAGES[grammar]) && !parsers.has(grammar));
+  for (const grammar of missing) {
+    const parser = new Parser();
+    parser.setLanguage(await Language.load(wasm(`tree-sitter-${grammar}.wasm`, PACKAGES[grammar])));
+    parsers.set(grammar, parser);
+  }
+  return missing.length > 0;
+}
+
+/** The extractor reads the languages `loadGrammars` was asked for; a file of any other gives null. */
 export function loadExtractor(): Promise<Extractor> {
   loading ??= (async () => {
     await Parser.init({ locateFile: () => wasm('web-tree-sitter.wasm', 'web-tree-sitter') });
-    const parsers = new Map<Grammar, Parser>();
-    for (const grammar of ['typescript', 'tsx', 'python'] as const) {
-      const parser = new Parser();
-      parser.setLanguage(await Language.load(wasm(`tree-sitter-${grammar}.wasm`, grammar === 'python' ? 'tree-sitter-python' : 'tree-sitter-typescript')));
-      parsers.set(grammar, parser);
-    }
     return (path, source, check) => {
-      const grammar = GRAMMARS[extname(path).toLowerCase()];
+      const grammar = grammarOf(path);
       const tree = grammar ? parsers.get(grammar)?.parse(source) : null;
       if (!tree) return null;
       try {
         // A half-written declaration is not evidence that an export is gone.
         if (check && tree.rootNode.hasError) return null;
+        if (grammar === 'go') return extractGo(tree.rootNode, check);
         return grammar === 'python' ? extractPython(tree.rootNode, check) : extract(tree.rootNode, check);
       } finally {
         tree.delete();
