@@ -44,6 +44,7 @@ import {
   baseCommit,
   branchCommits,
   wasReset,
+  branchNow,
   changedFiles,
   checkedOutAt,
   commitWithFiles,
@@ -219,6 +220,8 @@ const MAX_STEPS_BYTES = 24 * 1024 * 1024;
 /** That the relay's limit on code requests is reached is said this often. */
 const LIMIT_SAID_MS = 60 * 60_000;
 
+/** Tools that write no file: nothing to look for after them. */
+const NO_WRITE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'ToolSearch']);
 export const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
 /** What Claude Code sends a hook on stdin (only the fields used here). */
@@ -763,6 +766,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let code: LocalGraph | null = null;
   let graphLoading = true;
   let graphLoad: Promise<void> | null = null;
+  /** Reads the whole code, so only once a board or a command needs it. Until it is there, and if it cannot load, lights are per file. */
+  const loadGraph = (): void => {
+    graphLoad ??= LocalGraph.load(repo, log).then((loaded) => {
+      code = loaded;
+      graphLoading = false;
+      if (loaded) void rescan();
+    });
+  };
   let graphHead: string | null = null;
   let graphSyncedAt = 0;
   let planVersion = 0;
@@ -1351,6 +1362,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         lastPlanPublished = '';
         publishPlan();
         void rescan();
+        loadGraph();
         break;
       case 'presence':
         if (message.without) {
@@ -1631,9 +1643,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * The call that started this daemon comes before the relay's board, and would find nobody on it (#201). It waits
    * while the link is opening, until a moment after the daemon came up: a later call finds that over and never waits.
    */
-  const firstBoard = async (): Promise<void> => {
+  const firstBoard = async (forMs = FIRST_BOARD_MS): Promise<void> => {
     const opening = () => !config || (config.server && !relay?.connected && !relayProblem());
-    while (Date.now() < upAt + FIRST_BOARD_MS && opening()) await sleep(10);
+    while (Date.now() < upAt + forMs && opening()) await sleep(10);
   };
 
   /** Adds, once per session, a line that Claude Code shows to the person and not to the agent: without it, co-op not connected looks like co-op with nothing to say. */
@@ -1885,7 +1897,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (applyTaskCall(s.tasks, tool, input.tool_input ?? {}, input.tool_response)) setPlanTasks(sessionId, [...s.tasks.values()]);
         }
         for (const edit of edits) written.add(edit.path);
-        scheduleRescan();
+        if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
         // The file just changed here: does it still merge with the teammates' versions of it?
         const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
         if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, true))), sleep(TRIAL_WAIT_MS)]);
@@ -3945,6 +3957,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** What the page may ask for with its own key: reads only. */
   const VIEW_ROUTES = new Set(['GET /view/state', 'GET /graph', 'GET /decisions']);
+  /** What asks for nothing of the board or the code, or, a hook, waits by itself. */
+  const OWN_ROUTES = new Set(['GET /ping', 'POST /hook', 'POST /stop', 'GET /view/key']);
 
   const reply = (res: ServerResponse, body: unknown) => {
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
@@ -3959,12 +3973,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const joinBoard = (): Promise<void> => {
     if (key || !config) return joining ?? Promise.resolve();
     joining ??= (async () => {
-      key = await repoKey(repo.root);
+      // The branch goes with the first word: the board shows this checkout before its first scan ends.
+      const [name, branch] = await Promise.all([repoKey(repo.root), branchNow(repo.root)]);
+      key = name;
       joined = true;
       if (!config.server || config.serverProblem || !key) return;
       relay = new Relay(
         config.server,
-        { t: 'hello', v: PROTOCOL_VERSION, room: roomFor(key), token: config.token, clientId, user: config.user, changes: true },
+        { t: 'hello', v: PROTOCOL_VERSION, room: roomFor(key), token: config.token, clientId, user: config.user, changes: true, branch },
         {
           onMessage: onRelayMessage,
           onDown: () => {
@@ -4023,6 +4039,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (key === secret) idleMinutes = 0;
     void (async () => {
       try {
+        if (!OWN_ROUTES.has(route)) {
+          if (key === secret) await firstBoard(COMMAND_BOARD_MS);
+          loadGraph();
+        }
         if (route === 'GET /ping') reply(res, { ok: true, build: BUILD, settings, origin });
         else if (route === 'POST /hook') reply(res, { output: await answerHook(JSON.parse(await readBody(req)) as HookInput) });
         else if (route === 'GET /board') reply(res, board());
@@ -4121,12 +4141,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     void rescan();
     void joinBoard();
   }, RESCAN_MS);
-  // The code graph loads after everything else is serving: until then, and if it cannot load, lights are per file.
-  graphLoad = LocalGraph.load(repo, log).then((loaded) => {
-    code = loaded;
-    graphLoading = false;
-    if (loaded) void rescan();
-  });
   setInterval(() => {
     const owner = readState(repo);
     // Taken over by another daemon, or no longer to be found: the checkout was moved or deleted.
