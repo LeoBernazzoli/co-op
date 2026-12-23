@@ -100,6 +100,8 @@ test('what a longer stack adds to the protocol is clamped, and an older side see
   assert.deepEqual(clean.builtOn.also[0], on(1));
   assert.ok(clean.builtOn.also.length < LIMITS.maxBuiltOn);
   assert.equal('taking' in sanitizePresenceUpdate({ lights: [], taking: 'no good' }), false);
+  const paths = ['/tmp/x.ts', '../x.ts', 'src/../../x.ts', './x.ts', 'src//x.ts', 'src/x.ts'];
+  assert.deepEqual(sanitizePresenceUpdate({ lights: paths.map((path) => ({ path })) }).lights.map((light) => light.path), ['src/x.ts']);
   assert.equal(sanitizeCodeRequest({ id: 'request-0001', path: 'a.ts', want: 'adopt', stack: true }).stack, true);
   const reply = { id: 'request-0001', ok: true, path: 'a.ts', text: 'x', stack: true, under: ['y'] };
   assert.deepEqual(sanitizeCodeReply(reply).under, ['y']);
