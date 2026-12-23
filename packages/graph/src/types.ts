@@ -79,7 +79,7 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
     const own = node.childForFieldName('name')?.text;
     if (!own) return;
     const name = owner ? `${owner}.${own}` : own;
-    ((info.bases ??= {})[name] ??= []).push(...basesOf(node, java));
+    ((info.bases ??= {})[name] ??= []).push(...basesOf(node, java), ...givenBy(node, java));
     add(name, TYPES[node.type] as SymbolKind, node, space);
     if (node.type === 'record_declaration') {
       const parameters = node.childForFieldName('parameters') ?? named(node).find((child) => child.type === 'parameter_list');
@@ -146,10 +146,17 @@ function basesOf(node: Node, java: boolean): string[] {
   const types = lists.flatMap((list) => named(list)).flatMap((item) => (item.type === 'type_list' ? named(item) : [item])).filter((item) => item.type !== 'argument_list');
   const names = types.map((type) => plain(type.text).replace(/<.*/s, ''));
   const written = modifiersOf(node);
-  // What a class has from a C# interface is not used through the class.
-  const given = java || node.type === 'interface_declaration' ? names : names.filter((name) => !/(^|\.)I\p{Lu}/u.test(name));
-  const made = java ? /@(lombok\.)?(Data|Value|Getter|Setter|Builder|SuperBuilder|With|Accessors|Delegate|\w*Constructor)\b/.test(node.text) : /\bpartial\b/.test(written);
-  return made ? [...given, '?'] : given;
+  const made = java ? /@(lombok\.(\w+\.)*)?(Data|Value|Getter|Setter|Builder|SuperBuilder|With|Accessors|Delegate|FieldNameConstants|StandardException|\w*Constructor)\b/.test(node.text) : /\bpartial\b/.test(written);
+  return made ? [...names, '?'] : names;
+}
+
+/** The types it has members from without writing it. */
+function givenBy(node: Node, java: boolean): string[] {
+  const type = node.type === 'enum_declaration' ? 'Enum' : null;
+  if (java) return ['java.lang.Object', ...(type ? ['java.lang.Enum'] : [])];
+  const struct = type || node.type === 'struct_declaration' || node.children.some((child) => child?.type === 'struct');
+  // `Level?` of a struct is another type, with members of its own.
+  return ['System.Object', ...(type ? ['System.Enum'] : []), ...(struct ? ['System.Nullable'] : []), ...(node.type === 'record_declaration' ? ['record'] : [])];
 }
 
 /** What each method and constructor asks of a call, by name; not one that is there more than once, or takes any number. */
@@ -340,7 +347,8 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       if (/^(field|constant|event_field)_declaration$/.test(item.type)) for (const inner of java ? [item] : named(item)) collectOwn(inner, fields);
       else if (item.type === 'property_declaration') bind(fields, item.childForFieldName('name')?.text, typeName(item.childForFieldName('type')));
     }
-    const bases = basesOf(node, java);
+    // What a class has from a C# interface is not used through the class.
+    const bases = basesOf(node, java).filter((name) => java || node.type === 'interface_declaration' || !/(^|\.)I\p{Lu}/u.test(name));
     scopes = [{ fields, open: java ? bases.length > 0 : bases.length > 0 || /\bpartial\b/.test(modifiersOf(node)) }, ...scopes];
     for (const child of named(node)) if (child.id !== body?.id) visit(child, node);
     for (const item of parts(body)) {

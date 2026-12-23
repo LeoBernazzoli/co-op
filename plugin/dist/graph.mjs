@@ -4889,6 +4889,8 @@ function extractRust(root, check) {
       if (node.type === "impl_item") {
         const type = /^(?:&\s*(?:'\w+\s*)?(?:mut\s+)?)?(?:\w+\s*::\s*)*(\w+)/.exec(node.childForFieldName("type")?.text ?? "")?.[1];
         if (!type) continue;
+        const trait = node.childForFieldName("trait")?.text.replace(/<.*/s, "").split("::").at(-1)?.trim();
+        if (trait) ((info2.bases ??= {})[type] ??= []).push(trait);
         const name3 = owner ? `${owner}.${type}` : type;
         if (owner || types.has(type)) add2(name3, "class");
         else of = refs(node.childForFieldName("type"), depth);
@@ -5155,7 +5157,7 @@ function extractTypes(root, language, check) {
     const own = node.childForFieldName("name")?.text;
     if (!own) return;
     const name2 = owner ? `${owner}.${own}` : own;
-    ((info2.bases ??= {})[name2] ??= []).push(...basesOf(node, java));
+    ((info2.bases ??= {})[name2] ??= []).push(...basesOf(node, java), ...givenBy(node, java));
     add2(name2, TYPES[node.type], node, space);
     if (node.type === "record_declaration") {
       const parameters = node.childForFieldName("parameters") ?? named(node).find((child) => child.type === "parameter_list");
@@ -5211,9 +5213,14 @@ function basesOf(node, java) {
   const types = lists.flatMap((list) => named(list)).flatMap((item) => item.type === "type_list" ? named(item) : [item]).filter((item) => item.type !== "argument_list");
   const names = types.map((type) => plain(type.text).replace(/<.*/s, ""));
   const written = modifiersOf(node);
-  const given = java || node.type === "interface_declaration" ? names : names.filter((name2) => !new RegExp("(^|\\.)I\\p{Lu}", "u").test(name2));
-  const made = java ? /@(lombok\.)?(Data|Value|Getter|Setter|Builder|SuperBuilder|With|Accessors|Delegate|\w*Constructor)\b/.test(node.text) : /\bpartial\b/.test(written);
-  return made ? [...given, "?"] : given;
+  const made = java ? /@(lombok\.(\w+\.)*)?(Data|Value|Getter|Setter|Builder|SuperBuilder|With|Accessors|Delegate|FieldNameConstants|StandardException|\w*Constructor)\b/.test(node.text) : /\bpartial\b/.test(written);
+  return made ? [...names, "?"] : names;
+}
+function givenBy(node, java) {
+  const type = node.type === "enum_declaration" ? "Enum" : null;
+  if (java) return ["java.lang.Object", ...type ? ["java.lang.Enum"] : []];
+  const struct = type || node.type === "struct_declaration" || node.children.some((child) => child?.type === "struct");
+  return ["System.Object", ...type ? ["System.Enum"] : [], ...struct ? ["System.Nullable"] : [], ...node.type === "record_declaration" ? ["record"] : []];
 }
 function signaturesOf(root, java) {
   const found = /* @__PURE__ */ new Map();
@@ -5369,7 +5376,7 @@ function usesOf2(root, java, info2) {
       if (/^(field|constant|event_field)_declaration$/.test(item.type)) for (const inner of java ? [item] : named(item)) collectOwn(inner, fields);
       else if (item.type === "property_declaration") bind(fields, item.childForFieldName("name")?.text, typeName(item.childForFieldName("type")));
     }
-    const bases = basesOf(node, java);
+    const bases = basesOf(node, java).filter((name2) => java || node.type === "interface_declaration" || !new RegExp("(^|\\.)I\\p{Lu}", "u").test(name2));
     scopes = [{ fields, open: java ? bases.length > 0 : bases.length > 0 || /\bpartial\b/.test(modifiersOf(node)) }, ...scopes];
     for (const child of named(node)) if (child.id !== body2?.id) visit(child, node);
     for (const item of parts2(body2)) {

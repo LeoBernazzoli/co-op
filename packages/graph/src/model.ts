@@ -89,7 +89,7 @@ export interface FileInfo {
   global?: string[];
   /** C#: the names of its extension methods, and in a check also the words in its `#else` parts, which are not parsed: a member may be there after all. */
   extensions?: string[];
-  /** Java, C#: type -> those it has members from; `?` when that cannot be told. */
+  /** Java, C#: type -> those it has members from, also the ones every type has (`java.lang.Object`); `?` when that cannot be told. Rust: type -> the traits implemented for it. */
   bases?: Record<string, string[]>;
   /** Not TypeScript nor Python: part of it could not be parsed, so what is not listed may be there. */
   broken?: true;

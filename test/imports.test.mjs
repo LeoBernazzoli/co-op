@@ -384,7 +384,7 @@ const LANGUAGES = {
     files: {
       'src/shed/stock/Ledger.java': 'package shed.stock;\n\npublic class Ledger extends Book {\n  public Ledger(String name) { }\n  public Level find(String sku) { return null; }\n  public String title() { return ""; }\n}\n',
       'src/shed/stock/Book.java': 'package shed.stock;\n\npublic class Book { }\n',
-      'src/shed/stock/Level.java': 'package shed.stock;\n\npublic class Level {\n  public int onHand;\n  public int reserved;\n  public int free() { return onHand; }\n  public int free(int less) { return onHand - less; }\n}\n',
+      'src/shed/stock/Level.java': 'package shed.stock;\n\npublic class Level {\n  public String toString() { return ""; }\n  public int onHand;\n  public int reserved;\n  public int free() { return onHand; }\n  public int free(int less) { return onHand - less; }\n}\n',
       'src/shed/stock/Sizes.java': 'package shed.stock;\n\npublic class Sizes { public static int max() { return 1; } }\n',
     },
     his: {
@@ -395,7 +395,7 @@ const LANGUAGES = {
       'src/shed/stock/Sizes.java': null,
       'src/shed/kit/Sizes.java': 'package shed.kit;\n\npublic class Sizes { public static int max() { return 1; } }\n',
     },
-    fits: ['src/shed/desk/Ok.java', 'package shed.desk;\n\nimport shed.stock.*;\n\nclass Ok { int f(Ledger l, Level v) { l.title(); return v.onHand + v.free(1); } }\n'],
+    fits: ['src/shed/desk/Ok.java', 'package shed.desk;\n\nimport shed.stock.*;\n\nclass Ok { int f(Ledger l, Level v) { l.title(); v.toString(); return v.onHand + v.free(1); } }\n'],
     breaks: ['src/shed/desk/Desk.java', 'package shed.desk;\n\nimport shed.stock.Ledger;\nimport shed.stock.Level;\nimport shed.stock.Sizes;\n\nclass Desk { int f(Level v) { new Ledger("a").find("b"); return v.reserved + v.onHand + Sizes.max(); } }\n'],
     said: [/`Level\.reserved`/, /`Ledger\.Ledger` without `size`/, /`Sizes`/],
     needs: { 'src/shed/desk/Till.java': 'package shed.desk;\n\nimport shed.kit.Coin;\n\nclass Till { Coin coin; }\n', 'src/shed/kit/Coin.java': 'package shed.kit;\n\npublic class Coin { Mint mint; }\n', 'src/shed/kit/Mint.java': 'package shed.kit;\n\nclass Mint { }\n', 'src/shed/kit/Spare.java': 'package shed.kit;\n\nclass Spare { }\n' },
@@ -404,7 +404,7 @@ const LANGUAGES = {
     files: {
       'Stock/Ledger.cs': 'namespace Shed.Stock;\n\npublic class Ledger\n{\n    public Ledger(string name) { }\n    public string Title() => "";\n    public string Name { get; set; }\n    public int Pages;\n    public int Count() => 1;\n}\n',
       'Stock/Plus.cs': 'namespace Shed.Stock;\n\npublic static class Plus { public static int Count(this object any) => 1; }\n',
-      'Stock/Level.cs': 'namespace Shed.Stock;\n\npublic class Level\n{\n    public int OnHand;\n    public int Reserved { get; set; }\n    public int Free(int less) => OnHand - less;\n}\n\npublic class Size { public int Max; }\n',
+      'Stock/Level.cs': 'namespace Shed.Stock;\n\npublic class Level\n{\n    public override string ToString() => "";\n    public int OnHand;\n    public int Reserved { get; set; }\n    public int Free(int less) => OnHand - less;\n}\n\npublic class Size { public int Max; }\n',
     },
     his: {
       // `Title` becomes an extension method, `Count` leaves the one there was, `Pages` is there in one build, `Size` moves to a file of its own, `Free` asks for more and may be given more.
@@ -413,7 +413,7 @@ const LANGUAGES = {
       'Stock/Level.cs': 'namespace Shed.Stock;\n\npublic class Level\n{\n    public int OnHand;\n    public int Held { get; set; }\n    public int Free(int less, int more, int far = 1) => OnHand - less;\n}\n',
       'Stock/Size.cs': 'namespace Shed.Stock;\n\npublic class Size { public int Max; }\n',
     },
-    fits: ['Desk/Ok.cs', 'using Shed.Stock;\nnamespace Shed.Desk;\n\nclass Ok { int F(Ledger l, Level v, Size s) { l.Title(); l.Count(); return l.Pages + v.OnHand + s.Max; } }\n'],
+    fits: ['Desk/Ok.cs', 'using Shed.Stock;\nnamespace Shed.Desk;\n\nclass Ok { int F(Ledger l, Level v, Size s) { l.Title(); l.Count(); v.ToString(); return l.Pages + v.OnHand + s.Max; } }\n'],
     breaks: ['Desk/Desk.cs', 'using Shed.Stock;\nnamespace Shed.Desk;\n\nclass Desk { int F(Level v, Size s) { new Ledger("a") { Name = "b" }; return v.Reserved + v.Free(1) + s.Max; } }\n'],
     said: [/`Level\.Reserved`/, /`Level\.Free` without `more`/, /`Ledger\.Name`/],
     needs: { 'Desk/Till.cs': 'namespace Shed.Desk;\n\nclass Till { Coin coin; }\n', 'Kit/Coin.cs': 'namespace Shed;\n\nclass Coin { Mint mint; }\n', 'Kit/Mint.cs': 'namespace Shed;\n\nclass Mint { }\n', 'Kit/Spare.cs': 'namespace Shed;\n\nclass Spare { }\n' },
@@ -465,5 +465,63 @@ for (const [language, { files, his, fits, breaks, said, needs }] of Object.entri
     const taken = JSON.parse((await alice.coop('adopt', first, '--from', 'bob', '--json')).stdout);
     const paths = taken.files.map((f) => f.path);
     for (const path of Object.keys(needs)) assert.equal(paths.includes(path), !/spare/i.test(path), `${path}: ${paths}`);
+  });
+}
+
+/** Per language: members a type wrote for itself and has all the same without them, a file that uses them, and one use of a member that is really gone. */
+const GIVEN = {
+  Java: {
+    files: {
+      'src/shed/Level.java': 'package shed;\n\npublic class Level {\n  public String toString() { return ""; }\n  public int hashCode() { return 1; }\n  public boolean equals(Level other) { return true; }\n  public int size() { return 1; }\n}\n',
+      'src/shed/Kind.java': 'package shed;\n\npublic enum Kind {\n  IN;\n  public String name(int width) { return ""; }\n  public String toString() { return ""; }\n}\n',
+      'src/shed/Rank.java': 'package shed;\n\npublic abstract class Rank implements Comparable<Rank> {\n  public int compareTo(Rank other) { return 1; }\n}\n',
+      'src/shed/Count.java': 'package shed;\n\npublic interface Count {\n  String toString();\n}\n',
+    },
+    his: {
+      'src/shed/Level.java': 'package shed;\n\npublic class Level {\n  public boolean equals(Level other, int within) { return true; }\n}\n',
+      'src/shed/Kind.java': 'package shed;\n\npublic enum Kind {\n  IN;\n}\n',
+      'src/shed/Rank.java': 'package shed;\n\npublic abstract class Rank implements Comparable<Rank> {\n}\n',
+      'src/shed/Count.java': 'package shed;\n\npublic interface Count {\n}\n',
+    },
+    fits: ['src/shed/Desk.java', 'package shed;\n\nclass Desk {\n  void f(Level level, Kind kind, Rank rank, Count count) { level.toString(); level.hashCode(); level.equals(level); kind.name(); kind.toString(); rank.compareTo(rank); count.toString(); }\n}\n'],
+    gone: ['level.toString()', 'level.size()', /`Level\.size`/],
+  },
+  'C#': {
+    files: {
+      'Level.cs': 'public class Level\n{\n    public override string ToString() => "";\n    public bool Equals(Level other) => true;\n    public int Size() => 1;\n}\n',
+      'Span.cs': 'public struct Span\n{\n    public int From;\n    public Span() { From = 1; }\n    public int Value => 1;\n    public override int GetHashCode() => 1;\n}\n',
+      'Shelf.cs': 'using System.Collections.Generic;\n\npublic interface IShelf : IEnumerable<int> { }\n\npublic abstract class Shelf : IShelf\n{\n    public int Count() => 1;\n}\n',
+      'Loan.cs': 'public record Loan(int Due)\n{\n    public void Deconstruct(out int due) { due = Due; }\n}\n',
+    },
+    his: {
+      'Level.cs': 'public class Level\n{\n    public bool Equals(Level other, int within) => true;\n}\n',
+      'Span.cs': 'public struct Span\n{\n    public int From;\n    public Span(int from) { From = from; }\n}\n',
+      'Shelf.cs': 'using System.Collections.Generic;\n\npublic interface IShelf : IEnumerable<int> { }\n\npublic abstract class Shelf : IShelf\n{\n}\n',
+      'Loan.cs': 'public record Loan(int Due)\n{\n}\n',
+    },
+    fits: ['Desk.cs', 'using System.Linq;\n\nclass Desk\n{\n    void F(Level level, Span? span, Shelf shelf, Loan loan) { level.ToString(); level.Equals(level); new Span(); span.Value.GetHashCode(); var one = span.Value; shelf.Count(); loan.Deconstruct(out var due); }\n}\n'],
+    gone: ['level.ToString()', 'level.Size()', /`Level\.Size`/],
+  },
+  Rust: {
+    files: {
+      'src/lib.rs': 'pub mod desk;\npub mod level;\n',
+      'src/desk.rs': '\n',
+      'src/level.rs': '#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct Level {\n    pub on_hand: u32,\n}\n\nimpl Level {\n    pub fn max(self, other: Level) -> Level { other }\n    pub fn size(&self) -> u32 { 1 }\n}\n\npub struct Pages;\n\nimpl Pages {\n    pub fn count(self) -> usize { 1 }\n}\n\nimpl Iterator for Pages {\n    type Item = u32;\n    fn next(&mut self) -> Option<u32> { None }\n}\n',
+    },
+    his: {
+      'src/level.rs': '#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct Level {\n    pub on_hand: u32,\n}\n\npub struct Pages;\n\nimpl Iterator for Pages {\n    type Item = u32;\n    fn next(&mut self) -> Option<u32> { None }\n}\n',
+    },
+    fits: ['src/desk.rs', 'use crate::level::{Level, Pages};\n\npub fn desk(level: Level, other: Level, pages: Pages) {\n    level.max(other);\n    pages.count();\n}\n'],
+    gone: ['level.max(other)', 'level.size()', /`Level\.size`/],
+  },
+};
+
+for (const [language, { files, his, fits: [path, text], gone: [still, lost, said] }] of Object.entries(GIVEN)) {
+  test(`${language}: a member every type of its kind has is not gone with the one that was written (#140)`, async (t) => {
+    const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+    await put(bob, his);
+    await sees(alice, his);
+    assert.equal(await propose(path, text), '');
+    assert.match(await propose(path, text.replace(still, lost)), said);
   });
 }

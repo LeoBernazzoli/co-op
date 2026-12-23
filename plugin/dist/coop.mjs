@@ -872,7 +872,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+ffa5b429c5" : "dev";
+var BUILD = true ? "1.4.0+98d81c73fa" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1480,7 +1480,21 @@ function loadAliases(root, files = []) {
   const rust = crates(root, files);
   return { ...aliasesIn(root, ".") ?? { baseUrl: null, paths: [] }, nested, modules: goModules(root, files), ...rust.length && { crates: rust } };
 }
-var TRAIT_NAMES = new Set("default clone eq ne cmp partial_cmp hash fmt from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description".split(" "));
+var TRAIT_NAMES = new Set("default clone clone_from clone_into eq ne lt le gt ge cmp max min clamp partial_cmp hash fmt type_id borrow_mut from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description".split(" "));
+var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(Try)?(From|Into)|FromStr|ToString|ToOwned|As(Ref|Mut)|Borrow(Mut)?|Deref(Mut)?|Drop|Index(Mut)?|(Add|Sub|Mul|Div|Rem|Bit(And|Or|Xor)|Sh[lr])(Assign)?|Neg|Not|FromIterator|IntoIterator|Extend|Sum|Product|Send|Sync|Unpin|Error|Serialize|Deserialize)$/;
+var GIVEN = {
+  "java.lang.Object": "equals hashCode toString getClass notify notifyAll wait",
+  "java.lang.Enum": "name ordinal compareTo getDeclaringClass describeConstable values valueOf",
+  Comparable: "compareTo",
+  Cloneable: "",
+  Serializable: "",
+  "java.io.Serializable": "",
+  "System.Object": "Equals GetHashCode GetType ToString ReferenceEquals",
+  "System.Enum": "CompareTo HasFlag GetTypeCode Parse TryParse GetName GetNames GetValues GetUnderlyingType IsDefined Format ToObject",
+  "System.Nullable": "Value HasValue GetValueOrDefault",
+  record: "Deconstruct"
+};
+var ENUMERABLE = /(Enumerable|Queryable|Collection|List|Set|Dictionary|Lookup|Grouping)$/;
 var inSpaces = (info, name, spaces) => !spaces || info?.symbols.some((symbol) => symbol.name === rootSymbol(name) && spaces.includes(symbol.namespace ?? "")) === true;
 var LocalGraph = class _LocalGraph {
   stats = /* @__PURE__ */ new Map();
@@ -1727,6 +1741,9 @@ var LocalGraph = class _LocalGraph {
     if (type === name) return uses.some((item) => item.imported === name && this.graph.resolve(path, item.from) === source) || !versions.some(({ file, one }) => file !== source && has(one, name));
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
     if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) || one.symbols.some((owner) => owner.kind === "interface" && has(one, `${owner.name}.${last}`)))) return false;
+    const traits = versions.flatMap(({ one }) => one.bases?.[type] ?? []).filter((trait) => !PLAIN_TRAITS.test(trait));
+    const known = (trait) => versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === trait && symbol.kind === "interface")) || this.graph.find(trait, 200).some((id) => this.graph.symbol(id)?.kind === "interface");
+    if (!traits.every(known)) return false;
     const elsewhere = [`${type}.${last}`, `${type}.deref`].flatMap((name2) => this.graph.find(name2)).some((id) => !id.startsWith(`${source}#`));
     return !elsewhere && !this.graph.find(last, 200).some((id) => this.graph.symbol(id.slice(0, id.lastIndexOf(".")))?.kind === "interface");
   }
@@ -1742,10 +1759,12 @@ var LocalGraph = class _LocalGraph {
       if (found.includes(null)) throw new Error("one of them cannot be read");
       return found.filter((one) => declares(one, type));
     };
-    const inherits = (one, type, depth = 0) => (one.bases?.[type] ?? []).some((base) => {
-      if (/^(java\.io\.)?Serializable$|^Cloneable$|^Comparable$/.test(base)) return false;
+    const isInterface = (one, type) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === "interface");
+    const inherits = (one, type, lent = source.endsWith(".java") || isInterface(one, type), depth = 0) => (one.bases?.[type] ?? []).some((base) => {
       const from = depth < 8 ? versions(base) : [];
-      return !from.length || from.some((other) => declares(other, `${base}.${last}`) || inherits(other, base, depth + 1));
+      if (from.length) return from.some((other) => (lent || !isInterface(other, base)) && declares(other, `${base}.${last}`) || inherits(other, base, lent, depth + 1));
+      if (Object.hasOwn(GIVEN, base)) return GIVEN[base].split(" ").includes(last);
+      return lent || ENUMERABLE.test(base) || !new RegExp("(^|\\.)I\\p{Lu}", "u").test(base);
     });
     if (declares(info, rootSymbol(name))) return false;
     const holding = versions(name).filter((one) => declares(one, name, spaces));
@@ -1754,7 +1773,8 @@ var LocalGraph = class _LocalGraph {
     if (!owner) return true;
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
     if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(id.slice(0, id.indexOf("#")))?.extensions?.includes(last))) return false;
-    if (last === owner.slice(owner.lastIndexOf(".") + 1)) return !owners.some((one) => one.bases?.[owner]?.includes("?"));
+    const bare = uses.some((item) => item.calls?.includes(0));
+    if (last === owner.slice(owner.lastIndexOf(".") + 1)) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === "?" || bare && base === "System.Nullable"));
     return !owners.some((one) => inherits(one, owner));
   }
   /** The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93). */

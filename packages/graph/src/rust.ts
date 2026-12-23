@@ -124,6 +124,8 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
         // `impl fmt::Display for store::Loan<T>`: it is of `Loan`.
         const type = /^(?:&\s*(?:'\w+\s*)?(?:mut\s+)?)?(?:\w+\s*::\s*)*(\w+)/.exec(node.childForFieldName('type')?.text ?? '')?.[1];
         if (!type) continue;
+        const trait = node.childForFieldName('trait')?.text.replace(/<.*/s, '').split('::').at(-1)?.trim();
+        if (trait) ((info.bases ??= {})[type] ??= []).push(trait);
         const name = owner ? `${owner}.${type}` : type;
         // Its first line is of the type too, when that is in this file.
         if (owner || types.has(type)) add(name, 'class');

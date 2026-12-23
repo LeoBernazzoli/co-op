@@ -779,7 +779,8 @@ test('Java: what a file uses, by the types it declares; silent where the text do
   assert.equal(extract('A.java', 'class A { void f( }', 'imports'), null);
 
   assert.deepEqual(asked('A.java', 'class A { A(int a) {} void f(int b, String... c) {} void g(int d) {} void g() {} int h(final int e, A i) { return 1; } record R(int j, int k) {} }'), { 'A.A': 'a', 'A.h': 'e,i', 'A.R.R': 'j,k' });
-  assert.deepEqual(extract('A.java', 'class A extends b.B<C> implements D { } @Data class E { } interface F extends G, H { }').bases, { A: ['b.B', 'D'], E: ['?'], F: ['G', 'H'] });
+  assert.deepEqual(extract('A.java', 'class A extends b.B<C> implements D { } @Data class E { } interface F extends G, H { }').bases, { A: ['b.B', 'D', 'java.lang.Object'], E: ['?', 'java.lang.Object'], F: ['G', 'H', 'java.lang.Object'] });
+  assert.deepEqual(extract('A.java', 'enum A { B }').bases, { A: ['java.lang.Object', 'java.lang.Enum'] });
 });
 
 const SHARP = {
@@ -844,8 +845,9 @@ test('C#: what a file uses, by the types it declares; silent where the text does
 
   assert.deepEqual(asked('A.cs', 'class A(int a) { void F(int b, int c = 1) {} void G(params int[] d) {} void H(out int e, [X] A f) {} } record R(int G);'), { 'A.A': 'a', 'A.F': 'b', 'A.H': 'e,f', 'R.R': 'G' });
   const api = extract('A.cs', 'class A : B, IC { } partial class D { } static class E { static int Sum(this A a) => 1; }', 'exports');
-  assert.deepEqual([api.bases, api.extensions], [{ A: ['B'], D: ['?'], E: [] }, ['Sum']]);
+  assert.deepEqual([api.bases, api.extensions], [{ A: ['B', 'IC', 'System.Object'], D: ['?', 'System.Object'], E: ['System.Object'] }, ['Sum']]);
   assert.deepEqual(extract('A.cs', 'class A {\n#if X\n  int F;\n#else\n  int G;\n#endif\n}\n', 'exports').extensions, ['else', 'int', 'G'], 'not parsed, so only known to be there');
+  assert.deepEqual(extract('A.cs', 'struct A { } enum B { C } record D(int E); record struct F(int G);').bases, { A: ['System.Object', 'System.Nullable'], B: ['System.Object', 'System.Enum', 'System.Nullable'], D: ['System.Object', 'record'], F: ['System.Object', 'System.Nullable', 'record'] });
 });
 
 const RUST = {
