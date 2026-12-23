@@ -516,9 +516,9 @@ export async function fileAt(root: string, commit: string, path: string): Promis
   return tryGit(root, ['show', `${commit}:${path}`]);
 }
 
-/** What each of the newest 50 commits of `from..to` that touched `path` made of it, the oldest first; a merge counts as one step. */
-export async function fileSteps(root: string, from: string, to: string, path: string): Promise<{ commit: string; before: string | null; after: string | null }[]> {
-  const log = await tryGit(root, ['--literal-pathspecs', 'log', '--first-parent', '--reverse', '-n', '50', '--format=%H', `${from}..${to}`, '--', path]);
+/** What each of the newest `most` commits of `from..to` that touched `path` made of it, the oldest first; a merge counts as one step. */
+export async function fileSteps(root: string, from: string, to: string, path: string, most = 50): Promise<{ commit: string; before: string | null; after: string | null }[]> {
+  const log = await tryGit(root, ['--literal-pathspecs', 'log', '--first-parent', '--reverse', '-n', String(most), '--format=%H', `${from}..${to}`, '--', path]);
   const commits = (log ?? '').split('\n').filter(Boolean);
   if (!commits.length) return [];
   // One process for all of them. The file is, before each of these commits, as the one listed before it left it.

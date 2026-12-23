@@ -30,6 +30,8 @@ var LIMITS = {
   maxMessageBytes: 1024 * 1024,
   /** The most source text one answer to a code request carries. */
   maxCodeBytes: 200 * 1024,
+  /** The largest lock file compared: over `maxCodeBytes` only what changed in it travels, within `maxCodeBytes`. */
+  maxLockBytes: 8 * 1024 * 1024,
   /** The most text of the versions below a file that go with it (`under`). */
   maxUnderBytes: 400 * 1024,
   /** Reading a teammate's unmerged code is on request: a checkout may ask this many times per rolling hour. */
@@ -139,13 +141,14 @@ function sanitizeDecisionFields(raw) {
   return { id, node, text: body, commit: typeof r.commit === "string" && /^[0-9a-f]{7,40}$/.test(r.commit) ? r.commit : "" };
 }
 var validId = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : "";
+var isCommit = (value) => typeof value === "string" && /^[0-9a-f]{7,64}$/.test(value);
 function sanitizeCodeRequest(raw) {
   if (typeof raw !== "object" || raw === null) return null;
   const r = raw;
   const id = validId(r.id);
   const path = text(r.path, LIMITS.maxPathLength);
   if (!id || !path) return null;
-  return { id, path, symbol: text(r.symbol, LIMITS.maxSymbolLength), want: r.want === "diff" || r.want === "symbol" || r.want === "adopt" ? r.want : "text", ...r.gone === true ? { gone: true } : {}, ...r.stack === true ? { stack: true } : {} };
+  return { id, path, symbol: text(r.symbol, LIMITS.maxSymbolLength), want: r.want === "diff" || r.want === "symbol" || r.want === "adopt" ? r.want : "text", ...r.gone === true ? { gone: true } : {}, ...r.stack === true ? { stack: true } : {}, ...isCommit(r.have) ? { have: r.have } : {} };
 }
 function sanitizeCodeReply(raw) {
   if (typeof raw !== "object" || raw === null) return null;
@@ -154,6 +157,7 @@ function sanitizeCodeReply(raw) {
   if (!id) return null;
   const lines = Array.isArray(r.lines) && r.lines.length === 2 && r.lines.every((n) => Number.isInteger(n) && n > 0) ? r.lines : null;
   const body = typeof r.text === "string" ? r.text : "";
+  const delta = typeof r.delta === "object" && r.delta !== null ? r.delta : {};
   const under = (Array.isArray(r.under) ? r.under : []).map(String);
   const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) <= LIMITS.maxUnderBytes;
   return {
@@ -168,7 +172,8 @@ function sanitizeCodeReply(raw) {
     lines,
     truncated: r.truncated === true,
     ...r.stack === true ? { stack: true } : {},
-    ...fits && under.length ? { under } : {}
+    ...fits && under.length ? { under } : {},
+    ...isCommit(delta.from) && isSnapshotHash(delta.hash) ? { delta: { from: delta.from, hash: delta.hash } } : {}
   };
 }
 
@@ -506,8 +511,8 @@ var MAX_FILES_FOR_AREAS = 200;
 async function fileAt(root, commit, path) {
   return tryGit(root, ["show", `${commit}:${path}`]);
 }
-async function fileSteps(root, from, to, path) {
-  const log = await tryGit(root, ["--literal-pathspecs", "log", "--first-parent", "--reverse", "-n", "50", "--format=%H", `${from}..${to}`, "--", path]);
+async function fileSteps(root, from, to, path, most = 50) {
+  const log = await tryGit(root, ["--literal-pathspecs", "log", "--first-parent", "--reverse", "-n", String(most), "--format=%H", `${from}..${to}`, "--", path]);
   const commits = (log ?? "").split("\n").filter(Boolean);
   if (!commits.length) return [];
   const names = [`${commits[0]}^`, ...commits].map((commit) => `${commit}:${path}
@@ -617,7 +622,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+f07586295c" : "dev";
+var BUILD = true ? "1.3.0+0dafb62bd3" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -858,9 +863,9 @@ function symbolsAt(info, ranges, limit = 24) {
 
 // packages/daemon/src/daemon.ts
 import { createHash as createHash5, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync6, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { appendFileSync, existsSync as existsSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync6, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { createServer } from "node:http";
-import { basename as basename2, join as join8 } from "node:path";
+import { basename as basename2, join as join9 } from "node:path";
 
 // packages/graph/src/resolve.ts
 import { posix } from "node:path";
@@ -948,6 +953,7 @@ function parseMerged(merged, mine) {
       side = "none";
     } else if (side === "ours") current.ours.push(line);
     else if (side === "theirs") current.theirs.push(line);
+    else if (own[cursor] === line) cursor++;
     else {
       const ahead = own.slice(cursor, cursor + LOOKAHEAD).indexOf(line);
       if (ahead >= 0) cursor += ahead + 1;
@@ -982,7 +988,7 @@ function mergeTexts(mine, base, theirs, flags = []) {
   const files = ["mine", "base", "theirs"].map((name) => join4(dir, name));
   [mine, base, theirs].forEach((text2, i) => writeFileSync(files[i], text2, { mode: 384 }));
   return new Promise((resolve5, reject) => {
-    runGit(["merge-file", "-p", ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+    runGit(["merge-file", "-p", ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
       rmSync(dir, { recursive: true, force: true });
       const status3 = error ? typeof error.code === "number" ? error.code : -1 : 0;
       if (status3 < 0 || status3 > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
@@ -1422,14 +1428,61 @@ var LocalGraph = class _LocalGraph {
   }
 };
 
+// packages/daemon/src/delta.ts
+import { mkdtempSync as mkdtempSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { tmpdir as tmpdir2 } from "node:os";
+import { join as join6 } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
+var linesOf = (text2) => text2.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+async function changesBetween(before, after) {
+  const dir = mkdtempSync2(join6(tmpdir2(), "coop-delta-"));
+  try {
+    writeFileSync2(join6(dir, "before"), before, { mode: 384 });
+    writeFileSync2(join6(dir, "after"), after, { mode: 384 });
+    const diff2 = await gitResult(dir, ["-c", "core.autocrlf=false", "diff", "--no-index", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--", "before", "after"]);
+    if (diff2.code !== 0 && diff2.code !== 1) throw new Error(`git diff failed (${diff2.code})`);
+    const lines = linesOf(after);
+    return [...diff2.stdout.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(([, at, removed = "1", from, added = "1"]) => [
+      // Of nothing removed, git names the line before.
+      Number(at) - (removed === "0" ? 0 : 1),
+      Number(removed),
+      added === "0" ? "" : lines.slice(Number(from) - 1, Number(from) - 1 + Number(added)).join("")
+    ]);
+  } finally {
+    rmSync2(dir, { recursive: true, force: true });
+  }
+}
+async function pack(base, versions) {
+  const changes = await Promise.all(versions.map((version, i) => changesBetween(versions[i - 1] ?? base, version)));
+  return gzipSync(JSON.stringify(changes)).toString("base64");
+}
+function unpack(base, packed) {
+  const all = JSON.parse(gunzipSync(Buffer.from(packed, "base64"), { maxOutputLength: LIMITS.maxLockBytes }).toString());
+  if (!Array.isArray(all) || all.length === 0 || all.length > LIMITS.maxBuiltOn + 1) throw new Error("malformed changes");
+  let text2 = base;
+  return all.map((changes) => {
+    const lines = linesOf(text2);
+    const parts = [];
+    let done = 0;
+    for (const [at, removed, added] of changes) {
+      if (!Number.isInteger(at) || !Number.isInteger(removed) || at < done || removed < 0 || at + removed > lines.length || typeof added !== "string") throw new Error("malformed changes");
+      parts.push(lines.slice(done, at).join(""), added);
+      done = at + removed;
+    }
+    text2 = parts.join("") + lines.slice(done).join("");
+    if (Buffer.byteLength(text2) > LIMITS.maxLockBytes) throw new Error("too large");
+    return text2;
+  });
+}
+
 // packages/daemon/src/stack.ts
 import { createHash as createHash4 } from "node:crypto";
-import { mkdirSync as mkdirSync3, readFileSync as readFileSync5, readdirSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join7, posix as posix3 } from "node:path";
+import { mkdirSync as mkdirSync3, readFileSync as readFileSync5, readdirSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join8, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
-import { accessSync, chmodSync, constants, linkSync, lstatSync, mkdirSync as mkdirSync2, mkdtempSync as mkdtempSync2, renameSync, rmdirSync, rmSync as rmSync2, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname as dirname2, join as join6, relative as relative2 } from "node:path";
+import { accessSync, chmodSync, constants, linkSync, lstatSync, mkdirSync as mkdirSync2, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync3, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { dirname as dirname2, join as join7, relative as relative2 } from "node:path";
 function writeBatch(root, files, log) {
   const cleanup = [];
   const ensureDirectory = (dir, mode) => {
@@ -1451,23 +1504,23 @@ function writeBatch(root, files, log) {
       if (!(original.mode & 146)) throw new Error("read-only file");
       accessSync(file, constants.W_OK);
     }
-    const dir = mkdtempSync2(join6(parent, ".coop-"));
-    const next = join6(dir, "next");
-    const backup = join6(dir, "original");
+    const dir = mkdtempSync3(join7(parent, ".coop-"));
+    const next = join7(dir, "next");
+    const backup = join7(dir, "original");
     let installed = false;
     cleanup.push((rollback) => {
       if (rollback && installed) {
         if (original) renameSync(backup, file);
         else unlinkSync(file);
       }
-      rmSync2(dir, { recursive: true, force: true });
+      rmSync3(dir, { recursive: true, force: true });
     });
     if (text2 === null) {
       renameSync(file, backup);
       installed = true;
       return;
     }
-    writeFileSync2(next, text2, { mode: mode ?? 438, flag: "wx" });
+    writeFileSync3(next, text2, { mode: mode ?? 438, flag: "wx" });
     if (original) {
       if (mode === void 0) chmodSync(next, original.mode & 511);
       linkSync(file, backup);
@@ -1523,8 +1576,8 @@ var Stack = class {
   constructor(repo, log) {
     this.repo = repo;
     this.log = log;
-    this.file = join7(stateDir(repo), "stack.json");
-    this.snapshots = join7(stateDir(repo), "snapshots");
+    this.file = join8(stateDir(repo), "stack.json");
+    this.snapshots = join8(stateDir(repo), "snapshots");
     this.load();
   }
   load() {
@@ -1590,7 +1643,7 @@ var Stack = class {
         for (const item of entry.served) used.add(item.hash);
         for (const item of [...entry.adopted, ...entry.served]) for (const hash of item.under) used.add(hash);
       }
-      for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync2(join7(this.snapshots, name));
+      for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync2(join8(this.snapshots, name));
     } catch (error) {
       this.log(`could not remove old snapshots: ${String(error)}`);
     }
@@ -1610,7 +1663,7 @@ var Stack = class {
   // ---- the texts ------------------------------------------------------------------------------
   /** Where a snapshot is kept on disk: a plain file, readable by this user only. */
   snapshotPath(hash) {
-    return join7(this.snapshots, isSnapshotHash(hash) ? hash : "none");
+    return join8(this.snapshots, isSnapshotHash(hash) ? hash : "none");
   }
   /** The exact text a hash names; null when this checkout does not hold it. */
   snapshot(hash) {
@@ -1634,7 +1687,7 @@ var Stack = class {
       if (!changes.some((change) => change.file === file)) changes.push({ file, text: text2, mode: 384 });
     } else {
       mkdirSync3(this.snapshots, { recursive: true, mode: 448 });
-      writeFileSync3(file, text2, { mode: 384 });
+      writeFileSync4(file, text2, { mode: 384 });
     }
     return hash;
   }
@@ -1650,8 +1703,8 @@ var Stack = class {
     const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
     const changes = [];
     for (const { path, text: text2, remove } of files) {
-      if (remove) changes.push({ file: join7(this.repo.root, path), text: null });
-      else if (text2 !== null) changes.push({ file: join7(this.repo.root, path), text: text2 });
+      if (remove) changes.push({ file: join8(this.repo.root, path), text: null });
+      else if (text2 !== null) changes.push({ file: join8(this.repo.root, path), text: text2 });
     }
     const paths = new Set(files.map((file) => file.path));
     const at = Date.now();
@@ -1761,7 +1814,7 @@ var Stack = class {
       if (text2 !== null) files.set(item.path, asFile(text2));
       else this.log(`the version of ${item.path} taken from ${item.user} is gone from this checkout: it counts as your own change now`);
     }
-    const commit = await commitWithFiles(this.repo.root, fork, files, `coop: what ${branch} is built on (main, with ${files.size} file(s) of a teammate's unmerged work)`, join7(stateDir(this.repo), "base.index"));
+    const commit = await commitWithFiles(this.repo.root, fork, files, `coop: what ${branch} is built on (main, with ${files.size} file(s) of a teammate's unmerged work)`, join8(stateDir(this.repo), "base.index"));
     if (!commit) {
       this.log(`could not write the base of ${branch}: its changes are measured against main`);
       return fork;
@@ -2338,6 +2391,7 @@ var LOCK_FILES = /* @__PURE__ */ new Map([
   ["yarn.lock", "package.json"],
   ["pnpm-lock.yaml", "package.json"],
   ["bun.lock", "package.json"],
+  ["bun.lockb", "package.json"],
   ["deno.lock", "deno.json"],
   ["poetry.lock", "pyproject.toml"],
   ["uv.lock", "pyproject.toml"],
@@ -2352,6 +2406,7 @@ var LOCK_FILES = /* @__PURE__ */ new Map([
   ["mix.lock", "mix.exs"]
 ]);
 var baseName = (path) => path.slice(path.lastIndexOf("/") + 1);
+var isBinary = (why) => why.endsWith("a binary file");
 var isLockFile = (path) => LOCK_FILES.has(baseName(path));
 var manifestsOf = (path, theirs) => {
   const folder = path.slice(0, path.lastIndexOf("/") + 1);
@@ -2363,6 +2418,12 @@ function noteLock(path, user, manifests, adopt2) {
   const take = `run \`coop adopt ${[...manifests, path].map(shellPath).join(" ")} --from ${shellName(user)}\``;
   const first = manifests.length ? ` If ${manifests.join(" or ")} does not merge either, undo your change to it first and make it again after.` : "";
   return baseName(path) === "go.sum" ? `${said} Now ${take}: it keeps the lines of both. Then build, without \`go mod tidy\`: it drops what only their code uses.${first}` : `${said} Now ${take} (theirs replaces yours), then your package manager's install or lock command, which adds your dependencies to it.${first}`;
+}
+function noteUntried(path, user, why) {
+  const said = `coop: you and ${user} both changed ${path}`;
+  if (!isLockFile(path)) return `${said}, and the two versions were not compared: ${why}. git may find a conflict there at the merge: say so in your final answer.`;
+  const out = "Do not merge it by hand: whoever merges second takes main's version of it and runs the package manager's install again, which adds their own dependencies. Say so in your final answer.";
+  return isBinary(why) ? `${said}, a binary file: git cannot merge it, so it will conflict. ${out}` : `${said}, and the two versions were not compared: ${why}. It may conflict at the merge. ${out}`;
 }
 function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", above = false, manifests = [] } = {}) {
   const count2 = trialCount(report);
@@ -2736,20 +2797,22 @@ var GAVE_RECENTLY_MS = 6e4;
 var ADOPTED_CHECK_DEBOUNCE_MS = 600;
 var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md)(\/|$)/i;
 var MAX_THEIR_VERSIONS = 200;
+var MAX_THEIR_BYTES = 40 * 1024 * 1024;
 var MAX_FILE_STEPS = 40;
+var MAX_STEPS_BYTES = 24 * 1024 * 1024;
 var LIMIT_SAID_MS = 60 * 6e4;
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 function acquireLock(repo) {
   const path = lockPath(repo);
   try {
-    writeFileSync4(path, String(process.pid), { flag: "wx" });
+    writeFileSync5(path, String(process.pid), { flag: "wx" });
     return true;
   } catch {
     try {
       if (Date.now() - statSync4(path).mtimeMs < LOCK_GRACE_MS) return false;
     } catch {
     }
-    writeFileSync4(path, String(process.pid));
+    writeFileSync5(path, String(process.pid));
     return true;
   }
 }
@@ -2761,15 +2824,15 @@ function loadClientId(repo, place) {
   }
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
     id = randomBytes(12).toString("hex");
-    writeFileSync4(clientIdPath(repo), id);
-    writeFileSync4(clientPlacePath(repo), place);
+    writeFileSync5(clientIdPath(repo), id);
+    writeFileSync5(clientPlacePath(repo), place);
     return id;
   }
   try {
     const madeFor = readFileSync6(clientPlacePath(repo), "utf8");
     return madeFor === place ? id : createHash5("sha256").update(`${id}:${place}`).digest("hex").slice(0, 24);
   } catch {
-    writeFileSync4(clientPlacePath(repo), place);
+    writeFileSync5(clientPlacePath(repo), place);
     return id;
   }
 }
@@ -2801,7 +2864,7 @@ async function runDaemon(repo, origin) {
     }
   };
   try {
-    if (statSync4(logPath(repo)).size > MAX_LOG_BYTES) writeFileSync4(logPath(repo), "");
+    if (statSync4(logPath(repo)).size > MAX_LOG_BYTES) writeFileSync5(logPath(repo), "");
   } catch {
   }
   const secret = randomBytes(24).toString("hex");
@@ -2825,6 +2888,8 @@ async function runDaemon(repo, origin) {
   const unanswered = /* @__PURE__ */ new WeakSet();
   const theirVersions = /* @__PURE__ */ new Map();
   const fetching = /* @__PURE__ */ new Map();
+  let lastLock = null;
+  let lastPacked = null;
   const quietUntil = /* @__PURE__ */ new Map();
   const missed = /* @__PURE__ */ new Map();
   const askAgainTimers = /* @__PURE__ */ new Map();
@@ -2849,6 +2914,7 @@ async function runDaemon(repo, origin) {
   const fileStepsOf = /* @__PURE__ */ new Map();
   const seenIn = /* @__PURE__ */ new Set();
   const landedOn = /* @__PURE__ */ new WeakMap();
+  const notLanded = /* @__PURE__ */ new Map();
   let adopting = null;
   let lostLink = false;
   const gaveAt = /* @__PURE__ */ new Map();
@@ -2867,7 +2933,7 @@ async function runDaemon(repo, origin) {
   let lastPlanPublished = "";
   let lastActivity = Date.now();
   const serverNow = () => Date.now() + clockOffset;
-  const memoryPath = join8(stateDir(repo), "memory.json");
+  const memoryPath = join9(stateDir(repo), "memory.json");
   const remember = () => {
     try {
       const saved = {
@@ -2875,7 +2941,7 @@ async function runDaemon(repo, origin) {
         plan: ownPlan ? { ...ownPlan, symbols: [...ownPlan.symbols] } : null,
         sessions: [...sessions].filter(([, s]) => s.prompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen }))
       };
-      writeFileSync4(memoryPath, JSON.stringify(saved), { mode: 384 });
+      writeFileSync5(memoryPath, JSON.stringify(saved), { mode: 384 });
     } catch (error) {
       log(`could not save the plan: ${String(error)}`);
     }
@@ -2995,7 +3061,7 @@ ${state2}`;
           hunks.delete(item.path);
           if (snapshotHash(disk.text) === item.baseHash) files = files.filter((path) => path !== item.path);
           else {
-            const changed = await hunksBetween(repo.root, stack.snapshotPath(item.baseHash), join8(repo.root, item.path));
+            const changed = await hunksBetween(repo.root, stack.snapshotPath(item.baseHash), join9(repo.root, item.path));
             if (changed) hunks.set(item.path, changed);
           }
         }
@@ -3016,7 +3082,7 @@ ${state2}`;
       const lights = files.map((path) => {
         let modified;
         try {
-          modified = statSync4(join8(repo.root, path)).mtimeMs;
+          modified = statSync4(join9(repo.root, path)).mtimeMs;
           deletedAt.delete(path);
         } catch {
           modified = deletedAt.get(path) ?? now;
@@ -3592,11 +3658,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const sleep2 = (ms) => new Promise((resolve5) => setTimeout(resolve5, ms));
   const digest = (text2) => createHash5("sha1").update(text2).digest("base64url");
   const readOwn = (path) => {
-    const full = join8(repo.root, path);
+    const full = join9(repo.root, path);
     try {
       const stat = lstatSync2(full);
       if (!stat.isFile()) return { error: "not a regular file" };
-      if (stat.size > LIMITS.maxCodeBytes) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
+      if (stat.size > (isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxCodeBytes)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
       const text2 = readFileSync6(full, "utf8");
       return text2.includes("\0") ? { error: "a binary file" } : { text: text2 };
     } catch (error) {
@@ -3619,7 +3685,25 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (await isUnmerged(repo.root, request2.path)) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = await baseCommit(repo.root) ?? "";
     const before = base ? await fileAt(repo.root, base, request2.path) : null;
+    const sent = disk.text !== null && disk.text.length > LIMITS.maxCodeBytes && lineEnds(disk.text) === "crlf" ? toLf(disk.text) : disk.text;
     const status3 = disk.text === null ? "deleted" : before === null ? "added" : "modified";
+    const whole = async (text2, under = []) => {
+      const bytes = Buffer.byteLength(text2);
+      const below = under.reduce((sum, version2) => sum + Buffer.byteLength(version2), 0);
+      if (bytes <= LIMITS.maxCodeBytes && below <= LIMITS.maxUnderBytes) return { ok: true, status: status3, base, text: text2, ...under.length ? { under } : {} };
+      const tooLarge = { error: `${me}'s ${request2.path} is too large (${Math.round(Math.max(bytes, below) / 1024)} KB)` };
+      if (!isLockFile(request2.path) || !request2.have || !base) return tooLarge;
+      const from2 = await commonBase(repo.root, request2.have, base) ?? base;
+      const hash = snapshotHash([...under, text2].join("\0"));
+      const key3 = `${from2}|${request2.path}|${hash}`;
+      if (lastPacked?.key !== key3) lastPacked = { key: key3, text: lockAt(from2, request2.path).then((start) => pack(start ?? "", [...under, text2])) };
+      const packed = await lastPacked.text.catch((error) => {
+        lastPacked = null;
+        throw error;
+      });
+      if (packed.length > LIMITS.maxCodeBytes) return { error: `${tooLarge.error}, and so is what changed in it` };
+      return { ok: true, status: status3, base, text: packed, delta: { from: from2, hash } };
+    };
     if (request2.want === "adopt") {
       if (disk.text === null && !request2.gone) return send({ error: `${me} deleted ${request2.path}: there is nothing to build on` });
       const all = stack.adopted(own.branch);
@@ -3634,10 +3718,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const silent = within(request2.path).find((on) => peers.get(on.clientId)?.code !== true);
       if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
       const under = item ? stack.versions(item.under, item.baseHash) : [];
-      if (!under || under.reduce((sum, version2) => sum + Buffer.byteLength(version2), 0) > LIMITS.maxUnderBytes) return send({ error: `${me} cannot say whose lines are whose in ${request2.path}: take it once the work it is built on is on main` });
+      if (!under || !isLockFile(request2.path) && under.reduce((sum, version2) => sum + Buffer.byteLength(version2), 0) > LIMITS.maxUnderBytes) return send({ error: `${me} cannot say whose lines are whose in ${request2.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
-      stack.serve(own.branch, from, user, request2.path, disk.text ?? GONE, item ? [...item.under, item.baseHash] : []);
-      return send({ ok: true, status: status3, base, text: disk.text ?? "", stack: true, ...under.length ? { under } : {} });
+      const answer = await whole(sent ?? "", under);
+      if (answer.ok) stack.serve(own.branch, from, user, request2.path, sent ?? GONE, item ? [...item.under, item.baseHash] : []);
+      return send({ ...answer, stack: true });
     }
     if (request2.want === "symbol") {
       if (disk.text === null) return send({ error: `${me} deleted ${request2.path}` });
@@ -3654,13 +3739,25 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const taken = status3 === "added" ? stack.adopted(own.branch).find((item) => item.path === request2.path) : void 0;
     const snapshot = taken ? stack.snapshot(taken.baseHash) : null;
     if (request2.want === "diff" && (status3 === "modified" || taken && snapshot && snapshot !== GONE)) {
-      const diff2 = taken ? await diffBetween(repo.root, stack.snapshotPath(taken.baseHash), join8(repo.root, request2.path), request2.path) : await fileDiff(repo.root, ownBase ?? base, request2.path) ?? "";
+      const diff2 = taken ? await diffBetween(repo.root, stack.snapshotPath(taken.baseHash), join9(repo.root, request2.path), request2.path) : await fileDiff(repo.root, ownBase ?? base, request2.path) ?? "";
       const cut = Buffer.byteLength(diff2) > LIMITS.maxCodeBytes;
       return send({ ok: true, status: "modified", base, text: cut ? diff2.slice(0, LIMITS.maxCodeBytes / 4) : diff2, truncated: cut });
     }
-    send({ ok: true, status: status3, base, text: disk.text ?? "" });
+    send(await whole(sent ?? ""));
   };
-  const askCode = (peer, path, symbol, want) => {
+  const rebuilt = async (peer, path, { delta, ...answer }) => {
+    try {
+      const versions = unpack(await lockAt(delta?.from ?? "", path) ?? "", answer.text);
+      if (snapshotHash(versions.join("\0")) !== delta?.hash) throw new Error("not the text that was sent");
+      const text2 = versions.pop();
+      return { ...answer, text: text2, ...versions.length ? { under: versions } : {} };
+    } catch (error) {
+      log(`could not rebuild ${peer.user}'s ${path}: ${String(error)}`);
+      return { ...answer, ok: false, text: "", error: `${peer.user}'s ${path} is too large to be sent whole, and what changed in it does not apply to main as this checkout knows it: git fetch` };
+    }
+  };
+  const askCode = (peer, path, symbol, want, toMerge = want === "adopt") => {
+    const have = toMerge && isLockFile(path) ? ownFork : null;
     const id = randomBytes(12).toString("base64url");
     const failed = (error) => {
       const answer = { id, ok: false, error, path, symbol, status: "modified", base: "", text: "", lines: null, truncated: false };
@@ -3670,7 +3767,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!peer.code) return Promise.resolve(failed(`${peer.user} has not switched on code sharing for their checkout`));
     if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
     if ((quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
-    if (!relay?.send({ t: "code-request", to: peer.clientId, id, path, symbol, want, ...want === "adopt" ? { gone: true, stack: true } : {} })) return Promise.resolve(failed("not connected to the relay"));
+    if (!relay?.send({ t: "code-request", to: peer.clientId, id, path, symbol, want, ...want === "adopt" ? { gone: true, stack: true } : {}, ...have ? { have } : {} })) return Promise.resolve(failed("not connected to the relay"));
     return new Promise((resolve5) => {
       const timer = setTimeout(() => {
         awaitingCode.delete(id);
@@ -3682,7 +3779,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         done: (answer) => {
           clearTimeout(timer);
           awaitingCode.delete(id);
-          resolve5(answer);
+          resolve5(have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer);
         }
       });
     });
@@ -3721,7 +3818,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const flight = `${key3}|${light.touchedAt}`;
     const asked = fetching.get(flight);
     if (asked) return asked;
-    const asking = askCode(peer, light.path, "", "text").then((answer) => {
+    const asking = askCode(peer, light.path, "", "text", true).then((answer) => {
       fetching.delete(flight);
       if (answer.ok) missed.get(peer.clientId)?.delete(light.path);
       else {
@@ -3739,6 +3836,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
         theirVersions.delete(key3);
         if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value);
         theirVersions.set(key3, { touchedAt: light.touchedAt, reply: answer, at: Date.now() });
+        let bytes = [...theirVersions.values()].reduce((sum, { reply: reply2 }) => sum + reply2.text.length, 0);
+        for (const [old, { reply: reply2 }] of theirVersions) {
+          if (bytes <= MAX_THEIR_BYTES) break;
+          bytes -= reply2.text.length;
+          theirVersions.delete(old);
+        }
       }
       return answer;
     });
@@ -3769,11 +3872,21 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (hash === GONE_HASH) return null;
     return stack.snapshot(hash) ?? void 0;
   };
+  const lockAt = (commit, path) => {
+    const key3 = `${commit}|${path}`;
+    if (lastLock?.key === key3) return lastLock.text;
+    const text2 = fileAt(repo.root, commit, path);
+    lastLock = { key: key3, text: text2 };
+    void text2.then((found) => {
+      if (found === null && lastLock?.key === key3) lastLock = null;
+    });
+    return text2;
+  };
   const toLf = (text2) => text2?.replace(/\r\n/g, "\n") ?? null;
   const sameText = (base, theirs) => toLf(base) === (theirs.status === "deleted" ? null : toLf(theirs.text));
   const startOf = (path) => {
     let asked;
-    return () => asked ??= baseCommit(repo.root).then(async (ours) => ({ ours, text: ours ? await fileAt(repo.root, ours, path) : null }));
+    return () => asked ??= baseCommit(repo.root).then(async (ours) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : fileAt(repo.root, ours, path)) : null }));
   };
   const sharedBase = async (path, theirs, peer, startHere = startOf(path)) => {
     const snapshot = sharedSnapshot(path, peer);
@@ -3785,15 +3898,19 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const start = await fileAt(repo.root, from, path);
     const to = from === ours ? await headCommit(repo.root) ?? ours : ours;
     const range = `${from}..${to}|${path}`;
+    const size2 = Math.max(start?.length ?? 0, theirs.text.length);
+    const large = size2 > LIMITS.maxCodeBytes;
     let steps = fileStepsOf.get(range);
     if (!steps) {
       if (fileStepsOf.size >= MAX_FILE_STEPS) fileStepsOf.delete(fileStepsOf.keys().next().value);
-      fileStepsOf.set(range, steps = fileSteps(repo.root, from, to, path));
+      fileStepsOf.set(range, steps = fileSteps(repo.root, from, to, path, large ? Math.max(1, Math.floor(MAX_STEPS_BYTES / size2) - 1) : void 0));
+      if (large) void steps.finally(() => fileStepsOf.delete(range));
     }
     const text2 = theirs.status === "deleted" ? null : toLf(theirs.text);
     let base = start;
     for (const { commit, before, after } of await steps) {
       const key3 = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
+      if (large) await new Promise(setImmediate);
       if (!seenIn.has(key3) && !carries(toLf(before), toLf(after), text2)) continue;
       seenIn.add(key3);
       if (base === before || base === null || before === null || after === null) base = after;
@@ -3831,12 +3948,19 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const runTrials = async (path, afterOwnEdit = false) => {
     const mine = readOwn(path);
-    if ("error" in mine) return;
     const start = startOf(path);
+    const untried = (peer, why) => {
+      const key3 = `${peer.clientId}|${path}`;
+      if (isLockFile(path) && isBinary(why)) {
+        if (!toldTrial.has(key3)) addNotice(`trial|${key3}|${++trialSeq}`, noteUntried(path, peer.user, why), true);
+        toldTrial.set(key3, 1);
+      } else if (isBinary(why) || why.includes("too large")) addNotice(`untried|${key3}`, noteUntried(path, peer.user, why), isLockFile(path));
+    };
     const tryOne = async ({ peer, light }) => {
       const key3 = `${peer.clientId}|${path}`;
+      if ("error" in mine) return untried(peer, `your ${path} is ${mine.error}`);
       const theirs = await theirVersion(peer, light);
-      if (!theirs.ok) return;
+      if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? "theirs is a binary file" : theirs.error.includes("too large") ? "theirs is too large" : "");
       const shared2 = sharedSnapshot(path, peer);
       const state2 = `${digest(mine.text ?? "\0")}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${ownFork}`;
       if (triedAt.get(key3) === state2) return;
@@ -4140,9 +4264,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!path || path.startsWith("/") || path.includes("\\") || path.split("/").some((part) => part === "" || part === "." || part === "..")) return "is not a path inside this repository";
     if (NEVER_ADOPTED.test(path)) return "is a hidden file or one an agent reads as instructions: coop never writes those from another machine";
     if (secretFile(path)) return "looks like it holds secrets: coop never writes it";
-    if (repoRelative(repo, join8(repo.root, path)) !== path) return "leads out of this repository through a link";
+    if (repoRelative(repo, join9(repo.root, path)) !== path) return "leads out of this repository through a link";
     try {
-      if (!lstatSync2(join8(repo.root, path)).isFile()) return "is not a regular file here";
+      if (!lstatSync2(join9(repo.root, path)).isFile()) return "is not a regular file here";
     } catch {
     }
     return null;
@@ -4168,11 +4292,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const settleLanded = async (branch, fork) => {
     const done = [];
     for (const item of stack.adopted(branch)) {
-      if (!item.fork || item.fork === fork) continue;
+      const key3 = `${fork}|${item.baseHash}`;
+      if (!item.fork || item.fork === fork || notLanded.get(item.path) === key3) continue;
       const versions = stack.versions(item.under, item.baseHash);
       if (versions === null) continue;
       const share = landedShare(await fileAt(repo.root, item.fork, item.path), versions, await fileAt(repo.root, fork, item.path));
       if (share >= LANDED) done.push(item);
+      else notLanded.set(item.path, key3);
     }
     if (done.length === 0) return;
     stack.settle(branch, done);
@@ -4442,7 +4568,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const item = theirs.get(path);
       const disk = readOwn(path);
       if (!item || "error" in disk || disk.text === null || snapshotHash(disk.text) === item.baseHash) continue;
-      const changed = await diffBetween(repo.root, stack.snapshotPath(item.baseHash), join8(repo.root, path), path);
+      const changed = await diffBetween(repo.root, stack.snapshotPath(item.baseHash), join9(repo.root, path), path);
       if (changed) parts.push(stat ? ` ${path} (a new file of ${item.user}'s, changed here)
 ` : changed);
     }
@@ -4491,7 +4617,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     for (const own2 of [false, true]) {
       const [users, sources, side] = own2 ? [mine, brought, head2] : [brought, mine, theirs];
       const before = /* @__PURE__ */ new Map();
-      const gone = new Set([...sources].filter((path) => !existsSync2(join8(repo.root, path))));
+      const gone = new Set([...sources].filter((path) => !existsSync2(join9(repo.root, path))));
       for (const path of [...users].slice(0, MAX_MERGED_READ)) {
         const file = readOwn(path);
         if ("error" in file || file.text === null) continue;
@@ -4574,7 +4700,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (landed.length === 0) {
       return result({ status: "waiting", files, error: `none of the work this branch shares with ${[...new Set(known.map((item) => item.user))].join(", ")} is on ${name} yet` });
     }
-    const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join8(stateDir(repo), "restack.index"));
+    const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join9(stateDir(repo), "restack.index"));
     if (!base) return refuse("could not write the merge base (see the daemon log)", { onto: name, files });
     const merged = await gitResult(repo.root, ["merge-tree", "--write-tree", `--merge-base=${base}`, head2, theirs], { timeoutMs: 6e4 });
     const tree = merged.stdout.split("\n")[0]?.trim() ?? "";
@@ -4883,7 +5009,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     http.listen(0, "127.0.0.1", () => resolve5());
   });
   const state = { pid: process.pid, port: http.address().port, secret, build: BUILD, root: place };
-  writeFileSync4(statePath(repo), JSON.stringify(state), { mode: 384 });
+  writeFileSync5(statePath(repo), JSON.stringify(state), { mode: 384 });
   log(`daemon ${BUILD} up on port ${state.port} for ${repo.root} (started by ${origin === "start" ? "a session starting" : `a ${origin}`})`);
   void findGit();
   recall();

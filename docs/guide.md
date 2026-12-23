@@ -206,7 +206,7 @@ Knowing that a teammate is changing a function does not tell you what they wrote
 What a sharing checkout gives, and to whom:
 
 - only on request, to a checkout in the same room, through the relay, which passes the text on and stores none of it;
-- only files it has changed against `main`, as they are on disk at that moment: never the rest of the repository, never a file over 200 KB, a binary file, a symbolic link, a file with merge conflicts not resolved yet, or a file whose name says it holds secrets (the list is below);
+- only files it has changed against `main`, as they are on disk at that moment: never the rest of the repository, never a file over 200 KB (of a lock file up to 8 MB, only the lines changed since a commit of `main` that both checkouts have), a binary file, a symbolic link, a file with merge conflicts not resolved yet, or a file whose name says it holds secrets (the list is below);
 - every answer is written to that checkout's own log (`.git/coop/daemon.log`).
 
 A file's name says it holds secrets, in capitals or not, when it is one of these:
@@ -235,7 +235,9 @@ Limits worth knowing:
 - When both changes need the same line (two new parameters in a one-line signature), no placement merges. co-op says so before the merge instead of after, and names the way out: [build one change on top of the other](#building-on-a-teammates-unmerged-work).
 - It is a textual merge, the one git does. Two changes that merge and still break each other are caught in one case only: [a name one side removes or renames and the other side's code uses](#a-merge-that-is-clean-and-does-not-build).
 - The trial is between working trees, including what is not committed yet. If her branch left `main` at a commit your clone has not fetched, your own base is used, and a conflict may be reported that a fetch would dissolve.
-- Whole files travel, at most when her copy changes, and a checkout may ask 600 times an hour. Her version of a file is asked for when an agent here reads that file, as well as when it edits it, so that over a slow link the trial is ready at the edit. A file she changed that no agent here opens is not asked for.
+- A file that cannot be compared is said not to be, once, to an agent that changed it too: one over 200 KB, or a binary one. A binary lock file (`bun.lockb`) that both sides changed is said to conflict: whoever merges second takes `main`'s and installs again.
+- A lock file over 200 KB is compared, and taken by `coop adopt`, when it is at most 8 MB and what changed in it fits in 200 KB compressed, which is well over a thousand packages. Both checkouts and the relay need a co-op that knows this; with an older one the file is said not to be compared. An edit an agent makes in such a file by hand is tried after it is made, not before.
+- Whole files travel, at most when her copy changes, and a checkout may ask 3,000 times an hour. Her version of a file is asked for when an agent here reads that file, as well as when it edits it, so that over a slow link the trial is ready at the edit. A file she changed that no agent here opens is not asked for.
 
 ## Building on a teammate's unmerged work
 
