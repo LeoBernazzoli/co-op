@@ -635,6 +635,7 @@ co-op remembers the exact text it took. From then on:
 - **Your own change can still be reviewed alone.** The working tree now holds his work too, and `git diff` shows both. `coop diff` shows what your branch changes without it (`--stat` for the summary), and lists your new files that git does not track yet.
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. His agent is told, once, that his branch is the one to merge first; yours is told to say in its final answer that the branch now depends on his.
 - **When his version moves**, the one who built on it is told whether it still merges, and `coop adopt` again takes the new version, merged with what was changed since.
+- **Edits are tried as `coop restack` will merge them.** A third teammate's version of a file you built on is compared starting from the version you took, not from `main`: next to a line that was changed below you, the two can give different answers.
 
 An agent is offered this only where it applies, and then as the thing to do. co-op looks at how the edit collides with the teammate's version:
 

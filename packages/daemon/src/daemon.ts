@@ -2013,8 +2013,24 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return Promise.race([look().catch((error) => log(`could not tell what of teammates' work is on main: ${String(error)}`)), deadline]);
   };
 
-  const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path)): Promise<Trial> =>
-    trialMerge(mine, await sharedBase(path, theirs, peer, start), theirs.status === 'deleted' ? null : theirs.text);
+  /**
+   * What a merge with a teammate's version starts from. On a file built on a third one's, `coop restack` will take
+   * that version as the base (#173), against a main with both in it: so does the trial, where the two merge.
+   */
+  const sidesOf = async (path: string, theirs: CodeReply, peer: Presence, start = startOf(path)): Promise<{ base: string | null; theirs: string | null }> => {
+    const base = await sharedBase(path, theirs, peer, start);
+    const text = theirs.status === 'deleted' ? null : theirs.text;
+    const item = stack.adopted(own.branch).find((entry) => entry.path === path);
+    const below = item && item.hash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
+    if (below === null || base === null || text === null || base === below || text === base || sharedSnapshot(path, peer) !== undefined) return { base, theirs: text };
+    const both = await mergeFile(below, base, text);
+    return both.conflicts ? { base, theirs: text } : { base: below, theirs: both.merged };
+  };
+
+  const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path)): Promise<Trial> => {
+    const sides = await sidesOf(path, theirs, peer, start);
+    return trialMerge(mine, sides.base, sides.theirs);
+  };
 
   const conflictCount = (trial: Trial): number => (trial.whole ? 1 : trial.conflicts.length);
 
@@ -2051,7 +2067,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? 'theirs is a binary file' : theirs.error.includes('too large') ? 'theirs is too large' : '');
       const shared = sharedSnapshot(path, peer);
       const text = digest(mine.text ?? '\0');
-      const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${ownFork}`;
+      const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${stack.adopted(own.branch).find((item) => item.path === path)?.baseHash ?? ''}|${ownFork}`;
       if (triedAt.get(key) === state) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       triedAt.set(key, state);
@@ -2369,8 +2385,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         let rewrite: EditForecast['rewrite'];
         if (!after.whole && after.conflicts.length > before.conflicts.length && theirs.status !== 'deleted') {
           // A file both sides created never merges, wherever its lines are put.
-          const base = await sharedBase(path, theirs, peer, start);
-          rewrite = base === null || next === null ? 'mine' : await collision(next, base, theirs.text).catch(() => undefined);
+          const sides = await sidesOf(path, theirs, peer, start);
+          rewrite = sides.base === null || next === null ? 'mine' : await collision(next, sides.base, sides.theirs ?? '').catch(() => undefined);
         }
         forecasts.set(peer.clientId, {
           from: digest(mine.text ?? '\0'),

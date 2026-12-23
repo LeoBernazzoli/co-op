@@ -934,7 +934,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+9954fb404b" : "dev";
+var BUILD = true ? "1.4.0+ff4cc331cf" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4504,7 +4504,19 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
     return Promise.race([look().catch((error) => log(`could not tell what of teammates' work is on main: ${String(error)}`)), deadline]);
   };
-  const tryMerge = async (path, mine, theirs, peer, start = startOf(path)) => trialMerge(mine, await sharedBase(path, theirs, peer, start), theirs.status === "deleted" ? null : theirs.text);
+  const sidesOf = async (path, theirs, peer, start = startOf(path)) => {
+    const base = await sharedBase(path, theirs, peer, start);
+    const text2 = theirs.status === "deleted" ? null : theirs.text;
+    const item = stack.adopted(own.branch).find((entry) => entry.path === path);
+    const below = item && item.hash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
+    if (below === null || base === null || text2 === null || base === below || text2 === base || sharedSnapshot(path, peer) !== void 0) return { base, theirs: text2 };
+    const both = await mergeFile(below, base, text2);
+    return both.conflicts ? { base, theirs: text2 } : { base: below, theirs: both.merged };
+  };
+  const tryMerge = async (path, mine, theirs, peer, start = startOf(path)) => {
+    const sides = await sidesOf(path, theirs, peer, start);
+    return trialMerge(mine, sides.base, sides.theirs);
+  };
   const conflictCount = (trial) => trial.whole ? 1 : trial.conflicts.length;
   const located = (path, conflicts) => {
     code?.refresh(path);
@@ -4528,7 +4540,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? "theirs is a binary file" : theirs.error.includes("too large") ? "theirs is too large" : "");
       const shared2 = sharedSnapshot(path, peer);
       const text2 = digest(mine.text ?? "\0");
-      const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${ownFork}`;
+      const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${stack.adopted(own.branch).find((item) => item.path === path)?.baseHash ?? ""}|${ownFork}`;
       if (triedAt.get(key3) === state2) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       triedAt.set(key3, state2);
@@ -4781,8 +4793,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join("\n")));
         let rewrite;
         if (!after.whole && after.conflicts.length > before.conflicts.length && theirs.status !== "deleted") {
-          const base = await sharedBase(path, theirs, peer, start);
-          rewrite = base === null || next === null ? "mine" : await collision(next, base, theirs.text).catch(() => void 0);
+          const sides = await sidesOf(path, theirs, peer, start);
+          rewrite = sides.base === null || next === null ? "mine" : await collision(next, sides.base, sides.theirs ?? "").catch(() => void 0);
         }
         forecasts.set(peer.clientId, {
           from: digest(mine.text ?? "\0"),

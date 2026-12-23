@@ -203,7 +203,7 @@ test('coop adopt that leaves out a file here from another teammate: it names the
   });
 });
 
-test('an edit on top of a teammate\'s version that would conflict with a third one once restacked is stopped', { todo: 'the trial merge takes main as the base, coop restack takes the version that was built on: next to a line the teammate below changed, the trial is clean and the restack is not' }, async () => {
+test('an edit on top of a teammate\'s version that would conflict with a third one once restacked is stopped', async () => {
   const before = 'one()\ntwo()\n\nlast()\nend()\n';
   await team({ 'src/a.ts': before }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
     await wrote(bob, { 'src/a.ts': before.replace('two()', 'two(2)') }, [ann]);
