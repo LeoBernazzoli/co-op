@@ -85,3 +85,25 @@ test('the line git shows above a change never leaves the machine: at most a decl
   assert.ok(rows.some((row) => row.user === 'bob' && row.lights.includes('config.env')), "the relay has bob's lights");
   for (const row of rows) assert.doesNotMatch(row.lights, SECRETS, 'and nothing of the files in them');
 });
+
+test('a plan shared before is taken back once a session starts with sharing plans off, and no new one goes out', async () => {
+  await alice.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: '# Quiet plan\nchange src/db.py' } });
+  await waitFor(async () => (await bob.who()).plans.some((plan) => /Quiet plan/.test(plan.text)), { what: "bob to get alice's plan" });
+
+  const quiet = developer('alice', alice.clone, relay, TOKEN, { COOP_SHARE_PLAN: 'false' });
+  await quiet.hook('SessionStart', { session: 'quiet' });
+  await waitFor(async () => (await bob.who()).plans.length === 0, { what: 'the plan to leave the board' });
+  assert.doesNotMatch((await quiet.coop('status')).stdout, /yours is shared/);
+
+  await quiet.hook('PreToolUse', { session: 'quiet', tool: 'ExitPlanMode', toolInput: { plan: '# Second plan\nchange src/help.ts' } });
+  // Sent after the plan would have been, on the same link.
+  assert.equal((await quiet.coop('msg', 'send', 'bob', 'after the plan')).code, 0);
+  await waitFor(async () => (await bob.who()).notes.some((note) => note.text === 'after the plan'), { what: "alice's note" });
+  assert.deepEqual((await bob.who()).plans, []);
+
+  // What the relay kept is what someone who connects only now is given.
+  const db = new DatabaseSync(join(world.dir, 'relay.db'), { readOnly: true });
+  const rows = JSON.stringify(db.prepare('SELECT * FROM plan').all());
+  db.close();
+  assert.doesNotMatch(rows, /Quiet plan|Second plan|db\.py|help\.ts/);
+});
