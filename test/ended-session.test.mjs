@@ -106,8 +106,10 @@ test('the daemon has stopped too: bob is told she is offline, and the next sessi
   assert.equal(denied(first), '', 'nothing to try the edit against');
   assert.match(context(first), /alice \(branch feat\/alice, .*offline now\); changing: `Toolbar`\. Your copy does not include their work; keep this edit narrow/);
 
-  assert.doesNotMatch(await aliceReturns('alice-2'), /your branch changes/, 'bob is there: the trial merge will tell');
-  assert.match((await stop(alice, 'alice-2')).json.reason, CONFLICT);
+  const atPrompt = await aliceReturns('alice-2');
+  assert.doesNotMatch(atPrompt, /your branch changes/, 'bob is there: the trial merge will tell');
+  // Said once: at the prompt when the trial is over by then, else at the end of the turn.
+  assert.match(atPrompt + ((await stop(alice, 'alice-2')).json?.reason ?? ''), CONFLICT);
 });
 
 test('both have gone by the time the next session starts: it is told which file both branches change', async () => {
