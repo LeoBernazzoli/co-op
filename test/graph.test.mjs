@@ -585,6 +585,24 @@ test('tsconfig: a relative extends is followed, the child wins, and a file takes
   assert.deepEqual(loadAliases(root), { ...aliases, nested: [] });
 });
 
+test('tsconfig: one that only references others takes the paths of the first beside it that has them (#217)', (t) => {
+  const paths = '"compilerOptions": { "paths": { "@/*": ["./src/*"] } }';
+  const app = { 'web/src/money.ts': '', 'web/tsconfig.node.json': '{}', 'web/tsconfig.app.json': `{ ${paths} }` };
+  const references = '"references": [{ "path": "../lib" }, { "path": "./gone.json" }, { "path": "./tsconfig.node.json" }, { "path": "./tsconfig.app.json" }]';
+  const money = (files) => {
+    const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    return resolveAmong('web/src/a.ts', '@/money', new Set(Object.keys(files)), loadAliases(root, Object.keys(files)));
+  };
+  assert.equal(money({ ...app, 'web/tsconfig.json': `{ "files": [], ${references} }` }), 'web/src/money.ts');
+  assert.equal(money({ ...app, 'web/tsconfig.json': `{ "compilerOptions": { "baseUrl": "." }, ${references} }` }), null, 'its own come first');
+  assert.equal(money({ ...app, 'web/tsconfig.json': '{ "references": [{ "path": "../lib/tsconfig.json" }] }', 'lib/tsconfig.json': `{ ${paths} }` }), null, 'one of another folder is for the files there');
+});
+
 const GO = {
   'go.mod': 'module example.com/shed // ours\n\ngo 1.24\n',
   'stock/ledger.go': [
