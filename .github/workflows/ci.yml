@@ -2,7 +2,8 @@ name: ci
 
 # Pull requests run on Linux only, so their checks answer in about a minute.
 # macOS and Windows runners are slower to start and to run: they run after a
-# merge to main and every Monday, and never block a pull request.
+# merge to main and every Monday, and never block a pull request. A branch that was
+# run by hand and merged as it was is not run again on main: the files are the same.
 # The test files are divided over several machines (parts), and each machine
 # runs a few at once. By hand on a branch: `gh workflow run ci.yml --ref <branch>`.
 
@@ -22,7 +23,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  tried:
+    name: were these files tried on their branch
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      green: ${{ steps.look.outputs.green }}
+    steps:
+      # No answer counts as no: the tests run.
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ github.event.head_commit.tree_id }}
+        run: |
+          trees=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=30" --jq '.workflow_runs[].head_commit.tree_id') || trees=
+          if [ -n "$TREE" ] && grep -qxF "$TREE" <<< "$trees"; then echo "green=true" >> "$GITHUB_OUTPUT"; echo "$TREE passed on every system already"; fi
+
   part:
+    needs: tried
+    if: ${{ !cancelled() && needs.tried.outputs.green != 'true' }}
     name: ${{ matrix.os }} ${{ matrix.node }}, part ${{ matrix.part }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
