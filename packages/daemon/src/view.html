@@ -648,7 +648,8 @@ function renderSide() {
       box.append(h('div', { class: 'sub' }, 'Decided'));
       for (const d of decided) box.append(decisionItem(d, false));
     }
-    if (full) {
+    if (full?.none) box.append(h('div', { class: 'meta' }, 'The code graph has nothing on this.'));
+    else if (full) {
       for (const [title, ids] of [['Uses', full.uses], ['Used by', full.usedBy]]) {
         if (!ids.length) continue;
         box.append(h('div', { class: 'sub' }, `${title} (${ids.length})`), h('ul', { class: 'list' }, ids.map((id) => h('li', {}, nodeLink(id)))));
@@ -708,8 +709,10 @@ async function select(id) {
   if (id === null || !state.graph.available) return;
   try {
     const report = await api(`/graph?q=${encodeURIComponent(id)}`);
-    if (selected === id && report.node) { detail = report.node; renderSide(); }
-  } catch {}
+    // A path the graph does not know can find another file that ends the same way.
+    if (selected === id) detail = report.node?.id === id ? report.node : { id, none: true };
+  } catch { if (selected === id) detail = { id, none: true }; }
+  if (selected === id) renderSide();
 }
 
 let searchTimer = 0;
@@ -722,7 +725,7 @@ async function search(q) {
   if ($('search').value.trim() !== q.trim()) return;
   box.hidden = false;
   if (!report.available) box.replaceChildren(h('div', { class: 'none' }, report.loading ? 'The code graph is still being read.' : 'The code graph is off for this checkout.'));
-  else if (report.matches.length === 0) box.replaceChildren(h('div', { class: 'none' }, 'Nothing with that name in the code graph, which reads TypeScript and JavaScript files. Type a path, a name, or path#Name.'));
+  else if (report.matches.length === 0) box.replaceChildren(h('div', { class: 'none' }, 'Nothing with that name in the code graph, which reads TypeScript, JavaScript, Python, Go, Java, C# and Rust files. Type a path, a name, or path#Name.'));
   else box.replaceChildren(...report.matches.map((id) => h('button', { onclick: () => { hideResults(); $('search').value = ''; select(id); } }, id)));
 }
 $('search').addEventListener('input', (event) => {
