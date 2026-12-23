@@ -408,7 +408,7 @@ export interface MergeCheckReport {
   /** Why nothing was tried, when nothing was. */
   note?: string;
   files: MergeCheckFile[];
-  /** Files not tried because there are too many. */
+  /** Files that merge cleanly and are not in `files`, because there are too many. */
   left?: number;
 }
 
@@ -2792,7 +2792,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const wanted = only.trim().replace(/^\.\//, '');
     const paths = own.lights.filter((light) => light.kind === 'edit' && (!wanted || light.path === wanted)).map((light) => light.path);
     const files: MergeCheckFile[] = [];
-    let left = 0;
     for (const path of paths) {
       const start = startOf(path);
       const check = async ({ peer, light }: { peer: Presence; light: Light }): Promise<MergeCheckFile> => {
@@ -2804,12 +2803,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const trial = await tryMerge(path, mine.text, theirs, peer, start);
         return { path, user: fromName(peer), ...(trial.whole ? { whole: trial.whole } : {}), conflicts: located(path, trial.conflicts) };
       };
-      const asked = sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId));
-      const now = asked.slice(0, MAX_GRAPH_LIST - files.length);
-      left += asked.length - now.length;
-      files.push(...(await Promise.all(now.map(check))));
+      files.push(...(await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check))));
     }
-    if (files.length > 0) return { files, ...(left ? { left } : {}) };
+    const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
+    if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...(unlisted.size ? { left: unlisted.size } : {}) };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : 'you have no unmerged changes', files };
     const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === 'edit' && paths.includes(light.path)));
     return {
@@ -3045,6 +3042,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, '')).filter(Boolean))];
     const first = paths[0];
     if (all ? !from || first : !first) return fail('say which file: coop adopt <file> --from <user>, or all of theirs: coop adopt --all --from <user>');
+    if (paths.length > LIMITS.maxAdopted) return fail(`that is more than ${LIMITS.maxAdopted} files: name fewer`);
     await rescan();
     const branch = own.branch;
     if (own.rebasing) return fail(duringRebase(branch));
@@ -3094,7 +3092,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           continue;
         }
         if (got.size >= LIMITS.maxAdopted) {
-          return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: name the ones you need` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
+          return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
         }
         const reply = await askCode(peer, path, '', 'adopt');
         if (!reply.ok && named) return fail(`${path}: ${reply.error}`, who);
@@ -3840,7 +3838,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           reply(res, await mergeCheck(String(body.path ?? ''), whose(body.from)));
         } else if (route === 'POST /adopt') {
           const body = JSON.parse(await readBody(req)) as { paths?: unknown; from?: unknown; deps?: unknown; drop?: unknown; all?: unknown };
-          const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path): path is string => typeof path === 'string').slice(0, LIMITS.maxAdopted);
+          const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path): path is string => typeof path === 'string');
           reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt(paths, whose(body.from), body.deps !== false, body.all === true));
         } else if (route === 'POST /restack') {
           const body = JSON.parse(await readBody(req)) as { onto?: unknown; landed?: unknown; whose?: unknown };

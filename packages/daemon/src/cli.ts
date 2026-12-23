@@ -596,7 +596,7 @@ async function show(args: string[]): Promise<void> {
 async function mergeCheck(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from'], ['--json']);
   const json = flags.has('--json');
-  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: await nodeHere(rest[0] ?? ''), from: flags.get('--from') ?? '' }, 30_000);
+  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: await nodeHere(rest[0] ?? ''), from: flags.get('--from') ?? '' }, 90_000);
   if (json) {
     console.log(JSON.stringify(r));
     return;
@@ -626,7 +626,7 @@ async function mergeCheck(args: string[]): Promise<void> {
       });
     }
   }
-  if (r.left) lines.push('', `${r.left} more not tried: name a file (coop merge-check <file>), or a teammate (--from <user>).`);
+  if (r.left) lines.push(`and ${r.left} more merge cleanly`);
   if (conflicting) lines.push('', `${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   console.log(lines.join('\n'));
 }
