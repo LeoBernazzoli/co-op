@@ -76,56 +76,61 @@ How it is measured, every number and every raw report: [bench/README.md](bench/R
 
 ## Set it up
 
-You need Node.js 22.13 or newer and git 2.40 or newer, on macOS, Linux or Windows. Setting it up takes two steps, and each one is a prompt: copy it into Claude Code and the agent does the work. It asks before a few of the commands, such as the one that starts the relay or the one that writes `.claude/settings.json`: approve them.
+You need Node.js 22.13 or newer and git 2.40 or newer, on macOS, Linux or Windows. One person starts the relay and invites the others; everyone else pastes one prompt and one line. The prompts go into Claude Code, and the agent does the work. It asks before a few of the commands, such as the one that starts the relay or the one that writes `.claude/settings.json`: approve them.
 
 ### 1. Start a relay: one person, once
 
-On a machine your teammates can reach, start Claude Code in your home folder (`cd ~ && claude`), so that it can write `~/co-op-relay` and `~/.coop`, and paste:
+On a machine your teammates can reach (macOS or Linux; [Windows](docs/guide.md#the-relay-as-a-service) takes one more step), start Claude Code in your home folder (`cd ~ && claude`) and paste:
 
 ```text
 Set up a co-op relay for my team on this machine, from https://github.com/LeoBernazzoli/co-op:
 1. Check that Node.js 22.13 or newer and git are installed.
 2. Clone the repository into ~/co-op-relay, then run `npm install && npm run build` there.
-3. Make a team token: 32 random bytes in hex, written to ~/.coop/token, readable only by me (chmod 600). Never print the token.
-4. Start the relay in the background so it keeps running after this session:
-   COOP_TOKEN="$(cat ~/.coop/token)" nohup node ~/co-op-relay/packages/server/dist/coop-server.cjs --host 0.0.0.0 >> ~/.coop/relay.log 2>&1 &
-5. Check ~/.coop/relay.log to see that it is listening on port 7667. If a firewall on this machine refuses incoming connections, tell me the command that opens TCP port 7667 to our network, and run it only if I say so. Then tell me the address my teammates should use: ws://<this machine's address on our network>:7667.
+3. Run `node ~/co-op-relay/packages/server/dist/coop-server.cjs install`. It makes the relay a service of mine that starts again by itself, and prints the address my teammates will use.
+4. If a firewall on this machine refuses incoming connections, tell me the command that opens TCP port 7667 to our network, and run it only if I say so.
+5. Show me what install printed. Do not invite anyone: that prints a secret, so I do it myself.
 ```
 
-Then send your teammates that address, and the token (`cat ~/.coop/token`) by a private channel.
+Then, in a terminal of your own, invite each person, yourself included, with the repositories they work on:
 
-This relay speaks plain WebSocket: the token and any shared code cross the network unencrypted, so keep it on a network you trust (an office network or a VPN). To give it a certificate, see [the guide](docs/guide.md#tls).
+```bash
+node ~/.coop/coop-server.cjs invite maya --repo github.com/acme/shop
+```
+
+It prints one line, which is Maya's key: send it to Maya by a private channel. `people` in place of `invite …` lists who has one, and `remove maya` takes that one back within seconds.
+
+This relay speaks plain WebSocket: the invites and any shared code cross the network unencrypted, so keep it on a network you trust (an office network or a VPN). For a relay on the internet, a [container with a certificate](docs/guide.md#the-relay-in-a-container) is ready to start.
 
 ### 2. Join: everyone, in your repository
 
-In Claude Code, in your clone of the repository, with the relay's address in place of `<relay>`:
+In Claude Code, in your clone of the repository:
 
 ```text
-Connect this repository to my team's co-op relay at <relay>, using https://github.com/LeoBernazzoli/co-op:
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
 1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
 2. Run `claude plugin marketplace add LeoBernazzoli/co-op`.
-3. Run `claude plugin install coop@coop --config server_url=<relay> --config share_code=true`.
+3. Run `claude plugin install coop@coop --config share_code=true`.
 4. In this repository's .claude/settings.json, add "Bash(coop:*)" to permissions.allow. Create the file if it is missing, and keep everything already in it.
-5. Do not ask me for the team token. Tell me to type `/plugin configure coop@coop`, paste the token there and leave the other options empty, then to quit and start Claude Code again, and to ask you for `coop status`: it should say "relay: connected".
+5. Do not ask me for my invite. Tell me to type `/plugin configure coop@coop`, paste the whole line I was given as "Your invite" and leave the other options as they are, then to quit and start Claude Code again, and to ask you for `coop status`: it should say "relay: connected".
 ```
 
-That is all. When the agent runs `coop status` in the new session, you want to see `relay:   connected to <relay>`. If it says `NOT connected`, the same line says why: a wrong token, or a relay it cannot reach. Ask for `coop view` to get the link to the board. Everyone whose clone has the same `origin` lands on the same board.
+That is all. When the agent runs `coop status` in the new session, you want to see `relay:   connected to` and the relay's address. If it says `NOT connected`, the same line says why and what to do. Ask for `coop view` to get the link to the board. Everyone whose clone has the same `origin` lands on the same board.
 
 **You use Codex?** Paste this into Codex instead, in your clone of the repository (macOS or Linux). It asks before it writes outside the repository:
 
 ```text
-Connect this repository to my team's co-op relay at <relay>, using https://github.com/LeoBernazzoli/co-op:
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
 1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
 2. Run `codex plugin marketplace add LeoBernazzoli/co-op`, then `codex plugin add coop@coop`.
 3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
-   { "server_url": "<relay>", "team_token": "PASTE THE TEAM TOKEN HERE", "share_code": true }
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
    If the file is already there, change nothing and tell me.
 4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
    #!/bin/sh
    exec "$(ls -td "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
 5. In this repository, create .codex/rules/coop.rules with this line:
    prefix_rule(pattern=["coop"], decision="allow")
-6. Do not ask me for the team token, and do not open ~/.coop/config.json again. Tell me to paste the token into it with an editor, to quit and start Codex again here, to trust this repository if asked, to open `/hooks` and trust co-op's hooks, and then to ask you for `coop status`: it should say "relay: connected".
+6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to quit and start Codex again here, to trust this repository if asked, to open `/hooks` and trust co-op's hooks, and then to ask you for `coop status`: it should say "relay: connected".
 ```
 
 What each step is for, and what works in Codex and what does not: [the guide](docs/guide.md#codex). The rest of this section is about Claude Code.
@@ -133,7 +138,7 @@ What each step is for, and what works in Codex and what does not: [the guide](do
 Three things to know about this setup:
 
 - **`share_code=true`** lets your teammates' agents read your unfinished version of the files you changed, when they ask for it. The trial merges need it, and so do the numbers above. Leave it out and your files stay on your machine: teammates then see only their paths and the names of the functions you changed.
-- **The token goes into `/plugin configure`, never into a prompt.** A prompt is sent to the model and kept in the conversation. `/plugin configure` stores the token as a secret.
+- **The invite goes into `/plugin configure`, never into a prompt.** A prompt is sent to the model and kept in the conversation. `/plugin configure` stores the invite as a secret.
 - **`Bash(coop:*)`** lets the agent run every `coop` command without asking, `coop adopt` and `coop restack` included. `coop adopt` puts a teammate's unreviewed code in your working tree, uncommitted. `coop restack` makes a merge commit on your branch. Commit `.claude/settings.json` so the whole team has the same rule. Would you rather approve those two yourself? Use the [narrower list](docs/guide.md#which-coop-commands-an-agent-may-run).
 
 <details><summary>Rather type the commands yourself?</summary>
@@ -143,7 +148,8 @@ The relay, on one machine:
 ```bash
 git clone https://github.com/LeoBernazzoli/co-op.git ~/co-op-relay
 cd ~/co-op-relay && npm install && npm run build
-COOP_TOKEN=<team-secret> node packages/server/dist/coop-server.cjs --host 0.0.0.0
+node packages/server/dist/coop-server.cjs install
+node ~/.coop/coop-server.cjs invite <name> --repo <repository-url>
 ```
 
 If that machine has a firewall, open TCP port 7667 to your team's network.
@@ -152,10 +158,10 @@ The plugin, on every machine:
 
 ```bash
 claude plugin marketplace add LeoBernazzoli/co-op
-claude plugin install coop@coop --config server_url=ws://<relay-host>:7667 --config share_code=true
+claude plugin install coop@coop --config share_code=true
 ```
 
-Then `/plugin configure coop@coop` in Claude Code for the token, `{ "permissions": { "allow": ["Bash(coop:*)"] } }` in `.claude/settings.json`, and a new Claude Code session. On the board you are your git `user.name`; add `--config display_name=<name>` to the install to pick another. Every setting is in [the guide](docs/guide.md#settings).
+Then `/plugin configure coop@coop` in Claude Code for the invite, `{ "permissions": { "allow": ["Bash(coop:*)"] } }` in `.claude/settings.json`, and a new Claude Code session. On the board you have the name you were invited under. Every setting is in [the guide](docs/guide.md#settings).
 
 </details>
 
@@ -179,7 +185,7 @@ claude plugin update coop@coop
 
 In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`.
 
-The relay: `cd ~/co-op-relay && git pull && npm install && npm run build`, then stop it and start it again as you did the first time. The [release notes](https://github.com/LeoBernazzoli/co-op/releases) say when that is needed.
+The relay: `cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install`. A relay with one team token, from before 1.4, goes on working: stop it and start it again as you did the first time, or [invite everyone](docs/guide.md#install) and drop the token. The [release notes](https://github.com/LeoBernazzoli/co-op/releases) say when that is needed.
 
 To remove it, run these and quit Claude Code:
 
@@ -190,14 +196,14 @@ claude plugin marketplace remove coop
 
 In Codex: `codex plugin remove coop@coop && codex plugin marketplace remove coop`, then delete the `coop` script, `~/.coop/config.json` and `.codex/rules/coop.rules`.
 
-What is left: `"Bash(coop:*)"` in `.claude/settings.json`, and co-op's own files in `.git/coop/`, which you can delete once your branches are merged. A background process that is still running stops by itself after 30 minutes. On the relay's machine, stop the relay and delete `~/co-op-relay` and `~/.coop`.
+What is left: `"Bash(coop:*)"` in `.claude/settings.json`, and co-op's own files in `.git/coop/`, which you can delete once your branches are merged. A background process that is still running stops by itself after 30 minutes. On the relay's machine, run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`.
 
 ## Privacy, in short
 
 - **What leaves your machine:** your name, file paths and branch names, the names of the functions you changed (TypeScript, JavaScript and Python; of other files, just the path), your plan and task list, your current prompt, decisions and notes. Only to your team's relay. To keep prompts or plans at home, start Claude Code with `COOP_SHARE_PROMPT=false` or `COOP_SHARE_PLAN=false` in its environment.
 - **Your files** stay on your machine unless you switch on code sharing. Even then they travel only when a teammate's checkout asks, and the relay passes them on without storing them. Files whose names say they hold secrets never travel: `.env*` and `*.env`, keys, Terraform values and state, `*secret*`, `*credential*`, whatever is not source code in a `secrets/` or `credentials/` folder ([the full list](docs/guide.md#unmerged-code-on-request)). co-op looks at the name only: a password inside another file you changed travels with it.
-- **The token is the key.** Whoever has it sees the board, can read your changed files if you share them, and can put notes in front of your agent. Give it only to your team.
-- **The relay is yours.** You run it, and you hold the token. There is no co-op cloud.
+- **Each invite is a key.** Whoever has one sees the boards it opens, under that person's name, can read your changed files if you share them, and can put notes in front of your agent. The relay's owner can take one back at any time.
+- **The relay is yours.** You run it, and you decide who gets in. There is no co-op cloud.
 
 If the relay or co-op is down, every tool call goes through as if co-op were not installed.
 
