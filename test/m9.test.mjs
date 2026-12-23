@@ -303,7 +303,7 @@ test('one branch on top of the other: no ring', async () => {
   const ring = await bob.coop('adopt', TYPES, '--from', 'alice');
   assert.equal(ring.code, 1);
   assert.match(ring.stderr, /alice's branch is built on your unmerged work, so yours goes first: it cannot be built on a teammate's at the same time/);
-  // Chains, and several teammates at once: test/three.test.mjs (#13).
+  // Chains, and several teammates at once: test/three-*.test.mjs (#13).
   await run('mkdir', ['-p', join(carol.clone, 'docs')]);
   await wrote(carol, 'carol-1', NOTES, '# Notes\n\nCarol was here.\n');
   await sees(alice, 'carol', NOTES);

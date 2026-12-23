@@ -107,8 +107,8 @@ import { clientIdPath, clientPlacePath, lockPath, logPath, placeOf, repoRelative
 const IDLE_EXIT_MS = 30 * 60_000;
 const RESCAN_MS = 20_000;
 const RESCAN_DEBOUNCE_MS = 200;
-/** How long a teammate's refusal to give a file is taken as their answer, while the file stays as it is. */
-const REFUSAL_MS = 10_000;
+/** How long a teammate's refusal to give a file is taken as their answer, while the file stays as it is. The tests wait less. */
+const REFUSAL_MS = Number(process.env.COOP_REFUSAL_MS) || 10_000;
 const NOTICE_TTL_MS = 60 * 60_000;
 /** A plan lights its files only while the session that wrote it is still around. */
 const INTENT_TTL_MS = 2 * 60 * 60_000;
