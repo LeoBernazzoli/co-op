@@ -69,6 +69,7 @@ test('the line alone connects, from each place a setting comes from, and goes to
     'an old address left in the option': { env: { CLAUDE_PLUGIN_OPTION_SERVER_URL: elsewhere(), CLAUDE_PLUGIN_OPTION_TEAM_TOKEN: line } },
     'an old address left in the file': { file: { server_url: elsewhere(), team_token: line } },
     'the line in quotes': { env: { COOP_TOKEN: `"${line}"` } },
+    'a file saved with a byte order mark': { file: `\uFEFF${JSON.stringify({ team_token: line })}` },
     'the line in quotes in the file': { file: { team_token: `“${line}”` } },
     'the address and the line, as before': { env: { COOP_SERVER: relay.url, COOP_TOKEN: line } },
   };
@@ -174,6 +175,8 @@ test('an invite that is not whole, and a settings file that is not valid, are sa
     [file({ team_token: secret }), notWhole],
     [file(`{ "team_token": ${line} }`), notValid],
     [file(`["${line}"]`), notValid],
+    [file(`{ "team_token": "${line}", }`), notValid],
+    [file(`{ “team_token”: “${line}” }`), notValid],
   ]) {
     const made = await session(place);
     assert.match(await relayLine(made.dev), pattern);

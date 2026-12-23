@@ -51,10 +51,10 @@ function env(...names: string[]): string | undefined {
 const option = (key: string): string | undefined =>
   env(`CLAUDE_PLUGIN_OPTION_${key.toUpperCase()}`, `CLAUDE_PLUGIN_OPTION_${key}`);
 
-/** Empty when there is no such file, null when it cannot be read as settings. */
+/** Empty when there is no such file, null when it cannot be read as settings. Some Windows editors put a byte order mark first. */
 function readJson(path: string): Record<string, unknown> | null {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
     return typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown> | null) : null;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null;
