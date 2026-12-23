@@ -5,6 +5,7 @@
   "description": "Real-time coordination between the coding agents of different developers working on the same repository.",
   "license": "MIT",
   "type": "module",
+  "exports": "./plugin/opencode.js",
   "engines": {
     "node": ">=22.13"
   },

@@ -74,7 +74,7 @@ function shownAddress(raw: string): string {
 }
 
 /**
- * `~/.coop/config.json`, which a user of an agent without plugin options (Codex, Cursor, Copilot) makes: the same
+ * `~/.coop/config.json`, which a user of an agent without plugin options (Codex, Cursor, Copilot, OpenCode) makes: the same
  * keys. It counts for the relay it names, in its invite or else its `server_url`, and no other, so that its token never reaches the address
  * a repository's `.coop.json` gives.
  */

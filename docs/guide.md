@@ -286,6 +286,38 @@ What does not:
 
 This is checked against the program of Copilot CLI 1.0.129, which was read and not run, and GitHub's hooks reference; the test suite replays inputs of that shape. A session is not tried yet.
 
+### OpenCode
+
+OpenCode loads co-op as one of its plugins, and a checkout where it works is on the board like any other. It takes OpenCode 2.6 or newer: OpenCode 1 cannot run this plugin. The [README](../README.md#2-join-everyone-in-your-repository) has the prompt that sets it up:
+
+- **The plugin** is a clone of this repository in `~/.config/opencode/plugins/coop`, a folder OpenCode loads plugins from by itself. To update it, `git -C ~/.config/opencode/plugins/coop pull`, then start a new session; to remove it, delete that folder. OpenCode does not run what is installed in Claude Code, so nothing runs twice.
+- **Node.js.** The plugin starts `node`, which must be on the `PATH` of OpenCode's server. Without it co-op says nothing and every call goes through. If `coop status` says it is connected but your agent hears nothing, run `opencode service restart` from a terminal where `node --version` works.
+- **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`. They are read when a session starts.
+- **The `coop` command.** The plugin puts it on the `PATH` of the commands OpenCode runs. In your own terminal it is `~/.config/opencode/plugins/coop/plugin/bin/coop`.
+- **Leave to run it.** OpenCode runs commands without asking unless you gave it other rules, and that counts for `coop adopt` and `coop restack` too. To approve those yourself, add this to `permissions` in `opencode.jsonc`, after your other rules:
+
+  ```jsonc
+  { "action": "shell", "resource": "coop adopt *", "effect": "ask" },
+  { "action": "shell", "resource": "coop restack *", "effect": "ask" },
+  ```
+
+  With a rule that asks for every command, `{ "action": "shell", "resource": "coop *", "effect": "allow" }` before those two lets the others run.
+
+What works: the board and the live view, with the task list; the notes at a prompt, at a read and after a tool call; the stop before an edit, whichever of its tools OpenCode edits with, Code Mode included; and the hold at the end of a turn. The notes and the hold show in the conversation as short lines from co-op. A subagent counts as part of the session that started it.
+
+What does not:
+
+- The notes and the hold use two hooks that OpenCode calls experimental (`experimental.step` and `experimental.idle`). If a later version drops them, both go silent; the stop before an edit does not depend on them.
+- OpenCode does not hold a turn that you interrupt or that ends in an error, and a subagent's end is not held.
+- What there is to know about a file you may edit is told right after the call, not before it. Only a stop comes before.
+- In Code Mode a stop reaches the agent's script as an error, and the agent hears of it at its next step, when the script may have tried again.
+- OpenCode has no line for you alone, so its agent is asked to tell you when co-op is not connected.
+- It does not say when a session is over: your task stays on the board until the daemon stops, 30 minutes after the last call.
+- A file changed by a shell command is seen after the fact, as in Claude Code. Files on another machine that OpenCode works on are not covered.
+- On Windows the `coop` command needs Git Bash as OpenCode's shell. The hooks start `node` without a shell.
+
+This follows the documentation and the source of OpenCode 2.6.7, which were read and not run; the test suite loads the plugin and calls it as that source does. It is not tried in a live session yet.
+
 ### Trying it alone
 
 To try it on one machine, `node scripts/live-world.mjs` creates a small repository with two clones (`alice` and `bob`) and a relay, and prints a command to start Claude Code in each, a prompt to paste into each, and how to merge the two. Leave it running; Ctrl-C stops the relay and the clones' daemons, and deletes the repository and its clones. The commands use this checkout's plugin through `--plugin-dir` and settings from environment variables, which win over an installed plugin's options.
@@ -586,6 +618,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 ```
 plugin/              the Claude Code plugin: hooks, the `coop` CLI, a skill, the bundled runtime (dist/)
 .cursor-plugin/      what makes a clone of this repository a Cursor plugin
+plugin/opencode.js   what makes it an OpenCode plugin (named in package.json)
 packages/protocol/   wire types shared by server and daemon
 packages/daemon/     hook handlers, per-checkout daemon, CLI, the live view
 packages/graph/      the code graph: tree-sitter extraction, edges, lookups
