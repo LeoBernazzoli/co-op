@@ -59,9 +59,18 @@ test('requests to the own daemon never go to a proxy; the relay link still does'
   });
 });
 
-test('a request carries large and non-ASCII bodies both ways, and fails on another status, a cut answer or silence', async () => {
+test('a request carries large and non-ASCII bodies both ways, and fails on another status, a cut or endless answer, or silence', async () => {
   const server = createServer(async (req, res) => {
     if (req.url === '/silent') return;
+    if (req.url === '/drip') {
+      const drip = setInterval(() => res.write(' '), 50);
+      return void res.on('close', () => clearInterval(drip));
+    }
+    if (req.url === '/flood') {
+      const more = () => { while (!res.destroyed && res.write(Buffer.alloc(1024 * 1024, ' '))); };
+      res.on('drain', more);
+      return more();
+    }
     if (req.url === '/cut') return void res.writeHead(200, { 'content-length': 100 }).write('{"a":', () => res.destroy());
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -76,6 +85,8 @@ test('a request carries large and non-ASCII bodies both ways, and fails on anoth
     await assert.rejects(ask('/refused'), /403/);
     await assert.rejects(ask('/cut'));
     await assert.rejects(ask('/silent', undefined, 200), /timed out/);
+    await assert.rejects(ask('/drip', undefined, 200), /timed out/);
+    await assert.rejects(ask('/flood', undefined, 20_000), /too long/);
   });
 });
 

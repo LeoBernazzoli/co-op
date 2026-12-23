@@ -17,17 +17,28 @@ export function readState(repo: Repo): DaemonState | null {
   }
 }
 
+/** Far above any answer of a daemon. */
+const MAX_ANSWER_BYTES = 64 * 1024 * 1024;
+
 /**
- * One JSON request to the daemon's loopback port. Rejects on timeout or any non-200 answer.
+ * One JSON request to the daemon's loopback port. Rejects on any non-200 answer, and when the whole answer is not
+ * here in `timeoutMs`: after a crash the port can be another program's, which may send a byte now and then.
  * Written over a socket: node:http can be told to send it, secret included, to a proxy, and takes
  * a quarter of a hook's time to load. HTTP/1.0, so that the answer comes whole and ends with the connection.
  */
 export function request<T>(state: DaemonState, method: 'GET' | 'POST', path: string, body: unknown, timeoutMs: number): Promise<T> {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? '' : JSON.stringify(body);
-    const socket = connect({ host: '127.0.0.1', port: state.port, timeout: timeoutMs });
+    const socket = connect({ host: '127.0.0.1', port: state.port });
+    const timer = setTimeout(() => socket.destroy(new Error('daemon timed out')), timeoutMs);
+    socket.on('close', () => clearTimeout(timer));
     const chunks: Buffer[] = [];
-    socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+    let size = 0;
+    socket.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_ANSWER_BYTES) socket.destroy(new Error('daemon answer too long'));
+      else chunks.push(chunk);
+    });
     socket.on('end', () => {
       const answer = Buffer.concat(chunks).toString('utf8');
       const status = /^HTTP\/1\.\d (\d+)/.exec(answer)?.[1];
@@ -38,7 +49,6 @@ export function request<T>(state: DaemonState, method: 'GET' | 'POST', path: str
         reject(error as Error);
       }
     });
-    socket.on('timeout', () => socket.destroy(new Error('daemon timed out')));
     socket.on('error', reject);
     // Not end(): the daemon drops the answer it is still working on when this side closes first.
     socket.write(
