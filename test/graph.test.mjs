@@ -299,6 +299,15 @@ test('what a function requires of its callers, and what each use of an import gi
   assert.deepEqual(api.get('Row'), { params: ['argument 1', 'key'], props: new Set(['title']) });
   assert.deepEqual(api.get('Loose'), { params: ['props'], props: null });
   assert(!api.has('hidden') && !api.has('Wrapped') && api.get('Props').shape && !api.get('Props').props);
+  // The type of the constant, or the overloads, say what a call has to give (#217).
+  const typed = extract('parse.ts', `type Parse = (source: string, name?: string) => string[];
+    export const parse: Parse = (source, name) => [];
+    export function split(a: string): string[];
+    export function split(a: string, by?: string): string[];
+    export function split(a: string, by: string) { return []; }
+    export const plain = (source: string, name: string) => [];
+  `, 'exports').signatures;
+  assert.deepEqual([...typed.keys()], ['plain']);
   const uses = extract('use.tsx', `import { Toolbar, format, Other } from './Toolbar';
     const a = <Toolbar title="a" onExport={go} />;
     const b = <Toolbar><i /></Toolbar>;
