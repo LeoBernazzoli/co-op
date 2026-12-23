@@ -2,7 +2,7 @@
 // program on the PATH, that starts what the service's file says; home is a temporary folder.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -61,6 +61,7 @@ function machine(t) {
   const env = { HOME: home, PATH: bin, XDG_CONFIG_HOME: '', COOP_TOKEN: '', COOP_DB: '', COOP_ADDRESS: '', COOP_PORT: '', COOP_HOST: '', COOP_TLS_CERT: '', COOP_TLS_KEY: '', NODE_NO_WARNINGS: '1' };
   return {
     home,
+    env,
     pid,
     file: MAC ? join(home, 'Library/LaunchAgents/io.github.leobernazzoli.coop-server.plist') : join(home, '.config/systemd/user/coop-server.service'),
     calls: () => readFileSync(join(bin, 'calls'), 'utf8'),
@@ -155,6 +156,17 @@ test('an install that cannot work leaves the relay that runs as it is', { skip }
   // The same port on another address: only known once the relay, which may hold it itself, is stopped.
   await listen(Number(port), '::1');
   await refused(/port \d+ is in use/, '--host', '::1');
+});
+
+test('a read-only copy of the program is replaced by the next install', { skip }, async (t) => {
+  const m = machine(t);
+  const program = join(m.home, 'download.cjs');
+  copyFileSync(SERVER, program);
+  chmodSync(program, 0o444);
+  const install = (...args) => run(process.execPath, [program, 'install', ...args], { env: m.env, cwd: m.home });
+  assert.equal((await install('--host', '127.0.0.1', '--port', await freePort())).code, 0);
+  const again = await install();
+  assert.equal(again.code, 0, again.stderr);
 });
 
 test("each platform's file says what to run, whatever the paths hold", () => {
