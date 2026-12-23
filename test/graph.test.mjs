@@ -51,7 +51,7 @@ let graph;
 
 before(async () => {
   extract = await loadExtractor();
-  await loadGrammars(['a.ts', 'a.tsx', 'a.py', 'a.go', 'a.java', 'a.cs']);
+  await loadGrammars(['a.ts', 'a.tsx', 'a.py', 'a.go', 'a.java', 'a.cs', 'a.rs']);
   graph = new CodeGraph();
   graph.setUniverse(Object.keys(FILES));
   graph.setAliases({ baseUrl: null, paths: [{ prefix: '@/', suffix: '', targets: ['src/*'] }] });
@@ -846,4 +846,101 @@ test('C#: what a file uses, by the types it declares; silent where the text does
   const api = extract('A.cs', 'class A : B, IC { } partial class D { } static class E { static int Sum(this A a) => 1; }', 'exports');
   assert.deepEqual([api.bases, api.extensions], [{ A: ['B'], D: ['?'], E: [] }, ['Sum']]);
   assert.deepEqual(extract('A.cs', 'class A {\n#if X\n  int F;\n#else\n  int G;\n#endif\n}\n', 'exports').extensions, ['else', 'int', 'G'], 'not parsed, so only known to be there');
+});
+
+const RUST = {
+  'Cargo.toml': '[package]\nname = "shed-app"\n\n[dependencies]\nserde = "1"\n',
+  'stock/Cargo.toml': '[package]\nname = "shed-stock" # ours\nversion = "0.1.0"\n[lib]\npath = "src/stock.rs"\n',
+  'src/main.rs': 'mod desk;\nmod store;\n\nuse store::{self as st, Loan};\n\nfn main() {\n    st::ledger::open(Loan::new(1));\n    shed_stock::count();\n}\n',
+  'src/store/mod.rs': 'pub mod ledger;\npub use self::ledger::{Loan, Kind as LoanKind};\n',
+  'src/store/ledger.rs': [
+    'use std::fmt;',
+    '',
+    '/// A loan.',
+    '#[derive(Debug)]',
+    '#[repr(C)]',
+    'pub struct Loan {',
+    '    #[doc(hidden)]',
+    '    pub due: u32,',
+    '    kind: Kind,',
+    '}',
+    '',
+    'pub enum Kind { In, Out(u32) }',
+    '',
+    'impl Loan {',
+    '    pub const MAX: u32 = 1;',
+    '    pub fn new(due: u32) -> Self { limit(due) }',
+    '}',
+    '',
+    'impl fmt::Display for Loan {',
+    '    fn fmt(&self, f: &mut fmt::Formatter<\'_>) -> fmt::Result { Ok(()) }',
+    '}',
+    '',
+    'pub trait Count { fn count(&self) -> u32; }',
+    '',
+    'pub fn open(loan: Loan) {}',
+    'fn limit(due: u32) -> Loan { todo!() }',
+    'macro_rules! loan { () => {} }',
+    '',
+    '#[cfg(test)]',
+    'mod tests {',
+    '    use super::*;',
+    '    #[test]',
+    '    fn opens() { open(Loan::new(1)) }',
+    '}',
+    '',
+  ].join('\n'),
+  'src/desk.rs': 'use crate::store::*;\n\nimpl Loan {\n    fn sign(&self) -> LoanKind { super::store::ledger::open(1) }\n}\n',
+  'stock/src/stock.rs': 'pub fn count() {}\n',
+};
+
+test('Rust: declarations by their type, uses by the paths of modules (#140)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-crates-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [path, text] of Object.entries(RUST)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  const aliases = loadAliases(root, Object.keys(RUST));
+  assert.deepEqual(aliases.crates, [['shed_app', 'src/lib.rs'], ['shed_stock', 'stock/src/stock.rs']]);
+  const { code, names } = graphOf(Object.fromEntries(Object.entries(RUST).filter(([path]) => path.endsWith('.rs'))), aliases);
+  const ledger = 'src/store/ledger.rs';
+  assert.deepEqual(names(ledger), [
+    'class Loan 4-10', 'field Loan.due 7-8', 'field Loan.kind 9-9', 'enum Kind 12-12', 'field Kind.In 12-12', 'field Kind.Out 12-12',
+    'class Loan 14-17', 'variable Loan.MAX 15-15', 'method Loan.new 16-16', 'class Loan 19-21', 'method Loan.fmt 20-20',
+    'interface Count 23-23', 'method Count.count 23-23', 'function open 25-25', 'function limit 26-26', 'function loan 27-27',
+    'namespace tests 29-34', 'function tests.opens 32-33',
+  ]);
+  assert.deepEqual(names('src/desk.rs'), ['method Loan.sign 4-4']);
+  assert.deepEqual(code.uses(`${ledger}#Loan.new`), [`${ledger}#limit`]);
+  assert.deepEqual(code.uses('src/main.rs#main'), [`${ledger}#Loan`, `${ledger}#open`, 'stock/src/stock.rs#count'], 'through a re-export, a module and another crate');
+  assert.deepEqual(code.uses('src/desk.rs#Loan.sign'), [`${ledger}#Kind`, `${ledger}#Loan`, `${ledger}#open`], 'near its type, by `*`');
+  assert.deepEqual(code.usedBy(`${ledger}#Loan.due`), ['src/desk.rs#Loan.sign', 'src/main.rs#main', `${ledger}#limit`, `${ledger}#open`, `${ledger}#tests`, `${ledger}#tests.opens`]);
+  const at = (from, path) => code.resolve(from, path);
+  assert.equal(at(ledger, 'super'), 'src/store/mod.rs');
+  assert.equal(at(ledger, 'super::super::desk'), 'src/desk.rs');
+  assert.equal(at('src/desk.rs', 'crate'), 'src/main.rs');
+  assert.equal(at('src/desk.rs', 'store'), null, 'a path starts from the module it is in');
+  assert.equal(at('src/desk.rs', 'crate::store::Loan'), null);
+  assert.equal(at('src/desk.rs', 'std::fmt'), null);
+});
+
+test('Rust: what a file uses, and what it gives; silent where the text does not tell (#140)', () => {
+  const inside = (code) => extract('src/use.rs', `use crate::store::{self, open, Loan, Kind};\n${code}\n`, 'imports').imports.map((i) => `${i.imported}${i.calls ? `(${i.calls})` : ''}`).filter((name) => !/^(store|open|Loan|Kind)$/.test(name));
+  assert.deepEqual(inside('fn f(l: &mut Loan, b: Box<Loan>) { l.sign(1); b.due; open(1, 2); store::close(); Loan::new(1); if let Kind::Out(x) = k {} let Loan { kind, .. } = l; }'), ['Loan.sign(2)', 'Loan.due', 'open(2)', 'close(0)', 'Loan.new(1)', 'Kind.Out', 'Loan.kind']);
+  assert.deepEqual(inside('struct Desk { loan: Loan }\nimpl Desk { fn f(&self) { self.loan.sign(); let l = Loan { due: 1 }; l.kind; } }'), ['Loan.sign(1)', 'Loan.due', 'Loan.kind']);
+  for (const code of [
+    'fn f(l: Vec<Loan>) { l.x(); }',
+    'fn f(l: Loan) { let l = other(); l.x(); }',
+    'fn f(l: Loan) { all.map(|l| l.x()); }',
+    'fn f(open: fn(u32)) { open(1); }',
+    'fn f() { println!("{}", Loan::x()); }',
+    'mod tests { fn f(l: Loan) { l.x(); } }',
+  ]) assert.deepEqual(inside(code), [], code);
+
+  const api = extract('a.rs', '#[derive(Debug, Builder)]\nstruct A { a: u32 }\nenum B { C }\nimpl B { fn f(&self, a: u32) {} }\nimpl D for B { fn g() {} }\nfn h(a: u32, _: u32) {}\n#[cfg(unix)]\nfn i() {}\n#[cfg(windows)]\nfn i(a: u32) {}\npub use x::Y;\n', 'exports');
+  assert.deepEqual([...api.namedExports.keys()], ['Y', 'A', 'A.a', 'B', 'B.C', 'B.f', 'h', 'i'], 'not what a trait gives');
+  assert.deepEqual([...api.signatures].map(([name, { params }]) => [name, params.join()]), [['B.f', 'self,a'], ['h', 'a,_']]);
+  assert.deepEqual(api.open, ['A'], 'a derive that may add to it');
+  for (const text of ['cfg_rt! { fn a() {} }', 'pub use x::*;']) assert(extract('a.rs', text, 'exports').namedExports.has('*'), text);
 });

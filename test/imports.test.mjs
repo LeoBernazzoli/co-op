@@ -418,6 +418,27 @@ const LANGUAGES = {
     said: [/`Level\.Reserved`/, /`Level\.Free` without `more`/, /`Ledger\.Name`/],
     needs: { 'Desk/Till.cs': 'namespace Shed.Desk;\n\nclass Till { Coin coin; }\n', 'Kit/Coin.cs': 'namespace Shed;\n\nclass Coin { Mint mint; }\n', 'Kit/Mint.cs': 'namespace Shed;\n\nclass Mint { }\n', 'Kit/Spare.cs': 'namespace Shed;\n\nclass Spare { }\n' },
   },
+  Rust: {
+    files: {
+      'Cargo.toml': '[package]\nname = "shed"\n',
+      'src/lib.rs': 'pub mod desk;\npub mod store;\npub use store::ledger::Ledger;\npub use store::ledger::Page;\n',
+      'src/desk.rs': '\n',
+      'src/store.rs': 'pub mod ledger;\npub mod level;\n',
+      'src/store/ledger.rs': 'pub struct Ledger { pub name: String }\n\npub struct Page;\n\nimpl Ledger {\n    pub fn new(name: String) -> Self { Ledger { name } }\n    pub fn title(&self) -> u32 { 1 }\n    pub fn pages(&self) -> u32 { 1 }\n}\n',
+      'src/store/level.rs': 'pub struct Level {\n    pub on_hand: u32,\n    pub reserved: u32,\n}\n\npub fn clean(level: &Level) {}\n',
+    },
+    his: {
+      // `title` moves to an `impl` in another file, `Page` to another module that lib.rs names, `pages` gets a new name.
+      'src/lib.rs': 'pub mod desk;\npub mod store;\npub mod text;\npub use store::ledger::Ledger;\npub use text::Page;\n',
+      'src/store/ledger.rs': 'pub struct Ledger { pub name: String }\n\nimpl Ledger {\n    pub fn new(size: u32, name: String) -> Self { Ledger { name } }\n    pub fn leaves(&self) -> u32 { 1 }\n}\n',
+      'src/text.rs': 'use crate::store::ledger::Ledger;\n\npub struct Page;\n\nimpl Ledger {\n    pub fn title(&self) -> u32 { 1 }\n}\n',
+      'src/store/level.rs': 'pub struct Level {\n    pub on_hand: u32,\n    pub held: u32,\n}\n\npub fn tidy(level: &Level) {}\n',
+    },
+    fits: ['src/desk.rs', 'use crate::{Ledger, Page, store::level::Level};\n\nfn ok(ledger: &Ledger, page: Page, level: Level) -> u32 { ledger.title() + level.on_hand }\n'],
+    breaks: ['src/desk.rs', 'use crate::{Ledger, store::level::{self, Level}};\n\nfn desk(ledger: &Ledger, level: Level) -> u32 { level::clean(&level); Ledger::new(name).pages(); ledger.pages() + level.reserved }\n'],
+    said: [/`Level\.reserved`/, /`Ledger\.pages`/, /`Ledger\.new` without `size`/, /`clean`/],
+    needs: { 'src/desk/till.rs': 'use crate::kit::Coin;\n', 'src/desk.rs': 'mod till;\n', 'src/kit.rs': 'mod mint;\npub struct Coin;\n', 'src/kit/mint.rs': 'pub struct Mint;\n', 'src/spare.rs': 'pub struct Spare;\n' },
+  },
 };
 
 for (const [language, { files, his, fits, breaks, said, needs }] of Object.entries(LANGUAGES)) {

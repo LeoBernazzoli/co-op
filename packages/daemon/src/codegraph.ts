@@ -149,9 +149,27 @@ function goModules(root: string, files: readonly string[]): GoModule[] {
   });
 }
 
+/** The library crates of a Rust repository: the name each has in a path, and the file it starts from. */
+function crates(root: string, files: readonly string[]): [string, string][] {
+  return files.filter((file) => /(^|\/)Cargo\.toml$/.test(file)).flatMap((file): [string, string][] => {
+    let text = '';
+    try {
+      text = readFileSync(join(root, file), 'utf8');
+    } catch {
+      // Gone since it was listed.
+    }
+    const value = (section: string, key: string): string | undefined => {
+      const body = new RegExp(String.raw`^\[${section}\][^\n]*\n((?:(?!\[)[^\n]*(?:\n|$))*)`, 'm').exec(text)?.[1] ?? '';
+      return new RegExp(String.raw`^\s*${key}\s*=\s*["']([^"']+)`, 'm').exec(body)?.[1];
+    };
+    const name = value('lib', 'name') ?? value('package', 'name');
+    return name ? [[name.replaceAll('-', '_'), posix.join(posix.dirname(file), value('lib', 'path') ?? 'src/lib.rs')]] : [];
+  });
+}
+
 /**
  * `baseUrl` and `paths` of the root tsconfig or jsconfig, and of every other
- * folder of `files` that has one of its own; and the Go modules among them.
+ * folder of `files` that has one of its own; and the Go modules and the Rust crates among them.
  */
 export function loadAliases(root: string, files: readonly string[] = []): Aliases {
   const dirs = new Set(files.filter((file) => /\/[tj]sconfig\.json$/.test(file)).map((file) => posix.dirname(file)));
@@ -160,8 +178,12 @@ export function loadAliases(root: string, files: readonly string[] = []): Aliase
     const aliases = aliasesIn(root, dir);
     if (aliases) nested.push([dir, aliases]);
   }
-  return { ...(aliasesIn(root, '.') ?? { baseUrl: null, paths: [] }), nested, modules: goModules(root, files) };
+  const rust = crates(root, files);
+  return { ...(aliasesIn(root, '.') ?? { baseUrl: null, paths: [] }), nested, modules: goModules(root, files), ...(rust.length && { crates: rust }) };
 }
+
+/** Rust: functions that a type also has by a derive, or by a trait everyone has in scope. */
+const TRAIT_NAMES = new Set('default clone eq ne cmp partial_cmp hash fmt from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description'.split(' '));
 
 /** Whether a file declares the type of `name` in one of these namespaces; true where there are none. */
 const inSpaces = (info: FileInfo | null, name: string, spaces: string[] | undefined): boolean =>
@@ -243,6 +265,7 @@ export class LocalGraph {
   imports(path: string, text: string, also: Iterable<string> = []): Map<string, ImportInfo[]> {
     if (path.endsWith('.go')) return this.goImports(path, text, also);
     if (byNamespace(path)) return this.typeImports(path, text, also);
+    if (path.endsWith('.rs')) return this.rustImports(path, text);
     const result = new Map<string, ImportInfo[]>();
     const add = (source: string, item: ImportInfo) => {
       if (!result.has(source)) result.set(source, []);
@@ -258,6 +281,20 @@ export class LocalGraph {
       // `from models import Loan`, where models/__init__.py has it from models/loan.py: its fields are declared there.
       const origin = this.graph.origin(source, item.imported);
       if (origin.symbol && origin.path !== source && origin.path !== path) add(origin.path, { ...item, imported: origin.symbol, indirect: true });
+    }
+    return result;
+  }
+
+  /** Rust: the same; a name that a module only passes on (`pub use store::Loan`) is asked of the file that declares it. */
+  private rustImports(path: string, text: string): Map<string, ImportInfo[]> {
+    const result = new Map<string, ImportInfo[]>();
+    for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
+      const source = this.graph.resolve(path, item.from);
+      if (!source || this.graph.resolve(path, `${item.from}::${item.imported}`)) continue;
+      const root = rootSymbol(item.imported);
+      const origin = this.graph.origin(source, root);
+      const at = origin.symbol ? origin.path : source;
+      if (at !== path) result.set(at, [...(result.get(at) ?? []), { ...item, imported: (origin.symbol || root) + item.imported.slice(root.length) }]);
     }
     return result;
   }
@@ -389,6 +426,12 @@ export class LocalGraph {
     };
     const has = (one: FileInfo | null, name: string): boolean => one?.symbols.some((symbol) => symbol.name === name) === true;
     try {
+      if (source.endsWith('.rs')) {
+        const all = [...new Set([source, ...theirs.keys()])].filter((file) => file.endsWith('.rs') && file !== path).map((file) => ({ file, one: versionsOf(file) }));
+        if (all.some(({ one }) => one.includes(null))) return [];
+        const read = all.flatMap(({ file, one }) => one.map((each) => ({ file, one: each as FileInfo })));
+        return asks ? names : names.filter((name) => this.rustSettled(name, path, source, uses, read));
+      }
       if (types) return names.filter((name) => this.typeSettled(name, path, info, source, uses.filter((item) => item.imported === name), [...theirs.keys()], versionsOf, asks));
       const dir = join(this.repo.root, folder);
       const there = existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.go')).map((file) => posix.join(folder, file)) : [];
@@ -409,6 +452,18 @@ export class LocalGraph {
     } catch {
       return [];
     }
+  }
+
+  /** Rust: the same for one name. What a path names is in that file or nowhere; but a type may have a function from an `impl` in another file, or a member through a trait, a `Deref` or a macro. */
+  private rustSettled(name: string, path: string, source: string, uses: ImportInfo[], versions: { file: string; one: FileInfo }[]): boolean {
+    const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf('.') + 1)];
+    const has = (one: FileInfo, name: string) => one.symbols.some((symbol) => symbol.name === name);
+    // Passed on by another module, which may take it from another file by now.
+    if (type === name) return uses.some((item) => item.imported === name && this.graph.resolve(path, item.from) === source) || !versions.some(({ file, one }) => file !== source && has(one, name));
+    if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
+    if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) || one.symbols.some((owner) => owner.kind === 'interface' && has(one, `${owner.name}.${last}`)))) return false;
+    const elsewhere = [`${type}.${last}`, `${type}.deref`].flatMap((name) => this.graph.find(name)).some((id) => !id.startsWith(`${source}#`));
+    return !elsewhere && !this.graph.find(last, 200).some((id) => this.graph.symbol(id.slice(0, id.lastIndexOf('.')))?.kind === 'interface');
   }
 
   /** Java, C#: the same for one name. A type may be declared by another file by now, or a member come from a type it extends, from code a tool writes, or in C# from an extension method. */
@@ -498,7 +553,7 @@ export class LocalGraph {
    */
   gained(path: string, was: string, now: string, imports: ImportInfo[]): Map<string, string[]> {
     const found = new Map<string, string[]>();
-    const from = /\.([mc]?tsx?|py|go|java|cs)$/.test(path) ? this.inspect(path, was, 'exports') : null;
+    const from = /\.([mc]?tsx?|py|go|java|cs|rs)$/.test(path) ? this.inspect(path, was, 'exports') : null;
     const before = from?.signatures;
     const after = before && this.inspect(path, now, 'exports')?.signatures;
     if (!before || !after) return found;

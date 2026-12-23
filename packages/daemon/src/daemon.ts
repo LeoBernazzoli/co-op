@@ -71,7 +71,7 @@ import {
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
 import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, goNeeds, importSpecifiers, landedShare, siblingsOf, snapshotHash, typeNeeds } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, goNeeds, importSpecifiers, landedShare, rustNeeds, siblingsOf, snapshotHash, typeNeeds } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   describeNote,
@@ -2080,14 +2080,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const misfit = async (graph: LocalGraph, file: { path: string; text: string }, source: string, was: string, now: string, uses: ImportInfo[], peer?: Presence, deadline?: Promise<void>): Promise<{ missing: string[]; gained: Map<string, string[]> }> => {
     const missing = graph.removed(source, was, now, uses);
     const gained = graph.gained(source, was, now, uses);
-    if (!movesFreely(source) || (!missing.length && !gained.size)) return { missing, gained };
+    if (!(movesFreely(source) || source.endsWith('.rs')) || (!missing.length && !gained.size)) return { missing, gained };
     const theirs = new Map<string, string | null>();
     const hit = uses.filter((item) => missing.includes(item.imported) || gained.has(item.imported));
     const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name)]).map(rootSymbol));
-    /** A member of the same name: of a type it extends, or in C# an extension method. */
+    /** A member of the same name: of a type it extends or a trait, or in C# an extension method. */
     const lastOf = (name: string) => name.slice(name.lastIndexOf('.') + 1);
-    /** A new file names its types alone: an extension method is not on the board. */
-    const hidden = source.endsWith('.cs') && missing.some((name) => name.includes('.'));
+    /** A new file names its types alone: an extension method or a trait's is not on the board. */
+    const hidden = /\.(cs|rs)$/.test(source) && missing.some((name) => name.includes('.'));
     const lasts = new Set(hit.map((item) => lastOf(item.imported)));
     const folders = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
     const anywhere = !source.endsWith('.go');
@@ -2600,7 +2600,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         got.set(path, { reply, because });
         if (!deps || all) continue;
-        const byName = path.endsWith('.go') ? goNeeds(path, reply.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply.text, peer.lights) : null;
+        const byName = path.endsWith('.go') ? goNeeds(path, reply.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply.text, peer.lights) : path.endsWith('.rs') ? rustNeeds(path, reply.text, new Set([...known, ...theirs]), aliases, !known.includes(path)).filter((needs) => theirs.has(needs)) : null;
         if (byName) queue.push(...byName.filter((needs) => !got.has(needs)).map((needs) => ({ path: needs, because: path, named: false })));
         else for (const specifier of importSpecifiers(reply.text, path.endsWith('.py'))) {
           const needs = resolveAmong(path, specifier, theirs, aliases);

@@ -516,6 +516,27 @@ export function typeNeeds(path: string, text: string, lights: readonly Light[]):
     .map((light) => light.path);
 }
 
+/** The same for a Rust file: the files its paths lead to among `files`, `use` or not. A new one (`added`) needs the module that names it, too. */
+export function rustNeeds(path: string, text: string, files: ReadonlySet<string>, aliases: Aliases, added: boolean): string[] {
+  const found = new Set<string | null>([...(added ? [resolveAmong(path, 'super', files, aliases)] : [])]);
+  const code = text.replace(/\/\/.*/g, '').replace(/\s*::\s*/g, '::');
+  for (const [, name] of code.matchAll(/\bmod\s+(\w+)\s*;/g)) found.add(resolveAmong(path, `self::${name}`, files, aliases));
+  // `use crate::{store::{self, Loan}, desk}`: what is before a brace is before all that is in it.
+  const before: string[] = [];
+  for (const [, words = '', brace] of code.matchAll(/((?:\w+::)*\w*)([{}]?)/g)) {
+    const whole = (before.at(-1) ?? '') + words;
+    // The longest part of it that is a module: `crate::store::Loan::new` is of `crate::store`.
+    for (let at = words && whole.includes('::') ? whole : ''; at && brace !== '{'; at = at.slice(0, Math.max(0, at.lastIndexOf('::')))) {
+      const file = resolveAmong(path, at, files, aliases);
+      if (file) found.add(file);
+      if (file) break;
+    }
+    if (brace === '{') before.push(words.endsWith('::') ? whole : '');
+    if (brace === '}') before.pop();
+  }
+  return [...found].filter((file): file is string => file !== null && file !== path);
+}
+
 /** Files that go with `path` by name (`Toolbar.test.tsx`, `Toolbar.css` for `Toolbar.tsx`), among `candidates`. */
 export function siblingsOf(path: string, candidates: Iterable<string>): string[] {
   const stem = posix.basename(path).split('.')[0] ?? '';

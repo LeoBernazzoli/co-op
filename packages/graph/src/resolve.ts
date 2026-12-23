@@ -14,6 +14,8 @@ export interface Aliases {
   nested?: [string, Aliases][];
   /** Go: every folder with a go.mod, deepest first. */
   modules?: GoModule[];
+  /** Rust: the name of every library crate, and the file it starts from. */
+  crates?: [string, string][];
 }
 
 /** `sees`: the import paths that lead into this repository from the files of this module, each with the folder it stands for. */
@@ -46,6 +48,34 @@ export function goPackage(from: string, specifier: string, modules: readonly GoM
   return moduleOf(folder)?.dir === best[1] ? folder : null;
 }
 
+/** Rust: the file that a module path (`crate::store`, `super`, `self::item`, `other_crate::store`), written in `from`, names; null when no whole file is that module. */
+function rustModule(from: string, specifier: string, candidates: ReadonlySet<string>, crates: readonly [string, string][] = []): string | null {
+  const first = (paths: string[]): string | null => paths.map((path) => posix.normalize(path)).find((path) => candidates.has(path)) ?? null;
+  const rootIn = (dir: string): string | null => crates.find(([, file]) => posix.dirname(file) === dir && candidates.has(file))?.[1] ?? first([`${dir}/lib.rs`, `${dir}/main.rs`]);
+  /** Each file of these folders is a program of its own. */
+  const isRoot = (file: string): boolean => /(^|\/)(lib|main|build)\.rs$|(^|\/)(tests|examples|benches|bin)\/[^/]+\.rs$/.test(file) || crates.some(([, root]) => root === file);
+  const child = (file: string, name: string): string | null => {
+    const dir = isRoot(file) || file.endsWith('/mod.rs') ? posix.dirname(file) : file.slice(0, -3);
+    return first([`${dir}/${name}.rs`, `${dir}/${name}/mod.rs`]);
+  };
+  const parent = (file: string): string | null => {
+    if (isRoot(file)) return null;
+    const dir = posix.dirname(file.replace(/\/mod\.rs$/, ''));
+    return first([`${dir}.rs`, `${dir}/mod.rs`]) ?? rootIn(dir);
+  };
+  const root = (file: string): string | null => {
+    if (isRoot(file)) return file;
+    for (let dir = posix.dirname(file); ; dir = posix.dirname(dir)) {
+      const found = rootIn(dir);
+      if (found || dir === '.') return found;
+    }
+  };
+  const [start = '', ...rest] = specifier.split('::');
+  let at = start === 'crate' ? root(from) : start === 'self' ? from : start === 'super' ? parent(from) : (child(from, start) ?? crates.find(([name]) => name === start)?.[1] ?? null);
+  for (const part of rest) at = at && (part === 'super' ? parent(at) : child(at, part));
+  return at;
+}
+
 const EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mts', '.mjs', '.cts', '.cjs'];
 /** TypeScript sources are imported by the name of the file they compile to. */
 const COMPILED_FROM: Record<string, string[]> = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
@@ -59,6 +89,7 @@ export function pythonModule(name: string): string {
 /** The file among `candidates` that `specifier`, written in `from`, names; null when it names none of them. In Go it names a folder: see `goPackage`. */
 export function resolveAmong(from: string, specifier: string, candidates: ReadonlySet<string>, aliases: Aliases): string | null {
   if (from.endsWith('.go')) return goPackage(from, specifier, aliases.modules);
+  if (from.endsWith('.rs')) return rustModule(from, specifier, candidates, aliases.crates);
   if (byNamespace(from)) return null;
   const bases: string[] = [];
   const python = from.endsWith('.py');
