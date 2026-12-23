@@ -161,6 +161,12 @@ export async function cameFrom(root: string, branch: string): Promise<string[]> 
   return names;
 }
 
+/** Whether git put this checkout's files back since `at` (milliseconds): a reset or a stash, by HEAD's reflog. A checkout of another branch takes what is not committed along. */
+export async function wasReset(root: string, at: number): Promise<boolean> {
+  const moves = (await tryGit(root, ['log', '-g', '-n', '500', '--date=unix', '--format=%gd%x09%gs', 'HEAD', '--'])) ?? '';
+  return moves.split('\n').some((line) => /\treset:/.test(line) && Number(/@\{(\d+)\}/.exec(line)?.[1]) >= Math.floor(at / 1000));
+}
+
 export async function treeStatus(root: string): Promise<TreeStatus> {
   const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
   const untracked: string[] = [];

@@ -88,8 +88,8 @@ interface BranchStack {
 }
 
 /** How many versions of one file given to one teammate are remembered. */
-const MAX_SERVED_VERSIONS = 4;
-const MAX_REPLACED = 4;
+const MAX_SERVED_VERSIONS = 16;
+const MAX_REPLACED = 16;
 const MAX_SERVED = 400;
 const SERVED_TTL_MS = 60 * 24 * 3_600_000;
 
@@ -525,13 +525,51 @@ export function madeOf(fork: string | null, versions: readonly string[], target:
   return within((text) => more(before, text)) && within((text) => more(text, before));
 }
 
-/** Whether nothing of what `taken` made of `fork` is left in `text`, and what it had replaced is back. */
-export function isUndone(fork: string | null, taken: string, text: string | null): boolean {
+/**
+ * Whether nothing of what `taken` made of `fork` is left in `text`, and what it had replaced is back. Where it only added lines,
+ * the text says as much of someone who rewrote them all: then it takes that git was seen to go back (`reset`).
+ */
+export function isUndone(fork: string | null, taken: string, text: string | null, reset = false): boolean {
   if (text === asFile(taken)) return false;
   if (text === fork) return true;
   if (text === null || fork === null || taken === GONE) return false;
   const { replaced, back, kept } = remains(fork, taken, text);
-  return replaced > 0 && back === replaced && kept === 0;
+  return (replaced > 0 || reset) && back === replaced && kept === 0;
+}
+
+/** Whether `text` has something of what `taken` made of `before`: a line it added or, where it added none, one it removed gone. */
+export function holds(before: string | null, taken: string, text: string | null): boolean {
+  if (text === asFile(taken)) return true;
+  if (text === null || taken === GONE) return false;
+  const { replaced, back, kept } = remains(before ?? '', taken, text);
+  return kept > 0 || (back < replaced && size(more(lineCounts(before), lineCounts(taken))) === 0);
+}
+
+/** The lines that `side` added to `fork` and `result` lacks. */
+const lostLines = (fork: string | null, side: string, result: string): Map<string, number> => {
+  const [added, missing] = [more(lineCounts(fork), lineCounts(side)), more(lineCounts(result), lineCounts(side))];
+  return new Map([...added].flatMap(([line, count]) => (missing.has(line) ? [[line, Math.min(count, missing.get(line) as number)] as const] : [])));
+};
+
+/**
+ * What one side of a merge loses without a trace of a decision: lines that `side` added to `fork`, that `result` lacks, though
+ * `other`, which dropped them, has nothing of what `version`, the base of the merge, made of the one before it (`previous`).
+ * `other` may never have been made from it. `diff`, asked for when it is needed, is git's from `version` to `result`: a line with another in its place was rewritten.
+ */
+export async function lostInMerge(fork: string | null, previous: string | null, version: string, side: string, other: string, result: string, diff: () => Promise<string>): Promise<string[]> {
+  const lost = lostLines(fork, side, result);
+  // What main brought to both versions is no sign of either.
+  const fresh = [...more(lineCounts(previous), lineCounts(version))].filter(([line]) => more(lineCounts(fork), lineCounts(version)).has(line));
+  const kept = more(lineCounts(fork), lineCounts(other));
+  if (!size(lost) || (fresh.length ? fresh.some(([line]) => kept.has(line)) : holds(previous, version, other))) return [];
+  const before = lineCounts(fork);
+  return (await diff()).split(/^@@.*$/m).slice(1).flatMap((hunk) => {
+    const of = (sign: string): string[] => hunk.split('\n').flatMap((line) => (line[0] === sign && line.slice(1).trim().length > 1 ? [line.slice(1).trim()] : []));
+    const removed = of('-');
+    const dropped = removed.filter((line) => lost.has(line));
+    const rewritten = of('+').filter((line) => !before.has(line)).length - (removed.length - dropped.length);
+    return rewritten > 0 ? [] : dropped;
+  });
 }
 
 /** Of what `taken` made of `fork`: the lines it replaced or removed, how many of them `text` has again, and how many it added that are still there. */
