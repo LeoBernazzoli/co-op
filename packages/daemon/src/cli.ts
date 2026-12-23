@@ -91,7 +91,8 @@ This checkout:
   coop stop                         Stop the background daemon
   coop version
 
-A file is named from the root of the repository or, in a subfolder, from there when it has that file.
+A file is named from the root of the repository, as co-op prints it. In a subfolder ./file and ../file are from there,
+and so is a name the root does not have.
 --help after any command prints this, and does nothing else.
 
 Used by the plugin (not by hand):
@@ -141,8 +142,9 @@ function parseArgs(args: string[], valued: string[], plain: string[] = []): { fl
 }
 
 /**
- * What was typed (a path, `path#Symbol` or a declaration's name) as the board has it, from the root of the checkout: an absolute
- * path, and in a subfolder one of a file that is there, here or in a change on the board. Anything else stays as typed.
+ * What was typed (a path, `path#Symbol` or a declaration's name) as the board has it, from the root of the checkout. co-op prints
+ * paths from the root, so in a subfolder too that is what one means when the root has that file, on disk or in a change on the
+ * board; else it is of the subfolder, if that has it. `./` and `../` always say "from here".
  */
 async function nodeHere(typed: string): Promise<string> {
   const hash = typed.indexOf('#');
@@ -157,9 +159,11 @@ async function nodeHere(typed: string): Promise<string> {
   if (!/[/.]/.test(path) || realPath('.') === repo.root) return typed;
   const inside = repoRelative(repo, path);
   if (!inside) return typed;
-  if (existsSync(path)) return inside + symbol;
+  if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
+  if (existsSync(join(repo.root, path))) return typed;
   const { own, peers } = await board();
-  return [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === inside) ? inside + symbol : typed;
+  const changed = (file: string) => [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === file);
+  return !changed(path) && (existsSync(path) || changed(inside)) ? inside + symbol : typed;
 }
 
 /**
