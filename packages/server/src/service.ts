@@ -175,7 +175,11 @@ export async function install(settings: ServiceSettings & { host: string; port: 
   }
   mkdirSync(folder(), { recursive: true, mode: 0o700 });
   const program = realpathSync(process.argv[1]!);
-  if (!existsSync(programPath()) || realpathSync(programPath()) !== program) copyFileSync(program, programPath());
+  if (!existsSync(programPath()) || realpathSync(programPath()) !== program) {
+    // A copy has the mode of its original, and a read-only one cannot be written over.
+    rmSync(programPath(), { force: true });
+    copyFileSync(program, programPath());
+  }
   writeFileSync(settingsPath(), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
   if (process.platform === 'darwin') {
     closeSync(openSync(logPath(), 'a', 0o600));
