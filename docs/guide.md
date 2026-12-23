@@ -554,7 +554,7 @@ coop status
 coop stop                          stop this checkout's background daemon
 ```
 
-`--from bob` and `--from=bob` are the same. An option the command does not have, or one without its value, is an error, and nothing is done; `--help` after any command prints the list and does nothing else.
+A file is named by its path from the root of the repository, as co-op prints it, by its absolute path or, in a subfolder, by its path from there when that folder has the file. `--from bob` and `--from=bob` are the same. An option the command does not have, or one without its value, is an error, and nothing is done; `--help` after any command prints the list and does nothing else.
 
 Agents are pointed to these commands by the hook messages themselves. The easy way to run one yourself is to ask your agent for it.
 

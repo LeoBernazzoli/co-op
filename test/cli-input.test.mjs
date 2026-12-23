@@ -81,3 +81,33 @@ test('--help prints the help and does nothing else, except as a word of a text',
   assert.equal((await bob.coop('msg', 'send', 'alice', 'use', '--dry-run', 'first', '--about=src/a.ts')).code, 0);
   assert.match(await waitFor(async () => /.*dry-run.*/.exec((await alice.coop('msg', 'inbox')).stdout)?.[0], { what: 'the note' }), /about src\/a\.ts.*"use --dry-run first"/);
 });
+
+test('in a subfolder a file can be named from there, and anywhere by its absolute path', async () => {
+  const conflict = /^src\/a\.ts with alice's unmerged version: 1 conflict$/m;
+  for (const name of ['a.ts', './a.ts', 'src/a.ts', join(bob.clone, 'src/a.ts')]) assert.match((await inSrc('merge-check', name)).stdout, conflict, name);
+  assert.match((await bob.coop('merge-check', join(bob.clone, 'src/a.ts'))).stdout, conflict);
+  const outside = await inSrc('merge-check', join(alice.clone, 'src/a.ts'));
+  assert.equal(outside.code, 1);
+  assert.match(outside.stderr, /is not a file of this checkout/);
+
+  assert.match((await inSrc('show', 'a.css')).stdout, /color: red/);
+  assert.match((await inSrc('show', 'a.ts#a')).stdout, /a = 2/);
+  assert.match((await inSrc('show', 'theirs.css')).stdout, /src\/theirs\.css/, 'a file only the teammate has');
+  assert.match((await inSrc('graph', 'b.ts')).stdout, /^src\/b\.ts /);
+  assert.match((await inSrc('graph', '../b.ts')).stdout, /^b\.ts /);
+  assert.match((await inSrc('graph', 'inner')).stdout, /^src\/b\.ts#inner /, 'a name is not a file');
+  assert.match((await inSrc('decide', 'b.ts', 'Stays', 'small.')).stdout, /recorded for src\/b\.ts/);
+  await waitFor(async () => /Stays small/.test((await inSrc('decisions', 'b.ts')).stdout), { what: 'the decision' });
+  await inSrc('msg', 'send', 'alice', 'look here', '--about', 'b.ts');
+  await waitFor(async () => /about src\/b\.ts.*look here/.test((await alice.coop('msg', 'inbox')).stdout), { what: 'the note' });
+
+  const adopted = await inSrc('adopt', 'a.css', 'theirs.css', '--from', 'alice');
+  assert.equal(adopted.code, 0, adopted.stderr);
+  assert.match(readFileSync(join(bob.clone, 'src/a.css'), 'utf8'), /red/);
+  assert.match((await inSrc('adopt', '--drop', 'a.css')).stdout, /^coop: src\/a\.css: no longer/);
+  // Built on alice's now, so that restack looks at what it is given.
+  assert.match((await bob.coop('restack', '--onto=origin/release')).stderr, /origin\/release/);
+  // Deleted here: it is still a change on the board.
+  rmSync(join(bob.clone, 'src/gone.css'));
+  assert.match((await inSrc('merge-check', 'gone.css')).stdout, /^src\/gone\.css with alice's.*you deleted the file/m);
+});

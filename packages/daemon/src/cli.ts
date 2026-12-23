@@ -3,7 +3,7 @@
  * commands people and agents run by hand to read the shared board.
  */
 import { spawn } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { visible, type Light, type PlanTask } from '@coop/protocol';
 import { ensureDaemon, ORIGINS, request, type Origin } from './client.ts';
@@ -34,7 +34,7 @@ import { fetchMain, forkNote } from './git.ts';
 import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, codeLines, nameList, personName, quoted, safeName, shellName, shellPath } from './policy.ts';
 import { INVITE_NOT_WHOLE, isFinal } from './relay.ts';
-import { findRepo, logPath, type Repo } from './repo.ts';
+import { findRepo, logPath, realPath, repoRelative, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDroid, fromOpenCode, toAntigravity, toCopilot, toCursor, toDroid, translate } from './translate.ts';
 
 const HELP = `coop: a shared board between the coding agents of different developers.
@@ -89,6 +89,7 @@ This checkout:
   coop stop                         Stop the background daemon
   coop version
 
+A file is named from the root of the repository or, in a subfolder, from there when it has that file.
 --help after any command prints this, and does nothing else.
 
 Used by the plugin (not by hand):
@@ -135,6 +136,28 @@ function parseArgs(args: string[], valued: string[], plain: string[] = []): { fl
     else flags.set(name, 'true');
   }
   return { flags, rest };
+}
+
+/**
+ * What was typed (a path, `path#Symbol` or a declaration's name) as the board has it, from the root of the checkout: an absolute
+ * path, and in a subfolder one of a file that is there, here or in a change on the board. Anything else stays as typed.
+ */
+async function nodeHere(typed: string): Promise<string> {
+  const hash = typed.indexOf('#');
+  const [path, symbol] = hash < 0 ? [typed, ''] : [typed.slice(0, hash), typed.slice(hash)];
+  const repo = findRepo(process.cwd());
+  if (!repo) return typed;
+  if (isAbsolute(path)) {
+    const inside = repoRelative(repo, path);
+    if (!inside) throw new Error(`${path} is not a file of this checkout (${repo.root})`);
+    return inside + symbol;
+  }
+  if (!/[/.]/.test(path) || realPath('.') === repo.root) return typed;
+  const inside = repoRelative(repo, path);
+  if (!inside) return typed;
+  if (existsSync(path)) return inside + symbol;
+  const { own, peers } = await board();
+  return [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === inside) ? inside + symbol : typed;
 }
 
 /**
@@ -393,7 +416,7 @@ async function msg(args: string[]): Promise<void> {
     const about = parseArgs(option, ['--about']).flags.get('--about') ?? '';
     const [to, ...text] = rest;
     if (!to || text.length === 0) throw new Error('usage: coop msg send <user|@all> <text> [--about <file>]');
-    const result = await request<SendResult>(await daemonHere(), 'POST', '/note', { to, text: text.join(' '), about: about }, 8_000);
+    const result = await request<SendResult>(await daemonHere(), 'POST', '/note', { to, text: text.join(' '), about: await nodeHere(about) }, 8_000);
     if (!result.ok) throw new Error(`note not sent: ${result.error ?? 'unknown error'}`);
     console.log(
       result.online > 0
@@ -417,7 +440,7 @@ function decisionLine(d: ListedDecision, now: number): string {
 async function decide(args: string[]): Promise<void> {
   const [node, ...words] = args;
   if (!node || words.length === 0) throw new Error('usage: coop decide <file | file#Symbol | Symbol> <what was decided, and why>');
-  const result = await request<DecideResult>(await daemonHere(), 'POST', '/decide', { node: node, text: words.join(' ') }, 15_000);
+  const result = await request<DecideResult>(await daemonHere(), 'POST', '/decide', { node: await nodeHere(node), text: words.join(' ') }, 15_000);
   if (!result.ok) throw new Error(`decision not recorded: ${result.error ?? 'unknown error'}`);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
 }
@@ -433,7 +456,7 @@ async function listDecisions(args: string[]): Promise<void> {
     return;
   }
   const json = flags.has('--json');
-  const query = rest.join(' ');
+  const query = await nodeHere(rest.join(' '));
   const r = await request<DecisionsReport>(daemon, 'GET', `/decisions?q=${encodeURIComponent(query)}`, undefined, 20_000);
   if (json) {
     console.log(JSON.stringify(r));
@@ -525,7 +548,7 @@ function graphLines(r: GraphReport): string[] {
 async function graph(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, [], ['--json']);
   const json = flags.has('--json');
-  const query = rest.join(' ').trim();
+  const query = await nodeHere(rest.join(' ').trim());
   if (!query) throw new Error('usage: coop graph <file | file#Symbol | Symbol>');
   const daemon = await daemonHere();
   const ask = () => request<GraphReport>(daemon, 'GET', `/graph?q=${encodeURIComponent(query)}`, undefined, 10_000);
@@ -552,7 +575,7 @@ const HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugi
 async function show(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from'], ['--diff', '--all']);
   if (!rest[0]) throw new Error('usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]');
-  const node = rest[0];
+  const node = await nodeHere(rest[0]);
   const r = await request<ShowResult>(await daemonHere(), 'POST', '/show', { node, from: flags.get('--from') ?? '', diff: flags.has('--diff') }, 12_000);
   if (!r.ok) throw new Error(`${r.error ?? 'no answer'}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`);
 
@@ -572,7 +595,7 @@ async function show(args: string[]): Promise<void> {
 async function mergeCheck(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from'], ['--json']);
   const json = flags.has('--json');
-  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: rest[0] ?? '', from: flags.get('--from') ?? '' }, 30_000);
+  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: await nodeHere(rest[0] ?? ''), from: flags.get('--from') ?? '' }, 30_000);
   if (json) {
     console.log(JSON.stringify(r));
     return;
@@ -621,7 +644,9 @@ const fetchHere = async (): Promise<string> => fetchMain(findRepo(process.cwd())
 const afterTheirs = async (): Promise<string> => `commit, ${await fetchHere()}, coop restack`;
 
 async function adopt(args: string[]): Promise<void> {
-  const { flags, rest } = parseArgs(args, ['--from'], ['--all', '--drop', '--no-deps', '--json']);
+  const { flags, rest: typed } = parseArgs(args, ['--from'], ['--all', '--drop', '--no-deps', '--json']);
+  const rest: string[] = [];
+  for (const path of typed) rest.push(await nodeHere(path));
   const usage = 'usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all';
   if (flags.has('--drop')) {
     if (rest.length === 0 && !flags.has('--all')) throw new Error(usage);
