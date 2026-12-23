@@ -934,7 +934,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+22028cf0ee" : "dev";
+var BUILD = true ? "1.4.0+606fa8684c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5360,7 +5360,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         bases.set(item.path, madeOf(atFork, all, atTarget) ? atTarget : union);
       };
       const share = landedShare(atFork, versions, atTarget);
-      const there = force && (!whose || item.user.toLowerCase() === whose.toLowerCase()) || share >= LANDED || item.role === "given" && atTarget === null && text2 !== GONE && await cameFirst(item.from);
+      const there = force && (!whose || item.user.toLowerCase() === whose.toLowerCase()) || share >= LANDED || item.role === "given" && atFork !== null && atTarget === null && text2 !== GONE && await cameFirst(item.from);
       if (there && item.role === "given" && atTarget === null && text2 !== GONE) movedOn.add(item.path);
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {

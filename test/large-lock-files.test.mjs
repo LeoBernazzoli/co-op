@@ -60,7 +60,17 @@ async function setUp(t, files, names) {
   return { world, link, ...Object.fromEntries(devs.map((dev) => [dev.name, dev])) };
 }
 
-const write = (dev, file, text) => writeFileSync(join(dev.clone, file), text);
+const write = (dev, file, text) => {
+  for (let tries = 0; ; tries++) {
+    try {
+      return writeFileSync(join(dev.clone, file), text);
+    } catch (error) {
+      // Windows refuses to replace a large file while the daemon or git reads it.
+      if (process.platform !== 'win32' || tries === 40) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+};
 const read = (dev, file) => readFileSync(join(dev.clone, file), 'utf8');
 const sees = async (dev, other, file) => {
   await other.who();

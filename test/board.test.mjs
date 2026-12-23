@@ -139,7 +139,7 @@ test('a copied checkout is another checkout; a moved one goes on', async () => {
       renameSync(hugo, there);
       return true;
     } catch (error) {
-      if (error.code !== 'EBUSY') throw error;
+      if (!['EBUSY', 'EPERM'].includes(error.code)) throw error;
       return false;
     }
   }, { what: 'the folder to be free' });

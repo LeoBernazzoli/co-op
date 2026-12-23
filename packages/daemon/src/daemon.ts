@@ -3060,7 +3060,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         bases.set(item.path, madeOf(atFork, all, atTarget) ? atTarget : union);
       };
       const share = landedShare(atFork, versions, atTarget);
-      const there = (force && (!whose || item.user.toLowerCase() === whose.toLowerCase())) || share >= LANDED || (item.role === 'given' && atTarget === null && text !== GONE && (await cameFirst(item.from)));
+      const there = (force && (!whose || item.user.toLowerCase() === whose.toLowerCase())) || share >= LANDED || (item.role === 'given' && atFork !== null && atTarget === null && text !== GONE && (await cameFirst(item.from)));
       if (there && item.role === 'given' && atTarget === null && text !== GONE) movedOn.add(item.path);
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
