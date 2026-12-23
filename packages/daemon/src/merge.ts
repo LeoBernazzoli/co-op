@@ -146,9 +146,9 @@ function mergeTexts(mine: string, base: string, theirs: string, flags: string[] 
 
 /**
  * `null` stands for "the file does not exist on that side": not yet at the
- * common base, deleted here, or deleted there.
+ * common base, deleted here, or deleted there. `driver`: what .gitattributes says of merging the file.
  */
-export async function trialMerge(mine: string | null, base: string | null, theirs: string | null): Promise<Trial> {
+export async function trialMerge(mine: string | null, base: string | null, theirs: string | null, driver = ''): Promise<Trial> {
   // Only conflicts are counted here, nothing is written: every CR goes, even from a text that mixes
   // both line ends, as the file an Edit with `\n` in it is about to make of a CRLF one does.
   if ([mine, base, theirs].some((text) => text?.includes('\r\n'))) {
@@ -158,7 +158,12 @@ export async function trialMerge(mine: string | null, base: string | null, their
   if (mine === theirs || mine === base || theirs === base) return { conflicts: [] };
   if (mine === null) return { conflicts: [], whole: 'deleted-here' };
   if (theirs === null) return { conflicts: [], whole: 'deleted-there' };
-  const { conflicts, merged } = await mergeTexts(mine, base ?? '', theirs);
+  if (driver === 'unset' || driver === 'binary') {
+    // git merges no line of it: all of it is the conflict.
+    const [ours, other] = [mine, theirs].map((text) => text.replace(/\n$/, '').split('\n')) as [string[], string[]];
+    return { conflicts: [{ lines: [1, ours.length], ours, theirs: other }] };
+  }
+  const { conflicts, merged } = await mergeTexts(mine, base ?? '', theirs, driver === 'union' ? ['--union'] : []);
   return conflicts === 0 ? { conflicts: [], merged } : { conflicts: parseMerged(merged, mine) };
 }
 
@@ -212,5 +217,7 @@ export function parseCollision(merged: string): Collision {
 /** How `mine` and `theirs` collide, when they do not merge: see `Collision`. */
 export async function collision(mine: string, base: string, theirs: string): Promise<Collision> {
   const [a, b, c] = [mine, base, theirs].map((text) => text.replace(/\r\n/g, '\n')) as [string, string, string];
-  return parseCollision((await mergeTexts(a, b, c, ['--diff3'])).merged);
+  const { conflicts, merged } = await mergeTexts(a, b, c, ['--diff3']);
+  // Lines that merge, in a file that does not: .gitattributes keeps git from merging it, wherever they are put.
+  return conflicts ? parseCollision(merged) : 'mine';
 }
