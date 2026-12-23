@@ -872,8 +872,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return scanNext;
   };
 
-  /** Changed files that a sparse checkout keeps off the disk, as HEAD has them. */
+  /** Changed and adopted files that a sparse checkout keeps off the disk, as HEAD has them. */
   let hidden = new Map<string, string | null>();
+  const findHidden = async (paths: string[]): Promise<Map<string, string | null>> => {
+    const away = await hiddenFiles(repo.root, paths.filter((path) => !existsSync(join(repo.root, path))));
+    return new Map(await Promise.all(away.map(async (path) => [path, await fileAt(repo.root, 'HEAD', path)] as const)));
+  };
   /** The last scan's answer from `git diff`, and what it holds for. */
   let diffed: { key: string; files: string[]; gone: Set<string>; hunks: Map<string, FileHunks> } | null = null;
 
@@ -900,6 +904,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!isDetached(branch)) await stack.arrive(branch);
       // A merge can still be aborted, and a rebase given up: what they bring counts as landed once they end.
       if (fork && !rebasing && !merging(repo.root).length) await settleLanded(branch, fork);
+      // At every scan: git's signs that nothing changed are the same after `git sparse-checkout set`.
+      const recorded = new Set(stack.recorded(branch).map((item) => item.path));
+      const awayTaken = await findHidden([...recorded]);
+      hidden = new Map([...[...hidden].filter(([path]) => !recorded.has(path)), ...awayTaken]);
       if (fork) stack.setUndone(branch, await undoneFiles(branch, fork));
       // What the branch builds on is not this checkout's change: it is measured from there.
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
@@ -931,10 +939,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       wasCut = cut;
       const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>());
-      if (!known) {
-        const away = await hiddenFiles(repo.root, files.filter((path) => !existsSync(join(repo.root, path))));
-        hidden = new Map(await Promise.all(away.map(async (path) => [path, await fileAt(repo.root, 'HEAD', path)] as const)));
-      }
+      if (!known) hidden = new Map([...awayTaken, ...(await findHidden(files))]);
       diffed = tracked && read && !cut ? { key, files, gone, hunks: read } : null;
       const hunks = new Map(read);
       if (taken.length > 0) {
@@ -2944,7 +2949,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const [gone, stands]: [Adopted[], Set<string>] = [[], new Set()];
     for (const item of stack.recorded(branch)) {
       const stat = statSync(join(repo.root, item.path), { throwIfNoEntry: false });
-      const [of, key] = [`${item.path}|${item.baseHash}`, `${fork}|${stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : ''}`];
+      const [of, key] = [`${item.path}|${item.baseHash}`, `${fork}|${stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : digest(hidden.get(item.path) ?? '')}`];
       let known = undoneAt.get(of);
       if (known?.key !== key) {
         const [disk, taken] = [readOwn(item.path), stack.snapshot(item.baseHash)];
@@ -2953,7 +2958,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         undoneAt.set(of, (known = { key, is: asFile(taken) !== start && isUndone(start, taken, text) }));
       }
       if (!known.is) stands.add(item.from);
-      else if (stat) undone.add(item.path);
+      else if (stat || hidden.get(item.path) != null) undone.add(item.path);
       else gone.push(item);
     }
     // A new file of theirs that is not here may have been deleted on purpose, which teammates are to know. It was undone when it is in the stash, or when all else that came with it was.
@@ -3091,7 +3096,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who);
         // A file git ignores here would be written where no diff and no commit ever shows it.
         const ignored = await isIgnored(repo.root, path);
-        const problem = unsafeToWrite(path) ?? (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ?? takenElsewhere(peer, path);
+        // Nor one a sparse checkout keeps away: it is not deleted here, and `git add -A` would leave what is written out of the commit without a word.
+        const away = (await findHidden([path])).size > 0;
+        const problem =
+          unsafeToWrite(path) ??
+          (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ??
+          (away ? 'is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it' : null) ??
+          takenElsewhere(peer, path);
         if (problem && named) return fail(`${path} ${problem}`, who);
         if (problem) {
           skipped.push({ path, why: problem });

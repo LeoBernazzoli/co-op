@@ -304,3 +304,35 @@ test('a teammate on another branch for a moment: the work is not called gone, an
   await alice.who();
   await waitFor(async () => /no longer has unmerged changes to src\/help\.ts/.test(await said(bob)), { what: 'that it is gone' });
 });
+
+test('a file that a sparse checkout hides is not one that was deleted or undone', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  await w.write(alice, HELP, 'export const help = 2\n');
+  await w.write(alice, LIST, TWO);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  await g('sparse-checkout', 'set', '--no-cone', `/${FLOW}`);
+  assert.deepEqual(await w.stack(bob), { alice: [LIST] }, 'still built on it');
+  // Nor the version it has already replaced by one it lacks, nor one of hers that was never here.
+  const more = TWO.replace('  third,\n', '  third,\n  extra,\n');
+  await w.write(alice, LIST, more);
+  for (const file of [LIST, HELP]) assert.match((await bob.coop('adopt', file, '--from', 'alice')).stderr, /outside your sparse checkout/, file);
+  assert.match((await bob.coop('adopt', '--all', '--from', 'alice')).stderr, /not taken: src\/list\.ts \(is outside your sparse/);
+  assert.deepEqual(await w.stack(bob), { alice: [LIST] });
+  assert.equal(await g('status', '--porcelain'), '');
+  await w.commit(alice);
+  await w.land(alice);
+  assert.equal((await w.restack(bob)).status, 'done');
+  assert.equal(await g('show', `HEAD:${LIST}`), more);
+  assert.equal(await g('show', `HEAD:${HELP}`), 'export const help = 2\n');
+
+  // Undone, and only then hidden.
+  await g('sparse-checkout', 'disable');
+  await w.write(alice, NOTE, 'export const note = 2\n');
+  await w.adopt(bob, NOTE, '--from', 'alice');
+  await g('stash', '-q', '-u');
+  await g('sparse-checkout', 'set', '--no-cone', `/${FLOW}`);
+  assert.deepEqual(await w.stack(bob), {});
+});

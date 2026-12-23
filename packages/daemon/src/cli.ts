@@ -673,8 +673,10 @@ async function adopt(args: string[]): Promise<void> {
     if (!r.ok) process.exitCode = 1;
     return;
   }
+  const left = r.skipped.map((skipped) => `  not taken: ${safeName(skipped.path)} (${skipped.why})`);
   if (!r.ok) {
     const lines = [`${r.error ?? 'no answer'}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`];
+    lines.push(...left);
     for (const conflict of r.conflicts) lines.push(`  ${safeName(conflict.path)}: ${count(conflict.count, 'conflict')}`);
     if (r.conflicts.some((conflict) => conflict.upstream)) {
       lines.push(`Their version conflicts with changes already on main. Ask ${r.user} to update their branch from main and resolve the conflict before you try again.`);
@@ -692,7 +694,7 @@ async function adopt(args: string[]): Promise<void> {
     const why = [file.added ? 'a new file of theirs' : '', file.because ? `imported by ${safeName(file.because)}` : ''].filter(Boolean).join(', ');
     lines.push(`  ${safeName(file.path).padEnd(width)}  ${ADOPT_STATE[file.state]}${why ? ` (${why})` : ''}`);
   }
-  for (const skipped of r.skipped) lines.push(`  not taken: ${safeName(skipped.path)} (${skipped.why})`);
+  lines.push(...left);
   if (r.lacking.length) {
     lines.push(
       ...r.lacking.map(({ path, source, names }) => `  ${safeName(path)} uses ${nameList(names)}, which ${r.user}'s ${safeName(source)} has and the one here has not`),
