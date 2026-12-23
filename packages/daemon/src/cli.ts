@@ -752,6 +752,17 @@ async function restack(args: string[]): Promise<void> {
                 `What they changed: git diff ${(r.fork ?? '').slice(0, 12)} ${r.onto} -- ${r.carried.map(shellPath).join(' ')}. Check that it is all in your files, and tell your user which files these are and where their changes went.`,
             ]
           : []),
+        ...[true, false].flatMap((kept) => {
+          const those = r.undone.filter((file) => file.kept === kept);
+          if (!those.length) return [];
+          const [names, whose] = [those.map((file) => safeName(file.path)).join(', '), [...new Set(those.map((file) => file.user))].join(', ')];
+          return kept
+            ? [`${names}: your branch had undone, in whole or in part, what it shared there with ${whose}. The merge has that work as it is on ${r.onto}. If you had taken it out on purpose, take it out again and commit.`]
+            : [
+                `${names}: lines of ${whose} that are on ${r.onto} are not in your branch, and co-op cannot tell whether you meant that. See git diff ${r.onto} -- ${those.map((file) => shellPath(file.path)).join(' ')}, ` +
+                  `and put back what you did not take out on purpose before you push.`,
+              ];
+        }),
         ...(r.moved.length
           ? [
               `${r.moved.join(', ')}: changed by you, deleted or moved on ${r.onto} by a branch built on yours. The merge keeps that deletion. ` +

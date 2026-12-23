@@ -1,0 +1,262 @@
+// Random short stories of three developers who adopt, undo, edit, commit, land and restack (#187): no line that is
+// on main and that nobody took out on purpose is lost, none is doubled, and each developer's own lines stay.
+// COOP_RANDOM_SEED repeats a run, COOP_RANDOM_MS makes it longer.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { git, run, waitFor } from './helpers.mjs';
+import { setup } from './three.mjs';
+
+const SEED = Number(process.env.COOP_RANDOM_SEED) || Date.now() % 1_000_000;
+const MS = Number(process.env.COOP_RANDOM_MS) || 5_000;
+
+/** mulberry32 */
+const random = (seed) => () => {
+  let t = (seed += 0x6d2b79f5);
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const linesOf = (text) => (text ?? '').split('\n').filter(Boolean);
+
+test('random stories of adopting, undoing, landing and restacking lose and double no line', async (t) => {
+  const w = await setup(t);
+  const { seed } = w;
+  const until = Date.now() + MS;
+  const count = {};
+  const seen = (what) => (count[what] = (count[what] ?? 0) + 1);
+  for (let round = 0; round === 0 || Date.now() < until; round++) {
+    const roundSeed = SEED + round;
+    await story(w, seed, round, random(roundSeed), seen, `seed ${roundSeed}`);
+  }
+  t.diagnostic(`from seed ${SEED}: ${JSON.stringify(count)}`);
+});
+
+async function story(w, seed, round, rand, seen, name) {
+  const pick = (list) => list[Math.floor(rand() * list.length)];
+  const often = (share) => rand() < share;
+  const trail = [];
+  const names = ['alice', 'bob', 'carol'].slice(0, often(0.5) ? 2 : 3);
+  const files = [0, 1, 2].map((i) => `r${round}/f${i}.ts`);
+  const news = Object.fromEntries(names.map((who) => [who, `r${round}/new-${who}.ts`]));
+  const all = [...files, ...Object.values(news)];
+  let made = 0;
+  const line = (who) => `${who}_${round}_${++made}()`;
+  /** What each developer took out or rewrote on purpose, by file; and what each wrote, and still has. */
+  const meant = Object.fromEntries(names.map((who) => [who, new Map(all.map((path) => [path, new Set()]))]));
+
+  const put = (dir, path, lines) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), lines.map((one) => `${one}\n`).join(''));
+  };
+  const has = (dir, path) => (existsSync(join(dir, path)) ? linesOf(readFileSync(join(dir, path), 'utf8')) : null);
+  for (const path of files) put(seed, path, Array.from({ length: 12 }, () => line('main')));
+  await git(seed, 'add', '-A');
+  await git(seed, 'commit', '-qm', `round ${round}`);
+  await git(seed, 'push', '-q', 'origin', 'HEAD:main');
+  const base = (await git(seed, 'rev-parse', 'HEAD')).trim();
+  const people = {};
+  for (const who of names) {
+    const clone = w.devs[who].clone;
+    const g = (...args) => git(clone, ...args);
+    people[who] = { who, dev: w.devs[who], clone, g, branch: `r${round}/${who}`, commits: 0 };
+    await g('fetch', '-q');
+    await g('checkout', '-q', '-f', '-B', `r${round}/${who}`, base);
+    await g('branch', '-q', '-f', 'main', base).catch(() => {});
+    await g('clean', '-qfd');
+    await g('stash', 'clear');
+    await w.devs[who].who();
+  }
+  const commit = async (p) => {
+    await p.g('add', '-A');
+    if ((await run('git', ['commit', '-qm', `${p.who} ${++p.commits}`], { cwd: p.clone })).code === 0) trail.push(`${p.who} commits`);
+  };
+  /** Rewrites, adds or removes a few lines, whoever wrote them. */
+  const edit = (p, paths) => {
+    for (const path of paths) {
+      const lines = has(p.clone, path);
+      if (!lines?.length) continue;
+      if (often(0.08)) {
+        trail.push(`${p.who} deletes ${path}`);
+        seen('deleted');
+        for (const one of lines) meant[p.who].get(path).add(one);
+        rmSync(join(p.clone, path));
+        continue;
+      }
+      for (let n = 1 + Math.floor(rand() * 2); n > 0; n--) {
+        const at = Math.floor(rand() * lines.length);
+        const how = pick(['rewrite', 'rewrite', 'add', 'remove']);
+        if (how !== 'add') meant[p.who].get(path).add(lines[at]);
+        lines.splice(at, how === 'add' ? 0 : 1, ...(how === 'remove' ? [] : [line(p.who)]));
+        trail.push(`${p.who} ${how}s line ${at} of ${path}`);
+      }
+      put(p.clone, path, lines);
+    }
+  };
+  const some = (list) => list.filter(() => often(0.5));
+  const adopt = async (p, from) => {
+    const mine = (await from.dev.who()).own.map((light) => light.path).sort().join();
+    await waitFor(async () => (await p.dev.who()).peers.some((one) => one.user === from.who && one.lights.map((light) => light.path).sort().join() === mine), { what: `${p.who} to see ${from.who}'s files (${name})` });
+    const result = await p.dev.coop('adopt', '--all', '--from', from.who);
+    trail.push(`${p.who} adopts from ${from.who}${result.code ? ` (refused: ${result.stderr.trim().slice(0, 100)})` : ''}`);
+    seen(result.code ? 'adopt refused' : 'adopt');
+    return result.code === 0;
+  };
+  /** Git takes back what was taken: `before` is what the files were, with what had been changed in them on purpose. */
+  const undo = async (p) => {
+    const how = pick(['reset', 'stash', 'popped', 'checkout', 'files', 'part', 'revert', 'recreate']);
+    trail.push(`${p.who} undoes it: ${how}`);
+    seen(how);
+    const forget = (paths) => paths.forEach((path) => meant[p.who].get(path).clear());
+    if (how === 'reset') {
+      await p.g('add', '-A');
+      await p.g('reset', '-q', '--hard', base);
+      forget(all);
+    } else if (how === 'stash' || how === 'popped') {
+      await p.g('stash', 'push', '-q', '-u');
+      const stashed = (await p.g('stash', 'list')).trim() !== '';
+      await p.dev.who();
+      if (stashed && how === 'popped') await p.g('stash', 'pop', '-q');
+      else if (stashed) forget(all);
+    } else if (how === 'checkout' || how === 'files') {
+      if (often(0.5)) await commit(p);
+      const paths = how === 'files' ? some(files) : files;
+      if (paths.length) await p.g('checkout', '-q', base, '--', ...paths);
+      forget(paths);
+    } else if (how === 'part') {
+      // As `git checkout -p` does: one place of the difference goes back.
+      const path = pick(files);
+      const diff = await p.g('diff', '-U0', base, '--', path);
+      const hunks = diff.split(/^(?=@@ )/m);
+      if (hunks.length > 1) {
+        const hunk = pick(hunks.slice(1));
+        const undone = await run('git', ['apply', '-R', '--unidiff-zero', '-'], { cwd: p.clone, input: hunks[0] + hunk });
+        assert.equal(undone.code, 0, undone.stderr);
+        for (const back of hunk.split('\n').filter((one) => one[0] === '-')) meant[p.who].get(path).delete(back.slice(1));
+      }
+    } else if (how === 'revert') {
+      await commit(p);
+      if ((await p.g('rev-list', '--count', `${base}..HEAD`)).trim() !== '0') {
+        await p.g('revert', '--no-edit', 'HEAD');
+        // Of an earlier commit something may be left.
+        for (const path of all) for (const one of has(p.clone, path) ?? []) meant[p.who].get(path).delete(one);
+        if ((await p.g('rev-list', '--count', `${base}..HEAD`)).trim() === '2') forget(all);
+      }
+    } else {
+      await commit(p);
+      await p.g('checkout', '-q', '--detach');
+      await p.g('branch', '-qD', p.branch);
+      await p.g('checkout', '-q', '-b', p.branch, base);
+      forget(all);
+    }
+    if (often(0.5)) await p.dev.who();
+  };
+  const land = async (p) => {
+    await commit(p);
+    await p.g('push', '-q', '-f', 'origin', `HEAD:refs/heads/${p.branch}`);
+    await git(seed, 'fetch', '-q', 'origin');
+    let how = pick(['merge', 'squash', 'rebase']);
+    if (how === 'rebase' && (await git(seed, 'rev-list', '--merges', `HEAD..origin/${p.branch}`)).trim()) how = 'squash';
+    trail.push(`${p.who} lands (${how})`);
+    seen(how);
+    const commits = (await git(seed, 'rev-list', '--reverse', `HEAD..origin/${p.branch}`)).trim().split('\n').filter(Boolean);
+    if (!commits.length) return true;
+    const args = { merge: ['merge', '-q', '--no-ff', '--no-edit', `origin/${p.branch}`], squash: ['merge', '-q', '--squash', `origin/${p.branch}`], rebase: ['cherry-pick', '--allow-empty', '--keep-redundant-commits', ...commits] }[how];
+    if ((await run('git', args, { cwd: seed })).code !== 0) {
+      await git(seed, 'reset', '-q', '--hard');
+      return false;
+    }
+    if (how === 'squash') await run('git', ['commit', '-qm', `${p.who} (squashed)`], { cwd: seed });
+    await git(seed, 'push', '-q', 'origin', 'HEAD:main');
+    return true;
+  };
+  const restack = async (p) => {
+    await commit(p);
+    await p.g('fetch', '-q');
+    const before = new Map(all.map((path) => [path, has(p.clone, path)]));
+    const onMain = new Map(all.map((path) => [path, has(seed, path)]));
+    const result = JSON.parse((await p.dev.coop('restack', '--json')).stdout);
+    trail.push(`${p.who} restacks: ${result.status}`);
+    seen(`restack ${result.status}`);
+    const where = `${name}\n${trail.join('\n')}\n${JSON.stringify(result)}`;
+    if (result.status !== 'done') {
+      assert.ok(['waiting', 'nothing', 'conflicts'].includes(result.status) || /already contains/.test(result.error), where);
+      if (result.status === 'conflicts') return false;
+      // It says that a plain merge does it.
+      return (await run('git', ['merge', '-q', '--no-edit', 'origin/main'], { cwd: p.clone })).code === 0 || (await p.g('merge', '--abort'), false);
+    }
+    for (const path of all) {
+      const now = has(p.clone, path);
+      const notes = result.undone.filter((file) => file.path === path);
+      for (const note of notes) seen(note.kept ? 'said kept' : 'said lost');
+      const lines = now ?? [];
+      const dump = `${where}\nmain:\n${(onMain.get(path) ?? ['(none)']).join('\n')}\nbefore:\n${(before.get(path) ?? ['(none)']).join('\n')}\nafter:\n${lines.join('\n')}`;
+      const mainDeleted = files.includes(path) && !onMain.get(path);
+      assert.ok(now || !before.get(path) || mainDeleted, `${path} left the branch: ${dump}`);
+      const deleted = now === null && result.carried.includes(path);
+      assert.equal(new Set(lines).size, lines.length, `doubled in ${path}: ${dump}`);
+      for (const one of onMain.get(path) ?? []) {
+        // Of a line that was always on main and that this branch does not have, a teammate's version of the file took it out.
+        if (one.startsWith('main_') && !(before.get(path) ?? []).includes(one)) continue;
+        if (!lines.includes(one) && !meant[p.who].get(path).has(one) && !deleted) assert.ok(notes.some((note) => !note.kept), `lost in silence, ${one} in ${path}: ${dump}`);
+      }
+      for (const one of before.get(path) ?? []) {
+        if (one.startsWith(`${p.who}_`)) assert.ok(lines.includes(one) || (now === null && mainDeleted) || names.some((who) => meant[who].get(path).has(one)), `${p.who}'s own ${one} is gone from ${path}: ${dump}`);
+      }
+    }
+    return true;
+  };
+
+  const [alice, bob, carol] = names.map((who) => people[who]);
+  edit(alice, [pick(files), ...some(files)]);
+  /** A file that main does not have; those who build on it may be given it. */
+  const create = (p) => {
+    if (has(p.clone, news[p.who])) return;
+    put(p.clone, news[p.who], [1, 2, 3].map(() => line(p.who)));
+    trail.push(`${p.who} creates ${news[p.who]}`);
+  };
+  if (often(0.5)) create(alice);
+  if (often(0.5)) await commit(alice);
+  if (often(0.3)) edit(bob, some(files));
+  /** One developer builds on another: takes, changes, and in most stories undoes some of it and goes on. */
+  const build = async (p, from) => {
+    const elsewhere = often(0.25);
+    if (elsewhere) await p.g('checkout', '-q', '-b', `${p.branch}-first`);
+    if (!(await adopt(p, from))) return;
+    if (elsewhere) {
+      trail.push(`${p.who} gives the branch another name`);
+      await p.g('branch', '-qD', p.branch);
+      await p.g(...(often(0.5) ? ['branch', '-m'] : ['checkout', '-q', '-b']), p.branch);
+      await p.dev.who();
+    }
+    if (often(0.5)) edit(p, some(all));
+    if (often(0.3)) create(p);
+    if (often(0.5)) await commit(p);
+    if (often(0.7)) await undo(p);
+    if (often(0.5)) edit(p, some(all));
+    if (often(0.2)) await adopt(p, from);
+    if (often(0.2)) create(p);
+  };
+  await build(bob, alice);
+  if (carol) await build(carol, pick([alice, bob]));
+  if (often(0.3)) edit(alice, some(files));
+
+  // Somebody else lands the very change that alice made to one file: hers is on main before her branch is.
+  const same = files.find((path) => has(alice.clone, path) && has(alice.clone, path).join() !== has(seed, path)?.join());
+  if (same && often(0.3)) {
+    put(seed, same, has(alice.clone, same));
+    await git(seed, 'commit', '-qam', 'the same change');
+    await git(seed, 'push', '-q', 'origin', 'HEAD:main');
+    trail.push(`somebody lands the same change to ${same}`);
+    seen('the same change');
+    if (!(await restack(pick(Object.values(people))))) return seen('ends in a conflict');
+  }
+
+  // Mostly in the order they were built, each restacked on what landed before.
+  const order = often(0.2) ? [...names].reverse() : names;
+  for (const [i, who] of order.entries()) {
+    if (i && !(await restack(people[who]))) return seen('ends in a conflict');
+    if (i < order.length - 1 && !(await land(people[who]))) return seen('did not land');
+  }
+}
