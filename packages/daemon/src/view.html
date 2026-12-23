@@ -586,17 +586,15 @@ function renderLegend() {
 
 // ---- side panel -----------------------------------------------------------------------------
 
-function overlaps() {
-  const { nodes, edges } = state;
-  const found = [];
-  for (const node of nodes) if (node.lights.length > 1 && node.lights.some((l) => l.kind === 'edit')) found.push({ title: [short(node.id) === node.id ? node.id : `${label(node)}`], sub: node.path, select: node.id, lights: node.lights });
-  for (const [a, b] of edges) {
-    const A = nodes[a], B = nodes[b];
-    const pairs = [];
-    for (const la of A.lights) for (const lb of B.lights) if (la.person !== lb.person && (la.kind === 'edit' || lb.kind === 'edit')) pairs.push(la, lb);
-    if (pairs.length) found.push({ title: [label(A), ' uses ', label(B)], sub: `${A.path} → ${B.path}`, select: B.id, lights: [...new Set(pairs)] });
-  }
-  return found;
+function overlapItem({ uses, ids, lights }) {
+  const { now, people } = state;
+  const names = ids.map((id) => label({ symbol: id.includes('#') ? short(id) : '' }));
+  const paths = ids.map((id) => id.split('#')[0]);
+  const target = uses ? ids[1] : ids[0];
+  return h('button', { class: 'item', 'data-key': `overlap|${uses}|${ids[0]}|${target}`, onclick: () => select(target) },
+    h('div', { class: 't' }, uses ? names.join(' uses ') : `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` and ${names.length - 4} more` : ''}`),
+    h('div', { class: 'meta mono' }, uses ? paths.join(' → ') : paths[0]),
+    lights.map((light) => people[light.person] && whoLine('who', people[light.person], light, now)));
 }
 
 function nodeLink(id) {
@@ -633,14 +631,11 @@ function renderSide() {
     sections.push(box);
   }
 
-  const found = overlaps();
   sections.push(h('section', {}, h('h2', {}, 'Overlaps'),
-    found.length === 0
+    state.overlaps.length === 0
       ? h('div', { class: 'muted' }, 'No two people are on the same code, or on code that uses each other’s.')
-      : found.map((o) => h('button', { class: 'item', onclick: () => select(o.select) },
-          h('div', { class: 't' }, ...o.title),
-          h('div', { class: 'meta mono' }, o.sub),
-          o.lights.map((light) => people[light.person] && whoLine('who', people[light.person], light, now))))));
+      : state.overlaps.map(overlapItem),
+    state.moreOverlaps > 0 && h('div', { class: 'muted' }, `${state.moreOverlaps} more not shown`)));
 
   const byNode = new Map();
   for (const d of state.decisions) { if (!byNode.has(d.node)) byNode.set(d.node, []); byNode.get(d.node).push(d); }

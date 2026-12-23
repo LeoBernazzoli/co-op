@@ -3,7 +3,7 @@
  * is happening (someone's change, someone's plan, a recorded decision), with
  * what sits one step away from it.
  */
-import { TOP_LEVEL, nodeId, splitNodeId } from '@coop/graph/model';
+import { TOP_LEVEL, nodeId, splitNodeId, symbolsOverlap } from '@coop/graph/model';
 import type { Decision, Light, PlanTask } from '@coop/protocol';
 import { ACTIVE_WINDOW_MS } from './policy.ts';
 
@@ -29,6 +29,14 @@ export interface ViewPerson {
   lights: Light[];
 }
 
+/** `person` indexes the people list. */
+export interface ViewLight {
+  person: number;
+  kind: Light['kind'];
+  touchedAt: number;
+  active: boolean;
+}
+
 export interface ViewNode {
   id: string;
   path: string;
@@ -38,23 +46,84 @@ export interface ViewNode {
   lines: [number, number] | null;
   /** Named by someone's light or by a decision, but not declared in this checkout. */
   missing: boolean;
-  /** At most one per person: an edit wins over an intent. `person` indexes the people list. */
-  lights: { person: number; kind: Light['kind']; touchedAt: number; active: boolean }[];
+  /** At most one per person: an edit wins over an intent. */
+  lights: ViewLight[];
   decisions: number;
   /** In the picture only because it is one step away from a node that has lights or decisions. */
   context: boolean;
+}
+
+/** Two people or more on the same code, or on code that uses each other's; at least one of them changes it. */
+export interface ViewOverlap {
+  /** True: `ids` is `[from, to]`, from uses to. False: a whole file or a declaration, then what others have inside it. */
+  uses: boolean;
+  /** Node ids, not indexes: the picture may have no room for them. */
+  ids: string[];
+  /** One per person. */
+  lights: ViewLight[];
 }
 
 export interface ViewGraph {
   nodes: ViewNode[];
   /** `[from, to]` indexes into `nodes`: from uses to. */
   edges: [number, number][];
+  /** Found among all lights, whatever the picture leaves out: what is being edited right now first, `MAX_OVERLAPS` at most. */
+  overlaps: ViewOverlap[];
+  moreOverlaps: number;
   /** Nodes left out because the picture was full. */
   hidden: number;
 }
 
 export const MAX_VIEW_NODES = 140;
+const MAX_OVERLAPS = 100;
 const MAX_NEIGHBOURS = 6;
+
+/** By the rule of the stop: a whole file overlaps all that is in it, a class its members. And over a link, when both ends are lit. */
+function findOverlaps(nodes: Iterable<ViewNode>, graph: GraphLookup | null): ViewOverlap[] {
+  const found: ViewOverlap[] = [];
+  const add = (first: ViewNode, others: Iterable<ViewNode>, uses: boolean) => {
+    const ids = new Set([first.id]);
+    const lights = new Map<number, ViewLight>();
+    for (const other of others) {
+      for (const a of first.lights) {
+        for (const b of other.lights) {
+          if (a.person === b.person || (a.kind !== 'edit' && b.kind !== 'edit')) continue;
+          ids.add(other.id);
+          for (const light of [a, b]) {
+            const had = lights.get(light.person);
+            if (!had || (had.kind === light.kind ? light.touchedAt > had.touchedAt : light.kind === 'edit')) lights.set(light.person, light);
+          }
+        }
+      }
+    }
+    if (lights.size) found.push({ uses, ids: [...ids], lights: [...lights.values()] });
+  };
+
+  const files = new Map<string, Map<string, ViewNode>>();
+  for (const n of nodes) {
+    if (!n.lights.length) continue;
+    const file = files.get(n.path) ?? new Map<string, ViewNode>();
+    files.set(n.path, file.set(n.symbol, n));
+  }
+  for (const file of files.values()) {
+    for (const outer of file.values()) {
+      add(outer, [...file.values()].filter((n) => n === outer || (n.symbol.length > outer.symbol.length && (!outer.symbol || symbolsOverlap(outer.symbol, n.symbol)))), false);
+    }
+  }
+  if (graph) for (const [path, file] of files) {
+    for (const from of file.values()) {
+      const targets = new Set<ViewNode>();
+      for (const id of graph.uses(from.id)) {
+        const at = splitNodeId(id);
+        const to = files.get(at.path)?.get(at.symbol) ?? files.get(at.path)?.get('');
+        if (to && at.path !== path) targets.add(to);
+      }
+      for (const to of targets) add(from, [to], true);
+    }
+  }
+  const active = (o: ViewOverlap) => Number(o.lights.some((l) => l.active));
+  return found.sort((a, b) => active(b) - active(a));
+}
 
 export function buildViewGraph(input: { now: number; people: ViewPerson[]; decisions: Decision[]; focus: string[]; graph: GraphLookup | null }): ViewGraph {
   const { now, people, graph } = input;
@@ -95,10 +164,13 @@ export function buildViewGraph(input: { now: number; people: ViewPerson[]; decis
   for (const decision of input.decisions) node(decision.node, false).decisions++;
   for (const id of input.focus) node(id, false);
 
-  // What is being edited right now first, then other changes, then plans and decisions.
+  const overlaps = findOverlaps(nodes.values(), graph);
+  const overlapping = new Set(overlaps.flatMap((o) => o.ids));
+
+  // Where people overlap first, then what is being edited right now, then other changes, then plans and decisions.
   const weight = (n: ViewNode) => (n.lights.some((l) => l.active) ? 0 : n.lights.some((l) => l.kind === 'edit') ? 1 : n.lights.length ? 2 : 3);
   const focused = new Set(input.focus);
-  const seeds = [...nodes.values()].sort((a, b) => Number(focused.has(b.id)) - Number(focused.has(a.id)) || weight(a) - weight(b) || a.id.localeCompare(b.id));
+  const seeds = [...nodes.values()].sort((a, b) => Number(focused.has(b.id)) - Number(focused.has(a.id)) || Number(overlapping.has(b.id)) - Number(overlapping.has(a.id)) || weight(a) - weight(b) || a.id.localeCompare(b.id));
   let hidden = Math.max(0, seeds.length - MAX_VIEW_NODES);
   for (const dropped of seeds.slice(MAX_VIEW_NODES)) nodes.delete(dropped.id);
 
@@ -124,5 +196,5 @@ export function buildViewGraph(input: { now: number; people: ViewPerson[]; decis
       }
     });
   }
-  return { nodes: list, edges: [...edges.values()], hidden };
+  return { nodes: list, edges: [...edges.values()], overlaps: overlaps.slice(0, MAX_OVERLAPS), moreOverlaps: Math.max(0, overlaps.length - MAX_OVERLAPS), hidden };
 }
