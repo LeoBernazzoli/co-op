@@ -1,7 +1,7 @@
 // The record of what a branch took from a teammate stays true (#187): when git undoes it, when the branch gets
 // another name, during a rebase, and when the teammate is on another branch for a moment.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { GONE, isUndone, movedAway, undonePart } from '../packages/daemon/src/stack.ts';
@@ -436,4 +436,63 @@ test('a rename in upper and lower case only is left to git, and said, where the 
   assert.equal((await w.restack(bob)).status, 'done');
   assert.deepEqual((await git(bob.clone, 'ls-files', 'src')).split('\n').filter((path) => /help/i.test(path)), ['src/Help.ts']);
   assert.equal(await git(bob.clone, 'status', '--porcelain'), '');
+});
+
+test('a new file in a folder renamed in case only is left to git too (#200)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  if (!existsSync(join(bob.clone, 'SRC'))) return t.skip('this disk tells the two apart');
+  await git(alice.clone, 'mv', 'src', 'tmp');
+  await git(alice.clone, 'mv', 'tmp', 'Src');
+  await git(alice.clone, 'commit', '-qm', 'folder');
+  mkdirSync(join(alice.clone, 'other'));
+  await w.write(alice, 'other/extra.ts', 'export const extra = 1\n');
+  await w.write(alice, 'Src/fresh.ts', 'export const fresh = 1\n');
+  const said = await w.adopt(bob, '--all', '--from', 'alice');
+  assert.match(said, /not taken: Src\/fresh\.ts \(differs from src\/fresh\.ts only in upper and lower case/);
+  assert.equal(await git(bob.clone, 'status', '--porcelain', '-uall'), '?? other/extra.ts\n');
+  await w.commit(bob);
+  await w.commit(alice);
+  await w.land(alice);
+  assert.equal((await w.restack(bob)).status, 'done');
+  assert.deepEqual((await git(bob.clone, 'ls-files')).split('\n').filter((path) => /fresh/.test(path)), ['Src/fresh.ts']);
+});
+
+test('a file of the branch that a sparse checkout hides is given as it is committed, and no new file is taken into a folder that is away', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  await w.write(bob, HELP, 'export const help = 5\n');
+  await w.commit(bob);
+  await bob.who();
+  await g('sparse-checkout', 'set', '--no-cone', `/${FLOW}`);
+  await bob.who();
+  assert.match((await alice.coop('show', HELP, '--from', 'bob', '--diff')).stdout, /help = 5/);
+  await w.adopt(alice, HELP, '--from', 'bob');
+  assert.equal(w.read(alice, HELP), 'export const help = 5\n');
+
+  mkdirSync(join(carol.clone, 'lib'));
+  await w.write(carol, 'lib/fresh.ts', 'export const fresh = 1\n');
+  assert.match((await bob.coop('adopt', 'lib/fresh.ts', '--from', 'carol')).stderr, /lib\/fresh\.ts is outside your sparse checkout: add its folder first/);
+  assert.equal(await g('status', '--porcelain', '-uall'), '');
+  await g('sparse-checkout', 'add', '/lib/');
+  await w.adopt(bob, 'lib/fresh.ts', '--from', 'carol');
+  assert.equal(await g('status', '--porcelain', '-uall'), '?? lib/fresh.ts\n');
+});
+
+test('a file that is on main as the teammate has it is not taken, nor waited for', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  await w.write(alice, LIST, TWO);
+  await w.commit(alice);
+  await w.land(alice);
+  await w.write(alice, NOTE, 'export const note = 2\n');
+  await git(bob.clone, 'merge', '-q', '--ff-only', 'origin/main');
+  // Her checkout has not fetched: to it, the list is still unmerged.
+  await git(alice.clone, 'update-ref', 'refs/remotes/origin/main', 'HEAD~1');
+  await w.write(alice, LIST, TWO);
+  await waitFor(async () => (await bob.who()).peers.find((peer) => peer.user === 'alice')?.lights.some((light) => light.path === LIST), { what: 'her list on the board' });
+  assert.match((await bob.coop('adopt', LIST, '--from', 'alice')).stderr, /alice has no unmerged change that can be taken/);
+  await w.adopt(bob, '--all', '--from', 'alice');
+  assert.deepEqual(await w.stack(bob), { alice: [NOTE] });
 });
