@@ -2,10 +2,11 @@
 //   plugin/dist/coop.mjs               the CLI + hook handlers + daemon (no runtime dependencies)
 //   plugin/dist/graph.mjs              the code graph and its parser, loaded by the daemon only
 //   plugin/dist/view.html              the live page served by `coop view`
+//   plugin/dist/LICENSES.txt           the licences of what is in plugin/dist
 //   packages/server/dist/coop-server.cjs   the relay server
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { chmodSync, copyFileSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -50,7 +51,7 @@ await build({
   entryPoints: ['packages/graph/src/index.ts'],
   outfile: 'plugin/dist/graph.mjs',
 });
-for (const [pkg, file] of [
+const modules = [
   ['web-tree-sitter', 'web-tree-sitter.wasm'],
   ['tree-sitter-typescript', 'tree-sitter-typescript.wasm'],
   ['tree-sitter-typescript', 'tree-sitter-tsx.wasm'],
@@ -59,11 +60,20 @@ for (const [pkg, file] of [
   ['tree-sitter-java', 'tree-sitter-java.wasm'],
   ['tree-sitter-c-sharp', 'tree-sitter-c_sharp.wasm'],
   ['tree-sitter-rust', 'tree-sitter-rust.wasm'],
-]) {
+];
+for (const [pkg, file] of modules) {
   copyFileSync(join(root, 'node_modules', pkg, file), join(root, 'plugin', 'dist', file));
   // Copied with its mode, which some packages ship as executable: it is data.
   chmodSync(join(root, 'plugin', 'dist', file), 0o644);
 }
+
+/** co-op's licence and those of the packages whose code is in an artifact: they ask that every copy carries them. */
+const licenses = (packages) =>
+  [['co-op', join(root, 'LICENSE')], ...packages.map((pkg) => [pkg, join(root, 'node_modules', pkg, 'LICENSE')])]
+    .map(([name, file]) => `${name}\n${'='.repeat(name.length)}\n\n${readFileSync(file, 'utf8').trim()}\n`)
+    .join('\n\n');
+// TypeScript's grammar is built on JavaScript's.
+writeFileSync(join(root, 'plugin', 'dist', 'LICENSES.txt'), licenses([...new Set(modules.map(([pkg]) => pkg)), 'tree-sitter-javascript']));
 
 // The page `coop view` serves: one self-contained file, read by the daemon from next to its bundle.
 copyFileSync(join(root, 'packages', 'daemon', 'src', 'view.html'), join(root, 'plugin', 'dist', 'view.html'));
@@ -75,7 +85,7 @@ await build({
   target: 'node12',
   supported: { 'node-colon-prefix-require': true },
   entryPoints: ['packages/server/src/main.ts'],
-  banner: { js: '#!/usr/bin/env node' },
+  banner: { js: `#!/usr/bin/env node\n/*\n${licenses(['ws'])}*/` },
   outfile: 'packages/server/dist/coop-server.cjs',
 });
 

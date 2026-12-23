@@ -1,5 +1,6 @@
 // Unit tests run the TypeScript sources directly (Node strips the types).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
 import { applyTaskCall } from '../packages/daemon/src/plan.ts';
@@ -341,4 +342,14 @@ test('the team note names who is there once, capped and attributed, and its task
   const read = noteRead(session, 'a.ts', hitsOn('a.ts', [team[1]], NOW), NOW).note;
   assert.match(read, /heads-up about a\.ts: alice/);
   assert.doesNotMatch(read, /their task/);
+});
+
+test('what is copied carries the licences of the packages in it', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const plugin = read('plugin/dist/LICENSES.txt');
+  const relay = read('packages/server/dist/coop-server.cjs');
+  assert.ok(relay.startsWith('#!/usr/bin/env node\n/*\nco-op\n'));
+  for (const [text, packages] of [[plugin, ['web-tree-sitter', 'tree-sitter-typescript', 'tree-sitter-javascript', 'tree-sitter-python', 'tree-sitter-go', 'tree-sitter-java', 'tree-sitter-c-sharp', 'tree-sitter-rust']], [relay, ['ws']]]) {
+    for (const file of ['LICENSE', ...packages.map((name) => `node_modules/${name}/LICENSE`)]) assert.ok(text.includes(read(file).trim()), file);
+  }
 });
