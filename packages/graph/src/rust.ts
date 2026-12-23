@@ -172,6 +172,9 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
 /** Attributes and derives that give a type no function of a name of its own. */
 const PLAIN = /^(derive|doc|allow|expect|warn|deny|cfg|repr|non_exhaustive|must_use|serde|error|default|Debug|Clone|Copy|PartialEq|Eq|PartialOrd|Ord|Hash|Default|Serialize|Deserialize|Error|thiserror)$/;
 
+const paramsOf = (list: Node): string[] =>
+  named(list).flatMap((param) => (param.type === 'self_parameter' ? ['self'] : param.type === 'parameter' ? [param.childForFieldName('pattern')?.text.replace(/,\s*/g, ' ') ?? '_'] : []));
+
 /** What the body of a trait or of an `impl` declares, a function with its parameters; null when a macro may declare more. */
 function membersOf(node: Node): { node: Node; label: string }[] | null {
   const items = named(node.childForFieldName('body'));
@@ -180,7 +183,7 @@ function membersOf(node: Node): { node: Node; label: string }[] | null {
     const name = item.childForFieldName('name')?.text;
     if (!name) return [];
     const params = item.childForFieldName('parameters');
-    return [{ node: item, label: params ? `${name}(${named(params).filter((param) => /^(self_)?parameter$/.test(param.type)).map((param) => (param.type === 'parameter' ? (param.childForFieldName('pattern')?.text.replace(/,\s*/g, ' ') ?? '_') : 'self')).join(', ')})` : name }];
+    return [{ node: item, label: params ? `${name}(${paramsOf(params).join(', ')})` : name }];
   });
 }
 
@@ -189,6 +192,7 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
   const names = (info.namedExports = new Map<string, null>());
   const needs: NonNullable<FileInfo['needs']> = (info.needs = new Map());
   const signatures = (info.signatures = new Map());
+  const takes: NonNullable<FileInfo['takes']> = (info.takes = new Map());
   // What a macro declares, or `use other::*` brings, is not written here.
   if (named(root).some((node) => /^macro_invocation|expression_statement$/.test(node.type)) || info.imports.some((item) => item.local === '*' && item.from !== 'self')) names.set('*', null);
   for (const name of locals.keys()) names.set(name, null);
@@ -196,10 +200,14 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
   const twice = new Set<string>();
   const callable = (node: Node, name: string): void => {
     names.set(name, null);
+    const list = node.childForFieldName('parameters');
+    if (list) {
+      const params = paramsOf(list);
+      takes.set(name, [...(takes.get(name) ?? []), { params, min: params.length, max: params.length }]);
+    }
     if (twice.has(name)) signatures.delete(name);
     else if (node.type === 'function_item' || node.type === 'function_signature_item') {
-      const params = named(node.childForFieldName('parameters')).filter((parameter) => /^(self_)?parameter$/.test(parameter.type));
-      signatures.set(name, { params: params.map((parameter) => (parameter.type === 'parameter' ? (parameter.childForFieldName('pattern')?.text ?? '_') : 'self')), props: null });
+      signatures.set(name, { params: paramsOf(list as Node), props: null });
     }
     twice.add(name);
   };
@@ -218,7 +226,7 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
     if (name && (ITEMS[node.type] || node.type === 'mod_item')) callable(node, name);
     const members = name && node.type === 'trait_item' ? membersOf(node) : null;
     if (name && members) {
-      for (const { label } of members) names.set(`${name}.${label.replace(/\(.*/s, '')}`, null);
+      for (const { node: item, label } of members) callable(item, `${name}.${label.replace(/\(.*/s, '')}`);
       // One that is there in some builds only is not asked for.
       const always = members.filter(({ node: item }) => /^(function_signature_item|associated_type|const_item)$/.test(item.type) && !item.childForFieldName('value') && item.previousNamedSibling?.type !== 'attribute_item');
       needs.set(name, needs.has(name) ? null : always.map(({ label }) => label));
@@ -307,7 +315,9 @@ function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>): void
       const trait = typePath(node.childForFieldName('trait')?.text);
       const members = trait && trait.length > 1 && !/^(std|core|alloc)$/.test(trait[0] as string) ? membersOf(node) : null;
       const heir = { members: (members ?? []).map(({ label }) => shapeOf(label)), bases: [] };
-      for (const label of members ? ['', ...members.map((member) => `.${member.label.replace(/\(.*/s, '')}`)] : []) heirs.push({ local: '', imported: `${trait!.at(-1)}${label}`, from: trait!.slice(0, -1).join('::'), heir });
+      const [name, from] = [trait?.at(-1) as string, trait?.slice(0, -1).join('::') ?? ''];
+      if (members) heirs.push({ local: '', imported: name, from, heir });
+      for (const { label } of members ?? []) heirs.push({ local: '', imported: `${name}.${label.replace(/\(.*/s, '')}`, from, heir, ...(label.endsWith(')') && { calls: [Number(shapeOf(label).split('/')[1])] }) });
     }
     if (node.type === 'function_item' && parent.type !== 'block') collect(node, (names = new Map()));
     const called = parent.type === 'generic_function' ? parent.parent : parent;

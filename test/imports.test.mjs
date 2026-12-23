@@ -649,3 +649,39 @@ test('Rust: a module that is gone takes its names with it, one that only moved o
   await waitFor(async () => (await alice.who()).peers.some((p) => p.lights.length === 1));
   assert.match((await alice.hook('Stop')).json?.reason ?? '', /src\/desk\.rs uses `tidy`, which your src\/kit\.rs no longer has/);
 });
+
+/** Per language: functions that take fewer arguments in his version, or lose one of their forms; calls that still fit one, and calls that do not. */
+const FORMS = {
+  Java: {
+    files: { 'src/shed/Till.java': 'package shed;\n\npublic class Till {\n  public Till(String name, int size) { }\n  public int open(String id, int at) { return 1; }\n  public int open(String id) { return 1; }\n  public int close(int at, String... ids) { return 1; }\n  protected int count(int from) { return 1; }\n}\n\nclass Drawer {\n  Drawer(int size) { }\n}\n' },
+    his: { 'src/shed/Till.java': 'package shed;\n\npublic class Till {\n  public Till(String name) { }\n  public int open(String id) { return 1; }\n  public int open(String... ids) { return 1; }\n  public int close(int at) { return 1; }\n  protected int count() { return 1; }\n}\n\nclass Drawer {\n}\n' },
+    fits: ['src/shed/Desk.java', 'package shed;\n\nclass Desk extends Till {\n  Desk() { super("a"); }\n  Desk(int size) { this(); }\n  int f(Till till) { new Drawer(); return till.open("a") + till.open("a", "b") + till.close(1); }\n}\n'],
+    breaks: ['src/shed/Desk.java', 'package shed;\n\nclass Desk extends Till {\n  Desk() { super("a", 1); }\n  @Override protected int count(int from) { return 1; }\n  int f(Till till) { new Drawer(1); return till.close(1, "a"); }\n}\n'],
+    said: [/`Till\.Till\(name, size\)`/, /`Till\.count\(from\)`/, /`Drawer\.Drawer\(size\)`/, /`Till\.close\(at, \.\.\.\)`/],
+  },
+  'C#': {
+    files: { 'Till.cs': 'namespace Shed;\n\npublic class Till\n{\n    public Till(string name, int size) { }\n    public int Open(string id, int at = 1) => 1;\n    public int Open(int at) => 1;\n    public int Close(int at, params string[] ids) => 1;\n}\n\npublic class Drawer(int size) { }\n' },
+    his: { 'Till.cs': 'namespace Shed;\n\npublic class Till\n{\n    static Till() { }\n    public Till(string name) { }\n    public int Open(string id) => 1;\n    public int Close(int at, string id = "") => 1;\n}\n\npublic class Drawer { }\n' },
+    fits: ['Desk.cs', 'namespace Shed;\n\nclass Desk(string name) : Till(name)\n{\n    int F(Till till) { new Drawer(); return till.Open("a") + till.Close(1) + till.Close(1, "a"); }\n}\n'],
+    breaks: ['Desk.cs', 'namespace Shed;\n\nclass Desk : Till\n{\n    Desk() : base("a", 1) { }\n    int F(Till till) { new Drawer(1); return till.Open("a", 2) + till.Close(1, "a", "b"); }\n}\n'],
+    said: [/`Till\.Till\(name, size\)`/, /`Drawer\.Drawer\(size\)`/, /`Till\.Open\(id, at\)`/, /`Till\.Close\(at, \.\.\.\)`/],
+  },
+  Rust: {
+    files: { 'src/lib.rs': 'pub mod desk;\npub mod till;\n', 'src/desk.rs': '\n', 'src/till.rs': 'pub struct Till;\n\nimpl Till {\n    pub fn open(&self, id: &str, at: u32) {}\n    pub fn close(&self, at: u32) {}\n}\n\npub fn count(from: u32) {}\n' },
+    his: { 'src/till.rs': 'pub struct Till;\n\nimpl Till {\n    pub fn open(&self, id: &str) {}\n    pub fn close(&self, at: u32) {}\n}\n\npub fn count() {}\n' },
+    fits: ['src/desk.rs', 'use crate::till::{count, Till};\n\npub fn desk(till: &Till) { till.open("a"); till.close(1); Till::close(till, 1); count(); }\n'],
+    breaks: ['src/desk.rs', 'use crate::till::{count, Till};\n\npub fn desk(till: &Till) { till.open("a", 1); count(1); }\n'],
+    said: [/`Till\.open\(self, id, at\)`/, /`count\(from\)`/],
+  },
+};
+
+for (const [language, { files, his, fits, breaks, said }] of Object.entries(FORMS)) {
+  test(`${language}: a call that fits no form of a function any more is named (#140)`, async (t) => {
+    const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+    await put(bob, his);
+    await sees(alice, his);
+    assert.equal(await propose(...fits), '');
+    const context = await propose(...breaks);
+    for (const name of said) assert.match(context, name);
+  });
+}

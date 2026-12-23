@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import type { Aliases, CodeGraph, Extractor, FileInfo, GoModule, Heir, ImportInfo } from '@coop/graph';
+import type { Aliases, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo } from '@coop/graph';
 import { TOP_LEVEL, nodeId, outermost, rootSymbol, shapeOf, symbolsAt } from '@coop/graph/model';
 import { byNamespace, packageFolder, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
@@ -477,7 +477,7 @@ export class LocalGraph {
           const cut = from.lastIndexOf('::');
           return cut > 0 && depth <= 5 && stands(at, from.slice(0, cut), from.slice(cut + 2), depth + 1);
         };
-        return asks ? names : names.filter((name) => this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported)));
+        return asks ? names : names.filter((name) => name.endsWith(')') || this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported)));
       }
       if (types) {
         // The file is gone, but may have been written again in a language that is not read (#169).
@@ -487,9 +487,10 @@ export class LocalGraph {
           return [other, here].filter((one) => typeof one === 'string').map((one) => spaceIn(file, one));
         });
         return names.filter((name) => {
-          const items = uses.filter((item) => item.imported === name);
+          const plain = name.replace(/\(.*/s, '');
+          const items = uses.filter((item) => item.imported === plain);
           if (again.some((space) => space === null || items.some((item) => item.spaces?.includes(space)))) return false;
-          return this.typeSettled(name, path, info, source, items, [...theirs.keys()], versionsOf, asks);
+          return this.typeSettled(plain, path, info, source, items, [...theirs.keys()], versionsOf, plain === name ? asks : new Map());
         });
       }
       const dir = join(this.repo.root, folder);
@@ -554,11 +555,14 @@ export class LocalGraph {
       return lent || ENUMERABLE.test(base) || !/(^|\.)I\p{Lu}/u.test(base);
     };
     if (declares(info, rootSymbol(name))) return false;
-    const holding = versions(name).filter((one) => declares(one, name, spaces));
+    const maker = owner !== '' && last === owner.slice(owner.lastIndexOf('.') + 1);
+    // The constructor the language gives is declared nowhere: its type is.
+    const held = asks && maker ? owner : name;
+    const holding = versions(held).filter((one) => declares(one, held, spaces));
     if (asks ? holding.length !== 1 : holding.length > 0) return false;
     const heirs = uses.flatMap((item) => item.heir ?? []);
-    if (asks && heirs.length) {
-      const parts = (asks.get(name) ?? []).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ''), java))));
+    if (asks?.has(name) && heirs.length) {
+      const parts = (asks.get(name) as string[]).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ''), java))));
       asks.set(name, parts);
       return parts.length > 0;
     }
@@ -570,7 +574,7 @@ export class LocalGraph {
     // A constructor is never one of another type, but a tool may write one more.
     // And a struct can always be made with nothing: `new Level()`.
     const bare = uses.some((item) => item.calls?.includes(0));
-    if (last === owner.slice(owner.lastIndexOf('.') + 1)) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === '?' || (bare && base === 'System.Nullable')));
+    if (maker) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === '?' || (bare && base === 'System.Nullable')));
     return !owners.some((one) => inherits(one, owner));
   }
 
@@ -601,13 +605,27 @@ export class LocalGraph {
     return !exports || exports.has(name) || exports.has('*');
   }
 
-  /** Only report names present here and absent there. A star re-export could still supply a name. */
+  /** Only report names present here and absent there, and `open(id)` when `open` is there and takes no such call any more. A star re-export could still supply a name. */
   removed(path: string, here: string, there: string, imports: ImportInfo[]): string[] {
     const was = this.inspect(path, here, 'exports');
     const before = was?.namedExports;
-    const after = this.inspect(path, there, 'exports')?.namedExports;
+    const now = this.inspect(path, there, 'exports');
+    const after = now?.namedExports;
     if (!before || !after || after.has('*')) return [];
     const missing = new Set<string>();
+    const fits = (form: Form, count: number): boolean => form.min <= count && count <= form.max;
+    for (const { imported, calls = [], heir, spaces } of imports) {
+      const next = now?.takes?.get(imported);
+      if (!next || !inSpaces(was, imported, spaces)) continue;
+      for (const count of calls) {
+        const old = was?.takes?.get(imported)?.find((form) => fits(form, count));
+        if (!old || next.some((form) => fits(form, count))) continue;
+        // What `gained` tells: which parameter is missing, or which form a type has to write now.
+        const [owner, last] = [imported.slice(0, imported.lastIndexOf('.')), imported.slice(imported.lastIndexOf('.') + 1)];
+        if (heir ? now?.needs?.get(owner)?.some((label) => label.startsWith(`${last}(`)) : was?.signatures?.has(imported) && now?.signatures?.has(imported) && count < (next[0] as Form).min) continue;
+        missing.add(`${imported}(${old.params.join(', ')})`);
+      }
+    }
     for (const { imported, fields, indirect, spaces } of imports) {
       if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
@@ -643,7 +661,7 @@ export class LocalGraph {
       }
       const old = before.get(imported);
       const next = after.get(imported);
-      if (!old || !next) continue;
+      if (!old || !next || heir) continue;
       const parts = new Set<string>();
       if (old.props && next.props) for (const given of jsx) for (const prop of next.props) if (!old.props.has(prop) && !given.includes(prop)) parts.add(prop);
       // A parameter put in the middle: the new ones by name, not the last ones.

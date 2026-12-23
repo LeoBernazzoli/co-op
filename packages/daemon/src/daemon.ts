@@ -2342,7 +2342,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const gained = graph.gained(source, was, now, uses);
     if (!movesFreely(source) || (!missing.length && !gained.size)) return { missing, gained };
     const theirs = new Map<string, string | null>();
-    const hit = uses.filter((item) => missing.includes(item.imported) || gained.has(item.imported));
+    const lost = missing.map((name) => name.replace(/\(.*/s, ''));
+    const hit = uses.filter((item) => lost.includes(item.imported) || gained.has(item.imported));
     const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name), ...(item.heir?.bases ?? [])]).map(rootSymbol));
     /** A member of the same name: of a type it extends or a trait, or in C# an extension method. */
     const lastOf = (name: string) => name.slice(name.lastIndexOf('.') + 1);

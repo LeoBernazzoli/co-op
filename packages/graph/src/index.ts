@@ -10,6 +10,7 @@ export {
   symbolsAt,
   symbolsOverlap,
   type FileInfo,
+  type Form,
   type Heir,
   type ImportInfo,
   type ReExportInfo,

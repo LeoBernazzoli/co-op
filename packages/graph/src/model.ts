@@ -78,6 +78,15 @@ export interface Signature {
   props: Set<string> | null;
 }
 
+/** One of the functions of a name: its parameters, and how many arguments a call of it can have. */
+export interface Form {
+  params: string[];
+  min: number;
+  max: number;
+  /** The constructor the language gives. */
+  made?: true;
+}
+
 export interface ReExportInfo {
   /** The name this file gives it; `*` for `export * from`. */
   exported: string;
@@ -116,6 +125,8 @@ export interface FileInfo {
   namedExports?: Map<string, Set<string> | null>;
   /** Only for an export check. The exported functions whose signature could be read. */
   signatures?: Map<string, Signature>;
+  /** Java, C#, Rust, only for an export check: each function with every form of it there is. */
+  takes?: Map<string, Form[]>;
   /** Java, C#, Rust, only for an export check: by type, the members without a body that another made on it has to write, `onOpen(id, at)`; null for a type that is there twice. */
   needs?: Map<string, string[] | null>;
 }

@@ -872,7 +872,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+87edb22445" : "dev";
+var BUILD = true ? "1.4.0+95f3dc3c31" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1742,7 +1742,7 @@ var LocalGraph = class _LocalGraph {
           const cut = from.lastIndexOf("::");
           return cut > 0 && depth <= 5 && stands(at, from.slice(0, cut), from.slice(cut + 2), depth + 1);
         };
-        return asks ? names : names.filter((name) => this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported)));
+        return asks ? names : names.filter((name) => name.endsWith(")") || this.rustSettled(name, source, uses, read, (item) => stands(path, item.from, item.imported)));
       }
       if (types) {
         const again = asks || versionsOf(source).length ? [] : [.../* @__PURE__ */ new Set([...this.known, ...changed, ...theirs.keys()])].filter((file) => rewrites(file, source)).flatMap((file) => {
@@ -1751,9 +1751,10 @@ var LocalGraph = class _LocalGraph {
           return [other, here].filter((one) => typeof one === "string").map((one) => spaceIn(file, one));
         });
         return names.filter((name) => {
-          const items = uses.filter((item) => item.imported === name);
+          const plain2 = name.replace(/\(.*/s, "");
+          const items = uses.filter((item) => item.imported === plain2);
           if (again.some((space) => space === null || items.some((item) => item.spaces?.includes(space)))) return false;
-          return this.typeSettled(name, path, info, source, items, [...theirs.keys()], versionsOf, asks);
+          return this.typeSettled(plain2, path, info, source, items, [...theirs.keys()], versionsOf, plain2 === name ? asks : /* @__PURE__ */ new Map());
         });
       }
       const dir = join5(this.repo.root, folder);
@@ -1811,11 +1812,13 @@ var LocalGraph = class _LocalGraph {
       return lent || ENUMERABLE.test(base) || !new RegExp("(^|\\.)I\\p{Lu}", "u").test(base);
     };
     if (declares(info, rootSymbol(name))) return false;
-    const holding = versions(name).filter((one) => declares(one, name, spaces));
+    const maker = owner !== "" && last === owner.slice(owner.lastIndexOf(".") + 1);
+    const held = asks && maker ? owner : name;
+    const holding = versions(held).filter((one) => declares(one, held, spaces));
     if (asks ? holding.length !== 1 : holding.length > 0) return false;
     const heirs = uses.flatMap((item) => item.heir ?? []);
-    if (asks && heirs.length) {
-      const parts = (asks.get(name) ?? []).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ""), java))));
+    if (asks?.has(name) && heirs.length) {
+      const parts = asks.get(name).filter((part) => heirs.some((heir) => lacks(heir, part) && !heir.bases.some((base) => lends(base, part.replace(/\(.*/s, ""), java))));
       asks.set(name, parts);
       return parts.length > 0;
     }
@@ -1825,7 +1828,7 @@ var LocalGraph = class _LocalGraph {
     const owners = versions(owner).filter((one) => declares(one, owner, spaces));
     if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(id.slice(0, id.indexOf("#")))?.extensions?.includes(last))) return false;
     const bare = uses.some((item) => item.calls?.includes(0));
-    if (last === owner.slice(owner.lastIndexOf(".") + 1)) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === "?" || bare && base === "System.Nullable"));
+    if (maker) return !owners.some((one) => one.bases?.[owner]?.some((base) => base === "?" || bare && base === "System.Nullable"));
     return !owners.some((one) => inherits(one, owner));
   }
   /** The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93). */
@@ -1851,13 +1854,26 @@ var LocalGraph = class _LocalGraph {
     const exports = this.inspect(path, readFileSync4(join5(this.repo.root, path), "utf8"), "exports")?.namedExports;
     return !exports || exports.has(name) || exports.has("*");
   }
-  /** Only report names present here and absent there. A star re-export could still supply a name. */
+  /** Only report names present here and absent there, and `open(id)` when `open` is there and takes no such call any more. A star re-export could still supply a name. */
   removed(path, here, there, imports) {
     const was = this.inspect(path, here, "exports");
     const before = was?.namedExports;
-    const after = this.inspect(path, there, "exports")?.namedExports;
+    const now = this.inspect(path, there, "exports");
+    const after = now?.namedExports;
     if (!before || !after || after.has("*")) return [];
     const missing = /* @__PURE__ */ new Set();
+    const fits = (form, count2) => form.min <= count2 && count2 <= form.max;
+    for (const { imported, calls = [], heir, spaces } of imports) {
+      const next = now?.takes?.get(imported);
+      if (!next || !inSpaces(was, imported, spaces)) continue;
+      for (const count2 of calls) {
+        const old = was?.takes?.get(imported)?.find((form) => fits(form, count2));
+        if (!old || next.some((form) => fits(form, count2))) continue;
+        const [owner, last] = [imported.slice(0, imported.lastIndexOf(".")), imported.slice(imported.lastIndexOf(".") + 1)];
+        if (heir ? now?.needs?.get(owner)?.some((label) => label.startsWith(`${last}(`)) : was?.signatures?.has(imported) && now?.signatures?.has(imported) && count2 < next[0].min) continue;
+        missing.add(`${imported}(${old.params.join(", ")})`);
+      }
+    }
     for (const { imported, fields, indirect, spaces } of imports) {
       if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
@@ -1892,7 +1908,7 @@ var LocalGraph = class _LocalGraph {
       }
       const old = before.get(imported);
       const next = after.get(imported);
-      if (!old || !next) continue;
+      if (!old || !next || heir) continue;
       const parts = /* @__PURE__ */ new Set();
       if (old.props && next.props) {
         for (const given of jsx) for (const prop of next.props) if (!old.props.has(prop) && !given.includes(prop)) parts.add(prop);
@@ -4506,7 +4522,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const gained = graph2.gained(source, was, now, uses);
     if (!movesFreely(source) || !missing.length && !gained.size) return { missing, gained };
     const theirs = /* @__PURE__ */ new Map();
-    const hit = uses.filter((item) => missing.includes(item.imported) || gained.has(item.imported));
+    const lost = missing.map((name) => name.replace(/\(.*/s, ""));
+    const hit = uses.filter((item) => lost.includes(item.imported) || gained.has(item.imported));
     const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name), ...item.heir?.bases ?? []]).map(rootSymbol));
     const lastOf = (name) => name.slice(name.lastIndexOf(".") + 1);
     const hidden = /\.(cs|rs)$/.test(source) && missing.some((name) => name.includes("."));

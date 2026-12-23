@@ -3,7 +3,7 @@
  * tells and which its files share without an import. What a name means is looked for in graph.ts, by `sees`.
  */
 import type { Node } from 'web-tree-sitter';
-import { rootSymbol, shapeOf, type FileInfo, type SymbolKind, type Use } from './model.ts';
+import { rootSymbol, shapeOf, type FileInfo, type Form, type SymbolKind, type Use } from './model.ts';
 import { emptyInfo, field, named, namesUnder, symbolOf, type At } from './syntax.ts';
 
 const TYPES: Record<string, SymbolKind> = {
@@ -127,7 +127,12 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
     if (!java) for (const part of root.descendantsOfType('preproc_else')) (info.extensions ??= []).push(...new Set(part?.text.match(/[\p{L}_][\p{L}\p{N}_]*/gu)));
     info.namedExports = new Map(info.symbols.map((symbol) => [symbol.name, null]));
     info.needs = new Map();
-    info.signatures = signaturesOf(root, java, info.needs);
+    info.takes = formsOf(root, java, info.needs);
+    // Of one that is there more than once, or takes any number, no parameter is the missing one.
+    info.signatures = new Map([...info.takes].flatMap(([name, forms]) => {
+      const [form, other] = forms.filter((one) => !one.made);
+      return form && !other && form.max < Infinity ? [[name, { params: form.params.slice(0, form.min), props: null }]] : [];
+    }));
     // A constructor that is gone leaves the one the language gives, or a tool: only what it asks for is compared.
     for (const name of info.namedExports.keys()) if (isConstructor(name)) info.namedExports.delete(name);
   }
@@ -180,6 +185,19 @@ function membersOf(type: Node, java: boolean): { node: Node; label: string }[] {
   return found;
 }
 
+/** How many arguments each constructor of a class gives the one of the class it is made on. */
+function givenAbove(type: Node, java: boolean): number[] {
+  const makers = named(type.childForFieldName('body')).filter((node) => node.type === 'constructor_declaration' && !/\bstatic\b/.test(modifiersOf(node)));
+  const count = (node: Node | undefined): number => named(named(node).find((child) => child.type === 'argument_list')).length;
+  const given = makers.flatMap((maker) => {
+    const call = java ? named(maker.childForFieldName('body'))[0] : named(maker).find((child) => child.type === 'constructor_initializer');
+    if (!call || (java && call.type !== 'explicit_constructor_invocation')) return [0];
+    return /^(:\s*)?this\b/.test(call.text) ? [] : [count(call)];
+  });
+  const first = java ? undefined : named(type).find((child) => child.type === 'parameter_list');
+  return first || !makers.length ? [count(named(type).find((child) => child.type === 'base_list'))] : given;
+}
+
 /** Whether a type made on the one that declares this member has to write it. */
 function isNeeded(node: Node, inInterface: boolean, java: boolean): boolean {
   const written = modifiersOf(node);
@@ -188,9 +206,10 @@ function isNeeded(node: Node, inInterface: boolean, java: boolean): boolean {
   return java || !named(node.childForFieldName('accessors')).some((accessor) => accessor.childForFieldName('body'));
 }
 
-/** What each method and constructor asks of a call, by name; not one that is there more than once, or takes any number. And what each type asks of one made on it, in `needs`. */
-function signaturesOf(root: Node, java: boolean, needs: Map<string, string[] | null>): Map<string, { params: string[]; props: null }> {
-  const found = new Map<string, { params: string[]; props: null } | null>();
+/** Every form of each method and constructor, by name; and what each type asks of one made on it, in `needs`. */
+function formsOf(root: Node, java: boolean, needs: Map<string, string[] | null>): Map<string, Form[]> {
+  const found = new Map<string, Form[]>();
+  const add = (name: string, form: Form) => found.set(name, [...(found.get(name) ?? []), form]);
   const visit = (node: Node, owner: string): void => {
     for (const child of named(node)) {
       const own = child.childForFieldName('name')?.text ?? '';
@@ -200,25 +219,33 @@ function signaturesOf(root: Node, java: boolean, needs: Map<string, string[] | n
         // A record, or a class with its constructor in the first line.
         const name = type ? `${owner}${own}.${own}` : `${owner}${own}`;
         const params: string[] = [];
-        let any = false;
+        let min = 0;
+        let max = 0;
         for (const parameter of named(list)) {
           if (parameter.type === 'attribute_list' || parameter.type === 'receiver_parameter') continue;
           // In C# what comes after the name is its default; `params` leaves its parts in the list itself.
-          if (parameter.type !== (java ? 'formal_parameter' : 'parameter')) any = true;
-          else if (!java && parameter.children.some((part) => part?.type === '=')) break;
-          else params.push(parameter.childForFieldName('name')?.text ?? '_');
+          if (parameter.type !== (java ? 'formal_parameter' : 'parameter')) {
+            if (max < Infinity) params.push('...');
+            max = Infinity;
+            continue;
+          }
+          max++;
+          if (java || !parameter.children.some((part) => part?.type === '=')) min++;
+          params.push(parameter.childForFieldName('name')?.text ?? '_');
         }
-        found.set(name, any || found.has(name) ? null : { params, props: null });
+        if (child.type !== 'constructor_declaration' || !/\bstatic\b/.test(modifiersOf(child))) add(name, { params, min, max });
       }
       if (type) {
         const direct = membersOf(child, java).filter(({ node }) => node.parent?.type.startsWith('preproc_') !== true && isNeeded(node, child.type === 'interface_declaration', java));
         needs.set(`${owner}${own}`, needs.has(`${owner}${own}`) ? null : direct.map(({ label }) => label));
         visit(child.childForFieldName('body') ?? child, `${owner}${own}.`);
+        const maker = `${owner}${own}.${own}`;
+        if (/^(class|record|struct)_declaration$/.test(child.type) && (!found.has(maker) || child.type === 'struct_declaration')) add(maker, { params: [], min: 0, max: 0, made: true });
       } else if (AROUND.has(child.type) || child.type.endsWith('namespace_declaration')) visit(child, owner);
     }
   };
   visit(root, '');
-  return new Map([...found].flatMap(([name, signature]) => (signature ? [[name, signature] as const] : [])));
+  return found;
 }
 
 /** Java and C#: the type a name was declared with, null when its text does not tell. */
@@ -362,7 +389,7 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
       if (call?.type === 'member_binding_expression') member(object, call.childForFieldName('name')?.text, then === call ? undefined : argumentsOf(then as Node));
     } else if (node.type === 'object_creation_expression') {
       const type = made(node);
-      if (named(node).some((child) => child.type === 'class_body')) inherit(node, [plain(node.childForFieldName('type')?.text ?? '').replace(/<.*/s, ''), 'java.lang.Object']);
+      if (named(node).some((child) => child.type === 'class_body')) inherit(node, [plain(node.childForFieldName('type')?.text ?? '').replace(/<.*/s, '')], ['java.lang.Object']);
       if (type) {
         use(`${type}.${type.slice(type.lastIndexOf('.') + 1)}`, argumentsOf(node));
         for (const item of named(node.childForFieldName('initializer'))) if (item.type === 'assignment_expression' && item.childForFieldName('left')?.type === 'identifier') use(`${type}.${item.childForFieldName('left')?.text}`);
@@ -371,23 +398,26 @@ function usesOf(root: Node, java: boolean, info: FileInfo): Use[] {
     for (const child of named(node)) visit(child, node);
   };
   /** What a type of this file has to have, or says it takes over, from each type it is made on. */
-  const inherit = (node: Node, bases: string[]): void => {
+  const inherit = (node: Node, bases: string[], given: string[]): void => {
     if (bases.includes('?')) return;
     const members = membersOf(node, java);
     const whole = node.type !== 'interface_declaration' && !/\babstract\b/.test(modifiersOf(node)) && !(java && node.descendantsOfType('enum_constant').some((item) => item?.childForFieldName('body')));
     for (const base of bases) {
       if (!/^\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(base) || own.has(rootSymbol(base))) continue;
-      const heir = { members: members.map(({ label }) => shapeOf(label)), bases: bases.filter((other) => other !== base) };
+      const heir = { members: members.map(({ label }) => shapeOf(label)), bases: [...bases.filter((other) => other !== base), ...given] };
       if (whole) heirs.push({ of: '', name: base, heir });
       for (const { node: member, label } of members) {
         const only = named(member).find((child) => child.type === 'explicit_interface_specifier');
-        if (only ? plain(only.text).replace(/<.*|\.$/s, '') === base : (java ? /@Override\b/ : /\boverride\b/).test(modifiersOf(member))) heirs.push({ of: '', name: `${base}.${label.replace(/\(.*/s, '')}`, heir });
+        if (only ? plain(only.text).replace(/<.*|\.$/s, '') === base : (java ? /@Override\b/ : /\boverride\b/).test(modifiersOf(member))) heirs.push({ of: '', name: `${base}.${label.replace(/\(.*/s, '')}`, heir, ...(label.endsWith(')') && { calls: [Number(shapeOf(label).split('/')[1])] }) });
       }
     }
+    // The class it extends: in C# a name tells it from an interface.
+    const above = node.type !== 'class_declaration' ? undefined : java ? plain(node.childForFieldName('superclass')?.text.replace(/^extends\s/, '') ?? '').replace(/<.*/s, '') : bases[0];
+    if (above && bases.includes(above) && /^(?!I\p{Lu})\p{Lu}[\w$]*(\.\p{Lu}[\w$]*)*$/u.test(above)) for (const given of givenAbove(node, java)) use(`${above}.${above.slice(above.lastIndexOf('.') + 1)}`, given);
   };
   const declare = (node: Node): void => {
     const before = { scopes, locals };
-    inherit(node, [...basesOf(node, java), ...givenBy(node, java)]);
+    inherit(node, basesOf(node, java), givenBy(node, java));
     const fields: Names = new Map();
     const body = node.childForFieldName('body');
     const parts = (at: Node | null): Node[] => named(at).flatMap((child) => (AROUND.has(child.type) ? parts(child) : [child]));
