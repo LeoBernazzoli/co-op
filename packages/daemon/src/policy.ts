@@ -113,8 +113,13 @@ export function ago(ms: number): string {
   return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`;
 }
 
-/** A user name as a shell argument for the commands suggested to the agent. */
-export const shellName = (user: string): string => (/^[A-Za-z0-9_.@-]+$/.test(user) ? user : `'${user.replace(/'/g, '')}'`);
+const shellQuoted = (word: string, plain: RegExp): string => (plain.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`);
+
+/** A user name, or `user:branch`, as a shell argument for the commands suggested to the agent. */
+export const shellName = (user: string): string => shellQuoted(user, /^[A-Za-z0-9_.@:/-]+$/);
+
+/** What `--from` takes for that teammate's checkout: the name alone, unless it names another one too. */
+export const fromName = (peer: { user: string; as?: string }): string => peer.as ?? peer.user;
 
 /**
  * One peer, described for another agent. Everything in here was written on
@@ -146,14 +151,14 @@ function who(peer: Presence, light: Light, now: number): string {
 }
 
 /** A file path as a shell argument for the commands suggested to the agent. */
-export const shellPath = (path: string): string => (/^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+#-]*$/.test(path) ? path : `'${path.replace(/'/g, `'\\''`)}'`);
+export const shellPath = (path: string): string => shellQuoted(path, /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+#-]*$/);
 
 /** The command that shows what `hit`'s owner has there, when their checkout answers such requests. */
 function seeTheirs(path: string, targets: string[] | null, hit: Hit): string | null {
   if (!hit.peer.code || !hit.peer.online || hit.light.kind !== 'edit') return null;
   const theirs = hit.light.symbols ?? [];
   const symbol = targets?.find((target) => target !== TOP_LEVEL && theirs.some((name) => symbolsOverlap(target, name)));
-  return `coop show ${shellPath(symbol ? `${path}#${symbol}` : path)} --from ${shellName(hit.peer.user)}`;
+  return `coop show ${shellPath(symbol ? `${path}#${symbol}` : path)} --from ${shellName(fromName(hit.peer))}`;
 }
 
 /**
@@ -298,7 +303,7 @@ export function gateEdit(
           `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; their branch has ${safeName(place)}` : ''}. ` +
           `A change to it here conflicts at merge time, however it is written.\n` +
           (adoptable.has(peer.clientId)
-            ? buildOnRestructure(peer.user)
+            ? buildOnRestructure(fromName(peer))
             : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.`) +
           `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.`,
         overlapWith: [],
@@ -306,12 +311,12 @@ export function gateEdit(
     }
     const kept = measured.find((hit) => forecast(hit)?.deletes);
     if (kept) {
-      const { user } = kept.peer;
+      const from = fromName(kept.peer);
       return {
         deny:
           `coop: stop before deleting or moving ${path}. It is changed in a teammate's unmerged work, which makes this a conflict at merge time:\n- ${describe(kept, now, session, true)}\n` +
           (adoptable.has(kept.peer.clientId)
-            ? `To keep both, run \`${adoptAll(user)}\` first, then delete or move it and make what they changed (coop show ${shellPath(path)} --from ${shellName(user)} --diff) where that code lives now in your files. ` +
+            ? `To keep both, run \`${adoptAll(from)}\` first, then delete or move it and make what they changed (coop show ${shellPath(path)} --from ${shellName(from)} --diff) where that code lives now in your files. ` +
               `Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.`
             : `Leave the file where it is, or tell your user about the overlap.`) +
           `\nIf it still has to go as it is, retry it: it will go through and they will be notified.`,
@@ -339,7 +344,7 @@ export function gateEdit(
       return {
         deny:
           head +
-          (again ? `Same lines again, and the same way out: ${adoptAll(onTop.peer.user)}, then write this edit inside their lines.` : buildOnTop(onTop.peer.user)) +
+          (again ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer))) +
           `\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.`,
         overlapWith: [],
       };
@@ -352,7 +357,7 @@ export function gateEdit(
         head +
         `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.` +
         (see.length ? ` Their version: ${see.join(' ; ')}` : '') +
-        (hint ? `\n${buildOnTopHint(hint.peer.user)}` : '') +
+        (hint ? `\n${buildOnTopHint(fromName(hint.peer))}` : '') +
         `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.`,
       overlapWith: [],
     };
@@ -440,9 +445,9 @@ export function noteClashes(session: SessionState, clashes: Clash[]): string | u
     const [it, user] = [fresh.length === 1 ? 'it' : 'them', peer.user];
     lines.push(
       `coop: ${path} adds ${nameList(fresh)}, and ${user}'s unmerged ${source === path ? 'version of it adds' : `${source} adds`} ${it} too${source === path ? ', at another place' : ', in the same package'}. ` +
-        `git will merge the two without a conflict, with ${it} declared twice, and the result will not build. See theirs: ${seeName(source, fresh[0] as string, user)}. ` +
+        `git will merge the two without a conflict, with ${it} declared twice, and the result will not build. See theirs: ${seeName(source, fresh[0] as string, fromName(peer))}. ` +
         `Give yours another name now` +
-        (adoptable ? `, or, if theirs does what you need, leave yours out and build on theirs: \`${adoptAll(user)}\`.` : `, or settle with ${user} who leaves it out (coop msg send ${shellName(user)} "...").`) +
+        (adoptable ? `, or, if theirs does what you need, leave yours out and build on theirs: \`${adoptAll(fromName(peer))}\`.` : `, or settle with ${user} who leaves it out (coop msg send ${shellName(user)} "...").`) +
         (source === path ? ' An import goes on the same line as theirs instead.' : ''),
     );
   }
@@ -495,18 +500,18 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
   const lines: string[] = [];
   for (const { peer, reasons, source, adoptable } of groups.values()) {
     const told = `import-how|${peer.clientId}`;
-    const take = `coop adopt --all --from ${shellName(peer.user)}`;
+    const take = `coop adopt --all --from ${shellName(fromName(peer))}`;
     let how: string;
     if (session.seen.has(told)) how = adoptable ? `Same way out: their names, then \`${take}\`.` : `Same as before: settle it with ${peer.user}.`;
     else if (adoptable) {
       how =
         `git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. ` +
-        `Write your code against their names now (coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff). ` +
+        `Write your code against their names now (coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff). ` +
         `When the rest of your change is done, run \`${take}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. ` +
         `If the build fails inside their files, they are still mid-change: run it again a little later. Their branch is then merged before yours; the command says what to tell your user.`;
     } else {
       how =
-        `git will merge the two branches without a conflict, and the result will not build. Their names: coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff. ` +
+        `git will merge the two branches without a conflict, and the result will not build. Their names: coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff. ` +
         `Tell your user which branch has to follow the other's names, and settle it with ${peer.user} (coop msg send ${shellName(peer.user)} "...").`;
     }
     session.seen.add(told);
@@ -537,7 +542,7 @@ export function holdImports(session: SessionState, hits: BrokenImport[]): string
     lines.push(
       `coop: you are about to finish, and ${reasons.join(' ')} git will merge the two branches without a conflict, and the result will not build. ` +
         `Do not stop to ask or leave this to your user: finish your user's task in a way that merges. ` +
-        `Write your code against their names (coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff), then run \`coop adopt --all --from ${shellName(peer.user)}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. ` +
+        `Write your code against their names (coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff), then run \`coop adopt --all --from ${shellName(fromName(peer))}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. ` +
         `If the build fails inside their files, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`,
     );
   }
@@ -574,7 +579,7 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
   const lines: string[] = [];
   for (const { peer, names, unfit: files } of groups.values()) {
     session.seen.add(`above-stop|${peer.clientId}`);
-    const from = `--from ${shellName(peer.user)}`;
+    const from = `--from ${shellName(fromName(peer))}`;
     const paths = (whole: Unfit['whole']) => files.filter((file) => file.whole === whole).map((file) => safeName(file.path)).sort();
     const [gone, theirs, clash] = [paths('deleted-here'), paths('deleted-there'), files.filter((file) => !file.whole)];
     const reasons = [
@@ -820,6 +825,8 @@ export function noteDecisions(session: SessionState, hits: DecisionHit[], now: n
 export interface TrialReport {
   path: string;
   user: string;
+  /** As in `Presence`. */
+  as?: string;
   /** Each conflict: the lines of this checkout's file, and the declarations there, when known. */
   conflicts: { lines: [number, number] | null; symbols: string[] }[];
   whole?: 'deleted-here' | 'deleted-there';
@@ -865,10 +872,10 @@ export const manifestsOf = (path: string, theirs: string[]): string[] => {
  * Said when a lock file does not merge: with their manifest and lock file as what this branch is
  * built on, a new install adds only this branch's part, and `coop restack` merges it.
  */
-function noteLock(path: string, user: string, manifests: string[], adopt: boolean): string {
+function noteLock(path: string, user: string, from: string, manifests: string[], adopt: boolean): string {
   const said = `coop: ${path} would not merge with ${user}'s unmerged version. Do not edit it by hand.`;
   if (!adopt) return `${said} Say in your final answer that whoever merges second installs again to write it.`;
-  const take = `run \`coop adopt ${[...manifests, path].map(shellPath).join(' ')} --from ${shellName(user)}\``;
+  const take = `run \`coop adopt ${[...manifests, path].map(shellPath).join(' ')} --from ${shellName(from)}\``;
   const first = manifests.length ? ` If ${manifests.map(safeName).join(' or ')} does not merge either, undo your change to it first and make it again after.` : '';
   return baseName(path) === 'go.sum'
     ? `${said} Now ${take}: it keeps the lines of both. Then build, without \`go mod tidy\`: it drops what only their code uses.${first}`
@@ -917,7 +924,7 @@ export function noteTrial(
   if (before !== undefined && count <= before) return undefined;
   if (report.whole === 'deleted-here') {
     const said = `coop: you deleted ${path}, which ${user} is changing`;
-    const from = `--from ${shellName(user)}`;
+    const from = `--from ${shellName(fromName(report))}`;
     if (adopt !== 'no') {
       return (
         `${said}: that is a conflict at merge time. To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) ` +
@@ -929,10 +936,10 @@ export function noteTrial(
   }
   if (report.whole === 'deleted-there') {
     const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (their branch has ${safeName(movedTo)})` : ''}: that is a conflict at merge time.`;
-    if (adopt === 'again') return `${said} Same way out: coop adopt --all --from ${shellName(user)}.`;
-    return `${said} ${adopt === 'first' ? `${buildOnRestructure(user)} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
+    if (adopt === 'again') return `${said} Same way out: ${adoptAll(fromName(report))}.`;
+    return `${said} ${adopt === 'first' ? `${buildOnRestructure(fromName(report))} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
-  if (isLockFile(path)) return noteLock(path, user, manifests, adopt !== 'no');
+  if (isLockFile(path)) return noteLock(path, user, fromName(report), manifests, adopt !== 'no');
   const where = report.conflicts.slice(0, 4).map((conflict) => {
     const lines = conflict.lines ? (conflict.lines[0] === conflict.lines[1] ? `line ${conflict.lines[0]}` : `lines ${conflict.lines[0]}-${conflict.lines[1]}`) : '';
     const names = conflict.symbols.length ? nameList(conflict.symbols.slice(0, 3)) : '';
@@ -943,6 +950,6 @@ export function noteTrial(
     `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
     `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. ` +
     `Both sides of each conflict: coop merge-check ${shellPath(path)}` +
-    (adopt === 'first' ? `\n${buildOnTopHint(user)}` : '')
+    (adopt === 'first' ? `\n${buildOnTopHint(fromName(report))}` : '')
   );
 }
