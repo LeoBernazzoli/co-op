@@ -66,6 +66,7 @@ import {
   isUnmerged,
   mainRef,
   MAX_GIT_AT_ONCE,
+  mergeAttribute,
   merging,
   repoKey,
   resolveCommit,
@@ -2253,8 +2254,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path)): Promise<Trial> => {
-    const sides = await sidesOf(path, theirs, peer, start);
-    return trialMerge(mine, sides.base, sides.theirs);
+    const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
+    return trialMerge(mine, sides.base, sides.theirs, driver);
   };
 
   const conflictCount = (trial: Trial): number => (trial.whole ? 1 : trial.conflicts.length);
@@ -3083,6 +3084,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const [path, { reply, because }] of got) {
         const mine = readOwn(path);
         if ('error' in mine) return fail(`your ${path} is ${mine.error}`, who);
+        const flags = (await mergeAttribute(repo.root, path)) === 'union' ? ['--union'] : [];
         const atFork = await adoptionFile(fork, path);
         const ancestor = common === fork ? atFork : await adoptionFile(common, path);
         if (atFork === undefined || ancestor === undefined) return fail(`cannot read the base of ${path}: ${await fetchMain(repo.root)} and try again`, who);
@@ -3101,7 +3103,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (atFork !== ancestor && atFork !== null && ancestor !== null) {
           for (const [i, version] of under.entries()) {
             if (version === GONE || version === atFork) continue;
-            const aligned = await mergeFile(atFork, ancestor, version);
+            const aligned = await mergeFile(atFork, ancestor, version, flags);
             if (aligned.conflicts) {
               conflicts.push({ path, count: aligned.conflicts, upstream: true });
               break;
@@ -3137,7 +3139,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             conflicts.push({ path, count: 1, upstream: true });
             continue;
           }
-          const aligned = await mergeFile(atFork, ancestor, reply.text);
+          const aligned = await mergeFile(atFork, ancestor, reply.text, flags);
           if (aligned.conflicts) {
             conflicts.push({ path, count: aligned.conflicts, upstream: true });
             continue;
@@ -3153,7 +3155,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         else if (mine.text === null) writes.push({ ...entry, text: null, state: 'gone', beside: true });
         else if (base === onFork) writes.push({ ...entry, text: null, state: 'kept' });
         else {
-          const merged = await mergeFile(mine.text, base ?? '', onFork);
+          const merged = await mergeFile(mine.text, base ?? '', onFork, flags);
           // Written again by the next install, from the manifests (#121). go.sum is a set of lines: it needs those of both.
           if (merged.conflicts > 0 && /(^|\/)go\.sum$/.test(path)) writes.push({ ...entry, text: (await mergeFile(mine.text, base ?? '', onFork, ['--union'])).merged, state: 'merged' });
           else if (merged.conflicts > 0 && isLockFile(path)) writes.push({ ...entry, text: onFork, state: 'replaced' });

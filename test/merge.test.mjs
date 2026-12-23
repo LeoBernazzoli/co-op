@@ -306,3 +306,15 @@ test("a conflict is placed whatever merge.conflictStyle the user's git has (#214
   assert.deepEqual(trial.conflicts, [{ lines: [21, 21], ours: ['  mine();'], theirs: ['  theirs();'] }]);
   assert.equal(kind, 'mine', 'where the base is asked for, it is still given');
 });
+
+test('merge=union keeps the lines of both, and a file git may not merge is one conflict (#214)', async () => {
+  const [mine, theirs] = [text('a', 'b', 'c', 'd', 'e', 'mine'), text('a', 'b', 'c', 'd', 'e', 'theirs')];
+  assert.deepEqual(await trialMerge(mine, BASE, theirs, 'union'), { conflicts: [], merged: text('a', 'b', 'c', 'd', 'e', 'mine', 'theirs') });
+  const apart = [text('A', 'b', 'c', 'd', 'e'), BASE, text('a', 'b', 'c', 'd', 'E')];
+  for (const driver of ['unset', 'binary']) {
+    assert.deepEqual((await trialMerge(...apart, driver)).conflicts, [{ lines: [1, 5], ours: ['A', 'b', 'c', 'd', 'e'], theirs: ['a', 'b', 'c', 'd', 'E'] }]);
+    assert.deepEqual(await trialMerge(BASE, BASE, theirs, driver), { conflicts: [] }, 'changed on one side only');
+  }
+  assert.deepEqual((await trialMerge(...apart, 'ours-driver')).conflicts, [], 'a driver of their own: as text');
+  assert.equal(await collision(...apart), 'mine', 'no conflict in the lines: no placement helps');
+});

@@ -700,6 +700,21 @@ export async function checkedOutAt(root: string, commit: string, path: string): 
   return written?.split('\n').length === stored.split('\n').length ? written.replace(/\r\n/g, '\n') : stored;
 }
 
+/** What .gitattributes says of merging a file, by `root|path`, for as long as those that count for it are as they were (`state`). */
+const mergeAttributes = new Map<string, { state: string; value: Promise<string> }>();
+
+/** The `merge` attribute of a file: `union`, `unset` (`-merge` and `binary`: git merges no line of it), `unspecified`, or a driver's name. */
+export async function mergeAttribute(root: string, path: string): Promise<string> {
+  const state = path.split('/').map((_, i, parts) => {
+    const stat = statSync(join(root, ...parts.slice(0, i), '.gitattributes'), { throwIfNoEntry: false });
+    return stat ? `${stat.mtimeMs}:${stat.size}` : '';
+  }).join('|');
+  const key = `${root}|${path}`;
+  let known = mergeAttributes.get(key);
+  if (known?.state !== state) mergeAttributes.set(key, (known = { state, value: tryGit(root, ['check-attr', '-z', 'merge', '--', path]).then((out) => out?.split('\0')[2] ?? '') }));
+  return known.value;
+}
+
 /** What each of the newest `most` commits of `from..to` that touched `path` made of it, the oldest first; a merge counts as one step. */
 export async function fileSteps(root: string, from: string, to: string, path: string, most = 50): Promise<{ commit: string; before: string | null; after: string | null }[]> {
   const log = await tryGit(root, ['--literal-pathspecs', 'log', '--first-parent', '--reverse', '-n', String(most), '--format=%H', `${from}..${to}`, '--', path]);
