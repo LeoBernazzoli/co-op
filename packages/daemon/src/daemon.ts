@@ -95,6 +95,7 @@ import {
   isLockFile,
   manifestsOf,
   noteImports,
+  noteMoreFiles,
   noteNear,
   notePlan,
   noteRead,
@@ -139,6 +140,9 @@ const SEND_TIMEOUT_MS = 4_000;
 const NOTE_HISTORY = 50;
 /** The most teammates whose plans for files changed here are told at one tool call; the others are counted. */
 const MAX_PLANNERS_TOLD = 4;
+/** The most files a session is told about one by one within FILES_TOLD_MS, besides those it just edited; the others are counted, by teammate. */
+const MAX_FILES_TOLD = 4;
+const FILES_TOLD_MS = 5 * 60_000;
 /** How often the whole repository is looked at again for the code graph, besides when HEAD moves. */
 const GRAPH_SYNC_MS = 5 * 60_000;
 const MAX_GRAPH_LIST = 40;
@@ -392,6 +396,8 @@ export interface MergeCheckReport {
   /** Why nothing was tried, when nothing was. */
   note?: string;
   files: MergeCheckFile[];
+  /** Files not tried because there are too many. */
+  left?: number;
 }
 
 export interface SendResult {
@@ -490,6 +496,8 @@ interface LocalSession extends SessionState {
   /** Cursor and Copilot: what the agent could not be told yet, and what held the last turn. */
   later?: string[];
   followup?: string;
+  /** When it was last told of a file by itself: see MAX_FILES_TOLD. */
+  filesTold?: number[];
 }
 
 interface Notice {
@@ -1387,15 +1395,32 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /**
    * Everything waiting for an agent in this checkout: notices from other
    * checkouts (once per session) and teammates' notes (once, then acknowledged
-   * so the relay stops redelivering them).
+   * so the relay stops redelivering them). `edited`: the files the call it goes with changed.
    */
-  const takeMail = (s: LocalSession): string[] => {
+  const takeMail = (s: LocalSession, edited: string[] = []): string[] => {
     notices = notices.filter(isCurrent);
     const fresh = notices.filter((n) => !s.seen.has(`notice|${n.id}`));
     for (const n of fresh) s.seen.add(`notice|${n.id}`);
     const planners = [...new Set(fresh.filter((n) => n.id.startsWith('intent|')).map((n) => n.id.split('|')[1]))];
     const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
-    const lines = fresh.filter((n) => !n.id.startsWith('intent|') || !untold.has(n.id.split('|')[1])).map((n) => n.text);
+    // A formatter run over hundreds of files is news of each of them.
+    const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id));
+    const ownEdit = (n: Notice) => edited.some((path) => `${n.id}|`.includes(`|${path}|`));
+    const recent = (s.filesTold ?? []).filter((at) => at > Date.now() - FILES_TOLD_MS);
+    const others = aboutFiles.filter((n) => !ownEdit(n)).slice(0, Math.max(0, MAX_FILES_TOLD - recent.length));
+    s.filesTold = [...recent, ...others.map(() => Date.now())];
+    const inFull = [...aboutFiles.filter(ownEdit).slice(0, MAX_FILES_TOLD), ...others];
+    const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
+    const lines = fresh.filter((n) => !counted.has(n) && (!n.id.startsWith('intent|') || !untold.has(n.id.split('|')[1]))).map((n) => n.text);
+    for (const id of new Set([...counted].map((n) => n.id.split('|')[1] ?? ''))) {
+      const theirs = [...counted].filter((n) => n.id.split('|')[1] === id);
+      lines.push(noteMoreFiles(peers.get(id)?.user ?? 'a teammate', {
+        conflicts: theirs.filter((n) => n.id.startsWith('trial|') && n.hold).length,
+        merged: theirs.filter((n) => n.id.startsWith('trial|') && !n.hold).length,
+        untried: theirs.filter((n) => n.id.startsWith('untried|')).length,
+        taken: theirs.filter((n) => n.id.startsWith('taken|')).length,
+      }));
+    }
     if (untold.size) lines.push(`coop: ${untold.size} more teammate${untold.size === 1 ? ' plans' : 's plan'} to change files where you have unmerged changes: coop who`);
 
     if (inbox.length > 0) {
@@ -1663,7 +1688,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // The file just changed here: does it still merge with the teammates' versions of it?
         const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
         if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, true))), sleep(TRIAL_WAIT_MS)]);
-        return context('PostToolUse', [takeTeam(s, true), ...takeMail(s), planNote]);
+        return context('PostToolUse', [takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path)), planNote]);
       }
       default:
         return null;
@@ -2543,6 +2568,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const wanted = only.trim().replace(/^\.\//, '');
     const paths = own.lights.filter((light) => light.kind === 'edit' && (!wanted || light.path === wanted)).map((light) => light.path);
     const files: MergeCheckFile[] = [];
+    let left = 0;
     for (const path of paths) {
       const start = startOf(path);
       const check = async ({ peer, light }: { peer: Presence; light: Light }): Promise<MergeCheckFile> => {
@@ -2555,9 +2581,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         return { path, user: peer.user, ...(trial.whole ? { whole: trial.whole } : {}), conflicts: located(path, trial.conflicts) };
       };
       const asked = sharingOn(path, Infinity).filter(({ peer }) => !from || peer.user.toLowerCase() === from.toLowerCase());
-      files.push(...(await Promise.all(asked.slice(0, MAX_GRAPH_LIST - files.length).map(check))));
+      const now = asked.slice(0, MAX_GRAPH_LIST - files.length);
+      left += asked.length - now.length;
+      files.push(...(await Promise.all(now.map(check))));
     }
-    if (files.length > 0) return { files };
+    if (files.length > 0) return { files, ...(left ? { left } : {}) };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : 'you have no unmerged changes', files };
     const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === 'edit' && paths.includes(light.path)));
     return {

@@ -1054,7 +1054,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+00674dd899" : "dev";
+var BUILD = true ? "1.4.0+285cb71156" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2781,6 +2781,16 @@ function noteUntried(path, user, why) {
   const out = "Do not merge it by hand: whoever merges second takes main's version of it and runs the package manager's install again, which adds their own dependencies. Say so in your final answer.";
   return isBinary(why) ? `${said}, a binary file: git cannot merge it, so it will conflict. ${out}` : `${said}, and the two versions were not compared: ${why}. It may conflict at the merge. ${out}`;
 }
+function noteMoreFiles(user, { conflicts, merged, untried, taken }) {
+  const files = (count2) => `${count2} more file${count2 === 1 ? "" : "s"}`;
+  const parts = [
+    conflicts && `${files(conflicts)} here would not merge with their unmerged versions`,
+    merged && `${files(merged)} now merge${merged === 1 ? "s" : ""} cleanly`,
+    untried && `${files(untried)} could not be compared`,
+    taken && `${files(taken)} you built on moved on their side (coop stack)`
+  ].filter(Boolean);
+  return `coop: about ${user}: ${parts.join("; ")}.${conflicts || untried ? ` See: coop merge-check --from ${shellName(user)}` : ""}`;
+}
 function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests = [] } = {}) {
   const count2 = trialCount(report);
   const { path, user } = report;
@@ -3364,6 +3374,8 @@ var MAX_PLAN_FILE_BYTES = 256 * 1024;
 var SEND_TIMEOUT_MS = 4e3;
 var NOTE_HISTORY = 50;
 var MAX_PLANNERS_TOLD = 4;
+var MAX_FILES_TOLD = 4;
+var FILES_TOLD_MS = 5 * 6e4;
 var GRAPH_SYNC_MS = 5 * 6e4;
 var MAX_GRAPH_LIST = 40;
 var STALE_AFTER_COMMITS = 30;
@@ -4082,13 +4094,29 @@ ${state2}`;
     });
   };
   const isCurrent = (n) => n.at >= Date.now() - NOTICE_TTL_MS || n.hold && [...toldTrial.keys()].some((key3) => n.id.startsWith(`trial|${key3}|`) && own.lights.some((l) => l.kind === "edit" && key3.endsWith(`|${l.path}`)));
-  const takeMail = (s) => {
+  const takeMail = (s, edited = []) => {
     notices = notices.filter(isCurrent);
     const fresh = notices.filter((n) => !s.seen.has(`notice|${n.id}`));
     for (const n of fresh) s.seen.add(`notice|${n.id}`);
     const planners = [...new Set(fresh.filter((n) => n.id.startsWith("intent|")).map((n) => n.id.split("|")[1]))];
     const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
-    const lines = fresh.filter((n) => !n.id.startsWith("intent|") || !untold.has(n.id.split("|")[1])).map((n) => n.text);
+    const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id));
+    const ownEdit = (n) => edited.some((path) => `${n.id}|`.includes(`|${path}|`));
+    const recent = (s.filesTold ?? []).filter((at) => at > Date.now() - FILES_TOLD_MS);
+    const others = aboutFiles.filter((n) => !ownEdit(n)).slice(0, Math.max(0, MAX_FILES_TOLD - recent.length));
+    s.filesTold = [...recent, ...others.map(() => Date.now())];
+    const inFull = [...aboutFiles.filter(ownEdit).slice(0, MAX_FILES_TOLD), ...others];
+    const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
+    const lines = fresh.filter((n) => !counted.has(n) && (!n.id.startsWith("intent|") || !untold.has(n.id.split("|")[1]))).map((n) => n.text);
+    for (const id of new Set([...counted].map((n) => n.id.split("|")[1] ?? ""))) {
+      const theirs = [...counted].filter((n) => n.id.split("|")[1] === id);
+      lines.push(noteMoreFiles(peers.get(id)?.user ?? "a teammate", {
+        conflicts: theirs.filter((n) => n.id.startsWith("trial|") && n.hold).length,
+        merged: theirs.filter((n) => n.id.startsWith("trial|") && !n.hold).length,
+        untried: theirs.filter((n) => n.id.startsWith("untried|")).length,
+        taken: theirs.filter((n) => n.id.startsWith("taken|")).length
+      }));
+    }
     if (untold.size) lines.push(`coop: ${untold.size} more teammate${untold.size === 1 ? " plans" : "s plan"} to change files where you have unmerged changes: coop who`);
     if (inbox.length > 0) {
       const now = serverNow();
@@ -4299,7 +4327,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         scheduleRescan();
         const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
         if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, true))), sleep2(TRIAL_WAIT_MS)]);
-        return context("PostToolUse", [takeTeam(s, true), ...takeMail(s), planNote]);
+        return context("PostToolUse", [takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path)), planNote]);
       }
       default:
         return null;
@@ -4995,6 +5023,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const wanted = only.trim().replace(/^\.\//, "");
     const paths = own.lights.filter((light) => light.kind === "edit" && (!wanted || light.path === wanted)).map((light) => light.path);
     const files = [];
+    let left = 0;
     for (const path of paths) {
       const start = startOf(path);
       const check = async ({ peer, light }) => {
@@ -5007,9 +5036,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
         return { path, user: peer.user, ...trial.whole ? { whole: trial.whole } : {}, conflicts: located(path, trial.conflicts) };
       };
       const asked = sharingOn(path, Infinity).filter(({ peer }) => !from || peer.user.toLowerCase() === from.toLowerCase());
-      files.push(...await Promise.all(asked.slice(0, MAX_GRAPH_LIST - files.length).map(check)));
+      const now = asked.slice(0, MAX_GRAPH_LIST - files.length);
+      left += asked.length - now.length;
+      files.push(...await Promise.all(now.map(check)));
     }
-    if (files.length > 0) return { files };
+    if (files.length > 0) return { files, ...left ? { left } : {} };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : "you have no unmerged changes", files };
     const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === "edit" && paths.includes(light.path)));
     return {
@@ -6593,6 +6624,7 @@ async function mergeCheck(args) {
       });
     }
   }
+  if (r.left) lines.push("", `${r.left} more not tried: name a file (coop merge-check <file>), or a teammate (--from <user>).`);
   if (conflicting) lines.push("", `${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   console.log(lines.join("\n"));
 }
