@@ -180,6 +180,15 @@ test('someone active on another declaration of the file is a note, not a stop', 
   assert.deepEqual(gateEdit(s, 'a.ts', hits(peer(['exportAll'])), NOW, ['exportAll']).overlapWith, ['client-alice']);
 });
 
+test('an edit moved to another declaration after a stop is not reported as going on anyway (#218)', () => {
+  const s = newSessionState();
+  const edit = (target) => gateEdit(s, 'a.ts', hits(peer(['exportAll'])), NOW, [target]);
+  assert.match(edit('exportAll').deny, /changing the same code right now/);
+  assert.deepEqual(edit('Toolbar').overlapWith, []);
+  assert.deepEqual(edit('exportAll').overlapWith, ['client-alice'], 'back on their code, it is');
+  assert.deepEqual(edit('exportAll').overlapWith, [], 'once');
+});
+
 test('without symbols on either side the whole file is one spot', () => {
   assert.match(gateEdit(newSessionState(), 'a.ts', hits(peer(undefined)), NOW, ['Toolbar']).deny, /stop before editing a\.ts/);
   assert.match(gateEdit(newSessionState(), 'a.ts', hits(peer(['exportAll'])), NOW, null).deny, /changing this file right now/);
