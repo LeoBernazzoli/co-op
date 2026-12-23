@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, SymbolInfo } from '@coop/graph';
-import { MAX_LINES_PER_RANGE, TOP_LEVEL, nodeId, outermost, rootSymbol, shapeOf, symbolsAt } from '@coop/graph/model';
+import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, nodeId, outermost, rootSymbol, shapeOf, symbolsAt } from '@coop/graph/model';
 import { byNamespace, packageFolder, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
@@ -993,6 +993,7 @@ export class LocalGraph {
       if (names.size === 0) names.add(TOP_LEVEL);
     } else {
       if (current) for (const name of symbolsAt(current, hunks.newRanges, LIMITS.maxSymbols)) names.add(name);
+      if (current && hunks.added.some(([first, last]) => betweenDeclarations(current, first - 1, last + 1))) names.add(TOP_LEVEL);
       if (base && hunks.oldRanges.length > 0) {
         const before = await this.baseVersion(base, path);
         if (before) for (const name of symbolsAt(before, hunks.oldRanges, LIMITS.maxSymbols)) names.add(name);
@@ -1012,11 +1013,11 @@ export class LocalGraph {
    */
   editTargets(tool: string, input: Record<string, unknown>, path: string): string[] | null {
     if (!this.supported(path)) return null;
-    const edits: { old: unknown; all: unknown }[] =
+    const edits: { old: unknown; now: unknown; all: unknown }[] =
       tool === 'Edit'
-        ? [{ old: input.old_string, all: input.replace_all }]
+        ? [{ old: input.old_string, now: input.new_string, all: input.replace_all }]
         : tool === 'MultiEdit' && Array.isArray(input.edits)
-          ? (input.edits as Record<string, unknown>[]).map((edit) => ({ old: edit?.old_string, all: edit?.replace_all }))
+          ? (input.edits as Record<string, unknown>[]).map((edit) => ({ old: edit?.old_string, now: edit?.new_string, all: edit?.replace_all }))
           : [];
     // A translated patch says which lines it changes (translate.ts).
     const known = Array.isArray(input.lines) ? (input.lines as [number, number][]) : [];
@@ -1040,6 +1041,9 @@ export class LocalGraph {
     // Claude Code's Edit matches `\n` against a CRLF file: look in LF, where the lines are the same.
     const crlf = lineEnds(text) === 'crlf';
     if (crlf) text = text.replace(/\r\n/g, '\n');
+    const lines = text.split('\n');
+    /** Whether an `Edit` only adds, between two declarations. */
+    let top = false;
     const ranges: [number, number][] = [...known];
     for (const edit of edits) {
       const all = edit.all;
@@ -1049,8 +1053,18 @@ export class LocalGraph {
       const body = old.trim().length;
       let at = text.indexOf(old);
       if (at < 0) return null;
+      const was = old.split('\n');
+      const now = String(edit.now ?? '').replace(/\r\n/g, '\n').split('\n');
+      let kept = 0;
+      while (kept < was.length && was[kept] === now[kept]) kept++;
+      // The text it replaces is all still there, around what it adds.
+      const inserts = now.length > was.length && was.slice(kept).every((line, i) => line === now[now.length - was.length + kept + i]);
       while (at >= 0) {
         ranges.push([lineOf(at + lead), lineOf(at + lead + body - 1)]);
+        const after = lineOf(at) + kept - 1;
+        // Not next to a blank line: git mostly merges what goes there, and that is where most of what is added goes.
+        const tight = after >= lines.length - 1 || ![lines[after - 1], lines[after]].some((line) => line?.trim() === '');
+        if (inserts && tight && betweenDeclarations(info, after, after + 1)) top = true;
         if (all !== true) break;
         at = text.indexOf(old, at + old.length);
       }
@@ -1064,13 +1078,15 @@ export class LocalGraph {
       let end = 0;
       while (end < most - start && old.at(-1 - end) === next.at(-1 - end)) end++;
       if (start + end === 0 || (start === old.length && start === next.length)) return null;
-      // An insertion counts as a change to the lines around it: a decorator belongs to the one below. No declaration is on line 0.
-      const last = old.length - end;
-      ranges.push(last > start ? [start + 1, last] : [start, start + 1]);
+      ranges.push([start + 1, old.length - end]);
     }
     if (ranges.some(([first, last]) => last - first > MAX_LINES_PER_RANGE)) return null;
+    // A range that ends before it starts is an insertion. It counts as a change to the lines around it: a decorator belongs to the
+    // one below. No declaration is on line 0.
+    const names = symbolsAt(info, ranges.map(([first, last]) => (last < first ? [last, first] : [first, last])), Infinity);
+    if (!names.includes(TOP_LEVEL) && (top || ranges.some(([first, last]) => last < first && betweenDeclarations(info, last, first)))) names.push(TOP_LEVEL);
     // All of them: one left out would let through an edit of what a teammate is changing.
-    return symbolsAt(info, ranges, Infinity);
+    return names;
   }
 
   /** What the symbols being edited use and are used by. With no known targets: every top-level declaration of the file. */
