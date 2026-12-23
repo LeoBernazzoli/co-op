@@ -737,6 +737,50 @@ export interface TrialReport {
 /** How many conflicts a report stands for. */
 export const trialCount = (report: TrialReport): number => (report.whole ? 1 : report.conflicts.length);
 
+/** Files a package manager writes, and the manifest it writes each from. Their lines are not placed by hand: they are written again. */
+const LOCK_FILES = new Map([
+  ['package-lock.json', 'package.json'],
+  ['npm-shrinkwrap.json', 'package.json'],
+  ['yarn.lock', 'package.json'],
+  ['pnpm-lock.yaml', 'package.json'],
+  ['bun.lock', 'package.json'],
+  ['deno.lock', 'deno.json'],
+  ['poetry.lock', 'pyproject.toml'],
+  ['uv.lock', 'pyproject.toml'],
+  ['pdm.lock', 'pyproject.toml'],
+  ['Pipfile.lock', 'Pipfile'],
+  ['Cargo.lock', 'Cargo.toml'],
+  ['go.sum', 'go.mod'],
+  ['Gemfile.lock', 'Gemfile'],
+  ['composer.lock', 'composer.json'],
+  ['pubspec.lock', 'pubspec.yaml'],
+  ['Podfile.lock', 'Podfile'],
+  ['mix.lock', 'mix.exs'],
+]);
+
+const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+export const isLockFile = (path: string): boolean => LOCK_FILES.has(baseName(path));
+
+/** Of the files a teammate changed, the manifests the lock file `path` is written from: its own, and those of the workspaces below it. */
+export const manifestsOf = (path: string, theirs: string[]): string[] => {
+  const folder = path.slice(0, path.lastIndexOf('/') + 1);
+  return theirs.filter((other) => other.startsWith(folder) && baseName(other) === LOCK_FILES.get(baseName(path))).sort();
+};
+
+/**
+ * Said when a lock file does not merge: with their manifest and lock file as what this branch is
+ * built on, a new install adds only this branch's part, and `coop restack` merges it.
+ */
+function noteLock(path: string, user: string, manifests: string[], adopt: boolean): string {
+  const said = `coop: ${path} would not merge with ${user}'s unmerged version. Do not edit it by hand.`;
+  if (!adopt) return `${said} Say in your final answer that whoever merges second installs again to write it.`;
+  const take = `run \`coop adopt ${[...manifests, path].map(shellPath).join(' ')} --from ${shellName(user)}\``;
+  const first = manifests.length ? ` If ${manifests.join(' or ')} does not merge either, undo your change to it first and make it again after.` : '';
+  return baseName(path) === 'go.sum'
+    ? `${said} Now ${take}: it keeps the lines of both. Then build, without \`go mod tidy\`: it drops what only their code uses.${first}`
+    : `${said} Now ${take} (theirs replaces yours), then your package manager's install or lock command, which adds your dependencies to it.${first}`;
+}
+
 /**
  * Said when a file starts to conflict with someone's version, when it conflicts
  * in more places than before, and when it stops: `before` is the count the
@@ -749,8 +793,9 @@ export function noteTrial(
    * `movedTo`, for a file they deleted: where a file of that name is on their branch.
    * `adopt`: whether this checkout can build on their work (`first`: say how; `again`: it was said).
    * `above`: this branch is already built on theirs, so a file deleted here is this agent's to settle.
+   * `manifests`, for a lock file: what they changed of the files it is written from.
    */
-  { movedTo = null, adopt = 'no', above = false }: { movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; above?: boolean } = {},
+  { movedTo = null, adopt = 'no', above = false, manifests = [] }: { movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; above?: boolean; manifests?: string[] } = {},
 ): string | undefined {
   const count = trialCount(report);
   const { path, user } = report;
@@ -769,6 +814,7 @@ export function noteTrial(
     if (adopt === 'again') return `${said} Same way out: coop adopt --all --from ${shellName(user)}.`;
     return `${said} ${adopt === 'first' ? `${buildOnRestructure(user)} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
+  if (isLockFile(path)) return noteLock(path, user, manifests, adopt !== 'no');
   const where = report.conflicts.slice(0, 4).map((conflict) => {
     const lines = conflict.lines ? (conflict.lines[0] === conflict.lines[1] ? `line ${conflict.lines[0]}` : `lines ${conflict.lines[0]}-${conflict.lines[1]}`) : '';
     const names = conflict.symbols.length ? nameList(conflict.symbols.slice(0, 3)) : '';

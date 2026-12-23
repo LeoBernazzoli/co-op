@@ -80,6 +80,8 @@ import {
   noteDecisions,
   holdAbove,
   holdImports,
+  isLockFile,
+  manifestsOf,
   noteImports,
   noteNear,
   notePlan,
@@ -355,7 +357,7 @@ export interface AdoptResult {
     /** `taken`: their version as it is. `merged`: with this checkout's changes. `same`: it was that already. `kept`: they have nothing newer. */
     /** `deleted`: they deleted it, and so it is here now. `orphan`: they deleted it, this checkout changed it: left as it is. */
     /** `gone`: this checkout deleted or moved it: it stays deleted, built on their version. */
-    state: 'taken' | 'merged' | 'same' | 'kept' | 'deleted' | 'orphan' | 'gone';
+    state: 'taken' | 'merged' | 'same' | 'kept' | 'deleted' | 'orphan' | 'gone' | 'replaced';
     /** Not on main: a file of theirs. */
     added: boolean;
     /** The file taken that imports it; empty for a file that was named. */
@@ -1754,8 +1756,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // So is the way out of two rewrites of the same lines, for the side whose lines are already written.
       const onTop = !report.whole && count > 0 && canAdoptFrom(peer, path);
       const said = restructure ? toldRestructure : toldOnTop;
-      const note = noteTrial(report, before, { movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', above: stack.adopted(own.branch).some((item) => item.from === peer.clientId) && !takenElsewhere(peer, path) });
-      if (note && (restructure || onTop)) said.add(peer.clientId);
+      const note = noteTrial(report, before, { movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', above: stack.adopted(own.branch).some((item) => item.from === peer.clientId) && !takenElsewhere(peer, path), manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
+      if (note && (restructure || (onTop && !isLockFile(path)))) said.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, count);
       if (note) {
@@ -2368,7 +2370,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         else if (base === onFork) writes.push({ ...entry, text: null, state: 'kept' });
         else {
           const merged = await mergeFile(mine.text, base ?? '', onFork);
-          if (merged.conflicts > 0) conflicts.push({ path, count: merged.conflicts });
+          // Written again by the next install, from the manifests (#121). go.sum is a set of lines: it needs those of both.
+          if (merged.conflicts > 0 && /(^|\/)go\.sum$/.test(path)) writes.push({ ...entry, text: (await mergeFile(mine.text, base ?? '', onFork, ['--union'])).merged, state: 'merged' });
+          else if (merged.conflicts > 0 && isLockFile(path)) writes.push({ ...entry, text: onFork, state: 'replaced' });
+          else if (merged.conflicts > 0) conflicts.push({ path, count: merged.conflicts });
           else writes.push({ ...entry, text: merged.merged, state: 'merged' });
         }
       }

@@ -102,10 +102,10 @@ function alike(texts: (string | null)[], mine: string | null): { texts: (string 
  * `git merge-file` on three texts: how many conflicts, and the merged text (with markers where they are),
  * ending its lines as `mine` does.
  */
-export async function mergeFile(mine: string, base: string, theirs: string): Promise<{ conflicts: number; merged: string }> {
+export async function mergeFile(mine: string, base: string, theirs: string, flags: string[] = []): Promise<{ conflicts: number; merged: string }> {
   const same = alike([mine, base, theirs], mine);
   const [a, b, c] = same.texts as [string, string, string];
-  const { conflicts, merged } = await mergeTexts(a, b, c);
+  const { conflicts, merged } = await mergeTexts(a, b, c, flags);
   return { conflicts, merged: same.back(merged) };
 }
 
