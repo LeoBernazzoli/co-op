@@ -2,7 +2,7 @@
 
 **Your Claude Code, meet your teammate's Claude Code.**
 
-When two people on a team each ask their coding agent for a feature, the two agents work blind. Each one changes files without knowing the other is changing them too, and the clash shows up only when you merge. co-op is a Claude Code plugin that lets the agents see each other while they work, so their two branches merge cleanly. Teammates who use [OpenAI Codex](docs/guide.md#codex), [Cursor](docs/guide.md#cursor), [GitHub Copilot](docs/guide.md#copilot), [OpenCode](docs/guide.md#opencode), [Factory Droid](docs/guide.md#droid), [Google Antigravity](docs/guide.md#antigravity) or [Amp](docs/guide.md#amp) are on the same board. (These seven are new: tested against the hooks each one has, not yet in a live session.)
+When two people on a team each ask their coding agent for a feature, the two agents work blind. Each one changes files without knowing the other is changing them too, and the clash shows up only when you merge. co-op is a Claude Code plugin that lets the agents see each other while they work, so their two branches merge cleanly. Teammates who use [OpenAI Codex](docs/guide.md#codex), [Cursor](docs/guide.md#cursor), [GitHub Copilot](docs/guide.md#copilot), [OpenCode](docs/guide.md#opencode), [Factory Droid](docs/guide.md#droid), [Google Antigravity](docs/guide.md#antigravity), [Amp](docs/guide.md#amp) or [Cline](docs/guide.md#cline)'s CLI are on the same board. (These eight are new: tested against the hooks each one has, not yet in a live session.)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -149,7 +149,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 
 What works in OpenCode and what does not: [the guide](docs/guide.md#opencode).
 
-**You use Cursor, Copilot, Droid, Antigravity or Amp?** The guide has the prompt to paste for each, and what works there and what does not: [Cursor](docs/guide.md#cursor), [Copilot](docs/guide.md#copilot), [Droid](docs/guide.md#droid), [Antigravity](docs/guide.md#antigravity), [Amp](docs/guide.md#amp). It also has [a table of all the agents](docs/guide.md#which-agent-does-what).
+**You use Cursor, Copilot, Droid, Antigravity, Amp or Cline?** The guide has the prompt to paste for each, and what works there and what does not: [Cursor](docs/guide.md#cursor), [Copilot](docs/guide.md#copilot), [Droid](docs/guide.md#droid), [Antigravity](docs/guide.md#antigravity), [Amp](docs/guide.md#amp), [Cline](docs/guide.md#cline). It also has [a table of all the agents](docs/guide.md#which-agent-does-what).
 
 The rest of this section is about Claude Code.
 
@@ -201,7 +201,7 @@ claude plugin marketplace update coop
 claude plugin update coop@coop
 ```
 
-In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. Cursor, Copilot, Droid, Antigravity and Amp: [the guide](docs/guide.md#which-agent-does-what). In OpenCode: `git -C ~/.config/opencode/plugins/coop pull`, then a new session.
+In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. Cursor, Copilot, Droid, Antigravity, Amp and Cline: [the guide](docs/guide.md#which-agent-does-what). In OpenCode: `git -C ~/.config/opencode/plugins/coop pull`, then a new session.
 
 The relay: `cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install`. A relay with one team token, from before 1.4, goes on working: stop it and start it again as you did the first time, or [invite everyone](docs/guide.md#install) and drop the token. The [release notes](https://github.com/LeoBernazzoli/co-op/releases) say when that is needed.
 

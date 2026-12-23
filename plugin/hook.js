@@ -1,4 +1,4 @@
-// What the plugins for OpenCode and Amp share: the way to the hook program that Claude Code runs.
+// What the plugins for OpenCode, Amp and Cline share: the way to the hook program that Claude Code runs.
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 

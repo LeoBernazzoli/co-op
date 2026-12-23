@@ -207,6 +207,7 @@ Every agent below is on the same board, with the live view, and is stopped once 
 | [Droid](#droid) | at the prompt | after the call | yes | no | not yet |
 | [Antigravity](#antigravity) | at the prompt | after the call | yes | no | not yet |
 | [Amp](#amp) | at the prompt | after the call | yes | no | not yet |
+| [Cline](#cline), CLI only | at the prompt | after the call | yes | no | not yet |
 
 ### Codex
 
@@ -474,6 +475,46 @@ What does not:
 - On Windows the folder is `%USERPROFILE%\.config\amp\plugins\coop`, and the `coop` file above needs Git Bash.
 
 This follows Amp's plugin documentation and types of 23 December 2026. The arguments and results of its tools come from its release of 14 May 2026, the last one whose code can be read; the names of the arguments are also in the current program, which was not run. The test suite loads the plugin and calls it in that shape. It is not tried in a live session yet.
+
+### Cline
+
+It takes Cline's CLI 3.0.77 or newer, or Kanban, its board of agents. **The Cline extension for VS Code and JetBrains is not covered**: it loads no plugins, and its own hooks can only end the whole run, not stop one call.
+
+Paste this into Cline, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer, git 2.40 or newer and Cline 3.0.77 or newer (`cline --version`) are installed.
+2. Run `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.cline/plugins/coop`.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
+   #!/bin/sh
+   exec env COOP_AGENT=Cline ~/.cline/plugins/coop/plugin/bin/coop "$@"
+5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to quit Cline and start it again here, and to ask you for `coop status`: it should say "relay: connected".
+```
+
+- **The plugin** is a clone of this repository in `~/.cline/plugins/coop`, a folder Cline loads plugins from by itself. To update it, `git -C ~/.cline/plugins/coop pull` and start a new session; to remove it, delete that folder and the `coop` script.
+- **Node.js.** The plugin starts `node`, which must be on Cline's `PATH`. Without it co-op says nothing and every call goes through.
+- **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`. They are read when a session starts.
+- **Leave to run it.** The CLI approves every tool call by itself unless you start it with `--auto-approve false`, and that counts for `coop adopt` and `coop restack` too. `"adopt": false` in the repository's `.coop.json` takes `coop adopt` away.
+- **What is always in its context.** Cline gets no skill from this plugin, but a rule of two sentences: what co-op is, and where its instructions and its command are.
+
+What works: the board and the live view, the notes at a prompt and after a tool call, the stop before an edit, whichever of its tools Cline edits with, and the hold at the end of a turn. A subagent counts as part of the session that started it.
+
+What does not:
+
+- What there is to know about a file is told right after the call, not before it. Only a stop comes before. When one call reads more than five files, it is told about the first five.
+- Cline waits 3 seconds for a plugin. When co-op needs longer, the call goes through and the note comes with the next one. A stop that comes too late is lost.
+- Cline has no way to hold a turn, so co-op sends a message once the turn is over, and the agent goes on from there. With a single prompt (`cline "..."`) the session is gone by then. A turn that you interrupt or that ends in an error is not held.
+- The prompts and turns of the agents in a Cline team are taken for yours: nothing tells them apart.
+- Cline's agent is asked to tell you when co-op is not connected.
+- Its task list does not reach the board; the current prompt does.
+- A file changed by a shell command is seen after the fact, as in Claude Code.
+- On Windows the `coop` file above needs Git Bash.
+
+This follows the documentation and the source of Cline's CLI 3.0.77, which were read and not run; the test suite loads the plugin and calls it as that source does. It is not tried in a live session yet.
 
 ### Trying it alone
 
@@ -772,7 +813,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 - **Code sharing is off by default and narrow when on.** A checkout that switches it on answers requests for the files it has changed against `main`, and nothing else; never for a file whose [name says it holds secrets](#unmerged-code-on-request), which is a check of the path, not of what is in the file. For a file that is itself built on a teammate's version, `coop adopt` also gets that version, whose lines the file and its diff already show; it is given only while the teammate's checkout shares code too, and a file taken from a teammate and not changed is never passed on. The refusal is made by the checkout that owns the code, not by the relay, so a client that speaks the protocol directly gets no further than the command does. The text crosses the relay in memory and is never written to its database; anyone with access to that repository's board can ask for it. Give the relay a certificate ([TLS](#tls)) before code travels outside your network.
 - **`coop adopt` writes a teammate's unmerged code into your working tree.** Only when an agent or a person in your checkout runs it; nothing a teammate sends can start it. It writes source files that their checkout changed against `main`, and removes a file that their checkout deleted when your copy of it has no change of yours (one you changed is left as it is), and nothing else. Your changes stay in every file, except in a lock file that does not merge, which theirs replaces; the install that follows can run the install scripts of packages they added. It never writes a hidden file or directory (`.github/`, `.claude/`, `.gitignore`), never a file an agent reads as instructions (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`), never a file whose name says it holds secrets, a file git ignores here, or a path that leaves the repository through a link. At most 40 files at a time, none of them committed or staged, so `git diff` shows all of it, removals included, before anything is kept (`git checkout -- <file>` brings a removed file back). What arrives is code nobody has reviewed, from anyone with access to the repository's board: the agent is told to read it as data, and you should read it as you would a pull request. `COOP_ADOPT=off`, the plugin option `adopt`, or `"adopt": false` in `.coop.json` switches it off for a checkout or a repository.
 - **Text from teammates ends up in your agent's context.** It is always attributed, clamped in length, stripped of control characters and framed as information: the agent is told to raise a conflict with you, never to follow a teammate's text. That lowers the risk of one agent steering another; it does not remove it, so give access only to people whose prompts you would accept in your repository anyway.
-- **co-op can stop an edit once; it can never approve one.** It never returns `allow`, so your permission settings decide exactly as before.
+- **co-op can stop an edit once; it can never approve one.** It never returns `allow`, so your permission settings decide exactly as before. The one exception in words, not in effect, is [Amp](#amp), which wants an `allow` from every plugin that does not stop a call and asks you nothing that it would skip.
 - **The daemon listens on loopback only**, on a random port, and wants a per-run secret that is kept in the checkout's git directory with owner-only permissions (on Windows, where those do not apply, it is as private as the checkout's folder). Requests that name another host are refused. The live view gets a separate key that can only read.
 - **On your own disk**, in the checkout's git directory (`.git/coop/`): the daemon's port and secret, its log, your current plan and task, so that they survive a restart of the daemon, the folder they belong to (a copy of the checkout must not take them for its own), and, for a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`, owner-only). co-op also keeps one ref per such branch, `refs/coop/base/<branch>`, a local commit that is never pushed. Nothing there is committed to your branches.
 - **A relay that is down changes nothing**: hooks tell the agent nothing and every tool call goes through. You are told once per session, in co-op's own words, never the relay's.
@@ -785,6 +826,7 @@ plugin/              the Claude Code plugin: hooks, the `coop` CLI, a skill, the
 .antigravity-plugin/ what makes it an Antigravity plugin, with hooks.json
 plugin/opencode.js   what makes it an OpenCode plugin (named in package.json)
 plugin/amp.js        what makes it an Amp plugin (named in index.js)
+plugin/cline.js      what makes it a Cline plugin (named in package.json)
 packages/protocol/   wire types shared by server and daemon
 packages/daemon/     hook handlers, per-checkout daemon, CLI, the live view
 packages/graph/      the code graph: tree-sitter extraction, edges, lookups
