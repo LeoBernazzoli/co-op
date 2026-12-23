@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { shellPath } from '../packages/daemon/src/policy.ts';
 import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'cli-token';
-const FILES = { 'src/a.ts': 'export const a = 1;\n', 'src/a.css': 'a {}\n', 'src/gone.css': 'b {}\n', 'b.ts': 'export const b = 1;\n', 'src/b.ts': 'export const inner = 1;\n', 'b.css': 'root {}\n', 'src/b.css': 'src {}\n' };
+const FILES = { 'src/a.ts': 'export const a = 1;\n', 'src/a.css': 'a {}\n', 'src/gone.css': 'b {}\n', 'b.ts': 'export const b = 1;\n', 'src/b.ts': 'export const inner = 1;\n', '-n.css': 'n {}\n', 'b.css': 'root {}\n', 'src/b.css': 'src {}\n' };
 
 let world;
 let relay;
@@ -26,11 +27,12 @@ before(async () => {
   write(alice, 'src/a.css', 'a { color: red }\n');
   write(alice, 'src/gone.css', 'b { color: red }\n');
   write(alice, 'src/theirs.css', 'c {}\n');
+  write(alice, '-n.css', 'n { color: red }\n');
   write(alice, 'b.css', 'root { color: red }\n');
   write(alice, 'src/b.css', 'src { color: red }\n');
   write(bob, 'src/a.ts', 'export const a = 3;\n');
   for (const dev of [alice, bob]) await dev.hook('SessionStart');
-  await waitFor(async () => (await bob.who()).peers.some((peer) => peer.lights.length === 6), { what: "alice's changes on the board" });
+  await waitFor(async () => (await bob.who()).peers.some((peer) => peer.lights.length === 7), { what: "alice's changes on the board" });
   assert.equal((await bob.coop('graph', 'src/a.ts')).code, 0);
 });
 
@@ -123,4 +125,5 @@ test('a path as co-op prints it is the same file from any folder', async () => {
   assert.equal(adopted.code, 0, adopted.stderr);
   assert.match(readFileSync(join(bob.clone, 'b.css'), 'utf8'), /red/);
   assert.equal(readFileSync(join(bob.clone, 'src/b.css'), 'utf8'), FILES['src/b.css']);
+  for (const from of [bob.coop, inSrc]) assert.match((await from('show', shellPath('-n.css'))).stdout, /n \{ color: red/);
 });

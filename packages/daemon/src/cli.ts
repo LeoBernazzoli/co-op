@@ -144,9 +144,10 @@ function parseArgs(args: string[], valued: string[], plain: string[] = []): { fl
 /**
  * What was typed (a path, `path#Symbol` or a declaration's name) as the board has it, from the root of the checkout. co-op prints
  * paths from the root, so in a subfolder too that is what one means when the root has that file, on disk or in a change on the
- * board; else it is of the subfolder, if that has it. `./` and `../` always say "from here".
+ * board; else it is of the subfolder, if that has it. `./` and `../` always say "from here", but for the `./-x` of `shellPath`.
  */
 async function nodeHere(typed: string): Promise<string> {
+  typed = typed.replace(/^\.\/(?=-)/, '');
   const hash = typed.indexOf('#');
   const [path, symbol] = hash < 0 ? [typed, ''] : [typed.slice(0, hash), typed.slice(hash)];
   const repo = findRepo(process.cwd());

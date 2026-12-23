@@ -21,8 +21,8 @@ const asCode = (name: string): string => `\`${name.replace(/`/g, "'")}\``;
 const WORD = String.raw`[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\u200d_.@+'’-]*[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f_@+'’-]`;
 const CAPITALISED = String.raw`(?:\p{Lu}\p{L}?\.|[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}\p{N}'’-]*)`;
 const PERSON = new RegExp(`^(?:${WORD}(?: ${WORD})?|${CAPITALISED}(?: ${CAPITALISED}){1,3})?$`, 'u');
-/** A teammate's name, which goes into co-op's own sentences: one that is not a word or two, or up to four with capitals, becomes one word. */
-export const personName = (name: string): string => (PERSON.test(name) ? name : name.replace(/[^\p{L}\p{M}\p{N}_.@+'’-]+/gu, '_'));
+/** A teammate's name, which goes into co-op's own sentences and commands: one that is not a word or two, or up to four with capitals, becomes one word, and none reads as an option. */
+export const personName = (name: string): string => (PERSON.test(name) ? name : name.replace(/[^\p{L}\p{M}\p{N}_.@+'’-]+/gu, '_')).replace(/^-+/, '_');
 
 /** A teammate's branch: spaces, which git allows in no branch, and what could end a quote or a parenthesis become a dash, so that it reads as one word. */
 export const branchName = (branch: string): string => branch.replace(/[\s~^:?*[\\"`<>()\u201c-\u201f\uff02]+/g, '-');
@@ -150,8 +150,8 @@ function who(peer: Presence, light: Light, now: number): string {
   return `${peer.user} (branch ${peer.branch || 'unknown'}${when}${peer.online ? '' : ', offline now'})`;
 }
 
-/** A file path as a shell argument for the commands suggested to the agent. */
-export const shellPath = (path: string): string => shellQuoted(path, /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+#-]*$/);
+/** A file path as a shell argument for the commands suggested to the agent; `./-x` for one that would read as an option. */
+export const shellPath = (path: string): string => shellQuoted(path.replace(/^-/, './-'), /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+#-]*$/);
 
 /** The command that shows what `hit`'s owner has there, when their checkout answers such requests. */
 function seeTheirs(path: string, targets: string[] | null, hit: Hit): string | null {
