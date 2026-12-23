@@ -1696,14 +1696,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return relay ? relay.problem : joined && !key ? 'this repository has no origin and no commit yet' : null;
   };
 
-  let upAt = 0;
+  /** When the configuration had been read and the link to the relay began to open; 0 until then. */
+  let joinedAt = 0;
   /**
    * The call that started this daemon comes before the relay's board, and would find nobody on it (#201). It waits
    * while the link is opening, until a moment after the daemon came up: a later call finds that over and never waits.
    */
-  const firstBoard = async (forMs = FIRST_BOARD_MS): Promise<void> => {
-    const opening = () => !config || (config.server && !relay?.connected && !relayProblem());
-    while (Date.now() < upAt + forMs && opening()) await sleep(10);
+  const firstBoard = async (forMs: number, mostMs = Number.POSITIVE_INFINITY): Promise<void> => {
+    const until = Date.now() + mostMs;
+    const opening = () => !joinedAt || (Date.now() < joinedAt + forMs && config?.server && !relay?.connected && !relayProblem());
+    while (Date.now() < until && opening()) await sleep(10);
   };
 
   /** Adds, once per session, a line that Claude Code shows to the person and not to the agent: without it, co-op not connected looks like co-op with nothing to say. */
@@ -1907,7 +1909,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const decision = gatePlan(s, planOverlaps(now), now);
           return decision.deny ? deny(decision.deny) : null;
         }
-        if (edits.length) await firstBoard();
+        // The hook allows for two waits of this length in one call: the other is for the trial merges.
+        if (edits.length) await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
         if (!relay?.connected) return null;
         const now = serverNow();
         if (tool === 'Read' && path) {
@@ -3223,7 +3226,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], conflicts: [], related: [], below: [] };
     const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error });
     if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json)");
-    await firstBoard();
     if (!relay?.connected) return fail('not connected to the relay');
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, '')).filter(Boolean))];
     const first = paths[0];
@@ -4105,7 +4107,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     void (async () => {
       try {
         if (!OWN_ROUTES.has(route)) {
-          if (key === secret) await firstBoard(COMMAND_BOARD_MS);
+          await firstBoard(key === secret ? COMMAND_BOARD_MS : 0);
           loadGraph();
         }
         if (route === 'GET /ping') reply(res, { ok: true, build: BUILD, settings, origin });
@@ -4188,7 +4190,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     http.once('error', reject);
     http.listen(0, '127.0.0.1', () => resolve());
   });
-  upAt = Date.now();
   const state: DaemonState = { pid: process.pid, port: (http.address() as AddressInfo).port, secret, build: BUILD, root: place };
   writeFileSync(statePath(repo), JSON.stringify(state), { mode: 0o600 });
   process.off('exit', unlock);
@@ -4199,6 +4200,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   config = await resolveConfig(repo);
   settings = settingsDigest(config);
   await joinBoard();
+  joinedAt = Date.now();
   if (!relay) log(config.serverProblem ? `not connecting to ${config.server}: ${config.serverProblem}` : config.server ? 'no origin remote and no commits: cannot join a room yet' : 'no relay configured: running local only');
 
   void rescan();
