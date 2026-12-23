@@ -630,6 +630,12 @@ async function adopt(args: string[]): Promise<void> {
     lines.push(`  ${file.path.padEnd(width)}  ${ADOPT_STATE[file.state]}${why ? ` (${why})` : ''}`);
   }
   for (const skipped of r.skipped) lines.push(`  not taken: ${skipped.path} (${printable(skipped.why)})`);
+  if (r.lacking.length) {
+    lines.push(
+      ...r.lacking.map(({ path, source, names }) => `  ${path} uses ${nameList(names)}, which ${r.user}'s ${source} has and the one here has not`),
+      `So the code and the tests that need them fail here until both branches are on main and you ran coop restack. Do not write them yourself, which would conflict: finish your task, and say so in your final answer.`,
+    );
+  }
   const orphans = r.files.filter((file) => file.state === 'orphan').map((file) => file.path);
   if (orphans.length) {
     lines.push(

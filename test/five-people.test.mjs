@@ -208,14 +208,17 @@ test('coop restack on the branch a teammate built on: it goes first, and is not 
   });
 });
 
-test('coop adopt that leaves out a file here from another teammate: it names the new files that do not work without it', { todo: 'it lists the file as "not taken"; nothing says that the new file taken next to it needs it, and the hold at the end of a turn blames "still mid-change"' }, async () => {
+test('coop adopt that leaves out a file here from another teammate: it names the new files that do not work without it', async () => {
   await team({ 'src/a.ts': LINES }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
     await wrote(cleo, { 'src/a.ts': LINES.replace('n1 = 1', 'n1 = 10') }, [ann]);
     await wrote(bob, { 'src/a.ts': `${LINES}export const extra = 1;\n`, 'src/new.ts': "import { extra } from './a';\n\nexport const twice = extra * 2;\n" }, [ann]);
     for (const from of ['cleo', 'bob']) {
       const { code, stdout, stderr } = await ann.coop('adopt', '--all', '--from', from);
       assert.equal(code, 0, stderr);
-      if (from === 'cleo') continue;
+      if (from === 'cleo') {
+        assert.doesNotMatch(stdout, /has and the one here has not/);
+        continue;
+      }
       assert.match(stdout, /not taken: src\/a\.ts \(is here as cleo's version/);
       assert.match(stdout, /src\/new\.ts.*`?extra`?/);
     }

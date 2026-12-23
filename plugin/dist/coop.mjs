@@ -934,7 +934,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+adddf17144" : "dev";
+var BUILD = true ? "1.4.0+b07550ee79" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4975,7 +4975,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return entry.code === 0 && !entry.stdout ? null : void 0;
   };
   const adopt2 = async (wanted, from, deps, all = false) => {
-    const blank = { ok: false, user: from, branch: "", files: [], skipped: [], conflicts: [], related: [], below: [] };
+    const blank = { ok: false, user: from, branch: "", files: [], skipped: [], lacking: [], conflicts: [], related: [], below: [] };
     const fail = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json)`);
     if (!relay?.connected) return fail("not connected to the relay");
@@ -5154,6 +5154,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         ...who3,
         files: writes.map(({ path, state: state2, added, because }) => ({ path, state: state2, added, because })),
         skipped,
+        lacking: await lackingIn(peer, writes.map((write) => write.path), skipped.map((item) => item.path)),
         conflicts: [],
         related,
         below: below.map((on) => ({ user: on.user, missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length }))
@@ -5162,6 +5163,27 @@ If it changes what you are about to hand over, deal with it now or say so in you
       adopting = null;
       publish();
     }
+  };
+  const lackingIn = async (peer, taken, left) => {
+    const graph2 = code;
+    const lacking = [];
+    const sources = new Set(left.filter((path) => graph2?.isSupported(path) && takenElsewhere(peer, path)).slice(0, MAX_STOP_TRIALS));
+    if (!graph2 || !sources.size) return lacking;
+    for (const path of taken) {
+      const file = readOwn(path);
+      if ("error" in file || file.text === null || !graph2.isSupported(path)) continue;
+      for (const [source, imports] of graph2.imports(path, file.text, sources)) {
+        const light = sources.has(source) && peer.lights.find((one) => one.kind === "edit" && one.path === source);
+        const here = readOwn(source);
+        if (!light || "error" in here || here.text === null) continue;
+        const theirs = await theirVersion(peer, light);
+        if (!theirs.ok || theirs.truncated || theirs.status === "deleted") continue;
+        const { missing } = await misfit2(graph2, { path, text: file.text }, source, theirs.text, here.text, imports);
+        const names = missing.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+        if (names.length) lacking.push({ path, source, names });
+      }
+    }
+    return lacking;
   };
   const dropAdopted = async (paths, all) => {
     await rescan();
@@ -6475,6 +6497,12 @@ async function adopt(args) {
     lines.push(`  ${file.path.padEnd(width)}  ${ADOPT_STATE[file.state]}${why ? ` (${why})` : ""}`);
   }
   for (const skipped of r.skipped) lines.push(`  not taken: ${skipped.path} (${printable(skipped.why)})`);
+  if (r.lacking.length) {
+    lines.push(
+      ...r.lacking.map(({ path, source, names }) => `  ${path} uses ${nameList(names)}, which ${r.user}'s ${source} has and the one here has not`),
+      `So the code and the tests that need them fail here until both branches are on main and you ran coop restack. Do not write them yourself, which would conflict: finish your task, and say so in your final answer.`
+    );
+  }
   const orphans = r.files.filter((file) => file.state === "orphan").map((file) => file.path);
   if (orphans.length) {
     lines.push(

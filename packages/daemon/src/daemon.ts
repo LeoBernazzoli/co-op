@@ -401,6 +401,8 @@ export interface AdoptResult {
   }[];
   /** Files of theirs that the files taken import and that could not be taken, with why. */
   skipped: { path: string; why: string }[];
+  /** Files taken that use names of a file that is here from another teammate, and has not those names. */
+  lacking: { path: string; source: string; names: string[] }[];
   /** Why nothing was taken: this checkout's version of these does not merge with theirs. */
   conflicts: { path: string; count: number; upstream?: boolean }[];
   /** Files they changed that go with the files taken by name, and were not taken. */
@@ -2622,7 +2624,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * with their declarations and its own old callers does not build.
    */
   const adopt = async (wanted: string[], from: string, deps: boolean, all = false): Promise<AdoptResult> => {
-    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], conflicts: [], related: [], below: [] };
+    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], conflicts: [], related: [], below: [] };
     const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error });
     if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json)");
     if (!relay?.connected) return fail('not connected to the relay');
@@ -2827,6 +2829,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         ...who,
         files: writes.map(({ path, state, added, because }) => ({ path, state, added, because })),
         skipped,
+        lacking: await lackingIn(peer, writes.map((write) => write.path), skipped.map((item) => item.path)),
         conflicts: [],
         related,
         below: below.map((on) => ({ user: on.user, missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
@@ -2835,6 +2838,29 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       adopting = null;
       publish();
     }
+  };
+
+  /** Of the files `taken` from that teammate, those that use names which only their version of a file in `left` has (#176). */
+  const lackingIn = async (peer: Presence, taken: string[], left: string[]): Promise<AdoptResult['lacking']> => {
+    const graph = code;
+    const lacking: AdoptResult['lacking'] = [];
+    const sources = new Set(left.filter((path) => graph?.isSupported(path) && takenElsewhere(peer, path)).slice(0, MAX_STOP_TRIALS));
+    if (!graph || !sources.size) return lacking;
+    for (const path of taken) {
+      const file = readOwn(path);
+      if ('error' in file || file.text === null || !graph.isSupported(path)) continue;
+      for (const [source, imports] of graph.imports(path, file.text, sources)) {
+        const light = sources.has(source) && peer.lights.find((one) => one.kind === 'edit' && one.path === source);
+        const here = readOwn(source);
+        if (!light || 'error' in here || here.text === null) continue;
+        const theirs = await theirVersion(peer, light);
+        if (!theirs.ok || theirs.truncated || theirs.status === 'deleted') continue;
+        const { missing } = await misfit(graph, { path, text: file.text }, source, theirs.text, here.text, imports);
+        const names = missing.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+        if (names.length) lacking.push({ path, source, names });
+      }
+    }
+    return lacking;
   };
 
   /** Stop treating files as a teammate's: from here on they count as this branch's own changes. */
