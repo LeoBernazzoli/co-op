@@ -229,3 +229,27 @@ test('Go: restack names what no file of the package has any more, not what moved
     '  your cmd/hers.go uses `His`, which stock/his.go on origin/main no longer has',
   ], said.restack);
 });
+
+test('Java: restack does not name a class either side wrote again in Kotlin, and names one that is only gone (#169)', async (t) => {
+  const java = (name) => `package shed;\n\npublic class ${name} { }\n`;
+  const { alice, bob, sees, adopt, land, said } = await setup(t, {
+    'src/main/java/shed/Hers.java': java('Hers'),
+    'src/main/java/shed/His.java': java('His'),
+    'src/main/java/shed/Old.java': java('Old'),
+  });
+  put(bob.clone, 'src/components/Row.tsx', row.replace('<td>{title}</td>', '<td className="title">{title}</td>'));
+  await bob.hook('PostToolUse', { tool: 'Edit', file: 'src/components/Row.tsx' });
+  await sees(alice, bob, ['src/components/Row.tsx']);
+  assert.equal((await adopt(alice, '--all', '--from', 'bob')).code, 0);
+  for (const name of ['Hers', 'Old']) rmSync(join(alice.clone, `src/main/java/shed/${name}.java`));
+  put(alice.clone, 'src/main/kotlin/shed/Hers.kt', 'package shed\n\nclass Hers\n');
+  put(alice.clone, 'src/main/java/shed/Desk.java', 'package shed;\n\nclass Desk { His his; }\n');
+  await alice.stop();
+  rmSync(join(bob.clone, 'src/main/java/shed/His.java'));
+  put(bob.clone, 'src/main/kotlin/shed/His.kt', 'package shed\n\nclass His\n');
+  put(bob.clone, 'src/main/java/shed/Till.java', 'package shed;\n\nclass Till { Hers hers; Old old; }\n');
+  await land();
+  assert.deepEqual(said.restack.split('\n').filter((line) => line.includes('.java ')), [
+    '  src/main/java/shed/Till.java from origin/main uses `Old`, which your src/main/java/shed/Old.java no longer has',
+  ], said.restack);
+});
