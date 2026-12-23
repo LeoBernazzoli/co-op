@@ -164,7 +164,7 @@ The next session of that checkout is on the project's board. The remote has to b
 
 The address it prints is this machine's on its network. If teammates use another one (a host name, a VPN's address), give it with `--address`; with a certificate you must, since it names a host.
 
-**Run it again** to change an option, or from a newer `coop-server.cjs` to update the relay. The options you do not give stay as they were (`--tls-cert "" --tls-key ""` takes a certificate away), and the database is kept. Run it again too when the Node.js it was installed with is gone, as after an update with nvm. **`coop-server uninstall`** stops the relay and removes the three files. The database and the log stay.
+**Run it again** to change an option, or from a newer `coop-server.cjs` to update the relay. The options you do not give stay as they were (`--tls-cert "" --tls-key ""` takes a certificate away), and the database is kept. When the new port is in use, or the certificate and key do not load as a pair, it says so and the relay that runs stays as it is. Run it again too when the Node.js it was installed with is gone, as after an update with nvm or fnm. **`coop-server uninstall`** stops the relay and removes the three files. The database and the log stay.
 
 - **Linux.** The log is `journalctl --user -u coop-server`. A user's services stop at logout unless they linger: `install` switches that on (`loginctl enable-linger`), or tells you the command when the system wants an administrator for it; `uninstall` leaves it on. After a certificate renewal, `systemctl --user kill -s HUP coop-server`.
 - **macOS.** The log is `~/.coop/relay.log`. The relay starts when you log in, not before, and does not answer while the Mac sleeps. After a certificate renewal, `launchctl kill HUP gui/$(id -u)/io.github.leobernazzoli.coop-server`.
@@ -860,7 +860,7 @@ bench/               the benchmark: app, tasks, runner, results
 docs/                this guide, and the images of the README
 ```
 
-`npm test` builds everything and runs the suite. `plugin/dist/` is committed on purpose: Claude Code installs a plugin by copying its folder, with no build step. It holds two bundles, the small one that runs at every tool call and the parser (with its WebAssembly grammars, about 11 MB, more than half of it C#'s, each loaded only in a repository that has the language) that only the background daemon loads, plus the page of the live view.
+`npm test` builds everything and runs the suite. `plugin/dist/` is committed on purpose: Claude Code installs a plugin by copying its folder, with no build step. It holds two bundles, the small one that runs at every tool call and the parser (with its WebAssembly grammars, about 11 MB, more than half of it C#'s, each loaded only in a repository that has the language) that only the background daemon loads, plus the page of the live view and `LICENSES.txt`, the licences of what is in the folder (`coop-server.cjs` has its own at its top).
 
 ## License
 
