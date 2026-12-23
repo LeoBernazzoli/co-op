@@ -334,6 +334,26 @@ test('Go: names a teammate removed are named, those moved to another file of the
   assert.doesNotMatch(outside, /OnHand/);
 });
 
+test('Go: a parameter an interface method now asks for is named, also beside a file with new(3) (#217)', async (t) => {
+  const files = {
+    'go.mod': shed['go.mod'],
+    'stock/store.go': 'package stock\n\ntype Store interface {\n\tFind(sku string) int\n\tDrop(string)\n\tAll(skus ...string) int\n}\n',
+    'stock/level.go': 'package stock\n\ntype Level struct {\n\tOnHand   int\n\tReserved int\n}\n',
+    'stock/limit.go': 'package stock\n\nvar Limit = new(3)\n',
+  };
+  const { bob, alice, put, sees, propose } = await goSetup(t, {}, files);
+  const his = {
+    'stock/store.go': files['stock/store.go'].replace('Find(sku', 'Find(limit int, sku').replace('Drop(string)', 'Drop(sku string)'),
+    'stock/level.go': files['stock/level.go'].replace('Reserved', 'Held    '),
+  };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.equal(await propose('stock/ok.go', 'package stock\n\nfunc ok(s Store, l *Level) int {\n\ts.Drop("a")\n\treturn s.Find(1, "a") + s.All() + l.OnHand + *Limit\n}\n'), '');
+  const said = await propose('stock/use.go', 'package stock\n\nfunc use(s Store, l *Level) int { return s.Find("a") + l.Reserved }\n');
+  assert.match(said, /`Store\.Find` without `limit`/);
+  assert.match(said, /`Level\.Reserved`/);
+});
+
 test('Go: whoever finishes last is held while the two sides do not fit (#114)', async (t) => {
   const { alice, bob, put, sees } = await goSetup(t);
   const his = { 'report.go': 'package main\n\nimport "example.com/shed/stock"\n\nfunc report() int { return stock.New("a").Find("b").Reserved }\n', 'stock/new.go': 'package stock\n\nfunc shout(s string) string { return clean(s) }\n' };
