@@ -129,3 +129,24 @@ test('news of a file that was taken ends when its newer version is taken, and wh
   assert.equal(code, 0, stderr);
   assert.doesNotMatch(await alice.said('PostToolUse', { session: 'next', tool: 'Bash' }), /cart\.ts|restack/, 'done already');
 });
+
+test('a teammate who changes many files that were taken from them is one line, with a command that works', async (t) => {
+  const paths = Array.from({ length: 6 }, (_, i) => `src/part${i}.ts`);
+  const { alice, bob, sees } = await team(t, Object.fromEntries(paths.map((path) => [path, CART])));
+  const all = (n) => Object.fromEntries(paths.map((path) => [path, CART.replace('sum = 0', `sum = ${n}`)]));
+  await alice.said();
+  await bob.put(all(1));
+  for (const path of paths) await sees(alice, path);
+  await alice.adopt('--all', '--from', 'bob');
+  await alice.put({ 'src/part0.ts': CART.replace('sum = 0', 'sum = 77') });
+  await bob.put(all(2));
+  for (const path of paths) await sees(alice, path);
+  // Checked in the background; nothing is asked meanwhile, as in a long tool call.
+  await new Promise((resolve) => setTimeout(resolve, 4000));
+  const said = (await alice.said()).split('\n').filter((line) => /after you built on|more files? you built on/.test(line));
+  assert.equal(said.length, 1, said.join('\n'));
+  assert.match(said[0], /^coop: bob changed 6 files after you built on them\. 5 still merge with yours\. .*No longer merging with yours: src\/part0\.ts\. Make yours fit first/);
+  const command = /coop adopt (src\S+(?: src\S+)*) --from bob/.exec(said[0])[1].split(' ');
+  assert.deepEqual(command, paths.slice(1));
+  assert.match(await alice.adopt(...command, '--from', 'bob'), /unmerged version of 5 files/);
+});

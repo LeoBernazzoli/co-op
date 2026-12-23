@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
 import { applyTaskCall } from '../packages/daemon/src/plan.ts';
-import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, newSessionState, noteImports, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
+import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -307,6 +307,21 @@ test('files that lack the same names are listed in one sentence, and the owner i
   const both = holdAbove(newSessionState(), [...hits, { ...hits[0], peer: { ...alice, clientId: 'client-bob', user: 'bob' } }]).split('\n');
   assert.equal(both.length, 2);
   for (const text of both) assert.match(text, /Do not stop to ask.*Run `coop adopt --all --from (alice|bob)`.*Then change their files.*build and test.*Say in your final answer/);
+});
+
+test('several files that moved after they were taken: one command, of those that still merge (#218)', () => {
+  const file = (path, merges = true) => ({ path, merges });
+  assert.equal(noteMoved('bob', 'bob:x', [file('b.ts'), file('a (1).ts')]), "coop: bob changed 2 files after you built on them. They still merge with yours. To build on their latest version, merged with what you changed since: coop adopt 'a (1).ts' b.ts --from bob:x");
+  assert.equal(
+    noteMoved('bob', 'bob', [file('b.ts'), file('a.ts', false), file('c.ts')]),
+    'coop: bob changed 3 files after you built on them. 2 still merge with yours. To build on their latest version, merged with what you changed since: coop adopt b.ts c.ts --from bob. ' +
+      'No longer merging with yours: a.ts. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from bob',
+  );
+  assert.equal(
+    noteMoved('bob', 'bob', [file('b.ts', false), file('a.ts', false)]),
+    'coop: bob changed 2 files after you built on them. No longer merging with yours: a.ts, b.ts. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from bob',
+  );
+  assert.match(noteMoved('bob', 'bob', Array.from({ length: 25 }, (_, i) => file(`f${10 + i}.ts`))), /changed 25 files.* f29\.ts --from bob \(and 5 more: coop stack\)$/);
 });
 
 test('a task list is rebuilt from calls that change one task at a time', () => {
