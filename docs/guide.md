@@ -575,7 +575,7 @@ Notes are asynchronous by design: they reach the other agent at its next tool ca
 | `COOP_TOKEN` | `team_token` | your invite, the whole line, or the team token; never written to disk by co-op |
 | `COOP_USER` | `display_name` | how teammates' agents see you (default: git `user.name`); with a personal access, the name you were invited under counts instead |
 | `COOP_SHARE_PROMPT=false` | | do not share your current prompt (environment only) |
-| `COOP_SHARE_PLAN=false` | | do not share plans and task lists (environment only) |
+| `COOP_SHARE_PLAN=false` | | do not share plans and task lists (environment only); one that was shared before is taken off the board |
 | `COOP_SHARE_CODE=true` | `share_code` | let teammates' agents read your version of the files you changed (default: off) |
 | `COOP_ADOPT=off` | `adopt` | never write a teammate's unmerged files into this checkout (`coop adopt`); also `"adopt": false` in `.coop.json` |
 | `COOP_GRAPH=off` | | do not build the code graph: everything works per file |

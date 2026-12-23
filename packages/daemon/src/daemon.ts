@@ -812,8 +812,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const publishPlan = () => {
-    if (!relay?.connected || !config?.sharePlan) return;
-    const update: OwnPlan = ownPlan
+    if (!relay?.connected) return;
+    // With sharing off an empty plan is sent: the relay may still keep one from when it was on.
+    const update: OwnPlan = ownPlan && config?.sharePlan
       ? { title: ownPlan.title || (ownPlan.tasks.length ? 'Task list' : ''), text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes }
       : { title: '', text: '', tasks: [], nodes: [] };
     const body = JSON.stringify(update);
@@ -3568,7 +3569,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     relayProblem: relayProblem(),
     now: serverNow(),
     own: own.lights,
-    ownPlan: ownPlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
+    ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
     peers: [...peers.values()],
     plans: [...plans.values()],
     notes: noteHistory,
