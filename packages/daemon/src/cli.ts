@@ -34,7 +34,7 @@ import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, codeLines, nameList, shellName, shellPath } from './policy.ts';
 import { isFinal } from './relay.ts';
 import { findRepo, logPath, type Repo } from './repo.ts';
-import { fromCopilot, fromCursor, fromDroid, fromOpenCode, toCopilot, toCursor, toDroid, translate } from './translate.ts';
+import { fromAntigravity, fromCopilot, fromCursor, fromDroid, fromOpenCode, toAntigravity, toCopilot, toCursor, toDroid, translate } from './translate.ts';
 
 const HELP = `coop: a shared board between the coding agents of different developers.
 
@@ -89,7 +89,7 @@ This checkout:
   coop version
 
 Used by the plugin (not by hand):
-  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode and Droid: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid and Antigravity: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 
@@ -144,10 +144,14 @@ function commandForDroid(): void {
  */
 async function hook(eventFromArgv: string | undefined): Promise<void> {
   let repo: Repo | null = null;
+  let output: object | null = null;
   try {
     const sent = JSON.parse(await readStdin()) as HookInput;
     sent.hook_event_name ??= eventFromArgv;
-    const input = fromCursor(fromCopilot(fromOpenCode(fromDroid(sent))));
+    const antigravity = 'conversationId' in sent;
+    // Antigravity wants an answer even when there is nothing to say.
+    if (antigravity) output = {};
+    const input = antigravity ? fromAntigravity(sent) : fromCursor(fromCopilot(fromOpenCode(fromDroid(sent))));
     if (!input) return;
     const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
@@ -166,13 +170,13 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     // daemon from each other at every compaction.
     const starting = input.hook_event_name === 'SessionStart' && input.source !== 'compact';
     const config = starting ? await resolveConfig(repo) : null;
-    // Cursor, Copilot, OpenCode and Droid get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
+    // Cursor, Copilot, OpenCode, Droid and Antigravity get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
     const settings = config && (config.token || !input.agent) ? settingsDigest(config) : undefined;
     const daemon = await ensureDaemon(repo, { start: true, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
     if (!daemon) return;
     const { output: answer } = await request<{ output: HookOutput | null }>(daemon, 'POST', '/hook', input, input.hook_event_name === 'Stop' ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
-    const output = answer && (process.env.DROID_PLUGIN_ROOT ? toDroid(answer) : input.agent === 'cursor' ? toCursor(answer) : input.agent === 'copilot' ? toCopilot(answer) : answer);
-    if (output) process.stdout.write(JSON.stringify(output));
+    if (antigravity) output = toAntigravity(sent, answer ?? {});
+    else output = answer && (process.env.DROID_PLUGIN_ROOT ? toDroid(answer) : input.agent === 'cursor' ? toCursor(answer) : input.agent === 'copilot' ? toCopilot(answer) : answer);
     trace(sent, output);
   } catch (error) {
     if (repo && process.env.COOP_DEBUG) {
@@ -182,6 +186,8 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
         // Nothing left to do.
       }
     }
+  } finally {
+    if (output) process.stdout.write(JSON.stringify(output));
   }
 }
 
@@ -192,13 +198,16 @@ async function daemonHere() {
   const sandboxed = process.env.CODEX_SANDBOX_NETWORK_DISABLED === '1';
   // Cursor's refuses it too, and a daemon started in there would reach nobody.
   const cursor = Boolean(process.env.CURSOR_SANDBOX);
+  // Antigravity's keeps the daemon out of reach and `.git` read-only; no variable tells when it is on.
+  const antigravity = Boolean(process.env.ANTIGRAVITY_AGENT);
   // Long enough for a slow or busy machine: it waits only until the daemon answers.
   const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: 10_000, origin: 'command' }).catch((error) => {
-    if (!sandboxed) throw error;
+    if (!sandboxed && !antigravity) throw error;
     return null;
   });
   if (!daemon && sandboxed) throw new Error(`Codex's sandbox keeps this command from co-op. Tell your user to allow it with prefix_rule(pattern=["coop"], decision="allow") in .codex/rules/coop.rules, then to start a new session`);
   if (!daemon && cursor) throw new Error('Cursor\'s sandbox keeps this command from co-op. Tell your user to add "coop" to terminalAllowlist in .cursor/permissions.json (with cursor-agent, "Shell(coop)" to permissions.allow in .cursor/cli.json)');
+  if (!daemon && antigravity) throw new Error('could not reach co-op, which Antigravity\'s terminal sandbox prevents: run this command again outside the sandbox. To be asked no more, your user can allow command(coop) in Antigravity\'s permissions');
   if (!daemon) throw new Error('could not start the coop daemon for this checkout');
   return daemon;
 }
@@ -210,7 +219,7 @@ async function board(): Promise<BoardReport> {
 
 function connection(r: BoardReport): string {
   if (r.connected) return `connected to ${r.server}`;
-  const agent = process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? 'Codex' : process.env.CURSOR_AGENT ? 'Cursor' : process.env.COPILOT_CLI ? 'Copilot' : process.env.OPENCODE ? 'OpenCode' : 'Claude Code');
+  const agent = process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? 'Codex' : process.env.CURSOR_AGENT ? 'Cursor' : process.env.COPILOT_CLI ? 'Copilot' : process.env.OPENCODE ? 'OpenCode' : process.env.ANTIGRAVITY_AGENT ? 'Antigravity' : 'Claude Code');
   const set = agent === 'Claude Code' ? 'it with /plugin configure coop@coop' : 'team_token in ~/.coop/config.json';
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;

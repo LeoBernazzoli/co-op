@@ -1,6 +1,6 @@
 /**
  * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's.
- * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot, OpenCode and Droid.
+ * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot, OpenCode, Droid and Antigravity.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -277,6 +277,64 @@ export function toDroid(output: HookOutput): object {
   if (said?.permissionDecision !== 'deny' || !said.additionalContext) return output;
   const { additionalContext, ...stop } = said;
   return { ...output, hookSpecificOutput: { ...stop, permissionDecisionReason: [stop.permissionDecisionReason, additionalContext].join('\n') } };
+}
+
+/**
+ * Google Antigravity's hook input (antigravity.google/docs/hooks, App 2.43.0 and CLI 1.5.30), told apart by `conversationId`.
+ * Null when there is nothing to do.
+ */
+export function fromAntigravity(sent: HookInput): HookInput | null {
+  const input = sent as HookInput & Record<string, unknown>;
+  if (typeof input.conversationId !== 'string') return input;
+  const own = input.conversationId;
+  const root = typeof input.rootConversationId === 'string' ? input.rootConversationId : own;
+  const workspace = Array.isArray(input.workspacePaths) ? input.workspacePaths[0] : undefined;
+  // The hook itself runs in the plugin's folder, a repository too: only these name the checkout.
+  const cwd = [input.cwd, workspace].find((dir): dir is string => typeof dir === 'string' && dir !== '');
+  if (!cwd) return null;
+  const event = input.hookEventName as string;
+  // As for Droid: nothing reaches its agent before a call that goes through.
+  const from: HookInput = { agent: event === 'PreToolUse' ? 'cursor' : 'copilot', hook_event_name: event, session_id: root, cwd };
+  if (event === 'PreToolUse' || event === 'PostToolUse') {
+    const { name, args } = (input.toolCall ?? {}) as { name?: string; args?: Record<string, unknown> };
+    const writes = name === 'write_file' || name === 'edit_file';
+    // A note replaces the result: one without text may be an image, so the note waits for another call.
+    if (event === 'PostToolUse' && (input.error || (!writes && !input.result))) return null;
+    const as = (tool: string, toolInput: HookInput['tool_input']): HookInput => ({ ...from, tool_name: tool, tool_input: toolInput });
+    if (typeof args?.Path !== 'string') return { ...from, tool_name: name };
+    const path = resolve(cwd, args.Path);
+    if (name === 'read_file') return as('Read', { file_path: path });
+    if (name === 'edit_file') return as('Edit', { file_path: path, old_string: args.Target, new_string: args.Replacement });
+    if (name !== 'write_file') return { ...from, tool_name: name };
+    let content = args.Content;
+    if (args.Append === true && event === 'PreToolUse') {
+      try {
+        content = readFileSync(path, 'utf8') + String(content ?? '');
+      } catch {
+        // No such file: the call makes it.
+      }
+    }
+    return as('Write', { file_path: path, content });
+  }
+  // A subagent is part of the conversation that started it, whose prompt and end count.
+  if (root !== own) return null;
+  // There is no event for a prompt: it is the first call of the model in a turn.
+  if (event === 'PreInvocation') return input.invocationNum ? null : { ...from, hook_event_name: 'UserPromptSubmit', prompt: input.lastUserInput as string | undefined };
+  // Stopped by the user, by an error or by a limit: nothing should start it again.
+  if (event === 'Stop') return input.terminationReason === 'NO_TOOL_CALL' ? { ...from, stop_hook_active: input.continuationActive === true } : null;
+  return from;
+}
+
+/** What the daemon answers to `sent`, in Antigravity's fields; `{}` is its way to say nothing. */
+export function toAntigravity(sent: HookInput, { hookSpecificOutput: said, decision, reason }: HookOutput): object {
+  const { hookEventName: event, result } = sent as HookInput & Record<string, unknown>;
+  const text = [said?.permissionDecisionReason, said?.additionalContext].filter(Boolean).join('\n');
+  if (said?.permissionDecision === 'deny') return { decision: 'deny', reason: text };
+  if (decision === 'block') return { decision: 'continue', reason };
+  if (!text) return {};
+  if (event === 'PreInvocation') return { injectSteps: [{ systemMessage: { systemMessage: text } }] };
+  // Without `result`, as in versions before App 2.38 and CLI 1.5.22, the note would take its place.
+  return event === 'PostToolUse' && typeof result === 'string' ? { overwriteResult: [result, text].filter(Boolean).join('\n\n') } : {};
 }
 
 /** What the daemon answers, in the fields Copilot documents. */

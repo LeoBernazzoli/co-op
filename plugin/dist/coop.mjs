@@ -928,7 +928,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+d9e944fcb9" : "dev";
+var BUILD = true ? "1.4.0+e765868dda" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5750,6 +5750,49 @@ function toDroid(output) {
   const { additionalContext, ...stop2 } = said;
   return { ...output, hookSpecificOutput: { ...stop2, permissionDecisionReason: [stop2.permissionDecisionReason, additionalContext].join("\n") } };
 }
+function fromAntigravity(sent) {
+  const input = sent;
+  if (typeof input.conversationId !== "string") return input;
+  const own = input.conversationId;
+  const root = typeof input.rootConversationId === "string" ? input.rootConversationId : own;
+  const workspace = Array.isArray(input.workspacePaths) ? input.workspacePaths[0] : void 0;
+  const cwd = [input.cwd, workspace].find((dir) => typeof dir === "string" && dir !== "");
+  if (!cwd) return null;
+  const event = input.hookEventName;
+  const from = { agent: event === "PreToolUse" ? "cursor" : "copilot", hook_event_name: event, session_id: root, cwd };
+  if (event === "PreToolUse" || event === "PostToolUse") {
+    const { name, args } = input.toolCall ?? {};
+    const writes = name === "write_file" || name === "edit_file";
+    if (event === "PostToolUse" && (input.error || !writes && !input.result)) return null;
+    const as = (tool, toolInput) => ({ ...from, tool_name: tool, tool_input: toolInput });
+    if (typeof args?.Path !== "string") return { ...from, tool_name: name };
+    const path = resolve3(cwd, args.Path);
+    if (name === "read_file") return as("Read", { file_path: path });
+    if (name === "edit_file") return as("Edit", { file_path: path, old_string: args.Target, new_string: args.Replacement });
+    if (name !== "write_file") return { ...from, tool_name: name };
+    let content = args.Content;
+    if (args.Append === true && event === "PreToolUse") {
+      try {
+        content = readFileSync8(path, "utf8") + String(content ?? "");
+      } catch {
+      }
+    }
+    return as("Write", { file_path: path, content });
+  }
+  if (root !== own) return null;
+  if (event === "PreInvocation") return input.invocationNum ? null : { ...from, hook_event_name: "UserPromptSubmit", prompt: input.lastUserInput };
+  if (event === "Stop") return input.terminationReason === "NO_TOOL_CALL" ? { ...from, stop_hook_active: input.continuationActive === true } : null;
+  return from;
+}
+function toAntigravity(sent, { hookSpecificOutput: said, decision, reason }) {
+  const { hookEventName: event, result } = sent;
+  const text2 = [said?.permissionDecisionReason, said?.additionalContext].filter(Boolean).join("\n");
+  if (said?.permissionDecision === "deny") return { decision: "deny", reason: text2 };
+  if (decision === "block") return { decision: "continue", reason };
+  if (!text2) return {};
+  if (event === "PreInvocation") return { injectSteps: [{ systemMessage: { systemMessage: text2 } }] };
+  return event === "PostToolUse" && typeof result === "string" ? { overwriteResult: [result, text2].filter(Boolean).join("\n\n") } : {};
+}
 var toCopilot = ({ hookSpecificOutput, ...rest }) => {
   const { hookEventName: _, ...said } = hookSpecificOutput ?? {};
   return { ...rest, ...said };
@@ -5817,7 +5860,7 @@ This checkout:
   coop version
 
 Used by the plugin (not by hand):
-  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode and Droid: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid and Antigravity: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 var HOOK_DAEMON_START_MS = 2500;
@@ -5853,10 +5896,13 @@ export PATH="$PATH":'${join10(root, "bin").replaceAll("'", "'\\''")}'
 }
 async function hook(eventFromArgv) {
   let repo = null;
+  let output = null;
   try {
     const sent = JSON.parse(await readStdin());
     sent.hook_event_name ??= eventFromArgv;
-    const input = fromCursor(fromCopilot(fromOpenCode(fromDroid(sent))));
+    const antigravity = "conversationId" in sent;
+    if (antigravity) output = {};
+    const input = antigravity ? fromAntigravity(sent) : fromCursor(fromCopilot(fromOpenCode(fromDroid(sent))));
     if (!input) return;
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
@@ -5872,8 +5918,8 @@ async function hook(eventFromArgv) {
     const daemon = await ensureDaemon(repo, { start: true, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings });
     if (!daemon) return;
     const { output: answer } = await request(daemon, "POST", "/hook", input, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
-    const output = answer && (process.env.DROID_PLUGIN_ROOT ? toDroid(answer) : input.agent === "cursor" ? toCursor(answer) : input.agent === "copilot" ? toCopilot(answer) : answer);
-    if (output) process.stdout.write(JSON.stringify(output));
+    if (antigravity) output = toAntigravity(sent, answer ?? {});
+    else output = answer && (process.env.DROID_PLUGIN_ROOT ? toDroid(answer) : input.agent === "cursor" ? toCursor(answer) : input.agent === "copilot" ? toCopilot(answer) : answer);
     trace(sent, output);
   } catch (error) {
     if (repo && process.env.COOP_DEBUG) {
@@ -5883,6 +5929,8 @@ async function hook(eventFromArgv) {
       } catch {
       }
     }
+  } finally {
+    if (output) process.stdout.write(JSON.stringify(output));
   }
 }
 async function daemonHere() {
@@ -5890,12 +5938,14 @@ async function daemonHere() {
   if (!repo) throw new Error("not inside a git repository");
   const sandboxed = process.env.CODEX_SANDBOX_NETWORK_DISABLED === "1";
   const cursor = Boolean(process.env.CURSOR_SANDBOX);
+  const antigravity = Boolean(process.env.ANTIGRAVITY_AGENT);
   const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: 1e4, origin: "command" }).catch((error) => {
-    if (!sandboxed) throw error;
+    if (!sandboxed && !antigravity) throw error;
     return null;
   });
   if (!daemon && sandboxed) throw new Error(`Codex's sandbox keeps this command from co-op. Tell your user to allow it with prefix_rule(pattern=["coop"], decision="allow") in .codex/rules/coop.rules, then to start a new session`);
   if (!daemon && cursor) throw new Error(`Cursor's sandbox keeps this command from co-op. Tell your user to add "coop" to terminalAllowlist in .cursor/permissions.json (with cursor-agent, "Shell(coop)" to permissions.allow in .cursor/cli.json)`);
+  if (!daemon && antigravity) throw new Error("could not reach co-op, which Antigravity's terminal sandbox prevents: run this command again outside the sandbox. To be asked no more, your user can allow command(coop) in Antigravity's permissions");
   if (!daemon) throw new Error("could not start the coop daemon for this checkout");
   return daemon;
 }
@@ -5904,7 +5954,7 @@ async function board() {
 }
 function connection(r) {
   if (r.connected) return `connected to ${r.server}`;
-  const agent = process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : process.env.OPENCODE ? "OpenCode" : "Claude Code");
+  const agent = process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : process.env.OPENCODE ? "OpenCode" : process.env.ANTIGRAVITY_AGENT ? "Antigravity" : "Claude Code");
   const set = agent === "Claude Code" ? "it with /plugin configure coop@coop" : "team_token in ~/.coop/config.json";
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
