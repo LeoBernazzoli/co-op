@@ -8,7 +8,7 @@ import { loadAliases } from '../packages/daemon/src/codegraph.ts';
 import { parseHunks } from '../packages/daemon/src/git.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
 import { CodeGraph, TOP_LEVEL, isSupported, loadExtractor, loadGrammars, outermost, symbolsAt } from '../packages/graph/src/index.ts';
-import { goPackage } from '../packages/graph/src/resolve.ts';
+import { goPackage, resolveAmong } from '../packages/graph/src/resolve.ts';
 import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -487,6 +487,27 @@ test('Python: declarations with their decorators and members, imports within the
   assert(extract('m.py', 'from .a import *\n', 'exports').namedExports.has('*'));
   assert.equal(extract('m.py', 'def g(:\n', 'exports'), null);
   assert.deepEqual(extract('m.py', 'if T:\n    from .a import f as g\ndef h(): pass\n', 'imports'), { symbols: [], imports: [{ local: 'g', imported: 'f', from: './a' }], reexports: [{ exported: 'g', imported: 'f', from: './a' }], defaultExport: null, exportAliases: {}, modules: [{ from: './a', names: ['f'] }] });
+});
+
+test('Python: an absolute import is looked for from the folders above its package, never in the package (#217)', () => {
+  const resolve = (from, specifier, ...files) => resolveAmong(from, specifier, new Set(files), { baseUrl: null, paths: [] });
+  const backend = ['backend/shop/__init__.py', 'backend/shop/models.py', 'backend/orders/__init__.py'];
+  assert.equal(resolve('backend/orders/views.py', 'shop/models', ...backend), 'backend/shop/models.py');
+  assert.equal(resolve('backend/orders/views.py', 'shop/models', ...backend, 'shop/models.py'), 'backend/shop/models.py', 'the nearest one');
+  assert.equal(resolve('orders/views.py', 'shop/models', ...backend, 'shop/models.py'), 'shop/models.py');
+  assert.equal(resolve('orders/views.py', 'shop/models', ...backend), null, 'not in a folder beside it');
+  assert.equal(resolve('backend/tests/unit/test_a.py', 'shop/models', 'backend/src/shop/models.py'), 'backend/src/shop/models.py');
+  assert.equal(resolve('tools/run.py', 'config', 'tools/config.py'), 'tools/config.py', 'next to a script');
+  assert.equal(resolve('tools/run.py', 'config', 'tools/config.py', 'config.py'), 'config.py');
+  const lib = ['lib/__init__.py', 'lib/typing.py', 'lib/util/__init__.py', 'lib/util/typing.py', 'lib/bare/a.py'];
+  for (const from of ['lib/a.py', 'lib/util/lang.py', 'lib/bare/a.py']) assert.equal(resolve(from, 'typing', ...lib), null, from);
+  assert.equal(resolve('lib/util/lang.py', './typing', ...lib), 'lib/util/typing.py');
+  assert.equal(resolve('__init__.py', 'typing', '__init__.py', 'typing.py'), 'typing.py');
+  // Asked among a few files only (those that are gone), the packages are those of the whole repository.
+  const code = new CodeGraph();
+  code.setUniverse([...backend, ...lib]);
+  assert.equal(code.resolve('backend/orders/views.py', 'shop/old', new Set(['shop/old.py', 'backend/shop/old.py'])), 'backend/shop/old.py');
+  assert.equal(code.resolve('lib/util/lang.py', 'redis', new Set(['lib/util/redis.py'])), null);
 });
 
 test('require() and import() with a literal path are imports; anything else is ignored', () => {

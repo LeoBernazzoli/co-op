@@ -318,7 +318,7 @@ export class CodeGraph {
 
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from: string, specifier: string, among: ReadonlySet<string> = this.universe): string | null {
-    return resolveAmong(from, specifier, among, this.aliases);
+    return resolveAmong(from, specifier, among, this.aliases, this.universe);
   }
 
   /** C#: what the `global using`s of its project add to a file. shortcut: those of the files in the folders above it, read the project file when that misses some. */
