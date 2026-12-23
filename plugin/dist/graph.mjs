@@ -4103,6 +4103,7 @@ function requiredFields(body2) {
 function signatures(root, shapes) {
   const bodies = /* @__PURE__ */ new Map();
   const functions = [];
+  const overloaded = /* @__PURE__ */ new Set();
   for (const statement of root.namedChildren) {
     const node = statement?.type === "export_statement" ? statement.childForFieldName("declaration") : statement;
     if (!node) continue;
@@ -4110,18 +4111,21 @@ function signatures(root, shapes) {
     if (node.type === "interface_declaration" || node.type === "type_alias_declaration") {
       const body2 = node.childForFieldName("body") ?? node.childForFieldName("value");
       if (name2 && body2 && shapes.get(name2)) bodies.set(name2, body2);
+    } else if (node.type === "function_signature") {
+      if (name2) overloaded.add(name2);
     } else if (node.type === "function_declaration") {
       if (name2) functions.push([name2, node]);
     } else if (node.type === "lexical_declaration") {
       for (const declarator of node.namedChildren) {
         const id = declarator?.childForFieldName("name");
         const value = declarator?.childForFieldName("value");
-        if (id?.type === "identifier" && (value?.type === "arrow_function" || value?.type === "function_expression")) functions.push([id.text, value]);
+        if (id?.type === "identifier" && !declarator?.childForFieldName("type") && (value?.type === "arrow_function" || value?.type === "function_expression")) functions.push([id.text, value]);
       }
     }
   }
   const found = /* @__PURE__ */ new Map();
   for (const [name2, fn] of functions) {
+    if (overloaded.has(name2)) continue;
     const list = fn.childForFieldName("parameters")?.namedChildren.filter((child) => child !== null && child.type !== "comment");
     if (!list) continue;
     const params = [];
@@ -4193,7 +4197,7 @@ function importedFields(root, imports) {
   const returns = [];
   const cursor = root.walk();
   let depth = 0;
-  const scoped = /* @__PURE__ */ new Set(["program", "statement_block", "function_declaration", "function_expression", "arrow_function", "method_definition", "for_in_statement"]);
+  const scoped = /* @__PURE__ */ new Set(["program", "statement_block", "function_declaration", "function_expression", "arrow_function", "method_definition", "for_in_statement", "function_type", "constructor_type", "function_signature", "method_signature", "abstract_method_signature", "call_signature", "construct_signature"]);
   walk: for (; ; ) {
     const kind = cursor.nodeType;
     if (scoped.has(kind)) {
@@ -4722,8 +4726,10 @@ function extractGo(root, check) {
     for (const member of named(type.type === "struct_type" ? named(type)[0] : type.type === "interface_type" ? type : null)) {
       const names = field(member, "name");
       const memberType = member.childForFieldName("type");
-      if (member.type === "method_elem") add2(`${name2}.${names[0]?.text}`, "method", member, inner(member), result(member));
-      else if (names.length && memberType) for (const id of names) add2(`${name2}.${id.text}`, "field", member, inner(memberType), own(spec, memberType.text));
+      if (member.type === "method_elem") {
+        add2(`${name2}.${names[0]?.text}`, "method", member, inner(member), result(member));
+        if (check === "exports") (info2.signatures ??= /* @__PURE__ */ new Map()).set(`${name2}.${names[0]?.text}`, { params: required(member), props: null });
+      } else if (names.length && memberType) for (const id of names) add2(`${name2}.${id.text}`, "field", member, inner(memberType), own(spec, memberType.text));
       else {
         open = true;
         const embedded = goType(memberType?.text ?? "");
@@ -4839,7 +4845,7 @@ function pythonModule(name2) {
   const [, dots = "", rest = ""] = /^(\.*)(.*)$/.exec(name2.replace(/[\s\\]/g, "")) ?? [];
   return (dots.length > 1 ? "../".repeat(dots.length - 1) : dots && "./") + rest.replaceAll(".", "/");
 }
-function resolveAmong(from, specifier, candidates, aliases) {
+function resolveAmong(from, specifier, candidates, aliases, known = candidates) {
   if (from.endsWith(".go")) return goPackage(from, specifier, aliases.modules);
   if (from.endsWith(".rs")) return rustModule(from, specifier, candidates, aliases.crates);
   if (byNamespace(from)) return null;
@@ -4848,16 +4854,25 @@ function resolveAmong(from, specifier, candidates, aliases) {
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
     bases.push(posix.join(posix.dirname(from), specifier));
   } else if (python) {
-    bases.push(specifier, `src/${specifier}`, posix.join(posix.dirname(from), specifier));
+    const own = posix.dirname(from);
+    const dirs = ["."];
+    for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
+    if (dirs[0] === own) dirs.push(dirs.shift());
+    bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, "src", specifier)]));
   } else {
-    aliases = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
-    for (const alias of aliases.paths) {
-      if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
-      if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
-      const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
-      for (const target of alias.targets) bases.push(posix.normalize(target.replace("*", star)));
-    }
-    if (aliases.baseUrl !== null) bases.push(posix.join(aliases.baseUrl, specifier));
+    const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
+    const follow = (among) => {
+      for (const alias of among) {
+        if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
+        if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
+        const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
+        for (const target of alias.targets) bases.push(posix.normalize(target.replace("*", star)));
+      }
+    };
+    follow(paths);
+    if (baseUrl !== null) bases.push(posix.join(baseUrl, specifier));
+    const name2 = /^(@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? "";
+    if (aliases.packages && Object.hasOwn(aliases.packages, name2)) follow(aliases.packages[name2]);
   }
   for (const base of bases) {
     const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
@@ -5693,6 +5708,7 @@ function wasm(file, pkg) {
   const bundled = join(dirname(fileURLToPath(import.meta.url)), file);
   return existsSync(bundled) ? bundled : createRequire(import.meta.url).resolve(`${pkg}/${file}`);
 }
+var GO_NEW_VALUE = /(?<!\.|func |\) )\bnew\((?!\s*(?:(?:\*|\[\w*\]|map\[[\w.*]+\]|(?:<-)?chan(?:<-)? )*[\p{L}_]\w*(?:\.\w+)?(?:\[[\p{L}_*[][^{()"]*\])?|\w+ [\w.[\]]+|(?:struct|interface) ?\{[^}]*\})\s*\))/gu;
 var loading = null;
 var parsers = /* @__PURE__ */ new Map();
 async function loadGrammars(paths) {
@@ -5711,7 +5727,14 @@ function loadExtractor() {
     await Parser.init({ locateFile: () => wasm("web-tree-sitter.wasm", "web-tree-sitter") });
     return (path, source, check) => {
       const grammar = grammarOf(path);
-      const tree = grammar ? parsers.get(grammar)?.parse(source) : null;
+      let tree = grammar ? parsers.get(grammar)?.parse(source) : null;
+      if (grammar === "go" && tree?.rootNode.hasError) {
+        const readable = source.replace(GO_NEW_VALUE, "len(");
+        if (readable !== source) {
+          tree.delete();
+          tree = parsers.get(grammar)?.parse(readable);
+        }
+      }
       if (!tree) return null;
       try {
         if (check && tree.rootNode.hasError) return null;
@@ -5972,12 +5995,10 @@ function extract(root, check) {
   return info2;
 }
 var PYTHON_BLOCKS = /* @__PURE__ */ new Set(["if_statement", "elif_clause", "else_clause", "try_statement", "except_clause", "finally_clause", "with_statement", "for_statement", "while_statement", "block"]);
+var targetNames = (target) => target?.type === "identifier" ? [target.text] : target && /_pattern$|^(pattern_list|tuple|list|as_pattern_target)$/.test(target.type) ? named2(target).flatMap(targetNames) : [];
 function pythonTargets(assignment) {
   const names = [];
-  for (let node = assignment; node?.type === "assignment"; node = node.childForFieldName("right")) {
-    const left = node.childForFieldName("left");
-    for (const target of left?.type === "identifier" ? [left] : left ? named2(left) : []) if (target.type === "identifier") names.push(target.text);
-  }
+  for (let node = assignment; node?.type === "assignment"; node = node.childForFieldName("right")) names.push(...targetNames(node.childForFieldName("left")));
   return names;
 }
 function extractPython(root, check) {
@@ -5987,6 +6008,7 @@ function extractPython(root, check) {
     info2.signatures = /* @__PURE__ */ new Map();
   }
   const bind = (name2, fields = null, signature = null) => {
+    if (name2 === "__getattr__") name2 = "*";
     const again = info2.namedExports?.has(name2);
     info2.namedExports?.set(name2, again ? null : fields);
     info2.signatures?.delete(name2);
@@ -6023,12 +6045,16 @@ function extractPython(root, check) {
         if (top) add(info2, owner ? `${owner}.${name2}` : name2, kind, statement, true, statement, name2);
         if (owner) continue;
         const decorators = named2(statement).filter((child) => child.type === "decorator");
-        if (name2 === "__getattr__") bind("*");
-        else if (!top || !check) bind(name2);
+        if (!top || !check) bind(name2);
         else if (kind === "class") bind(name2, pythonFields(node, decorators));
         else bind(name2, null, decorators.length ? null : pythonSignature(node));
         const body2 = node.childForFieldName("body");
         if (top && kind === "class" && body2) visit(body2, name2, true);
+      } else if (node.type === "type_alias_statement") {
+        const name2 = node.childForFieldName("left")?.descendantsOfType("identifier")[0]?.text;
+        if (!name2) continue;
+        if (top) add(info2, owner ? `${owner}.${name2}` : name2, owner ? "field" : "type", statement, true, node, name2);
+        if (!owner) bind(name2);
       } else if (node.type === "expression_statement") {
         for (const assignment of named2(node)) {
           for (const name2 of pythonTargets(assignment)) {
@@ -6043,6 +6069,11 @@ function extractPython(root, check) {
     }
   };
   visit(root, null, true);
+  for (const node of check === "exports" ? root.descendantsOfType(["for_statement", "as_pattern_target", "named_expression"]) : []) {
+    let around = node?.parent;
+    while (around && !/^(function|class)_definition$/.test(around.type)) around = around.parent;
+    if (node && !around) targetNames(node.childForFieldName("left") ?? node.childForFieldName("name") ?? node).forEach((name2) => bind(name2));
+  }
   if (check === "imports") {
     info2.modules = [];
     for (const node of root.descendantsOfType(["import_statement", "import_from_statement"])) {
@@ -6089,6 +6120,7 @@ var CodeGraph = class {
     this.stale = true;
   }
   setAliases(aliases) {
+    if (JSON.stringify(aliases) === JSON.stringify(this.aliases)) return;
     this.aliases = aliases;
     this.stale = true;
   }
@@ -6312,7 +6344,7 @@ ${name2}`;
   // ---- names to nodes ------------------------------------------------------------------------
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from, specifier, among = this.universe) {
-    return resolveAmong(from, specifier, among, this.aliases);
+    return resolveAmong(from, specifier, among, this.aliases, this.universe);
   }
   /** C#: what the `global using`s of its project add to a file. shortcut: those of the files in the folders above it, read the project file when that misses some. */
   globals(path) {
