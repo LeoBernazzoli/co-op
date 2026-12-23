@@ -2,11 +2,11 @@
 // does not make the board older than the files.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { baseCommit, changedFiles, findGit, gitResult, MAX_GIT_AT_ONCE, treeStatus } from '../packages/daemon/src/git.ts';
+import { baseCommit, changedFiles, findGit, gitResult, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
 import { developer, git, makeWorld, removeTree, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
@@ -97,6 +97,40 @@ test('one git status gives branch, HEAD and new files, in a repository without c
   // Its path is read from the line too: a change there is a change of state.
   utimesSync(join(alice, 'a b.txt'), 1, 1);
   assert.notEqual((await treeStatus(alice)).state, conflicted.state);
+});
+
+test('a scan leaves the index alone, and files only written again as they were are no change', async (t) => {
+  const names = ['a.txt', 'bin', 'bin2', 'gone', 'mode', 'same.txt'];
+  const world = await makeWorld(Object.fromEntries(names.map((name) => [name, name.startsWith('bin') ? 'x\0y' : `${name}\n`])), ['alice']);
+  t.after(() => world.cleanup());
+  const { alice } = world.clones;
+  const base = await baseCommit(alice);
+  const index = () => (({ ino, mtimeMs }) => [ino, mtimeMs])(statSync(join(alice, '.git/index')));
+  const again = (name) => {
+    writeFileSync(join(alice, name), readFileSync(join(alice, name)));
+    utimesSync(join(alice, name), 1, 1);
+  };
+  const before = index();
+  for (const name of ['same.txt', 'bin']) again(name);
+  assert.deepEqual(await changedFiles(alice, base), { files: [], gone: [] });
+  assert.equal(await treeDiff(alice, base, [], false), '');
+  writeFileSync(join(alice, 'a.txt'), 'other\n');
+  writeFileSync(join(alice, 'bin2'), 'x\0z');
+  rmSync(join(alice, 'gone'));
+  assert.deepEqual(await changedFiles(alice, base), { files: ['a.txt', 'bin2', 'gone'], gone: ['gone'] });
+  const diff = await treeDiff(alice, base, [], false);
+  assert.deepEqual(diff.match(/^diff --git .*/gm), ['a.txt', 'bin2', 'gone'].map((name) => `diff --git a/${name} b/${name}`));
+  assert.deepEqual(index(), before, 'the index was not written');
+
+  // What git lists in other ways: a mode, a rename, a file only announced to git, an empty one.
+  await git(alice, 'mv', 'same.txt', 'moved\tto.txt');
+  await git(alice, 'update-index', '--chmod=+x', 'mode');
+  if (process.platform !== 'win32') chmodSync(join(alice, 'mode'), 0o755);
+  for (const [name, text] of [['announced', 'new\n'], ['empty', '']]) {
+    writeFileSync(join(alice, name), text);
+    await git(alice, 'add', '-N', name);
+  }
+  assert.deepEqual(await changedFiles(alice, base), { files: ['a.txt', 'announced', 'bin2', 'empty', 'gone', 'mode', 'moved\tto.txt', 'same.txt'], gone: ['gone', 'same.txt'] });
 });
 
 test('the git behind Apple’s launcher is used directly, and when it is gone the launcher is back', { skip: process.platform !== 'darwin' }, async (t) => {

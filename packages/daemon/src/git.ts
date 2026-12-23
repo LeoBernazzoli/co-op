@@ -69,7 +69,8 @@ function startGit(args: string[], options: ExecFileOptions, done: (error: ExecFi
 let monitor: Promise<string> | null = null;
 const settings = async (root: string): Promise<string[]> => {
   monitor ??= new Promise((resolve) => runGit(['-C', root, 'config', '--type=bool', '--get', 'core.fsmonitor'], { timeout: 15_000 }, (error, stdout) => resolve(!error && stdout.trim() === 'true' ? 'true' : 'false')));
-  return ['-C', root, '-c', 'core.quotePath=false', '-c', `core.fsmonitor=${await monitor}`];
+  // `git diff` otherwise writes the index anew, whatever GIT_OPTIONAL_LOCKS says, and the developer's commit finds it locked.
+  return ['-C', root, '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', '-c', `core.fsmonitor=${await monitor}`];
 };
 
 async function git(root: string, args: string[]): Promise<string> {
@@ -166,6 +167,9 @@ export async function wasReset(root: string, at: number): Promise<boolean> {
   const moves = ((await tryGit(root, ['log', '-g', '-n', '500', '--date=unix', '--format=%H%x09%gd%x09%gs', 'HEAD', '--'])) ?? '').split('\n').map((line) => line.split('\t'));
   return moves.some(([commit, when = '', what = ''], i) => (/^reset:/.test(what) || (/^checkout:/.test(what) && moves[i + 1]?.[0] !== commit)) && Number(/@\{(\d+)\}/.exec(when)?.[1]) >= Math.floor(at / 1000));
 }
+
+/** The branch HEAD is on, without a look at the files; '' when it is on none. */
+export const branchNow = async (root: string): Promise<string> => (await tryGit(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']))?.trim() ?? '';
 
 export async function treeStatus(root: string): Promise<TreeStatus> {
   const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
@@ -448,11 +452,20 @@ export const mainRef = async (root: string): Promise<string | null> => (await tr
  * `gone`: those of them that git has as deleted, even where a file it ignores is still on disk.
  */
 export async function changedFiles(root: string, base: string): Promise<{ files: string[]; gone: string[] } | null> {
-  const out = await tryGit(root, ['diff', '--name-status', '--no-renames', '-z', base, '--']);
+  const out = await tryGit(root, ['diff', '--raw', '--no-abbrev', '--numstat', '--no-renames', '-z', base, '--']);
   if (out === null) return null;
   const fields = splitNul(out);
-  const files = fields.filter((_, i) => i % 2 === 1);
-  return { files: files.sort(), gone: fields.filter((_, i) => fields[i - 1] === 'D' && i % 2 === 1) };
+  const raw = new Map<string, string>();
+  let i = 0;
+  for (; fields[i]?.startsWith(':'); i += 2) raw.set(fields[i + 1] as string, fields[i] as string);
+  // A file only written again as it was is in the first list too: the second leaves it out, unless it is binary.
+  const counted = new Map(fields.slice(i).map((line) => [line.split('\t').slice(2).join('\t'), line[0]]));
+  const before = (path: string) => /^:(100\d+) \1 (\w+) 0+ M$/.exec(raw.get(path) as string)?.[2];
+  const files = [...raw.keys()].filter((path) => counted.has(path) || !before(path)).sort();
+  const binary = files.filter((path) => counted.get(path) === '-' && before(path) && !path.includes('\n'));
+  const now = binary.length ? (await gitResult(root, ['hash-object', '--stdin-paths'], { input: binary.map((path) => `${path}\n`).join('') })).stdout.split('\n') : [];
+  const same = new Set(binary.filter((path, at) => now[at] === before(path)));
+  return { files: files.filter((path) => !same.has(path)), gone: [...raw].filter(([, line]) => line.endsWith(' D')).map(([path]) => path) };
 }
 
 /** Whether git ignores `path` and does not have it in its index; null when git cannot tell. */
