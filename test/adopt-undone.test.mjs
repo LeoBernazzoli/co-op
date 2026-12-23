@@ -319,7 +319,7 @@ test('a file that a sparse checkout hides is not one that was deleted or undone'
   const more = TWO.replace('  third,\n', '  third,\n  extra,\n');
   await w.write(alice, LIST, more);
   for (const file of [LIST, HELP]) assert.match((await bob.coop('adopt', file, '--from', 'alice')).stderr, /outside your sparse checkout/, file);
-  assert.match((await bob.coop('adopt', '--all', '--from', 'alice')).stderr, /not taken: src\/list\.ts \(is outside your sparse/);
+  assert.match((await bob.coop('adopt', '--all', '--from', 'alice')).stderr, /not taken: src\/help\.ts, src\/list\.ts \(is outside your sparse/);
   assert.deepEqual(await w.stack(bob), { alice: [LIST] });
   assert.equal(await g('status', '--porcelain'), '');
   await w.commit(alice);
