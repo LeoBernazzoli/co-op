@@ -2921,17 +2921,26 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!item.fork || item.fork === fork || notLanded.get(item.path) === key) continue;
       const versions = stack.versions(item.under, item.baseHash);
       if (versions === null) continue;
+      const [before, now] = [await fileAt(repo.root, item.fork, item.path), await fileAt(repo.root, fork, item.path)];
       // Taken after a merge of main that was then undone (git reset, git merge --abort): put on the main the branch is on.
       if (!(await stillOn(item.fork, 'HEAD')) && (await resolveCommit(repo.root, item.fork))) {
-        const under = await onMain(versions, await fileAt(repo.root, item.fork, item.path), await fileAt(repo.root, fork, item.path));
+        const under = await onMain(versions, before, now);
         if (under) {
-          back.push({ path: item.path, from: item.from, hash: item.hash, text: under.pop() as string, under });
+          back.push({ path: item.path, from: item.from, hash: item.hash, text: under.pop() as string, under, before: await earlierOn(item, now) });
           continue;
         }
       }
-      const share = landedShare(await fileAt(repo.root, item.fork, item.path), versions, await fileAt(repo.root, fork, item.path));
-      if (share >= LANDED) done.push(item);
-      else notLanded.set(item.path, key);
+      const landed = (count: number): boolean => landedShare(before, versions.slice(0, count), now) >= LANDED;
+      if (landed(versions.length)) {
+        done.push(item);
+        continue;
+      }
+      notLanded.set(item.path, key);
+      // Main came in by a plain merge or a rebase: what it brought to a file that still waits is nobody's change here.
+      let count = versions.length - 1;
+      while (count > 0 && !landed(count)) count--;
+      const moved = await onMain(versions.slice(count), count ? asFile(versions[count - 1] as string) : before, now);
+      if (moved) back.push({ path: item.path, from: item.from, hash: item.hash, text: moved.pop() as string, under: moved, before: await earlierOn(item, now) });
     }
     if (back.length) stack.refork(branch, fork, back);
     if (done.length === 0) return;
@@ -2955,6 +2964,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
     return moved;
   };
+
+  /** The versions an adoption replaced, on a main that has the file as `now`; null where that does not merge. */
+  const earlierOn = (item: Adopted, now: string | null): Promise<(string | null)[]> =>
+    Promise.all(
+      item.before.map(async (old) => {
+        const version = stack.snapshot(old.baseHash);
+        return version === null || !old.fork ? null : ((await onMain([version], await fileAt(repo.root, old.fork, item.path), now))?.[0] ?? null);
+      }),
+    );
 
   /** What this branch itself added to files other than `path`, from `base` on: where code taken out of `path` may have gone. */
   const addedElsewhere = async (path: string, base: string, untracked: Iterable<string>): Promise<{ before: string | null; now: string }[]> => {
@@ -3743,7 +3761,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const now = await fileAt(repo.root, theirs, item.path);
       const moved = await onMain(versions.slice(count), before, now);
       // Where that does not merge it stays as it was: main's lines then count as this branch's, and nothing is lost.
-      if (moved) waiting.push({ path: item.path, from: item.from, hash: item.hash, text: moved.pop() as string, under: moved });
+      const recorded = stack.recorded(branch).find((entry) => entry.path === item.path && (entry.hash === item.hash || entry.before.some((old) => old.hash === item.hash)));
+      if (moved) waiting.push({ path: item.path, from: item.from, hash: item.hash, text: moved.pop() as string, under: moved, before: recorded ? await earlierOn(recorded, now) : [] });
     }
     if (waiting.length) stack.refork(branch, theirs, waiting);
     stack.settle(branch, landed);

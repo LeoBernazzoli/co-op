@@ -331,12 +331,12 @@ export class Stack {
   }
 
   /** What still waits for main, as it is on a newer `fork`: what came to main meanwhile is nobody's change here. */
-  refork(branch: string, fork: string, files: { path: string; from: string; hash: string; text: string; under: string[] }[]): void {
+  refork(branch: string, fork: string, files: { path: string; from: string; hash: string; text: string; under: string[]; before: (string | null)[] }[]): void {
     const back = this.back.get(branch);
-    for (const { path, from, hash, text, under } of files) {
+    for (const { path, from, hash, text, under, before } of files) {
       const is = (item?: Adopted): boolean => item?.path === path && item.from === from && item.hash === hash;
       const item = this.branches.get(branch)?.adopted.find((entry) => is(entry) || is(back?.get(entry)));
-      if (item) Object.assign(item, is(item) ? {} : back?.get(item), { before: item.before, fork, baseHash: this.keep(text), under: under.map((version) => this.keep(version)) });
+      if (item) Object.assign(item, is(item) ? {} : back?.get(item), { before: item.before.map((old, i) => (before[i] == null ? old : { ...old, fork, baseHash: this.keep(before[i]) })), fork, baseHash: this.keep(text), under: under.map((version) => this.keep(version)) });
     }
     this.save();
   }
