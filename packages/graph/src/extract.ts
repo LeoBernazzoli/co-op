@@ -62,6 +62,10 @@ function wasm(file: string, pkg: string): string {
   return existsSync(bundled) ? bundled : createRequire(import.meta.url).resolve(`${pkg}/${file}`);
 }
 
+/** `new(3)`, a value given to `new` as from Go 1.26, which the grammar takes for an error. Not `new(T)`, nor a function or a method called `new`. */
+const GO_NEW_VALUE =
+  /(?<!\.|func |\) )\bnew\((?!\s*(?:(?:\*|\[\w*\]|map\[[\w.*]+\]|(?:<-)?chan(?:<-)? )*[\p{L}_]\w*(?:\.\w+)?(?:\[[\p{L}_*[][^{()"]*\])?|\w+ [\w.[\]]+|(?:struct|interface) ?\{[^}]*\})\s*\))/gu;
+
 let loading: Promise<Extractor> | null = null;
 const parsers = new Map<Grammar, Parser>();
 
@@ -85,7 +89,15 @@ export function loadExtractor(): Promise<Extractor> {
     await Parser.init({ locateFile: () => wasm('web-tree-sitter.wasm', 'web-tree-sitter') });
     return (path, source, check) => {
       const grammar = grammarOf(path);
-      const tree = grammar ? parsers.get(grammar)?.parse(source) : null;
+      let tree = grammar ? parsers.get(grammar)?.parse(source) : null;
+      if (grammar === 'go' && tree?.rootNode.hasError) {
+        // `len` takes any value, is as long, and is no name of the package either.
+        const readable = source.replace(GO_NEW_VALUE, 'len(');
+        if (readable !== source) {
+          tree.delete();
+          tree = parsers.get(grammar)?.parse(readable);
+        }
+      }
       if (!tree) return null;
       try {
         // A half-written declaration is not evidence that an export is gone.

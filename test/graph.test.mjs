@@ -707,6 +707,19 @@ test('Go: declarations by their type, uses through the package a folder is (#114
   assert.equal(isSupported('vendor/x/y.go'), false);
 });
 
+test('Go: a value given to new, as from Go 1.26, does not hide the file (#217)', () => {
+  const read = (body, check) => extract('a.go', `package a\n\ntype I interface { new(a int) int }\n\nfunc (t *T) new(a int) *[]int { return new([]int) }\n${body}\n`, check);
+  for (const value of ['3', '-1', '"a"', '`a`', 'limit + 1', 'time.Now()', 'a.b.c', 'f(new(3))', 'T{A: 1}', '&T{}', '[]int{1}', 'map[string]int{}', '\n\tlimit * 2,\n']) {
+    const info = read(`var Limit = use(t.new(1), new(map[string]*T), new(T), new(${value}))`);
+    assert.equal(info.broken, undefined, value);
+    assert.deepEqual(info.symbols.map((s) => s.name), ['I', 'I.new', 'T.new', 'Limit'], value);
+  }
+  assert.deepEqual(read('var Limit = new(old + 1)').symbols.at(-1).refs, ['old']);
+  assert.deepEqual(read('var Limit = new(old + 1)', 'imports').uses.at(-1), { of: '', name: 'old' });
+  assert(read('var Limit = new(3)', 'exports').namedExports.has('Limit'));
+  assert.equal(read('var Limit = new(3').broken, true, 'half written is still broken');
+});
+
 test('Go: modules, go.work and replace say which import paths are of this repository (#114)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'coop-modules-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
