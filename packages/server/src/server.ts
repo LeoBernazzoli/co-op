@@ -66,6 +66,12 @@ const LIVENESS_MS = 30_000;
 const REMOVED_MS = 1_000;
 const SWEEP_MS = 5 * 60_000;
 const HOUR_MS = 3_600_000;
+/** A checkout the relay does not know gets the notes to everyone of this long; the ones to its user, all that are kept. */
+const NEWCOMER_NOTES_MS = 24 * HOUR_MS;
+/** What may wait for a client that reads too slowly, or not at all. Past it the client is dropped: it comes back to a fresh board. */
+const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
+/** Lights and plans taken from one connection a second. A checkout sends at most about five. */
+const MAX_BOARD_PER_SECOND = 10;
 
 type Row = Record<string, unknown>;
 
@@ -172,6 +178,13 @@ class Store {
         client_id TEXT NOT NULL,
         PRIMARY KEY (note_id, client_id)
       );
+      -- Checkouts taken off the board, by when: one that is back is not new for as long as notes are kept.
+      CREATE TABLE IF NOT EXISTS left_board (
+        room TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (room, client_id)
+      );
       CREATE TABLE IF NOT EXISTS decision (
         id TEXT PRIMARY KEY,
         room TEXT NOT NULL,
@@ -221,6 +234,7 @@ class Store {
   expirePresence(cutoff: number): { room: string; clientId: string }[] {
     const rows = this.db.prepare('SELECT room, client_id FROM presence WHERE online = 0 AND updated_at < ?').all(cutoff);
     for (const row of rows) {
+      this.db.prepare('INSERT OR REPLACE INTO left_board (room, client_id, at) VALUES (?, ?, ?)').run(row.room as string, row.client_id as string, Date.now());
       this.db.prepare('DELETE FROM presence WHERE room = ? AND client_id = ?').run(row.room as string, row.client_id as string);
       this.db.prepare('DELETE FROM plan WHERE room = ? AND client_id = ?').run(row.room as string, row.client_id as string);
     }
@@ -229,6 +243,10 @@ class Store {
 
   listPlans(room: string): PeerPlan[] {
     return this.db.prepare("SELECT * FROM plan WHERE room = ? AND (title != '' OR text != '') ORDER BY user").all(room).map(planFromRow);
+  }
+
+  planText(room: string, clientId: string): unknown {
+    return this.db.prepare('SELECT text FROM plan WHERE room = ? AND client_id = ?').get(room, clientId)?.text;
   }
 
   upsertPlan(room: string, p: PeerPlan): void {
@@ -265,6 +283,20 @@ class Store {
       .map(noteFromRow);
   }
 
+  /** Whether a checkout that is not on the board was here before. By its notes too: older relays did not keep who left. */
+  wasHere(room: string, clientId: string): boolean {
+    return (
+      this.db
+        .prepare('SELECT 1 FROM left_board WHERE room = ? AND client_id = ? UNION ALL SELECT 1 FROM delivery d JOIN note n ON n.id = d.note_id WHERE n.room = ? AND d.client_id = ? LIMIT 1')
+        .get(room, clientId, room, clientId) !== undefined
+    );
+  }
+
+  /** Notes to everyone from before `cutoff` are not news to this checkout. */
+  skipOldNotes(room: string, clientId: string, cutoff: number): void {
+    this.db.prepare("INSERT OR IGNORE INTO delivery (note_id, client_id) SELECT id, ? FROM note WHERE room = ? AND to_user = '@all' AND at < ?").run(clientId, room, cutoff);
+  }
+
   ack(room: string, clientId: string, ids: string[]): void {
     const insert = this.db.prepare('INSERT OR IGNORE INTO delivery (note_id, client_id) SELECT id, ? FROM note WHERE id = ? AND room = ?');
     for (const id of ids) insert.run(clientId, id, room);
@@ -273,14 +305,18 @@ class Store {
   expireNotes(cutoff: number): void {
     this.db.prepare('DELETE FROM delivery WHERE note_id IN (SELECT id FROM note WHERE at < ?)').run(cutoff);
     this.db.prepare('DELETE FROM note WHERE at < ?').run(cutoff);
+    this.db.prepare('DELETE FROM left_board WHERE at < ?').run(cutoff);
   }
 
   listDecisions(room: string): Decision[] {
     return this.db.prepare('SELECT * FROM decision WHERE room = ? ORDER BY at LIMIT ?').all(room, LIMITS.maxDecisionsPerRoom).map(decisionFromRow);
   }
 
-  countDecisions(room: string): number {
-    return Number(this.db.prepare('SELECT count(*) AS n FROM decision WHERE room = ?').get(room)?.n ?? 0);
+  /** Drops the oldest decisions past the most a room holds. Returns their ids. */
+  trimDecisions(room: string): string[] {
+    const rows = this.db.prepare('SELECT id FROM decision WHERE room = ? ORDER BY at DESC, rowid DESC LIMIT -1 OFFSET ?').all(room, LIMITS.maxDecisionsPerRoom);
+    for (const row of rows) this.removeDecision(room, row.id as string);
+    return rows.map((row) => row.id as string);
   }
 
   /** False when a decision with this id already exists. */
@@ -341,18 +377,36 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   }
   const store = new Store(db);
   /** room -> clientId -> live connection */
-  const rooms = new Map<string, Map<string, { ws: WebSocket; user: string; access?: string }>>();
+  const rooms = new Map<string, Map<string, { ws: WebSocket; user: string; access?: string; changes: boolean }>>();
   const alive = new WeakSet<WebSocket>();
   /** `room|clientId` -> when its recent notes were sent, for the hourly limit. */
   const noteTimes = new Map<string, number[]>();
   const decisionTimes = new Map<string, number[]>();
   const codeTimes = new Map<string, number[]>();
 
-  const send = (ws: WebSocket, msg: ServerMessage) => {
-    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+  const sendText = (ws: WebSocket, text: string) => {
+    if (ws.readyState !== ws.OPEN) return;
+    if (ws.bufferedAmount > MAX_QUEUED_BYTES) {
+      log('dropped a client that does not read what it is sent');
+      return ws.terminate();
+    }
+    ws.send(text);
   };
-  const broadcast = (room: string, msg: ServerMessage, exceptClientId?: string) => {
-    for (const [clientId, peer] of rooms.get(room) ?? []) if (clientId !== exceptClientId) send(peer.ws, msg);
+  const send = (ws: WebSocket, msg: ServerMessage) => sendText(ws, JSON.stringify(msg));
+  /** `short`: the same, for those who take a message as what changed since the last one. */
+  const broadcast = (room: string, msg: ServerMessage, exceptClientId?: string, short = msg) => {
+    const text = JSON.stringify(msg);
+    const shortText = short === msg ? text : JSON.stringify(short);
+    for (const [clientId, peer] of rooms.get(room) ?? []) if (clientId !== exceptClientId) sendText(peer.ws, peer.changes ? shortText : text);
+  };
+  /** Every presence that is stored goes out this way: what changed is then told against what the others have. */
+  const tellPresence = (room: string, peer: Presence, previous: Presence | null) => {
+    store.upsertPresence(room, peer);
+    if (!previous) return broadcast(room, { t: 'presence', peer }, peer.clientId);
+    const before = new Map(previous.lights.map((light) => [light.nodeId, JSON.stringify(light)]));
+    const lights = peer.lights.filter((light) => before.get(light.nodeId) !== JSON.stringify(light));
+    for (const light of peer.lights) before.delete(light.nodeId);
+    broadcast(room, { t: 'presence', peer }, peer.clientId, { t: 'presence', peer: { ...peer, lights }, without: [...before.keys()] });
   };
 
   const wss = new WebSocketServer({ server: http, maxPayload: LIMITS.maxMessageBytes });
@@ -361,6 +415,19 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     let member: Member | null = null;
     alive.add(ws);
     ws.on('pong', () => alive.add(ws));
+    let second = 0;
+    let said = 0;
+    /**
+     * A client that says too much is read more slowly, so that its own connection holds it back:
+     * nothing is lost or overtaken, and the others get their turn.
+     */
+    const slowDown = () => {
+      const now = Date.now();
+      if (now - second >= 1_000) [second, said] = [now, 0];
+      if (++said < MAX_BOARD_PER_SECOND || ws.isPaused) return;
+      ws.pause();
+      setTimeout(() => ws.resume(), second + 1_000 - now);
+    };
     const helloTimer = setTimeout(() => ws.close(4001, 'hello timeout'), HELLO_TIMEOUT_MS);
 
     const fail = (code: string, message: string, reason?: string) => {
@@ -387,7 +454,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       let sockets = rooms.get(member.room);
       if (!sockets) rooms.set(member.room, (sockets = new Map()));
       sockets.get(member.clientId)?.ws.close(4002, 'replaced by a newer connection');
-      sockets.set(member.clientId, { ws, user, access });
+      sockets.set(member.clientId, { ws, user, access, changes: msg.changes === true });
 
       const now = Date.now();
       const previous = store.getPresence(member.room, member.clientId);
@@ -404,7 +471,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         online: true,
         updatedAt: now,
       };
-      store.upsertPresence(member.room, presence);
+      if (!previous && !store.wasHere(member.room, member.clientId)) store.skipOldNotes(member.room, member.clientId, now - NEWCOMER_NOTES_MS);
+      tellPresence(member.room, presence, previous);
       send(ws, {
         t: 'welcome',
         peers: store.listPresence(member.room).filter((p) => p.clientId !== presence.clientId),
@@ -413,7 +481,6 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         decisions: store.listDecisions(member.room),
         now,
       });
-      broadcast(member.room, { t: 'presence', peer: presence }, member.clientId);
       log(`join ${user} room=${member.room.slice(0, 8)} client=${member.clientId.slice(0, 8)}`);
     };
 
@@ -461,19 +528,19 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       if (recent.length >= LIMITS.maxDecisionsPerHour) {
         return send(ws, { t: 'decided', id: fields.id, error: `limit reached: ${LIMITS.maxDecisionsPerHour} decisions per hour per checkout. Record choices that last, not progress.` });
       }
-      if (store.countDecisions(me.room) >= LIMITS.maxDecisionsPerRoom) {
-        return send(ws, { t: 'decided', id: fields.id, error: 'this repository already holds the maximum number of decisions: forget the obsolete ones first' });
-      }
       const decision: Decision = { ...fields, author: me.user, authorClientId: me.clientId, at: now };
       if (!store.addDecision(me.room, decision)) return send(ws, { t: 'decided', id: fields.id, error: 'duplicate decision id' });
       decisionTimes.set(limitKey, [...recent, now]);
       broadcast(me.room, { t: 'decision', decision });
+      for (const old of store.trimDecisions(me.room)) broadcast(me.room, { t: 'undecided', id: old });
       send(ws, { t: 'decided', id: decision.id });
     };
 
     ws.on('message', (data, isBinary) => {
       // Refused, replaced or removed: nothing it still sends counts while the connection closes.
       if (isBinary || ws.readyState !== ws.OPEN) return;
+      // Its answer to a ping can wait behind what it sends.
+      alive.add(ws);
       let msg: ClientMessage;
       try {
         msg = JSON.parse(data.toString());
@@ -490,14 +557,14 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
       switch (msg.t) {
         case 'presence': {
+          slowDown();
           const update = sanitizePresenceUpdate(msg);
           if (!update) return;
           // Whose work it is built on is named by the relay too, not by whoever says so.
           const named = (on: BuiltOn): BuiltOn => ({ ...on, user: people.ownerOf(on.clientId) ?? 'someone', ...(on.also ? { also: on.also.map(named) } : {}) });
           if (member.access && update.builtOn) update.builtOn = named(update.builtOn);
           const presence: Presence = { ...update, clientId: member.clientId, user: member.user, online: true, updatedAt: Date.now() };
-          store.upsertPresence(member.room, presence);
-          broadcast(member.room, { t: 'presence', peer: presence }, member.clientId);
+          tellPresence(member.room, presence, store.getPresence(member.room, member.clientId));
           break;
         }
         case 'overlap': {
@@ -507,11 +574,13 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
           break;
         }
         case 'plan': {
+          slowDown();
           const update = sanitizePlanUpdate(msg);
           if (!update) return;
           const plan: PeerPlan = { ...update, clientId: member.clientId, user: member.user, updatedAt: Date.now() };
+          const sameText = plan.text !== '' && plan.text === store.planText(member.room, member.clientId);
           store.upsertPlan(member.room, plan);
-          broadcast(member.room, { t: 'plan', plan }, member.clientId);
+          broadcast(member.room, { t: 'plan', plan }, member.clientId, sameText ? { t: 'plan', plan: { ...plan, text: '' }, sameText } : undefined);
           break;
         }
         case 'note':
@@ -576,8 +645,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       const previous = store.getPresence(member.room, member.clientId);
       if (previous) {
         const offline: Presence = { ...previous, online: false, updatedAt: Date.now() };
-        store.upsertPresence(member.room, offline);
-        broadcast(member.room, { t: 'presence', peer: offline });
+        tellPresence(member.room, offline, previous);
       }
       log(`leave ${member.user} room=${member.room.slice(0, 8)}`);
     });

@@ -198,10 +198,11 @@ Reports: `py-service` without co-op `2026-12-22T14-41-29Z` and `16-51-49Z`, with
 ```bash
 node bench/load.mjs --people 50
 node bench/load.mjs --people 50 --sharing all
+node bench/load.mjs --people 50 --files 100
 node bench/load.mjs --people 200 --repos 20
 ```
 
-It starts a real relay and two real checkouts, with their daemons and real hook calls, on a generated repository of 301 TypeScript files. Everyone else is a simulated checkout on the daemon's own relay link: a file changed every 3 to 6 seconds, seven files on the board, a plan whose tasks move every 15 seconds, notes, decisions, and answers to requests for code that git can merge. `apart` works where nobody else does. `shared` adds lines to `src/routes.ts`, which `--sharing` of the others (default 3, or `all`) change too. The relay is then killed, stays down for five seconds and comes back on the same database.
+It starts a real relay and two real checkouts, with their daemons and real hook calls, on a generated repository of 301 TypeScript files. Everyone else is a simulated checkout on the daemon's own relay link: a file changed every 3 to 6 seconds, seven files on the board (`--files` of its own, default 6, and the shared one), a plan whose tasks move every 15 seconds, notes, decisions, and answers to requests for code that git can merge. `apart` works where nobody else does. `shared` adds lines to `src/routes.ts`, which `--sharing` of the others (default 3, or `all`) change too. The relay is then killed, stays down for five seconds and comes back on the same database.
 
 Results on 2026-12-23 after #149 and #150, Apple M2 Pro, 12 cores, 16 GB, Node.js 22.22, other work running on the machine. Times are median / 95th percentile, and include the start of the hook's own process (21 to 25 ms for an empty one). Five people on one file is the second column: the hook's own checkout and four others.
 
@@ -227,7 +228,21 @@ Results on 2026-12-23 after #149 and #150, Apple M2 Pro, 12 cores, 16 GB, Node.j
 
 Before #149 and #150, on the same machine and day: with 6 / 1 / 4, 137 / 147 ms for an edit of the shared file, 292 / 318 after it, 161 / 162 at the end of a turn, and 157 / 188 at the end of a turn `apart`; with 50 / 1 / 48, 133 / 141, 285 / 292, 163 / 167 and 158 / 164. The code graph is loaded once: that wait of about 60 ms was in the first edit, and is now in the first prompt.
 
-What the numbers leave out: the processor time of the `git` commands a daemon starts, a real network between the machines, checkouts with hundreds of changed files, and more than a minute of work. The database is mostly SQLite's write-ahead log, which stops growing at about 4 MB.
+After #151, against the same commit without it, one after the other on the same day:
+
+| 50 people | before | after |
+| --- | --- | --- |
+| `apart`: characters told in a session with a note to everyone from one person in five | 5,189 | 2,270 |
+| `shared`: the same | 5,900 | 2,985 |
+| Relay: KB sent a second, 7 files each | 1,118 | 318 |
+| Relay: KB sent a second, 100 files each | 8,333 | 315 |
+| Relay, 100 files each: processor, memory | 3.3%, 93 MB | 1.5%, 69 MB |
+| A change reaches the others through the relay, 100 files each, ms | 5 / 12 | 3 / 6 |
+| 48 others on one file: code asked for in four minutes at rest, a minute | 7 | 4 |
+
+The relay now sends what changed instead of the whole list and the whole plan. Compressing the whole lists was tried first: 410 KB a second, but 5.9% of the processor and 111 MB, 9 / 38 ms, and on a starved machine a link that dropped.
+
+What the numbers leave out: the processor time of the `git` commands a daemon starts, a real network between the machines, and more than a minute of work. The database is mostly SQLite's write-ahead log, which stops growing at about 4 MB.
 
 ## The first runs, co-op 0.1
 

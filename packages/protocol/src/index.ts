@@ -41,6 +41,7 @@ export const LIMITS = {
   maxNotesPerHour: 12,
   noteTtlMs: 7 * 24 * 3_600_000,
   maxDecisionLength: 600,
+  /** One more, and the oldest goes. */
   maxDecisionsPerRoom: 2000,
   /** Decisions are meant to be few and to last: a checkout may record this many per rolling hour. */
   maxDecisionsPerHour: 30,
@@ -218,7 +219,8 @@ export interface CodeReply {
 }
 
 export type ClientMessage =
-  | { t: 'hello'; v: number; room: string; token: string; clientId: string; user: string }
+  /** `changes`: this checkout takes a teammate's presence or plan as what changed in it. */
+  | { t: 'hello'; v: number; room: string; token: string; clientId: string; user: string; changes?: boolean }
   | ({ t: 'presence' } & PresenceUpdate)
   /** "I was told `peerClientId` is working on `path` and I am editing it anyway." */
   | { t: 'overlap'; path: string; peerClientId: string }
@@ -242,11 +244,13 @@ export type ClientMessage =
 export type ServerMessage =
   /** `now` is the server clock, so clients can translate timestamps between machines. */
   | { t: 'welcome'; peers: Presence[]; plans: PeerPlan[]; notes: Note[]; decisions: Decision[]; now: number }
-  | { t: 'presence'; peer: Presence }
+  /** With `without`, only to a checkout that takes `changes`: the lights are the new and changed ones, and those of these node ids are out. */
+  | { t: 'presence'; peer: Presence; without?: string[] }
   /** A peer's lights expired and were dropped. */
   | { t: 'gone'; clientId: string }
   | { t: 'overlap'; path: string; user: string; clientId: string; at: number }
-  | { t: 'plan'; plan: PeerPlan }
+  /** `sameText`, only to a checkout that takes `changes`: the text is the one it has, and is left out. */
+  | { t: 'plan'; plan: PeerPlan; sameText?: true }
   | { t: 'note'; note: Note }
   /** Answer to a `note`: how many recipients are online right now, or why it was refused. */
   | { t: 'sent'; id: string; online: number; error?: string }

@@ -178,9 +178,12 @@ test('a removed person is disconnected within seconds, and stays on the board as
 
   // Her checkout is nobody else's while it is on the board; invited again, she has it back and the old secret stays dead.
   assert.equal((await join1x(t, relay, { token: zoe, clientId: a.clientId })).first.code, 'client');
+  for (const [i, to] of ['maya', '@all'].entries()) z.send({ t: 'note', id: `note-while-away-${i}`, to, about: '', text: `to ${to}` });
+  await z.settled();
   const renewed = await invite('maya', SHOP);
   assert.equal((await join1x(t, relay, { token: maya, clientId: a.clientId })).first.code, 'auth');
-  assert.equal((await join1x(t, relay, { token: renewed, clientId: a.clientId })).first.t, 'welcome');
+  const back = await join1x(t, relay, { token: renewed, clientId: a.clientId });
+  assert.deepEqual(back.first.notes.map((note) => note.text), ['to maya', 'to @all'], 'the notes that waited are still hers');
 
   // Removed for good and off the board: whoever works in that checkout now can have it.
   await command('remove', 'maya');
