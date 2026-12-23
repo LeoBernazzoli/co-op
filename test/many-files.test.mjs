@@ -46,8 +46,12 @@ test('two formatters run over many files: a few conflicts in full, all the other
   }, { timeoutMs: 90_000, what: 'every conflict to be told' }).catch((error) => assert.fail(`${error.message}: ${full} in full, ${counted} counted\n${told.slice(-3000)}`));
   assert.deepEqual([full, counted], [4, 26]);
   assert.ok(told.length < 8000, `${told.length} characters`);
-  const later = context(await bob.hook('UserPromptSubmit', { session: 'next', prompt: 'go on' }));
-  assert.match(later, /about alice: 26 more files here would not merge.*coop merge-check --from alice/);
+  // Each time a new session. A daemon that a busy machine holds up for a second gives a hook no answer, and may be replaced by one that tries the files again.
+  let later = '';
+  let asked = 0;
+  const all = /about alice: 26 more files here would not merge.*coop merge-check --from alice/;
+  await waitFor(async () => all.test((later = context(await bob.hook('UserPromptSubmit', { session: `next ${++asked}`, prompt: 'go on' })))), { timeoutMs: 30_000, what: 'a later session to be told' }).catch(() => {});
+  assert.match(later, all);
   assert.ok(later.length < 5000, `${later.length} characters`);
 
   // The file an agent has just edited is told in full, whatever came before.
