@@ -1117,7 +1117,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+4c79992ec8" : "dev";
+var BUILD = true ? "1.4.1+b7fd0d5fe4" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1196,12 +1196,20 @@ function readState(repo) {
     return null;
   }
 }
+var MAX_ANSWER_BYTES = 64 * 1024 * 1024;
 function request(state, method, path, body, timeoutMs) {
   return new Promise((resolve5, reject) => {
     const payload = body === void 0 ? "" : JSON.stringify(body);
-    const socket = connect2({ host: "127.0.0.1", port: state.port, timeout: timeoutMs });
+    const socket = connect2({ host: "127.0.0.1", port: state.port });
+    const timer = setTimeout(() => socket.destroy(new Error("daemon timed out")), timeoutMs);
+    socket.on("close", () => clearTimeout(timer));
     const chunks = [];
-    socket.on("data", (chunk) => chunks.push(chunk));
+    let size2 = 0;
+    socket.on("data", (chunk) => {
+      size2 += chunk.length;
+      if (size2 > MAX_ANSWER_BYTES) socket.destroy(new Error("daemon answer too long"));
+      else chunks.push(chunk);
+    });
     socket.on("end", () => {
       const answer = Buffer.concat(chunks).toString("utf8");
       const status3 = /^HTTP\/1\.\d (\d+)/.exec(answer)?.[1];
@@ -1212,7 +1220,6 @@ function request(state, method, path, body, timeoutMs) {
         reject(error);
       }
     });
-    socket.on("timeout", () => socket.destroy(new Error("daemon timed out")));
     socket.on("error", reject);
     socket.write(
       `${method} ${path} HTTP/1.0\r
@@ -1384,6 +1391,12 @@ function rustModule(from, specifier, candidates, crates2 = []) {
 }
 var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
 var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+var PYTHON_PACKAGES = new Set(
+  "asyncio collections concurrent ctypes curses dbm email encodings ensurepip html http importlib json logging multiprocessing os pathlib pydoc_data re sqlite3 string sysconfig tkinter tomllib turtledemo unittest urllib venv wsgiref xml xmlrpc zipfile zoneinfo".split(" ")
+);
+var PYTHON_MODULES = new Set(
+  "__future__ abc annotationlib antigravity argparse array ast atexit base64 bdb binascii bisect builtins bz2 cProfile calendar cmath cmd code codecs codeop colorsys compileall configparser contextlib contextvars copy copyreg csv dataclasses datetime decimal difflib dis doctest enum errno faulthandler fcntl filecmp fileinput fnmatch fractions ftplib functools gc genericpath getopt getpass gettext glob graphlib grp gzip hashlib heapq hmac imaplib inspect io ipaddress itertools keyword linecache locale lzma mailbox marshal math mimetypes mmap modulefinder msvcrt netrc nt ntpath nturl2path numbers opcode operator optparse pdb pickle pickletools pkgutil platform plistlib poplib posix posixpath pprint profile pstats pty pwd py_compile pyclbr pydoc pyexpat queue quopri random readline reprlib resource rlcompleter runpy sched secrets select selectors shelve shlex shutil signal site smtplib socket socketserver sre_compile sre_constants sre_parse ssl stat statistics stringprep struct subprocess symtable sys syslog tabnanny tarfile tempfile termios textwrap this threading time timeit token tokenize trace traceback tracemalloc tty turtle types typing unicodedata uuid warnings wave weakref webbrowser winreg winsound zipapp zipimport zlib".split(" ")
+);
 function pythonModule(name) {
   const [, dots = "", rest = ""] = /^(\.*)(.*)$/.exec(name.replace(/[\s\\]/g, "")) ?? [];
   return (dots.length > 1 ? "../".repeat(dots.length - 1) : dots && "./") + rest.replaceAll(".", "/");
@@ -1397,6 +1410,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates) 
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
     bases.push(posix.join(posix.dirname(from), specifier));
   } else if (python) {
+    if (PYTHON_MODULES.has(specifier) || PYTHON_PACKAGES.has(specifier.split("/", 1)[0])) return null;
     const own = posix.dirname(from);
     const dirs = ["."];
     for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
@@ -2493,8 +2507,9 @@ var LocalGraph = class _LocalGraph {
       while (end < most - start && old.at(-1 - end) === next.at(-1 - end)) end++;
       if (start + end === 0 || start === old.length && start === next.length) return null;
       const last = old.length - end;
-      ranges.push(last > start ? [start + 1, last] : [Math.max(start, 1), Math.max(start, 1)]);
+      ranges.push(last > start ? [start + 1, last] : [start, start + 1]);
     }
+    if (ranges.some(([first, last]) => last - first > MAX_LINES_PER_RANGE)) return null;
     return symbolsAt(info, ranges, Infinity);
   }
   /** What the symbols being edited use and are used by. With no known targets: every top-level declaration of the file. */
@@ -2664,7 +2679,7 @@ var asCode = (name) => `\`${name.replace(/`/g, "'")}\``;
 var WORD = String.raw`[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\u200d_.@+'’-]*[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f_@+'’-]`;
 var CAPITALISED = String.raw`(?:\p{Lu}\p{L}?\.|[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}\p{N}'’-]*)`;
 var PERSON = new RegExp(`^(?:${WORD}(?: ${WORD})?|${CAPITALISED}(?: ${CAPITALISED}){1,3})?$`, "u");
-var personName = (name) => PERSON.test(name) ? name : name.replace(/[^\p{L}\p{M}\p{N}_.@+'’-]+/gu, "_");
+var personName = (name) => (PERSON.test(name) ? name : name.replace(/[^\p{L}\p{M}\p{N}_.@+'’-]+/gu, "_")).replace(/^-+/, "_");
 var branchName = (branch) => branch.replace(/[\s~^:?*[\\"`<>()\u201c-\u201f\uff02]+/g, "-");
 var ACTIVE_WINDOW_MS = 15 * 6e4;
 var newSessionState = () => ({ seen: /* @__PURE__ */ new Set(), pendingAck: /* @__PURE__ */ new Set(), stops: /* @__PURE__ */ new Map() });
@@ -2724,7 +2739,7 @@ function who(peer, light, now) {
   const when = light.touchedAt > 0 ? `, edited ${ago(now - light.touchedAt)} ago` : "";
   return `${peer.user} (branch ${peer.branch || "unknown"}${when}${peer.online ? "" : ", offline now"})`;
 }
-var shellPath = (path) => shellQuoted(path, /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+#-]*$/);
+var shellPath = (path) => shellQuoted(path.replace(/^-/, "./-"), /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+#-]*$/);
 function seeTheirs(path, targets, hit) {
   if (!hit.peer.code || !hit.peer.online || hit.light.kind !== "edit") return null;
   const theirs = hit.light.symbols ?? [];
@@ -6998,8 +7013,8 @@ function applyChunks(text2, chunks) {
   out.push(...full.slice(done));
   return {
     content: out.map((line) => /[\r\n]$/.test(line) ? line : line + end).join(""),
-    // An insertion counts as a change to the line it goes after.
-    lines: edits.map(({ at, removed }) => removed ? [at + 1, at + removed] : [Math.max(at, 1), Math.max(at, 1)])
+    // An insertion counts as a change to the lines around it, as in `editTargets`.
+    lines: edits.map(({ at, removed }) => removed ? [at + 1, at + removed] : [at, at + 1])
   };
 }
 function translate(input, cwd) {
@@ -7257,7 +7272,8 @@ This checkout:
   coop stop                         Stop the background daemon
   coop version
 
-A file is named from the root of the repository or, in a subfolder, from there when it has that file.
+A file is named from the root of the repository, as co-op prints it. In a subfolder ./file and ../file are from there,
+and so is a name the root does not have.
 --help after any command prints this, and does nothing else.
 
 Used by the plugin (not by hand):
@@ -7299,6 +7315,7 @@ function parseArgs(args, valued, plain2 = []) {
   return { flags, rest };
 }
 async function nodeHere(typed) {
+  typed = typed.replace(/^\.\/(?=-)/, "");
   const hash = typed.indexOf("#");
   const [path, symbol] = hash < 0 ? [typed, ""] : [typed.slice(0, hash), typed.slice(hash)];
   const repo = findRepo(process.cwd());
@@ -7311,9 +7328,11 @@ async function nodeHere(typed) {
   if (!/[/.]/.test(path) || realPath(".") === repo.root) return typed;
   const inside = repoRelative(repo, path);
   if (!inside) return typed;
-  if (existsSync5(path)) return inside + symbol;
+  if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
+  if (existsSync5(join10(repo.root, path))) return typed;
   const { own, peers } = await board();
-  return [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === inside) ? inside + symbol : typed;
+  const changed = (file) => [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === file);
+  return !changed(path) && (existsSync5(path) || changed(inside)) ? inside + symbol : typed;
 }
 function trace(input, output) {
   const file = process.env.COOP_TRACE;

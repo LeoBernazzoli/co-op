@@ -4841,6 +4841,12 @@ function rustModule(from, specifier, candidates, crates = []) {
 }
 var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
 var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+var PYTHON_PACKAGES = new Set(
+  "asyncio collections concurrent ctypes curses dbm email encodings ensurepip html http importlib json logging multiprocessing os pathlib pydoc_data re sqlite3 string sysconfig tkinter tomllib turtledemo unittest urllib venv wsgiref xml xmlrpc zipfile zoneinfo".split(" ")
+);
+var PYTHON_MODULES = new Set(
+  "__future__ abc annotationlib antigravity argparse array ast atexit base64 bdb binascii bisect builtins bz2 cProfile calendar cmath cmd code codecs codeop colorsys compileall configparser contextlib contextvars copy copyreg csv dataclasses datetime decimal difflib dis doctest enum errno faulthandler fcntl filecmp fileinput fnmatch fractions ftplib functools gc genericpath getopt getpass gettext glob graphlib grp gzip hashlib heapq hmac imaplib inspect io ipaddress itertools keyword linecache locale lzma mailbox marshal math mimetypes mmap modulefinder msvcrt netrc nt ntpath nturl2path numbers opcode operator optparse pdb pickle pickletools pkgutil platform plistlib poplib posix posixpath pprint profile pstats pty pwd py_compile pyclbr pydoc pyexpat queue quopri random readline reprlib resource rlcompleter runpy sched secrets select selectors shelve shlex shutil signal site smtplib socket socketserver sre_compile sre_constants sre_parse ssl stat statistics stringprep struct subprocess symtable sys syslog tabnanny tarfile tempfile termios textwrap this threading time timeit token tokenize trace traceback tracemalloc tty turtle types typing unicodedata uuid warnings wave weakref webbrowser winreg winsound zipapp zipimport zlib".split(" ")
+);
 function pythonModule(name2) {
   const [, dots = "", rest = ""] = /^(\.*)(.*)$/.exec(name2.replace(/[\s\\]/g, "")) ?? [];
   return (dots.length > 1 ? "../".repeat(dots.length - 1) : dots && "./") + rest.replaceAll(".", "/");
@@ -4854,6 +4860,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates) 
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
     bases.push(posix.join(posix.dirname(from), specifier));
   } else if (python) {
+    if (PYTHON_MODULES.has(specifier) || PYTHON_PACKAGES.has(specifier.split("/", 1)[0])) return null;
     const own = posix.dirname(from);
     const dirs = ["."];
     for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
