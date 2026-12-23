@@ -167,7 +167,8 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
 async function daemonHere() {
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error('not inside a git repository');
-  const daemon = await ensureDaemon(repo, { start: true, timeoutMs: 4_000, origin: 'command' });
+  // Long enough for a slow or busy machine: it waits only until the daemon answers.
+  const daemon = await ensureDaemon(repo, { start: true, timeoutMs: 10_000, origin: 'command' });
   if (!daemon) throw new Error('could not start the coop daemon for this checkout');
   return daemon;
 }

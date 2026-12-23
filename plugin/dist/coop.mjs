@@ -564,7 +564,7 @@ async function diffBetween(root, before, after, path) {
 }
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.3.0+8c1ebab20e" : "dev";
+var BUILD = true ? "1.3.0+b7212f7b94" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4833,7 +4833,7 @@ async function hook(eventFromArgv) {
 async function daemonHere() {
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error("not inside a git repository");
-  const daemon = await ensureDaemon(repo, { start: true, timeoutMs: 4e3, origin: "command" });
+  const daemon = await ensureDaemon(repo, { start: true, timeoutMs: 1e4, origin: "command" });
   if (!daemon) throw new Error("could not start the coop daemon for this checkout");
   return daemon;
 }
