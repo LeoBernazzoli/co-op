@@ -733,9 +733,15 @@ $('search').addEventListener('input', (event) => {
   const q = event.target.value;
   searchTimer = setTimeout(() => search(q), 220);
 });
-$('search').addEventListener('keydown', (event) => {
+$('search').addEventListener('keydown', async (event) => {
   if (event.key === 'Escape') { event.target.value = ''; hideResults(); }
-  if (event.key === 'Enter') { const first = $('results').querySelector('button'); if (first && !$('results').hidden) first.click(); }
+  if (event.key === 'Enter') {
+    // The list may still be the one of the previous search.
+    clearTimeout(searchTimer);
+    const q = event.target.value;
+    await search(q);
+    if ($('search').value === q && !$('results').hidden) $('results').querySelector('button')?.click();
+  }
 });
 document.addEventListener('click', (event) => { if (!event.target.closest('.search')) hideResults(); });
 
