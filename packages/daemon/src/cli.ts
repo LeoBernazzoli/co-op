@@ -716,7 +716,7 @@ async function restack(args: string[]): Promise<void> {
   }
   const shared = r.files.map((file) => {
     const whose = file.role === 'taken' ? `taken from ${file.user}` : `given to ${file.user}`;
-    return `  ${file.path}  ${whose}: ${file.landed ? `on ${r.onto}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
+    return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? 'deleted ' : ''}on ${r.onto}${r.moved.includes(file.path) ? ' after it was taken' : ''}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
   });
   if (r.ok) {
     const waiting = r.files.filter((file) => !file.landed).length;
@@ -731,6 +731,12 @@ async function restack(args: string[]): Promise<void> {
               `${r.carried.join(', ')}: changed by ${[...new Set(r.files.filter((file) => r.carried.includes(file.path)).map((file) => file.user))].join(', ')}, deleted or moved on your branch. ` +
                 `The merge keeps your deletion, so their changes there are in the result only if they were carried over by hand into your files. ` +
                 `What they changed: git diff ${(r.fork ?? '').slice(0, 12)} ${r.onto} -- ${r.carried.map(shellPath).join(' ')}. Check that it is all in your files, and tell your user which files these are and where their changes went.`,
+            ]
+          : []),
+        ...(r.moved.length
+          ? [
+              `${r.moved.join(', ')}: changed by you, deleted or moved on ${r.onto} by a branch built on yours. The merge keeps that deletion. ` +
+                `What you changed: git diff ${(r.fork ?? '').slice(0, 12)} HEAD^ -- ${r.moved.map(shellPath).join(' ')}. Check that it is where that code lives now, and add what is missing.`,
             ]
           : []),
         ...(r.misfits.length

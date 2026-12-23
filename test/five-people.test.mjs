@@ -169,6 +169,25 @@ test('a file deleted here that two teammates change: it is built on both, and me
   });
 });
 
+test('merged after a branch that was built on it and deleted one of its files: restack keeps the deletion and says what to check', async () => {
+  await team({ 'src/cli.ts': LINES, 'src/a.ts': LINES }, ['ann', 'bob'], async ([ann, bob]) => {
+    await wrote(bob, { 'src/cli.ts': LINES.replace('n5 = 5', 'n5 = 50'), 'src/a.ts': LINES.replace('n5 = 5', 'n5 = 50') }, [ann]);
+    rmSync(join(ann.clone, 'src/cli.ts'));
+    assert.equal((await ann.coop('adopt', '--all', '--from', 'bob')).code, 0);
+    writeFileSync(join(ann.clone, 'src/split.ts'), LINES.replace('n5 = 5', 'n5 = 50'));
+    await waitFor(async () => /src\/cli\.ts/.test((await bob.coop('stack')).stdout), { what: 'bob to know that ann built on his work' });
+    await git(ann.clone, 'add', '-A');
+    for (const dev of [ann, bob]) await git(dev.clone, 'commit', '--quiet', '-am', dev.name);
+    await git(ann.clone, 'push', '--quiet', 'origin', 'HEAD:main');
+    await git(bob.clone, 'fetch', '--quiet');
+    const { code, stdout, stderr } = await bob.coop('restack');
+    assert.equal(code, 0, stderr);
+    assert.match(stdout, /src\/cli\.ts +given to ann: deleted on origin\/main after it was taken/);
+    const [, from, to] = /git diff (\w+) (HEAD\^) -- src\/cli\.ts\./.exec(stdout);
+    assert.match(await git(bob.clone, 'diff', from, to, '--', 'src/cli.ts'), /\+export const n5 = 50;/);
+  });
+});
+
 test('coop restack on the branch a teammate built on: it goes first, and is not told to wait for theirs', async () => {
   await team({ 'src/a.ts': LINES, 'src/b.ts': LINES }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
     await wrote(bob, { 'src/a.ts': LINES.replace('n5 = 5', 'n5 = 50') }, [ann]);

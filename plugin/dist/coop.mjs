@@ -934,7 +934,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.0+ff4cc331cf" : "dev";
+var BUILD = true ? "1.4.0+adddf17144" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5259,7 +5259,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return misfits;
   };
   const restack2 = async (onto, force, whose) => {
-    const blank = { ok: false, status: "refused", onto, files: [], conflicts: [], carried: [], misfits: [] };
+    const blank = { ok: false, status: "refused", onto, files: [], conflicts: [], carried: [], moved: [], misfits: [] };
     const refuse = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     await rescan();
     const branch = own.branch;
@@ -5296,6 +5296,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const carried = /* @__PURE__ */ new Set();
     const carriedFrom = /* @__PURE__ */ new Map();
     const lower = /* @__PURE__ */ new Map();
+    const cameFirst = async (user) => {
+      for (const item of given) {
+        const text2 = item.from === user ? stack.versions(item.under, item.baseHash) : null;
+        if (text2 && text2.at(-1) !== GONE && landedShare(await fileAt(repo.root, fork, item.path), text2, await fileAt(repo.root, theirs, item.path)) >= LANDED) return true;
+      }
+      return false;
+    };
+    const movedOn = /* @__PURE__ */ new Set();
     for (const item of known) {
       const versions = stack.versions(item.under, item.baseHash);
       const text2 = versions?.at(-1);
@@ -5316,7 +5324,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         bases.set(item.path, madeOf(atFork, all, atTarget) ? atTarget : union);
       };
       const share = landedShare(atFork, versions, atTarget);
-      const there = force && (!whose || item.user.toLowerCase() === whose.toLowerCase()) || share >= LANDED;
+      const there = force && (!whose || item.user.toLowerCase() === whose.toLowerCase()) || share >= LANDED || item.role === "given" && atTarget === null && text2 !== GONE && await cameFirst(item.from);
+      if (there && item.role === "given" && atTarget === null && text2 !== GONE) movedOn.add(item.path);
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
         await put(text2);
@@ -5391,7 +5400,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       log(`could not check that the merged files fit together: ${String(error)}`);
       return [];
     });
-    return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], fork, misfits });
+    return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], fork, misfits });
   };
   const board2 = () => ({
     build: BUILD,
@@ -6544,7 +6553,7 @@ async function restack(args) {
   }
   const shared2 = r.files.map((file) => {
     const whose = file.role === "taken" ? `taken from ${file.user}` : `given to ${file.user}`;
-    return `  ${file.path}  ${whose}: ${file.landed ? `on ${r.onto}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
+    return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? "deleted " : ""}on ${r.onto}${r.moved.includes(file.path) ? " after it was taken" : ""}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
   });
   if (r.ok) {
     const waiting2 = r.files.filter((file) => !file.landed).length;
@@ -6555,6 +6564,9 @@ async function restack(args) {
         `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` + (waiting2 ? ` ${count(waiting2, "file")} still wait${waiting2 === 1 ? "s" : ""} for the other branch.` : ""),
         ...r.carried.length ? [
           `${r.carried.join(", ")}: changed by ${[...new Set(r.files.filter((file) => r.carried.includes(file.path)).map((file) => file.user))].join(", ")}, deleted or moved on your branch. The merge keeps your deletion, so their changes there are in the result only if they were carried over by hand into your files. What they changed: git diff ${(r.fork ?? "").slice(0, 12)} ${r.onto} -- ${r.carried.map(shellPath).join(" ")}. Check that it is all in your files, and tell your user which files these are and where their changes went.`
+        ] : [],
+        ...r.moved.length ? [
+          `${r.moved.join(", ")}: changed by you, deleted or moved on ${r.onto} by a branch built on yours. The merge keeps that deletion. What you changed: git diff ${(r.fork ?? "").slice(0, 12)} HEAD^ -- ${r.moved.map(shellPath).join(" ")}. Check that it is where that code lives now, and add what is missing.`
         ] : [],
         ...r.misfits.length ? [
           "The merge is made, but these do not fit together in the result, which git cannot see:",

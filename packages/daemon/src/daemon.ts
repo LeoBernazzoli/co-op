@@ -449,6 +449,8 @@ export interface RestackResult {
    * with conflicts, the base they were found against.
    */
   carried: string[];
+  /** The other way round: files a teammate took from this branch before theirs, merged first, deleted or moved them. */
+  moved: string[];
   fork?: string;
   /**
    * What git cannot see in the merge it made (#87): a file one side brought uses names the other side's `source`
@@ -2953,7 +2955,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * whole merge is clean.
    */
   const restack = async (onto: string, force: boolean, whose: string): Promise<RestackResult> => {
-    const blank: RestackResult = { ok: false, status: 'refused', onto, files: [], conflicts: [], carried: [], misfits: [] };
+    const blank: RestackResult = { ok: false, status: 'refused', onto, files: [], conflicts: [], carried: [], moved: [], misfits: [] };
     const refuse = (error: string, more: Partial<RestackResult> = {}): RestackResult => ({ ...blank, ...more, ok: false, error });
     await rescan();
     const branch = own.branch;
@@ -2996,6 +2998,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const carriedFrom = new Map<string, string[]>();
     // Of what waits: how many of the versions below it are on the target.
     const lower = new Map<string, number>();
+    /** Whether what that teammate built on this branch is on the target, by the files they did not delete. */
+    const cameFirst = async (user: string): Promise<boolean> => {
+      for (const item of given) {
+        const text = item.from === user ? stack.versions(item.under, item.baseHash) : null;
+        if (text && text.at(-1) !== GONE && landedShare(await fileAt(repo.root, fork, item.path), text, await fileAt(repo.root, theirs, item.path)) >= LANDED) return true;
+      }
+      return false;
+    };
+    const movedOn = new Set<string>();
     for (const item of known) {
       const versions = stack.versions(item.under, item.baseHash);
       const text = versions?.at(-1);
@@ -3019,7 +3030,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         bases.set(item.path, madeOf(atFork, all, atTarget) ? atTarget : union);
       };
       const share = landedShare(atFork, versions, atTarget);
-      const there = (force && (!whose || item.user.toLowerCase() === whose.toLowerCase())) || share >= LANDED;
+      const there = (force && (!whose || item.user.toLowerCase() === whose.toLowerCase())) || share >= LANDED || (item.role === 'given' && atTarget === null && text !== GONE && (await cameFirst(item.from)));
+      if (there && item.role === 'given' && atTarget === null && text !== GONE) movedOn.add(item.path);
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
         await put(text);
@@ -3101,7 +3113,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       log(`could not check that the merged files fit together: ${String(error)}`);
       return [];
     });
-    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried: [...carried], fork, misfits });
+    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], fork, misfits });
   };
 
   // ---- loopback API for the hook handlers and the CLI -----------------------------------------

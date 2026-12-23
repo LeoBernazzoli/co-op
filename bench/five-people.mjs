@@ -254,7 +254,7 @@ class Agent {
     writeFileSync(patch, stdout.slice(stdout.indexOf('diff --git')).split(/^New files of yours/m)[0]);
     for (const file of files) {
       if (new RegExp(`^  ${file.replaceAll('.', '\\.')}$`, 'm').test(stdout.split('New files of yours')[1] ?? '')) rmSync(join(this.clone, file));
-      else await git(this.clone, 'apply', '-R', `--include=${file}`, patch);
+      else await git(this.clone, 'apply', '-R', '--recount', `--include=${file}`, patch);
     }
     this.say('undid', files.join(', '));
   }
