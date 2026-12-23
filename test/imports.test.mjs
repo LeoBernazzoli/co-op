@@ -275,8 +275,8 @@ const shed = {
   'main.go': 'package main\n\nfunc main() {}\n',
 };
 
-async function goSetup(t, options = {}) {
-  const world = await makeWorld(shed, ['alice', 'bob']);
+async function goSetup(t, options = {}, files = shed) {
+  const world = await makeWorld(files, ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'go');
   const [alice, bob] = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'go', { COOP_SHARE_CODE: 'true', ...options }));
   t.after(async () => {
@@ -377,3 +377,54 @@ test('adopting one Go file brings what it needs of its own package and of those 
     assert.equal(because['stock/total.go'], 'report.go');
   }
 });
+
+/** Per language: a repository, what bob made of it, code of alice's that fits both, and code that does not with what is said of it. */
+const LANGUAGES = {
+  Java: {
+    files: {
+      'src/shed/stock/Ledger.java': 'package shed.stock;\n\npublic class Ledger extends Book {\n  public Ledger(String name) { }\n  public Level find(String sku) { return null; }\n  public String title() { return ""; }\n}\n',
+      'src/shed/stock/Book.java': 'package shed.stock;\n\npublic class Book { }\n',
+      'src/shed/stock/Level.java': 'package shed.stock;\n\npublic class Level {\n  public int onHand;\n  public int reserved;\n  public int free() { return onHand; }\n  public int free(int less) { return onHand - less; }\n}\n',
+      'src/shed/stock/Sizes.java': 'package shed.stock;\n\npublic class Sizes { public static int max() { return 1; } }\n',
+    },
+    his: {
+      // `find` gets a new name, `title` goes up to the class it extends, one `free` of two is gone, `Sizes` moves to another package.
+      'src/shed/stock/Ledger.java': 'package shed.stock;\n\npublic class Ledger extends Book {\n  public Ledger(int size, String name) { }\n  public Level lookup(String sku) { return null; }\n}\n',
+      'src/shed/stock/Book.java': 'package shed.stock;\n\npublic class Book {\n  public String title() { return ""; }\n}\n',
+      'src/shed/stock/Level.java': 'package shed.stock;\n\npublic class Level {\n  public int onHand;\n  public int held;\n  public int free(int less) { return onHand - less; }\n}\n',
+      'src/shed/stock/Sizes.java': null,
+      'src/shed/kit/Sizes.java': 'package shed.kit;\n\npublic class Sizes { public static int max() { return 1; } }\n',
+    },
+    fits: ['src/shed/desk/Ok.java', 'package shed.desk;\n\nimport shed.stock.*;\n\nclass Ok { int f(Ledger l, Level v) { l.title(); return v.onHand + v.free(1); } }\n'],
+    breaks: ['src/shed/desk/Desk.java', 'package shed.desk;\n\nimport shed.stock.Ledger;\nimport shed.stock.Level;\nimport shed.stock.Sizes;\n\nclass Desk { int f(Level v) { new Ledger("a").find("b"); return v.reserved + v.onHand + Sizes.max(); } }\n'],
+    said: [/`Level\.reserved`/, /`Ledger\.Ledger` without `size`/, /`Sizes`/],
+    needs: { 'src/shed/desk/Till.java': 'package shed.desk;\n\nimport shed.kit.Coin;\n\nclass Till { Coin coin; }\n', 'src/shed/kit/Coin.java': 'package shed.kit;\n\npublic class Coin { Mint mint; }\n', 'src/shed/kit/Mint.java': 'package shed.kit;\n\nclass Mint { }\n', 'src/shed/kit/Spare.java': 'package shed.kit;\n\nclass Spare { }\n' },
+  },
+};
+
+for (const [language, { files, his, fits, breaks, said, needs }] of Object.entries(LANGUAGES)) {
+  test(`${language}: what a teammate removed or asks for is named, not what is still there another way; adopt brings what a file needs (#140)`, async (t) => {
+    const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+    await put(bob, his);
+    await sees(alice, his);
+    const changed = (await alice.who()).peers.find((p) => p.user === 'bob').lights.flatMap((l) => l.symbols ?? []);
+    for (const name of [/^Level\.held$/i, /^Level\.reserved$/i]) assert(changed.some((symbol) => name.test(symbol)), `the declarations that changed are named: ${changed}`);
+    assert.equal(await propose(...fits), '', 'all of it is still there');
+    const context = await propose(...breaks);
+    for (const name of said) assert.match(context, name);
+    assert.doesNotMatch(context, /title|onHand|OnHand|on_hand|`Size[`.]|`Page`/);
+    // The other side: hers is done, and does not fit what he changed.
+    await put(alice, { [breaks[0]]: breaks[1] });
+    const held = (await alice.hook('Stop')).json;
+    assert.equal(held?.decision, 'block');
+    assert.match(held.reason, said[0]);
+    await put(alice, { [breaks[0]]: files[breaks[0]] ?? null });
+
+    await put(bob, needs);
+    await sees(alice, needs);
+    const first = Object.keys(needs)[0];
+    const taken = JSON.parse((await alice.coop('adopt', first, '--from', 'bob', '--json')).stdout);
+    const paths = taken.files.map((f) => f.path);
+    for (const path of Object.keys(needs)) assert.equal(paths.includes(path), !/spare/i.test(path), `${path}: ${paths}`);
+  });
+}

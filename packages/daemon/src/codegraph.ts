@@ -11,7 +11,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Aliases, CodeGraph, Extractor, FileInfo, GoModule, ImportInfo } from '@coop/graph';
 import { TOP_LEVEL, nodeId, outermost, rootSymbol, symbolsAt } from '@coop/graph/model';
-import { packageFolder } from '@coop/graph/resolve';
+import { byNamespace, packageFolder } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
 import { lineEnds } from './merge.ts';
@@ -163,6 +163,10 @@ export function loadAliases(root: string, files: readonly string[] = []): Aliase
   return { ...(aliasesIn(root, '.') ?? { baseUrl: null, paths: [] }), nested, modules: goModules(root, files) };
 }
 
+/** Whether a file declares the type of `name` in one of these namespaces; true where there are none. */
+const inSpaces = (info: FileInfo | null, name: string, spaces: string[] | undefined): boolean =>
+  !spaces || info?.symbols.some((symbol) => symbol.name === rootSymbol(name) && spaces.includes(symbol.namespace ?? '')) === true;
+
 export class LocalGraph {
   private stats = new Map<string, string>();
   private queue: string[] = [];
@@ -238,6 +242,7 @@ export class LocalGraph {
    */
   imports(path: string, text: string, also: Iterable<string> = []): Map<string, ImportInfo[]> {
     if (path.endsWith('.go')) return this.goImports(path, text, also);
+    if (byNamespace(path)) return this.typeImports(path, text, also);
     const result = new Map<string, ImportInfo[]>();
     const add = (source: string, item: ImportInfo) => {
       if (!result.has(source)) result.set(source, []);
@@ -253,6 +258,25 @@ export class LocalGraph {
       // `from models import Loan`, where models/__init__.py has it from models/loan.py: its fields are declared there.
       const origin = this.graph.origin(source, item.imported);
       if (origin.symbol && origin.path !== source && origin.path !== path) add(origin.path, { ...item, imported: origin.symbol, indirect: true });
+    }
+    return result;
+  }
+
+  /** Java, C#: the same, of the files that declare the types this one names; those are found by namespace. */
+  private typeImports(path: string, text: string, also: Iterable<string>): Map<string, ImportInfo[]> {
+    const result = new Map<string, ImportInfo[]>();
+    const info = this.inspect(path, text, 'imports');
+    const before = [...also].filter((file) => file !== path && posix.extname(file) === posix.extname(path));
+    for (const { name, calls, bare } of info?.uses ?? []) {
+      const [first = '', ...rest] = name.split('.');
+      const imported = [info!.imports.find((item) => item.local === first)?.imported ?? first, ...rest].join('.');
+      const root = rootSymbol(imported);
+      const spaces = this.graph.spacesOf(path, root, info as FileInfo);
+      const files = this.graph.declarers(path, root, info).filter((file) => file !== path && !this.graph.file(file)?.broken);
+      if (bare && !files.some((file) => this.graph.symbol(nodeId(file, root))?.kind === 'enum')) continue;
+      // One that is nowhere may have been in what changed here, in one of those namespaces.
+      const lost = files.length ? [] : before.filter((file) => this.graph.file(file)?.symbols.some((symbol) => spaces.includes(symbol.namespace ?? '')) ?? true);
+      for (const source of files.length ? files : lost) result.set(source, [...(result.get(source) ?? []), { local: first, imported, from: '', spaces, calls }]);
     }
     return result;
   }
@@ -345,6 +369,7 @@ export class LocalGraph {
   settled(path: string, text: string, source: string, names: string[], uses: ImportInfo[], theirs: ReadonlyMap<string, string | null>, changed: ReadonlySet<string>, asks = false): string[] {
     const info = this.inspect(path, text, 'imports');
     if (!info) return [];
+    const types = byNamespace(source);
     const folder = packageFolder(source);
     const versions = new Map<string, (FileInfo | null)[]>();
     const versionsOf = (file: string): (FileInfo | null)[] => {
@@ -364,6 +389,7 @@ export class LocalGraph {
     };
     const has = (one: FileInfo | null, name: string): boolean => one?.symbols.some((symbol) => symbol.name === name) === true;
     try {
+      if (types) return names.filter((name) => this.typeSettled(name, path, info, source, uses.filter((item) => item.imported === name), [...theirs.keys()], versionsOf, asks));
       const dir = join(this.repo.root, folder);
       const there = existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.go')).map((file) => posix.join(folder, file)) : [];
       const files = [...new Set([...there, ...[...theirs.keys()].filter((file) => packageFolder(file) === folder)])].filter((file) => file !== path);
@@ -383,6 +409,38 @@ export class LocalGraph {
     } catch {
       return [];
     }
+  }
+
+  /** Java, C#: the same for one name. A type may be declared by another file by now, or a member come from a type it extends, from code a tool writes, or in C# from an extension method. */
+  private typeSettled(name: string, path: string, info: FileInfo, source: string, uses: ImportInfo[], theirs: string[], versionsOf: (file: string) => (FileInfo | null)[], asks: boolean): boolean {
+    const spaces = new Set(uses.flatMap((item) => item.spaces ?? []));
+    const dot = name.lastIndexOf('.');
+    const [owner, last] = [name.slice(0, Math.max(0, dot)), name.slice(dot + 1)];
+    const others = theirs.filter((file) => byNamespace(file));
+    const declares = (one: FileInfo, name: string, among?: ReadonlySet<string>): boolean => one.symbols.some((symbol) => symbol.name === name && (!among || among.has(symbol.namespace ?? '')));
+    /** Of the files that may declare the type `name`, each version there is. */
+    const versions = (type: string): FileInfo[] => {
+      const found = [...new Set([source, ...this.graph.named(source, rootSymbol(type)), ...others])].filter((file) => file !== path).flatMap(versionsOf);
+      if (found.includes(null)) throw new Error('one of them cannot be read');
+      return (found as FileInfo[]).filter((one) => declares(one, type));
+    };
+    /** Whether `type` may have the member from a type it extends; any of that name will do. */
+    const inherits = (one: FileInfo, type: string, depth = 0): boolean =>
+      (one.bases?.[type] ?? []).some((base) => {
+        if (/^(java\.io\.)?Serializable$|^Cloneable$|^Comparable$/.test(base)) return false;
+        const from = depth < 8 ? versions(base) : [];
+        return !from.length || from.some((other) => declares(other, `${base}.${last}`) || inherits(other, base, depth + 1));
+      });
+    if (declares(info, rootSymbol(name))) return false;
+    const holding = versions(name).filter((one) => declares(one, name, spaces));
+    if (asks ? holding.length !== 1 : holding.length > 0) return false;
+    if (others.flatMap(versionsOf).some((one) => one?.extensions?.includes(last))) return false;
+    if (!owner) return true;
+    const owners = versions(owner).filter((one) => declares(one, owner, spaces));
+    if (!owners.length || this.graph.find(last, 200).some((id) => this.graph.file(id.slice(0, id.indexOf('#')))?.extensions?.includes(last))) return false;
+    // A constructor is never one of another type, but a tool may write one more.
+    if (last === owner.slice(owner.lastIndexOf('.') + 1)) return !owners.some((one) => one.bases?.[owner]?.includes('?'));
+    return !owners.some((one) => inherits(one, owner));
   }
 
   /** The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93). */
@@ -414,12 +472,13 @@ export class LocalGraph {
 
   /** Only report names present here and absent there. A star re-export could still supply a name. */
   removed(path: string, here: string, there: string, imports: ImportInfo[]): string[] {
-    const before = this.inspect(path, here, 'exports')?.namedExports;
+    const was = this.inspect(path, here, 'exports');
+    const before = was?.namedExports;
     const after = this.inspect(path, there, 'exports')?.namedExports;
     if (!before || !after || after.has('*')) return [];
     const missing = new Set<string>();
-    for (const { imported, fields, indirect } of imports) {
-      if (!before.has(imported)) continue;
+    for (const { imported, fields, indirect, spaces } of imports) {
+      if (!before.has(imported) || !inSpaces(was, imported, spaces)) continue;
       if (!after.has(imported)) {
         if (!indirect) missing.add(imported);
       } else {
@@ -439,10 +498,12 @@ export class LocalGraph {
    */
   gained(path: string, was: string, now: string, imports: ImportInfo[]): Map<string, string[]> {
     const found = new Map<string, string[]>();
-    const before = /\.([mc]?tsx?|py|go)$/.test(path) ? this.inspect(path, was, 'exports')?.signatures : undefined;
+    const from = /\.([mc]?tsx?|py|go|java|cs)$/.test(path) ? this.inspect(path, was, 'exports') : null;
+    const before = from?.signatures;
     const after = before && this.inspect(path, now, 'exports')?.signatures;
     if (!before || !after) return found;
-    for (const { imported, jsx = [], calls = [] } of imports) {
+    for (const { imported, jsx = [], calls = [], spaces } of imports) {
+      if (!inSpaces(from, imported, spaces)) continue;
       const old = before.get(imported);
       const next = after.get(imported);
       if (!old || !next) continue;

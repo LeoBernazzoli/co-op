@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, statSyn
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { basename, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import {
   LIMITS,
   PROTOCOL_VERSION,
@@ -36,7 +36,7 @@ import {
 import { ping, readState, type Origin } from './client.ts';
 import { BUILD, resolveConfig, settingsDigest, type Config } from './config.ts';
 import { TOP_LEVEL, nodeId, rootSymbol, splitNodeId, symbolsAt, symbolsOverlap, type ImportInfo } from '@coop/graph/model';
-import { packageFolder, resolveAmong } from '@coop/graph/resolve';
+import { byNamespace, movesFreely, packageFolder, resolveAmong } from '@coop/graph/resolve';
 import { LocalGraph, loadAliases } from './codegraph.ts';
 import {
   baseCommit,
@@ -71,7 +71,7 @@ import {
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
 import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, goNeeds, importSpecifiers, landedShare, siblingsOf, snapshotHash } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, asFile, carries, goNeeds, importSpecifiers, landedShare, siblingsOf, snapshotHash, typeNeeds } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   describeNote,
@@ -2075,19 +2075,25 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /**
    * What `file` uses of `source` and is not there any more, or asks for more, between two versions of it. In Go the
-   * declaration may be in another file of the package by now: those that `peer` changed are asked for too.
+   * declaration may be in another file of the package by now, in the others in any: those that `peer` changed are asked for too.
    */
   const misfit = async (graph: LocalGraph, file: { path: string; text: string }, source: string, was: string, now: string, uses: ImportInfo[], peer?: Presence, deadline?: Promise<void>): Promise<{ missing: string[]; gained: Map<string, string[]> }> => {
     const missing = graph.removed(source, was, now, uses);
     const gained = graph.gained(source, was, now, uses);
-    if (!source.endsWith('.go') || (!missing.length && !gained.size)) return { missing, gained };
+    if (!movesFreely(source) || (!missing.length && !gained.size)) return { missing, gained };
     const theirs = new Map<string, string | null>();
     const hit = uses.filter((item) => missing.includes(item.imported) || gained.has(item.imported));
     const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name)]).map(rootSymbol));
+    /** A member of the same name: of a type it extends, or in C# an extension method. */
+    const lastOf = (name: string) => name.slice(name.lastIndexOf('.') + 1);
+    /** A new file names its types alone: an extension method is not on the board. */
+    const hidden = source.endsWith('.cs') && missing.some((name) => name.includes('.'));
+    const lasts = new Set(hit.map((item) => lastOf(item.imported)));
     const folders = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
+    const anywhere = !source.endsWith('.go');
     const asked = (peer?.lights ?? []).filter((light) => {
-      if (light.kind !== 'edit' || !light.path.endsWith('.go') || light.path === file.path || !folders.has(packageFolder(light.path))) return false;
-      return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)));
+      if (light.kind !== 'edit' || extname(light.path) !== extname(source) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
+      return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || (anywhere && lasts.has(lastOf(name))) || (hidden && !name.includes('.') && !graph.code.has(light.path)));
     });
     const unknown = { missing: [], gained: new Map<string, string[]>() };
     if (asked.length > MAX_STOP_TRIALS) return unknown;
@@ -2146,8 +2152,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (!version) {
             if (pending.size >= (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
             version = theirVersion(peer, light).then(async (reply) => {
-              // In Go another file of the package may have what a deleted one had: `settled` looks.
-              if (!reply.ok || reply.truncated || !(reply.status === 'modified' || (reply.status === 'deleted' && source.endsWith('.go'))) || reply.path !== source) return null;
+              // Another file may have what a deleted one had: `settled` looks.
+              if (!reply.ok || reply.truncated || !(reply.status === 'modified' || (reply.status === 'deleted' && movesFreely(source))) || reply.path !== source) return null;
               // An older branch may simply never have had a name introduced on main.
               if (reply.base !== ownBase && (!reply.base || (await fileAt(repo.root, reply.base, source)) !== local)) return null;
               return reply.text;
@@ -2247,7 +2253,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           for (const [source, imports] of graph.imports(light.path, text, mine)) {
             if (!mine.has(source)) continue;
             const here = readOwn(source);
-            if ('error' in here || (here.text === null && !source.endsWith('.go'))) continue;
+            if ('error' in here || (here.text === null && !movesFreely(source))) continue;
             if (!before.has(source)) before.set(source, fileAt(repo.root, base, source));
             const was = await before.get(source);
             if (was == null) continue;
@@ -2565,7 +2571,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // On the board before the first file is asked for: see `taking` in the protocol.
       publish();
       const theirs = new Set(peer.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
-      const aliases = loadAliases(repo.root, await knownFiles(repo.root));
+      const known = await knownFiles(repo.root);
+      const aliases = loadAliases(repo.root, known);
       const got = new Map<string, { reply: CodeReply; because: string }>();
       const skipped: AdoptResult['skipped'] = [];
       // A file that cannot be taken stops the command when it was named, and is left out otherwise.
@@ -2593,7 +2600,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         got.set(path, { reply, because });
         if (!deps || all) continue;
-        if (path.endsWith('.go')) queue.push(...goNeeds(path, reply.text, peer.lights, aliases).filter((needs) => !got.has(needs)).map((needs) => ({ path: needs, because: path, named: false })));
+        const byName = path.endsWith('.go') ? goNeeds(path, reply.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply.text, peer.lights) : null;
+        if (byName) queue.push(...byName.filter((needs) => !got.has(needs)).map((needs) => ({ path: needs, because: path, named: false })));
         else for (const specifier of importSpecifiers(reply.text, path.endsWith('.py'))) {
           const needs = resolveAmong(path, specifier, theirs, aliases);
           if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path, named: false });
@@ -2834,7 +2842,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         for (const [source, imports] of graph.imports(path, file.text, sources)) {
           if (!sources.has(source)) continue;
           const now = readOwn(source);
-          if ('error' in now || (now.text === null && !source.endsWith('.go'))) continue;
+          if ('error' in now || (now.text === null && !movesFreely(source))) continue;
           if (!before.has(source)) before.set(source, await fileAt(repo.root, side, source));
           const was = before.get(source);
           if (was == null) continue;

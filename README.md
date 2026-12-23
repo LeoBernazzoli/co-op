@@ -50,7 +50,7 @@ Next to each Claude Code runs a small co-op program. It reads your git changes a
 
 Any repository works, because co-op tries real git merges on whole files. How much more it understands depends on the language:
 
-| | TypeScript, JavaScript, Python, Go | Everything else |
+| | TypeScript, JavaScript, Python, Go, Java | Everything else |
 | --- | --- | --- |
 | Who is changing which file, plans, notes, decisions | yes | yes |
 | Trying the merge before an edit, `coop adopt`, `coop restack` | yes | yes |
@@ -218,7 +218,7 @@ What is left: `"Bash(coop:*)"` in `.claude/settings.json`, and co-op's own files
 
 ## Privacy, in short
 
-- **What leaves your machine:** your name, file paths and branch names, the names of the functions you changed (TypeScript, JavaScript, Python and Go; of other files, just the path), your plan and task list, your current prompt, decisions and notes. Only to your team's relay. To keep prompts or plans at home, start Claude Code with `COOP_SHARE_PROMPT=false` or `COOP_SHARE_PLAN=false` in its environment.
+- **What leaves your machine:** your name, file paths and branch names, the names of the functions you changed (TypeScript, JavaScript, Python, Go and Java; of other files, just the path), your plan and task list, your current prompt, decisions and notes. Only to your team's relay. To keep prompts or plans at home, start Claude Code with `COOP_SHARE_PROMPT=false` or `COOP_SHARE_PLAN=false` in its environment.
 - **Your files** stay on your machine unless you switch on code sharing. Even then they travel only when a teammate's checkout asks, and the relay passes them on without storing them. Files whose names say they hold secrets never travel: `.env*` and `*.env`, keys, Terraform values and state, `*secret*`, `*credential*`, whatever is not source code in a `secrets/` or `credentials/` folder ([the full list](docs/guide.md#unmerged-code-on-request)). co-op looks at the name only: a password inside another file you changed travels with it.
 - **Each invite is a key.** Whoever has one sees the boards it opens, under that person's name, can read your changed files if you share them, and can put notes in front of your agent. The relay's owner can take one back at any time.
 - **The relay is yours.** You run it, and you decide who gets in. There is no co-op cloud.

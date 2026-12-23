@@ -22,6 +22,11 @@ export interface GoModule {
   sees: [string, string][];
 }
 
+/** Java and C# name a namespace, which no path tells: see `declarers` in graph.ts. */
+export const byNamespace = (path: string): boolean => /\.(java|cs)$/.test(path);
+/** What a file no longer has may be in another one, with nothing to change where it is used. */
+export const movesFreely = (path: string): boolean => path.endsWith('.go') || byNamespace(path);
+
 /** The folder of a file, as the graph writes the package that a folder is: `internal/stock/`, `./` for the root. */
 export const packageFolder = (path: string): string => posix.join(posix.dirname(path), '/');
 
@@ -54,6 +59,7 @@ export function pythonModule(name: string): string {
 /** The file among `candidates` that `specifier`, written in `from`, names; null when it names none of them. In Go it names a folder: see `goPackage`. */
 export function resolveAmong(from: string, specifier: string, candidates: ReadonlySet<string>, aliases: Aliases): string | null {
   if (from.endsWith('.go')) return goPackage(from, specifier, aliases.modules);
+  if (byNamespace(from)) return null;
   const bases: string[] = [];
   const python = from.endsWith('.py');
   if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {

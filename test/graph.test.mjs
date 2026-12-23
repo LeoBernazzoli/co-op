@@ -51,7 +51,7 @@ let graph;
 
 before(async () => {
   extract = await loadExtractor();
-  await loadGrammars(['a.ts', 'a.tsx', 'a.py', 'a.go']);
+  await loadGrammars(['a.ts', 'a.tsx', 'a.py', 'a.go', 'a.java']);
   graph = new CodeGraph();
   graph.setUniverse(Object.keys(FILES));
   graph.setAliases({ baseUrl: null, paths: [{ prefix: '@/', suffix: '', targets: ['src/*'] }] });
@@ -689,4 +689,95 @@ test('Go: what a file uses, by scope and by type; silent where the syntax does n
   assert.deepEqual([...api.namedExports.keys()], ['T', 'T.A', 'T.B', 'F', 'T.M', 'G']);
   assert.deepEqual([...api.signatures].map(([name, { params }]) => [name, params]), [['F', ['a', 'b', 'argument 3']], ['T.M', ['x']], ['G', ['argument 1', 'argument 2']]]);
   assert.deepEqual(extract('a.go', 'package a\ntype A struct { io.Reader }\ntype B = C\ntype D C\ntype E interface { F; G() }\ntype H int\ntype I []C\n').open, ['A', 'B', 'D', 'E']);
+});
+
+/** A graph of these files, with `kind name lines` of each declaration. */
+const graphOf = (files, aliases = { baseUrl: null, paths: [] }) => {
+  const code = new CodeGraph();
+  code.setUniverse(Object.keys(files));
+  code.setAliases(aliases);
+  for (const [path, text] of Object.entries(files)) code.set(path, extract(path, text));
+  return { code, names: (path) => code.file(path).symbols.map((s) => `${s.kind} ${s.name} ${s.startLine}-${s.endLine}`) };
+};
+/** What a check of a Java or C# file asks for: `Type.member(arguments)`. */
+const usedTypes = (path, text) => extract(path, text, 'imports').uses.map((u) => `${u.name}${u.bare ? '?' : ''}${u.calls ? `(${u.calls})` : ''}`);
+const asked = (path, text) => Object.fromEntries([...extract(path, text, 'exports').signatures].map(([name, { params }]) => [name, params.join()]));
+
+const JAVA = {
+  'src/main/java/shed/stock/Ledger.java': [
+    'package shed.stock;',
+    '',
+    'import java.util.List;',
+    '',
+    '@Deprecated',
+    'public class Ledger<T extends Level> implements Counter {',
+    '  private final List<Level> levels = List.of(), spare;',
+    '',
+    '  public Ledger(int size) { }',
+    '',
+    '  /** Finds. */',
+    '  @Override',
+    '  public Level find(String sku) {',
+    '    return new Level(1);',
+    '  }',
+    '',
+    '  public Level find(int at) { return Kind.IN.level(); }',
+    '',
+    '  static class Page { int at; void turn() { new Kind(); } }',
+    '',
+    '  enum Kind { IN(1) { void go() {} }, OUT; int code; }',
+    '}',
+    '',
+    'interface Counter { int MAX = 1; int count(int n); }',
+    '',
+  ].join('\n'),
+  'src/main/java/shed/stock/Level.java': 'package shed.stock;\n\npublic record Level(int onHand) {\n  public Level { }\n\n  int free() { return onHand; }\n}\n',
+  'src/main/java/shed/other/Level.java': 'package shed.other;\n\npublic @interface Level { int value() default 1; }\n',
+  'src/main/java/shed/report/Report.java': 'package shed.report;\n\nimport shed.stock.Ledger;\nimport static shed.stock.Counter.MAX;\nimport shed.other.*;\n\nclass Report {\n  Ledger ledger;\n  @Level int max() { return MAX; }\n}\n',
+  'src/test/java/shed/stock/LedgerTest.java': 'package shed.stock;\n\nclass LedgerTest { void finds() { new Ledger(1).find("a"); } }\n',
+};
+
+test('Java: declarations by their type, uses through the package whatever its folder (#140)', () => {
+  const { code, names } = graphOf(JAVA);
+  const [ledger, level, report] = ['stock/Ledger', 'stock/Level', 'report/Report'].map((name) => `src/main/java/shed/${name}.java`);
+  assert.deepEqual(names(ledger), [
+    'class Ledger 5-22', 'field Ledger.levels 7-7', 'field Ledger.spare 7-7', 'method Ledger.Ledger 9-9', 'method Ledger.find 12-15', 'method Ledger.find 17-17',
+    'class Ledger.Page 19-19', 'field Ledger.Page.at 19-19', 'method Ledger.Page.turn 19-19',
+    'enum Ledger.Kind 21-21', 'field Ledger.Kind.IN 21-21', 'field Ledger.Kind.OUT 21-21', 'field Ledger.Kind.code 21-21',
+    'interface Counter 24-24', 'field Counter.MAX 24-24', 'method Counter.count 24-24',
+  ]);
+  assert.deepEqual(names(level), ['class Level 3-7', 'field Level.onHand 3-3', 'method Level.Level 4-4', 'method Level.free 6-6']);
+  assert.deepEqual(symbolsAt(code.file(ledger), [[14, 14], [17, 17]]), ['Ledger.find']);
+  assert.deepEqual(outermost(code.file(ledger)), ['Ledger', 'Counter']);
+
+  assert.deepEqual(code.uses(`${ledger}#Ledger.find`), [`${ledger}#Ledger.Kind`, `${level}#Level`], 'a file of the package needs no import; a type inside is its own');
+  assert.deepEqual(code.uses(`${report}#Report`), ['src/main/java/shed/other/Level.java#Level', `${ledger}#Counter`, `${ledger}#Ledger`], 'by name, by a static import and by all of a package');
+  assert.deepEqual(code.usedBy(`${ledger}#Ledger.find`), [`${report}#Report`, `${report}#Report.ledger`, 'src/test/java/shed/stock/LedgerTest.java#LedgerTest', 'src/test/java/shed/stock/LedgerTest.java#LedgerTest.finds']);
+  assert.deepEqual(code.usedBy('src/main/java/shed/other/Level.java'), [`${report}#Report`, `${report}#Report.max`]);
+  assert.equal(code.reaches(report, new Set([level])), true);
+  // Declared by another file of the package: the edges follow.
+  code.delete(level);
+  code.set('src/main/java/shed/stock/Sizes.java', extract('Sizes.java', 'package shed.stock;\nclass Level { }\n'));
+  assert(code.uses(`${ledger}#Ledger`).includes('src/main/java/shed/stock/Sizes.java#Level'));
+});
+
+test('Java: what a file uses, by the types it declares; silent where the text does not tell (#140)', () => {
+  const inside = (body, head = 'class Desk') => usedTypes('Desk.java', `package app;\nimport shed.stock.Ledger;\nimport static shed.stock.Sizes.max;\n${head} {\n${body}\n}\n`).filter((name) => !/^(Ledger|Sizes|Sizes\.max)$/.test(name));
+  assert.deepEqual(inside('int f(Ledger l) { return l.find("a").free() + Ledger.Kind.IN.code + max(1, 2); }'), ['Ledger.find(1)', 'Ledger.Kind.IN', 'Ledger.Kind.IN.code', 'Ledger.Kind', 'max(2)']);
+  assert.deepEqual(inside('Ledger own; void f(Object o) { own.a(); this.own.b(1); var l = new Ledger(1); l.c = 1; if (o instanceof Ledger m) m.d(); ((Ledger) o).e(); }'), ['Object', 'Ledger.a(0)', 'Ledger.b(1)', 'Ledger.Ledger(1)', 'Ledger.c', 'Ledger.d(0)', 'Ledger.e(0)']);
+  for (const [body, head] of [
+    ['void f(Ledger[] ls, Ledger... more) { ls.x(); more.x(); }'],
+    ['Ledger own; void f() { all.forEach(own -> own.x()); }'],
+    ['Ledger own; void f(Box own) { own.x(); }'],
+    ['void f() { { Ledger l = a(); } { Box l = b(); l.x(); } }'],
+    ['void f() { var l = open(); l.x(); }'],
+    ['Ledger own; static class Page extends Book { void f() { own.x(); } }'],
+    ['<Ledger> void f(Ledger l) { l.x(); }'],
+    ['void f() { max(1); }', 'class Desk extends Table'],
+    ['void max(int a, int b, int c) { max(1); }'],
+  ]) assert(!inside(body, head).some((name) => /Ledger\.x|max\(/.test(name)), `${body}: ${inside(body, head)}`);
+  assert.equal(extract('A.java', 'class A { void f( }', 'imports'), null);
+
+  assert.deepEqual(asked('A.java', 'class A { A(int a) {} void f(int b, String... c) {} void g(int d) {} void g() {} int h(final int e, A i) { return 1; } record R(int j, int k) {} }'), { 'A.A': 'a', 'A.h': 'e,i', 'A.R.R': 'j,k' });
+  assert.deepEqual(extract('A.java', 'class A extends b.B<C> implements D { } @Data class E { } interface F extends G, H { }').bases, { A: ['b.B', 'D'], E: ['?'], F: ['G', 'H'] });
 });

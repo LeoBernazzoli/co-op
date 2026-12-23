@@ -4,6 +4,7 @@
  */
 import type { Node } from 'web-tree-sitter';
 import type { FileInfo, SymbolInfo, SymbolKind, Use } from './model.ts';
+import { MAX_REFS, emptyInfo, field, named } from './syntax.ts';
 
 /** Always there: a name of these that goes away from a package may still mean something. */
 const PREDECLARED = new Set(
@@ -11,7 +12,6 @@ const PREDECLARED = new Set(
     'true false iota nil append cap clear close complex copy delete imag len make max min new panic print println real recover _').split(' '),
 );
 const SCOPES = new Set(['block', 'if_statement', 'for_statement', 'expression_switch_statement', 'type_switch_statement', 'select_statement', 'expression_case', 'default_case', 'communication_case', 'func_literal']);
-const MAX_REFS = 500;
 
 const NAME = String.raw`[\p{L}_][\p{L}\p{N}_]*`;
 const ONE = new RegExp(String.raw`^\*?(?:(${NAME})\.)?(${NAME})(?:\[.*\])?$`, 'su');
@@ -35,11 +35,8 @@ interface Value {
 /** A value is followed this far: `app.store.items()[0].owner`. */
 const MAX_STEPS = 6;
 
-const named = (node: Node | null | undefined): Node[] => (node?.namedChildren ?? []).filter((child): child is Node => child !== null && child.type !== 'comment');
-const field = (node: Node, name: string): Node[] => node.childrenForFieldName(name).filter((child): child is Node => child !== null && child.isNamed);
-
 export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
-  const info: FileInfo = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {}, open: [] };
+  const info: FileInfo = { ...emptyInfo(), open: [] };
   if (root.hasError) info.broken = true;
   if (check === 'imports') info.uses = [];
   const uses = new Map<string, Use>();
