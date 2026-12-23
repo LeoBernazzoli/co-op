@@ -398,3 +398,24 @@ test('two branches with a commit in common are merged from there, as coop merge-
   assert.equal(w.read(bob, LIST), hers.replace('  fifth,\n', '  fifthOfBob,\n'));
   assert.deepEqual(await w.own(bob), ['-  fifth,', '+  fifthOfBob,']);
 });
+
+test('a rename in upper and lower case only is left to git, and said, where the disk has one file for both (#200)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  if (!existsSync(join(bob.clone, 'src/HELP.ts'))) return t.skip('this disk tells the two apart');
+  await git(alice.clone, 'mv', HELP, 'src/Help.ts');
+  await w.write(alice, NOTE, 'export const note = 2\n');
+  await waitFor(async () => (await bob.who()).peers.find((peer) => peer.user === 'alice')?.lights.length === 3, { what: 'both names on the board' });
+  const said = await w.adopt(bob, '--all', '--from', 'alice');
+  assert.match(said, /not taken: src\/Help\.ts \(differs from src\/help\.ts only in upper and lower case/);
+  assert.match(said, /not taken: src\/help\.ts \(differs from src\/Help\.ts only/);
+  assert.equal(await git(bob.clone, 'status', '--porcelain'), ` M ${NOTE}\n`);
+  assert.match((await bob.coop('adopt', 'src/Help.ts', '--from', 'alice')).stderr, /src\/Help\.ts differs from src\/help\.ts only in upper and lower case/);
+  // And it does come with main.
+  await w.commit(bob);
+  await w.commit(alice);
+  await w.land(alice);
+  assert.equal((await w.restack(bob)).status, 'done');
+  assert.deepEqual((await git(bob.clone, 'ls-files', 'src')).split('\n').filter((path) => /help/i.test(path)), ['src/Help.ts']);
+  assert.equal(await git(bob.clone, 'status', '--porcelain'), '');
+});
