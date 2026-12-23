@@ -159,6 +159,8 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     const { tool_name: tool = '', tool_input: call } = input.calls?.[0] ?? input;
     const raw = call?.file_path ?? call?.notebook_path;
     const file = typeof raw === 'string' ? (isAbsolute(raw) ? raw : resolve(cwd, raw)) : null;
+    // The daemon does not know the folder this session works in.
+    if (file && call?.file_path !== undefined) call.file_path = file;
     // The edited file decides which checkout this is about. Plan files live outside
     // any project, and other events carry no file: those belong to the session's directory.
     const home = findRepo(cwd);
