@@ -286,6 +286,41 @@ test('the picture holds what is lit or decided, and what is one step away from i
   assert.ok(full.nodes.some((n) => n.id === 'src/Toolbar.tsx#Toolbar'));
 });
 
+test('the overlaps of the picture follow the rule of the stop, and are found before the picture is cut', async () => {
+  const { buildViewGraph, MAX_VIEW_NODES } = await import('../packages/daemon/src/view.ts');
+  const HOUR_AGO = NOW - 3_600_000;
+  const light = (path, kind, symbols) => ({ nodeId: path, path, kind, areas: [], ...(symbols ? { symbols } : {}), touchedAt: HOUR_AGO });
+  const person = (id, lights) => ({ id, user: id, own: id === 'me', online: true, branch: 'b', what: '', updatedAt: NOW, plan: null, lights });
+  const uses = { 'page.ts#Page': ['api.ts#Api', 'cart.ts#total'] };
+  const graph = { file: () => ({}), symbol: () => null, uses: (id) => uses[id] ?? [], usedBy: () => [] };
+  const view = (...people) => buildViewGraph({ now: NOW, people, decisions: [], focus: [], graph });
+  const overlaps = (...people) => view(...people).overlaps.map((o) => [o.ids.join(o.uses ? ' uses ' : ' + '), o.lights.map((l) => `${people[l.person].id} ${l.kind}`).sort().join(', ')]);
+
+  assert.deepEqual(overlaps(person('me', [light('api.ts', 'edit', ['Api.get'])]), person('bob', [light('api.ts', 'edit', ['Api'])])), [['api.ts#Api + api.ts#Api.get', 'bob edit, me edit']], 'a class and one of its members');
+  assert.deepEqual(overlaps(person('me', [light('cart.ts', 'intent')]), person('bob', [light('cart.ts', 'edit', ['total', 'Tax'])])), [['cart.ts + cart.ts#total + cart.ts#Tax', 'bob edit, me intent']], 'a whole file and what is in it, once');
+  assert.deepEqual(overlaps(person('me', [light('page.ts', 'edit', ['Page'])]), person('bob', [light('api.ts', 'intent', ['Api']), light('cart.ts', 'edit')])), [['page.ts#Page uses api.ts#Api', 'bob intent, me edit'], ['page.ts#Page uses cart.ts', 'bob edit, me edit']]);
+  for (const [what, mine, theirs] of [
+    ['two plans', light('cart.ts', 'intent'), light('cart.ts', 'intent', ['total'])],
+    ['two members', light('api.ts', 'edit', ['Api.get']), light('api.ts', 'edit', ['Api.put'])],
+    ['names that begin alike', light('api.ts', 'edit', ['Api']), light('api.ts', 'edit', ['ApiError'])],
+    ['two files', light('api.ts', 'edit'), light('cart.ts', 'edit')],
+  ]) assert.deepEqual(overlaps(person('me', [mine]), person('bob', [theirs])), [], what);
+  assert.deepEqual(overlaps(person('me', [light('api.ts', 'edit', ['Api', 'Api.get'])])), [], 'one person alone');
+
+  // A teammate with more changed files than the picture holds pushes nobody's overlap out of it.
+  const crowd = person('carol', Array.from({ length: MAX_VIEW_NODES + 10 }, (_, i) => light(`gen/f${i}.ts`, 'edit')));
+  const full = view(person('me', [light('zz.ts', 'edit', ['pay'])]), person('bob', [light('zz.ts', 'edit', ['pay'])]), crowd);
+  assert.deepEqual(full.overlaps.map((o) => o.ids), [['zz.ts#pay']]);
+  assert.ok(full.nodes.some((n) => n.id === 'zz.ts#pay'));
+  assert.equal(full.nodes.length, MAX_VIEW_NODES);
+  assert.equal(full.moreOverlaps, 0);
+
+  // More than the list holds: what is being edited now is in it, and the rest is counted.
+  const [mine, theirs] = [light('zz.ts', 'edit', ['pay']), { ...light('zz.ts', 'edit', ['pay']), touchedAt: NOW }];
+  const many = view(person('me', [...crowd.lights, mine]), person('bob', [...crowd.lights, theirs]));
+  assert.deepEqual([many.overlaps.length, many.moreOverlaps, many.overlaps[0].ids], [100, MAX_VIEW_NODES + 11 - 100, ['zz.ts#pay']]);
+});
+
 test('import checks tie fields to their typed receiver and keep private analysis out of the graph', () => {
   const text = `import type { Item as Doc } from './types';
     function totals(rows: readonly Doc[], other: {kind: string}) {
