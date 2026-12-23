@@ -3271,7 +3271,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const other = spelled.get(path.toLowerCase())?.find((name) => name !== path && at(path) !== undefined && at(name) === at(path));
         if (other) return other;
         // Or a new file in a folder that they renamed so.
-        for (let folder = dirname(path); folder !== '.'; folder = dirname(folder)) {
+        for (let folder = dirname(path); folder !== dirname(folder); folder = dirname(folder)) {
           if (folders.has(folder)) return undefined;
           const same = [...folders].find((name) => name.toLowerCase() === folder.toLowerCase() && at(folder) !== undefined && at(name) === at(folder));
           if (same) return same + path.slice(folder.length);
@@ -3290,10 +3290,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const ignored = await isIgnored(repo.root, path);
         // Nor one a sparse checkout keeps away: it is not deleted here, and `git add -A` would leave what is written out of the commit without a word.
         const away = !existsSync(join(repo.root, path)) && ((await hiddenFiles(repo.root, [path]))?.length || (await outsideSparse(repo.root, path)));
-        const other = sameFile(path);
+        const unsafe = unsafeToWrite(path);
+        const other = unsafe ? undefined : sameFile(path);
         const problem =
           (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ??
-          unsafeToWrite(path) ??
           (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ??
           (away ? 'is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it' : null) ??
           takenElsewhere(peer, path);
