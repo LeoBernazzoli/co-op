@@ -1,6 +1,6 @@
 /**
  * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's.
- * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot, OpenCode, Droid and Antigravity.
+ * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot, OpenCode, Droid, Antigravity, Amp and Cline.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -206,6 +206,17 @@ export function fromCursor(sent: HookInput): HookInput | null {
   };
 }
 
+/** A file's text with `added` after its line `after`, its line ends as they are; null when there is no such file. */
+function withInserted(input: HookInput, path: string, after: number, added: unknown): string | null {
+  try {
+    const lines = readFileSync(resolve(String(input.cwd ?? ''), path), 'utf8').split('\n');
+    lines.splice(after, 0, String(added ?? ''));
+    return lines.join('\n');
+  } catch {
+    return null;
+  }
+}
+
 /**
  * GitHub Copilot's hook input (@github/copilot 1.0.129): Claude Code's events and tool names, with the
  * arguments of Copilot's own tools, `view`, `create`, `edit`, `str_replace_editor` and `apply_patch`.
@@ -224,15 +235,9 @@ export function fromCopilot(input: HookInput): HookInput {
   if (input.tool_name === 'Write' || command === 'create') return as('Write', { file_path: path, content: call.file_text });
   if (command !== 'insert') return as('Edit', { file_path: path, old_string: call.old_str, new_string: call.new_str ?? '' });
   if (input.hook_event_name !== 'PreToolUse') return as('Write', { file_path: path });
-  try {
-    // `new_str` goes after line `insert_line`; the file's line ends stay as they are.
-    const lines = readFileSync(resolve(String(input.cwd ?? ''), path), 'utf8').split('\n');
-    lines.splice(Number(call.insert_line), 0, String(call.new_str ?? ''));
-    return as('Write', { file_path: path, content: lines.join('\n') });
-  } catch {
-    // No such file: the call fails.
-    return from;
-  }
+  const content = withInserted(input, path, Number(call.insert_line), call.new_str);
+  // No such file: the call fails.
+  return content === null ? from : as('Write', { file_path: path, content });
 }
 
 /**
@@ -253,6 +258,45 @@ export function fromOpenCode(input: HookInput): HookInput {
   if (input.tool_name === 'write') return as('Write', { ...file, content: call.content });
   if (input.tool_name === 'edit') return as('Edit', { ...file, old_string: call.oldString, new_string: call.newString, replace_all: call.replaceAll });
   return from;
+}
+
+/**
+ * What plugin/amp.js sends: Amp's own tool names and arguments (@sourcegraph/amp of 14 May 2026, the last release with readable source;
+ * `path` and `patchText` also in @ampcode/cli of 23 December 2026). Answered as Copilot is, like OpenCode.
+ */
+export function fromAmp(input: HookInput): HookInput {
+  if ((input.agent as string | undefined) !== 'amp') return input;
+  const from: HookInput = { ...input, agent: 'copilot' };
+  const call = (input.tool_input ?? {}) as Record<string, unknown>;
+  const as = (tool: string, toolInput: HookInput['tool_input']): HookInput => ({ ...from, tool_name: tool, tool_input: toolInput });
+  if (input.tool_name === 'apply_patch') return as('apply_patch', { command: call.patchText });
+  const { path } = call;
+  if (typeof path !== 'string') return from;
+  if (input.tool_name === 'create_file') return as('Write', { file_path: path, content: call.content });
+  if (input.tool_name === 'edit_file') return as('Edit', { file_path: path, old_string: call.old_str, new_string: call.new_str, replace_all: call.replace_all });
+  return input.tool_name === 'Read' ? as('Read', { file_path: path }) : from;
+}
+
+/**
+ * What plugin/cline.js sends: Cline's own tool names and arguments (cli-v3.0.77, sdk/packages/core/src/extensions/tools/schemas.ts),
+ * a read as one call per file. Answered as Copilot is, like OpenCode.
+ */
+export function fromCline(input: HookInput): HookInput {
+  if ((input.agent as string | undefined) !== 'cline') return input;
+  const from: HookInput = { ...input, agent: 'copilot' };
+  const call = (input.tool_input ?? {}) as Record<string, unknown> | string;
+  const as = (tool: string, toolInput: HookInput['tool_input']): HookInput => ({ ...from, tool_name: tool, tool_input: toolInput });
+  if (input.tool_name === 'apply_patch') return as('apply_patch', { command: typeof call === 'string' ? call : call.input });
+  if (typeof call === 'string' || typeof call.path !== 'string') return from;
+  const { path, old_text: old, new_text: text, insert_line: line } = call;
+  if (input.tool_name === 'read_files') return as('Read', { file_path: path });
+  if (input.tool_name !== 'editor') return from;
+  if (line != null) {
+    // `new_text` goes before line `insert_line`.
+    const content = input.hook_event_name === 'PreToolUse' ? withInserted(input, path, Number(line) - 1, text) : undefined;
+    return content === null ? from : as('Write', { file_path: path, content });
+  }
+  return old == null ? as('Write', { file_path: path, content: text }) : as('Edit', { file_path: path, old_string: old, new_string: text });
 }
 
 /**

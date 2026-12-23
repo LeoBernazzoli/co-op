@@ -1,23 +1,11 @@
 // The OpenCode plugin (its plugin API 2, written against 2.6.7): each call goes to the hook program that
 // Claude Code runs, dist/coop.mjs, and its answer goes back the ways OpenCode has. Only a stop may throw:
 // a rejected session hook ends the user's turn, and without Node.js or an answer in time the call goes through.
-import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { delimiter } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { here, hook } from './hook.js';
 
-const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const EDITS = ['edit', 'write', 'patch'];
-
-const hook = (input) =>
-  new Promise((done) => {
-    // Not process.execPath: that is OpenCode.
-    const child = execFile('node', [here('dist/coop.mjs'), 'hook'], { timeout: 10_000, windowsHide: true }, (error, stdout) => done(error ? '' : stdout));
-    child.stdin.on('error', () => {});
-    child.stdin.end(JSON.stringify(input));
-  })
-    .then((said) => (said ? JSON.parse(said) : {}))
-    .catch(() => ({}));
 
 export default {
   id: 'coop',

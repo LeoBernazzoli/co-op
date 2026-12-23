@@ -6,6 +6,19 @@
   "license": "MIT",
   "type": "module",
   "exports": "./plugin/opencode.js",
+  "cline": {
+    "plugins": [
+      {
+        "paths": [
+          "./plugin/cline.js"
+        ],
+        "capabilities": [
+          "hooks",
+          "rules"
+        ]
+      }
+    ]
+  },
   "engines": {
     "node": ">=22.13"
   },
