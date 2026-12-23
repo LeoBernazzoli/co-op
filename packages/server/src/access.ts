@@ -3,7 +3,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { LIMITS } from '@coop/protocol';
-import { normalizeRemote, roomFor } from '../../daemon/src/git.ts';
+import { bareAddress, roomFor, writtenAddress } from '../../daemon/src/git.ts';
 
 /** Opens the relay's database, shared by a running relay and the commands. Only its owner can read it, also when an older relay made it. */
 export function openDatabase(path: string): DatabaseSync {
@@ -35,11 +35,9 @@ function personName(raw: string): string {
 function boardOf(repo: string): string {
   const url = repo.trim();
   if (/^root:[0-9a-f]{40,64}$/.test(url)) return url;
-  // `github.com/acme/shop`, as people write it.
-  const bare = /^[^./\\\s:@][^/\\\s:@]*\.[^/\\\s:@]+\//.test(url);
-  const board = normalizeRemote(bare ? `https://${url}` : url);
+  const board = writtenAddress(url);
   const local = /^(\/|\\\\|[a-z]:[\\/])/i.test(board);
-  if (!local && !((bare || url.includes(':')) && /^[^/]+\/./.test(board))) {
+  if (!local && !((bareAddress(url) || url.includes(':')) && /^[^/]+\/./.test(board))) {
     throw new Error('--repo is not the address of a repository: write it as in `git remote get-url origin`, for example github.com/acme/shop');
   }
   return board;

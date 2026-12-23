@@ -268,7 +268,7 @@ test('a real checkout gets in with an address and a secret given apart, and coop
   const status = async (dev) => /^relay: +(.*)$/m.exec((await dev.coop('status')).stdout)?.[1] ?? '';
   const says = (dev, pattern) => waitFor(async () => pattern.test(await status(dev)), { what: `${pattern}` });
   await says(alice, /^connected/);
-  await says(bob, /your invite does not open this repository \(retrying; ask whoever runs the relay for a new invite with this repository in it, set it with \/plugin configure/);
+  await says(bob, /your invite does not open this repository \(retrying; ask whoever runs the relay for a new invite with \S+origin in it, set it with \/plugin configure/);
   await command('remove', 'alice');
   await says(alice, /your invite was removed \(retrying; ask whoever runs the relay for a new invite, set it/);
 });

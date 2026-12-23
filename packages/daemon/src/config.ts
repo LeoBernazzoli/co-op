@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { sanitizeUser } from '@coop/protocol';
-import { gitUserName } from './git.ts';
+import { gitUserName, projectOf, type Project } from './git.ts';
 import { SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY } from './relay.ts';
 import type { Repo } from './repo.ts';
 
@@ -34,6 +34,8 @@ export interface Config {
    * its working tree to build on it (`coop adopt`). On unless switched off.
    */
   adopt: boolean;
+  /** The project whose board this checkout is on instead of its own fork's: a session that finds another one starts a new daemon. */
+  project: Project | null;
 }
 
 /** First non-empty value among the given environment variables. */
@@ -117,6 +119,7 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
     // A team can switch it on for a repository in `.coop.json`; each developer's own setting wins.
     shareCode: share === undefined ? shared.shareCode === true : asked(share),
     adopt: shared.adopt !== false && enabled(env('COOP_ADOPT') ?? setting('adopt')),
+    project: await projectOf(repo.root),
   };
 }
 

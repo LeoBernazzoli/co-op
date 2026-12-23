@@ -1,0 +1,157 @@
+// People who work from forks on the project's board (#141), end to end without Claude: a project, forks of it
+// listed and not, and a checkout of the project itself, on one relay.
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { CLONE, SERVER, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
+
+const FILE = 'src/list.ts';
+const body = (name, text) => `export function ${name}() {\n  return '${text}';\n}\n`;
+const START = body('first', 'one') + '\n' + body('middle', 'two') + '\n' + body('last', 'three');
+
+let world;
+let relay;
+let project;
+const devs = {};
+const invites = {};
+
+const address = (name) => join(world.dir, `${name}.git`);
+const line = async (d, name) => new RegExp(`^${name}: +(.*)$`, 'm').exec((await d.coop('status')).stdout)?.[1] ?? '';
+const connected = (d) => waitFor(async () => (await line(d, 'relay')).startsWith('connected'), { what: `${d.name} to connect` });
+const names = async (d) => (await d.who()).peers.map((peer) => peer.user).sort();
+
+/** A fork of the project as it is now, and its owner's checkout of it. */
+async function fork(name, { upstream = true } = {}) {
+  await git(world.dir, 'clone', '--quiet', '--bare', project, address(name));
+  const clone = join(world.dir, name);
+  await git(world.dir, ...CLONE, '-c', `user.name=${name}`, '-c', `user.email=${name}@example.invalid`, address(name), clone);
+  if (upstream) {
+    await git(clone, 'remote', 'add', 'upstream', project);
+    await git(clone, 'fetch', '--quiet', 'upstream');
+  }
+  await git(clone, 'checkout', '--quiet', '-b', `feat/${name}`);
+  return clone;
+}
+
+/** A commit on the project's main, as a merged pull request makes it. */
+async function land(change) {
+  const seed = join(world.dir, 'seed');
+  await git(seed, 'pull', '--quiet', '--ff-only');
+  await change(seed);
+  await git(seed, 'add', '-A');
+  await git(seed, '-c', 'user.name=Seed', '-c', 'user.email=seed@example.invalid', 'commit', '--quiet', '-m', 'landed');
+  await git(seed, 'push', '--quiet', 'origin', 'HEAD:main');
+}
+
+before(async () => {
+  world = await makeWorld({ [FILE]: START, 'other.txt': 'x\n' }, ['pat']);
+  project = address('origin');
+  const db = join(world.dir, 'relay.db');
+  const invite = async (name, repo, to) => {
+    const made = await run(process.execPath, [SERVER, 'invite', name, '--repo', repo, '--address', to, '--db', db]);
+    assert.equal(made.code, 0, made.stderr);
+    return made.stdout.trim();
+  };
+  await invite('nobody', project, 'ws://127.0.0.1:1');
+  relay = await startRelay(world.dir, '');
+  for (const name of ['pat', 'maya', 'zoe', 'priv', 'late']) invites[name] = await invite(name, project, relay.url);
+  for (const name of ['maya', 'zoe', 'priv']) devs[name] = developer(name, await fork(name), relay, invites[name], { COOP_SHARE_CODE: 'true' });
+  devs.pat = developer('pat', world.clones.pat, relay, invites.pat, { COOP_SHARE_CODE: 'true' });
+});
+
+after(async () => {
+  for (const d of Object.values(devs)) await d.stop().catch(() => {});
+  await relay?.stop();
+  world?.cleanup();
+});
+
+test('an upstream alone moves nobody: the fork stays on its own board, and status says how to share', async () => {
+  const { maya } = devs;
+  await maya.hook('SessionStart');
+  await waitFor(async () => /your invite does not open this repository .* with \S+maya in it/.test(await line(maya, 'relay')), { what: "the refusal of the fork's own board" });
+  assert.equal(await line(maya, 'board'), join(world.dir, 'maya'));
+  const said = await line(maya, 'fork');
+  assert.ok(said.includes(`"board": "${join(world.dir, 'origin')}" and "forks": ["${join(world.dir, 'maya')}"]`), said);
+
+  // Written here, it is not the project's word yet.
+  writeFileSync(join(maya.clone, '.coop.json'), JSON.stringify({ board: project, forks: [address('maya')] }));
+  await maya.hook('SessionStart', { session: 'own-file' });
+  assert.equal(await line(maya, 'board'), join(world.dir, 'maya'));
+  await git(maya.clone, 'clean', '-fdq');
+});
+
+test('once the project lists them, forks and the project itself share a board; a fork it does not list stays out', async () => {
+  const { maya, zoe, priv, pat } = devs;
+  await land((seed) => writeFileSync(join(seed, '.coop.json'), JSON.stringify({ board: project, forks: [address('maya'), address('zoe'), address('late')] })));
+  for (const d of [maya, zoe, priv]) await git(d.clone, 'fetch', '--quiet', 'upstream');
+  // The private copy even has the file, as anyone who merges from the project does.
+  await git(priv.clone, 'merge', '--quiet', 'upstream/main');
+  assert.match(await line(maya, 'fork'), /start a new session to be on its board/);
+  await Promise.all([maya, zoe, priv, pat].map((d) => d.hook('SessionStart', { session: 'listed' })));
+  await Promise.all([maya, zoe, pat].map(connected));
+  for (const d of [maya, zoe, pat]) assert.equal(await line(d, 'board'), join(world.dir, 'origin'));
+  assert.equal(await line(pat, 'fork'), '', 'nothing to say of the project itself');
+  assert.match(await line(zoe, 'fork'), /it is on that board and not on its own, and main is upstream's$/);
+  await waitFor(async () => (await names(pat)).join() === 'maya,zoe', { what: 'pat to see both forks' });
+
+  assert.equal(await line(priv, 'board'), join(world.dir, 'priv'));
+  assert.match(await line(priv, 'relay'), /^NOT connected .*does not open this repository/);
+  writeFileSync(join(priv.clone, 'secret-plan.txt'), 'x\n');
+  await priv.who();
+  assert.deepEqual(await names(pat), ['maya', 'zoe']);
+});
+
+test('a listed fork without the project as a remote is told what to add', async () => {
+  const late = (devs.late = developer('late', await fork('late', { upstream: false }), relay, invites.late));
+  await late.hook('SessionStart');
+  assert.equal(await line(late, 'board'), join(world.dir, 'late'));
+  assert.match(await line(late, 'fork'), /git remote add upstream <the project's address>, git fetch upstream/);
+  await git(late.clone, 'remote', 'add', 'upstream', project);
+  await git(late.clone, 'fetch', '--quiet', 'upstream');
+  await late.hook('SessionStart', { session: 'again' });
+  await connected(late);
+  assert.equal(await line(late, 'board'), join(world.dir, 'origin'));
+  await late.stop();
+});
+
+test('stop, adopt, landing on the project and restack between two forks, one of them on a main the other has not fetched', async () => {
+  const { maya, zoe } = devs;
+  await land((seed) => writeFileSync(join(seed, 'other.txt'), 'y\n'));
+  await git(maya.clone, 'fetch', '--quiet', 'upstream');
+  await git(maya.clone, 'merge', '--quiet', '--ff-only', 'upstream/main');
+  const theirs = START.replace("return 'two'", "return ['two', 'more']");
+  writeFileSync(join(maya.clone, FILE), theirs);
+  // What came from the project's main is nobody's change, though maya's fork does not have it on its own main.
+  assert.deepEqual((await maya.who()).own.map((light) => light.path), [FILE]);
+  await waitFor(async () => (await zoe.who()).peers.some((peer) => peer.user === 'maya' && peer.lights.some((light) => light.path === FILE)), { what: "zoe to see maya's change" });
+
+  const stopped = await zoe.hook('PreToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: "return 'two'", new_string: "return 'zwei'" } });
+  assert.equal(stopped.json?.hookSpecificOutput?.permissionDecision, 'deny', stopped.stdout);
+  assert.match(stopped.stdout, /maya/);
+
+  const early = await zoe.coop('adopt', FILE);
+  assert.notEqual(early.code, 0);
+  assert.match(early.stderr, /git fetch upstream and try again/);
+  await git(zoe.clone, 'fetch', '--quiet', 'upstream');
+  const taken = await zoe.coop('adopt', FILE);
+  assert.equal(taken.code, 0, taken.stderr);
+  assert.match(taken.stdout, /Once it is on main: commit, git fetch upstream, coop restack\./);
+  writeFileSync(join(zoe.clone, FILE), theirs.replace("'more'", "'more', 'zoe'"));
+  await git(zoe.clone, 'commit', '--quiet', '-am', 'on top of maya');
+
+  const waiting = await zoe.coop('restack');
+  assert.notEqual(waiting.code, 0);
+  assert.match(waiting.stderr, /upstream\/main/);
+  assert.match(waiting.stderr, /git fetch upstream/);
+
+  // Squashed into the project, while main moved in the same file.
+  await land((seed) => writeFileSync(join(seed, FILE), theirs.replace("'one'", "'uno'")));
+  await git(zoe.clone, 'fetch', '--quiet', 'upstream');
+  const done = await zoe.coop('restack');
+  assert.equal(done.code, 0, done.stderr);
+  assert.match(done.stdout, /merged upstream\/main into your branch/);
+  assert.equal(await git(zoe.clone, 'show', `HEAD:${FILE}`), theirs.replace("'one'", "'uno'").replace("'more'", "'more', 'zoe'"));
+  await git(zoe.clone, 'merge-base', '--is-ancestor', 'upstream/main', 'HEAD');
+  assert.deepEqual((await zoe.who()).own.map((light) => light.path), [FILE]);
+});

@@ -45,6 +45,7 @@ import {
   commitsSince,
   commonBase,
   diffBetween,
+  fetchMain,
   fileAt,
   fileDiff,
   fileSteps,
@@ -227,7 +228,7 @@ export interface BoardReport {
   branch: string;
   server: string | null;
   connected: boolean;
-  /** What names the board: `host/org/repo`, `root:<first commit>` without an origin, null when there is neither. */
+  /** What names the board: `host/org/repo` (the project's, for a fork it lists), `root:<first commit>` without an origin, null when there is neither. */
   key: string | null;
   /** Why the relay link is down, when known: "it refused the connection: wrong team token". */
   relayProblem: string | null;
@@ -1717,7 +1718,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return { ...answer, text, ...(versions.length ? { under: versions } : {}) };
     } catch (error) {
       log(`could not rebuild ${peer.user}'s ${path}: ${String(error)}`);
-      return { ...answer, ok: false, text: '', error: `${peer.user}'s ${path} is too large to be sent whole, and what changed in it does not apply to main as this checkout knows it: git fetch` };
+      return { ...answer, ok: false, text: '', error: `${peer.user}'s ${path} is too large to be sent whole, and what changed in it does not apply to main as this checkout knows it: ${await fetchMain(repo.root)}` };
     }
   };
 
@@ -2490,7 +2491,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!light) {
       return say(
         `gone|${item.hash}`,
-        `coop: ${peer.user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, git fetch, then coop restack. ` +
+        `coop: ${peer.user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. ` +
           `If they dropped that work, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`,
       );
     }
@@ -2614,7 +2615,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!fork || !peerFork) return fail('cannot determine where both branches started: nothing was taken', who);
       if ([...got.values()].some(({ reply }) => reply.base !== peerFork)) return fail(`${peer.user}'s base changed during adoption: try again`, who);
       const common = await commonBase(repo.root, fork, peerFork);
-      if (!common) return fail(`cannot find a common base with ${peer.user}: git fetch and try again`, who);
+      if (!common) return fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who);
 
       const writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[] })[] = [];
       const conflicts: AdoptResult['conflicts'] = [];
@@ -2623,7 +2624,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if ('error' in mine) return fail(`your ${path} is ${mine.error}`, who);
         const atFork = await adoptionFile(fork, path);
         const ancestor = common === fork ? atFork : await adoptionFile(common, path);
-        if (atFork === undefined || ancestor === undefined) return fail(`cannot read the base of ${path}: git fetch and try again`, who);
+        if (atFork === undefined || ancestor === undefined) return fail(`cannot read the base of ${path}: ${await fetchMain(repo.root)} and try again`, who);
         // What this checkout's own edits are measured from: the previous adoption if there was one.
         const before = stack.adopted(branch).find((item) => item.path === path);
         const previous = before ? stack.snapshot(before.baseHash) : null;
@@ -2633,7 +2634,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const under = [...(reply.under ?? [])];
         if (common === fork && peerFork !== fork) {
           const atTheirs = await adoptionFile(peerFork, path);
-          if (atTheirs === undefined) return fail(`cannot read the base of ${path}: git fetch and try again`, who);
+          if (atTheirs === undefined) return fail(`cannot read the base of ${path}: ${await fetchMain(repo.root)} and try again`, who);
           if (atTheirs !== atFork) under.unshift(atTheirs ?? GONE);
         }
         if (atFork !== ancestor && atFork !== null && ancestor !== null) {
@@ -2887,12 +2888,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const target = onto || (await mainRef(repo.root)) || '';
     const theirs = target ? await resolveCommit(repo.root, target) : null;
     const head = await headCommit(repo.root);
-    if (!theirs || !head) return refuse(target ? `${target} is not a commit this checkout knows (git fetch first?)` : 'no main branch found: say what to merge in with --onto <ref>');
+    if (!theirs || !head) return refuse(target ? `${target} is not a commit this checkout knows (${await fetchMain(repo.root)} first?)` : 'no main branch found: say what to merge in with --onto <ref>');
     const name = target.replace(/^refs\/(remotes|heads)\//, '');
     const result = (more: Partial<RestackResult>): RestackResult => ({ ...blank, onto: name, ...more });
     const fork = await commonBase(repo.root, head, theirs);
     if (!fork) return refuse(`this branch and ${name} have no commit in common`, { onto: name });
-    if (fork === theirs) return refuse(`this branch already contains ${name} as this checkout knows it: git fetch first if main has moved`, { onto: name, status: 'waiting' });
+    if (fork === theirs) return refuse(`this branch already contains ${name} as this checkout knows it: ${await fetchMain(repo.root)} first if main has moved`, { onto: name, status: 'waiting' });
     const untracked = new Set(await untrackedFiles(repo.root));
     const loose = stack.adopted(branch).filter((item) => untracked.has(item.path)).map((item) => item.path);
     if (loose.length > 0) return refuse(`commit your work first: ${loose.join(', ')} ${loose.length === 1 ? 'is' : 'are'} not committed (git add, git commit)`, { onto: name });
