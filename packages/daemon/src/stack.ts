@@ -86,15 +86,29 @@ export interface Served {
   fork: string;
 }
 
+/** What a branch had taken and given before main came in, for as long as that merge or rebase can be given up. */
+interface Past {
+  /** The commit of main that came in. */
+  main: string;
+  at: number;
+  adopted: Adopted[];
+  /** The versions given that were forgotten because of it. */
+  served: Served[];
+}
+
 interface BranchStack {
   adopted: Adopted[];
   served: Served[];
+  /** The oldest first. */
+  past: Past[];
 }
 
 /** How many versions of one file given to one teammate are remembered. */
 const MAX_SERVED_VERSIONS = 16;
 const MAX_REPLACED = 16;
 const MAX_SERVED = 400;
+/** How many times that main came in can be taken back. */
+const MAX_PAST = 8;
 const SERVED_TTL_MS = 60 * 24 * 3_600_000;
 
 /** A branch name as part of a ref name: git refuses some characters there. */
@@ -128,7 +142,7 @@ export class Stack {
 
   private load(): void {
     try {
-      const saved = JSON.parse(readFileSync(this.file, 'utf8')) as { on?: unknown; branches?: Record<string, { adopted?: unknown; served?: unknown }> };
+      const saved = JSON.parse(readFileSync(this.file, 'utf8')) as { on?: unknown; branches?: Record<string, { adopted?: unknown; served?: unknown; past?: unknown }> };
       if (typeof saved.on === 'string') this.on = saved.on;
       for (const [branch, raw] of Object.entries(saved.branches ?? {})) {
         const entry = (item: unknown): Record<string, unknown> | null => {
@@ -158,13 +172,14 @@ export class Stack {
               seen: isSnapshotHash(r.seen) ? r.seen : '',
             };
           });
-        const adopted = read(raw.adopted);
-        const served: Served[] = [];
-        for (const item of Array.isArray(raw.served) ? raw.served : []) {
+        const readServed = (value: unknown): Served[] => (Array.isArray(value) ? value : []).flatMap((item) => {
           const r = entry(item);
-          if (r && typeof r.to === 'string') served.push({ path: r.path as string, hash: r.hash as string, to: r.to, user: personName(r.user as string), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, under: hashes(r.under), fork: typeof r.fork === 'string' ? r.fork : '' });
-        }
-        if (adopted.length || served.length) this.branches.set(branch, { adopted, served });
+          return r && typeof r.to === 'string' ? [{ path: r.path as string, hash: r.hash as string, to: r.to, user: personName(r.user as string), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, under: hashes(r.under), fork: typeof r.fork === 'string' ? r.fork : '' }] : [];
+        });
+        const adopted = read(raw.adopted);
+        const served = readServed(raw.served);
+        const past = (Array.isArray(raw.past) ? raw.past : []).flatMap((item: Partial<Record<keyof Past, unknown>> | null) => (typeof item?.main === 'string' ? [{ main: item.main, at: Number(item.at) || 0, adopted: read(item.adopted), served: readServed(item.served) }] : []));
+        if (adopted.length || served.length || past.length) this.branches.set(branch, { adopted, served, past });
       }
     } catch {
       // Nothing saved, or not readable: this checkout builds on nobody.
@@ -183,7 +198,8 @@ export class Stack {
     const cutoff = Date.now() - SERVED_TTL_MS;
     for (const [branch, entry] of branches) {
       const served = entry.served.filter((item) => item.at >= cutoff).slice(-MAX_SERVED);
-      if (entry.adopted.length || served.length) branches.set(branch, { ...entry, served });
+      const past = entry.past.filter((item) => item.at >= cutoff);
+      if (entry.adopted.length || served.length || past.length) branches.set(branch, { ...entry, served, past });
       else branches.delete(branch);
     }
     changes.push({ file: this.file, text: JSON.stringify({ v: 1, on: this.on, branches: Object.fromEntries(branches) }), mode: 0o600 });
@@ -194,9 +210,9 @@ export class Stack {
       // A snapshot nothing refers to any more is only someone's old code on this disk.
       const used = new Set<string>();
       for (const entry of this.branches.values()) {
-        const adopted = entry.adopted.flatMap((item) => [item, ...item.before]);
+        const adopted = [entry, ...entry.past].flatMap((part) => part.adopted).flatMap((item) => [item, ...item.before]);
         for (const item of adopted) used.add(item.baseHash);
-        for (const item of [...adopted, ...entry.served]) for (const hash of [item.hash, ...item.under]) used.add(hash);
+        for (const item of [...adopted, ...[entry, ...entry.past].flatMap((part) => part.served)]) for (const hash of [item.hash, ...item.under]) used.add(hash);
       }
       for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync(join(this.snapshots, name));
     } catch (error) {
@@ -214,7 +230,7 @@ export class Stack {
 
   private branch(name: string): BranchStack {
     let entry = this.branches.get(name);
-    if (!entry) this.branches.set(name, (entry = { adopted: [], served: [] }));
+    if (!entry) this.branches.set(name, (entry = { adopted: [], served: [], past: [] }));
     return entry;
   }
 
@@ -226,7 +242,8 @@ export class Stack {
     if (branch === this.on) return;
     const before = this.on;
     this.on = branch;
-    if (before && !this.branches.has(branch)) {
+    const here = this.branches.get(branch);
+    if (before && !here?.adopted.length && !here?.served.length) {
       for (const from of await cameFrom(this.repo.root, branch)) {
         const record = this.branches.get(from);
         if (record) {
@@ -332,7 +349,7 @@ export class Stack {
    * `beside`: of a file deleted here, what was taken from others stays: a deletion can be built on several.
    */
   adopt(branch: string, from: string, user: string, fork: string, files: { path: string; text: string | null; remove?: boolean; snapshot: string; onFork: string; under?: string[]; added: boolean; beside?: boolean; original?: string | null }[], theirBranch = '', mark: string | null = null): void {
-    const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
+    const entry = this.branches.get(branch) ?? { adopted: [], served: [], past: [] };
     const changes: FileWrite[] = [];
     for (const { path, text, remove } of files) {
       if (remove) changes.push({ file: join(this.repo.root, path), text: null });
@@ -357,6 +374,7 @@ export class Stack {
 
   /** What still waits for main, as it is on a newer `fork`: what came to main meanwhile is nobody's change here. */
   refork(branch: string, fork: string, files: { path: string; from: string; hash: string; text: string; under: string[]; before: (string | null)[] }[]): void {
+    this.remember(branch, fork);
     const back = this.back.get(branch);
     for (const { path, from, hash, text, under, before } of files) {
       const is = (item?: Adopted): boolean => item?.path === path && item.from === from && item.hash === hash;
@@ -373,7 +391,7 @@ export class Stack {
     if (!entry) return [];
     const gone = entry.adopted.filter((item) => paths === 'all' || paths.includes(item.path)).map((item) => item.path);
     if (gone.length === 0) return [];
-    entry.adopted = entry.adopted.filter((item) => !gone.includes(item.path));
+    for (const part of [entry, ...entry.past]) part.adopted = part.adopted.filter((item) => !gone.includes(item.path));
     this.save();
     return gone;
   }
@@ -429,19 +447,52 @@ export class Stack {
     return [...latest.values()];
   }
 
-  /** Forget versions that are part of main now, on either side. */
-  settle(branch: string, done: readonly { path: string; hash: string }[]): void {
+  /** What this branch had before `main` came in, to be found again if that is given up: see `giveUp`. */
+  private remember(branch: string, main: string, served: Served[] = []): void {
     const entry = this.branches.get(branch);
     if (!entry) return;
+    const last = entry.past.at(-1);
+    if (last?.main === main) last.served.push(...served);
+    else entry.past = [...entry.past, { main, at: Date.now(), adopted: structuredClone(entry.adopted), served }].slice(-MAX_PAST);
+  }
+
+  /** The commits of main whose coming in changed what is kept of this branch, the oldest first. */
+  cameIn(branch: string): string[] {
+    return this.branches.get(branch)?.past.map((item) => item.main) ?? [];
+  }
+
+  /** The last of `cameIn` was given up (`git reset`): what was taken and given is as it was before, with what was taken since. */
+  giveUp(branch: string): void {
+    const entry = this.branches.get(branch);
+    const past = entry?.past.pop();
+    if (!entry || !past) return;
+    const same = (a: Adopted, b: Adopted): boolean => a.path === b.path && a.from === b.from && a.hash === b.hash;
+    const since = entry.adopted.filter((item) => !past.adopted.some((old) => same(old, item)));
+    const replaced = (old: Adopted): Adopted | undefined => since.find((item) => item.path === old.path && item.at > past.at);
+    for (const old of past.adopted) {
+      const item = replaced(old);
+      if (item) item.before = [...old.before, { ...old, before: [] }, ...item.before.filter((one) => one.hash !== old.hash && !old.before.some((other) => other.hash === one.hash))].slice(-MAX_REPLACED);
+    }
+    entry.adopted = [...past.adopted.filter((old) => !replaced(old)), ...since].sort((a, b) => a.path.localeCompare(b.path));
+    entry.served.push(...past.served.filter((old) => !entry.served.some((item) => item.to === old.to && item.path === old.path && item.hash === old.hash)));
+    this.save();
+  }
+
+  /** Forget versions that are part of `main` now, which has just come in, on either side. */
+  settle(branch: string, main: string, done: readonly { path: string; hash: string }[]): void {
+    const entry = this.branches.get(branch);
+    if (!entry || !done.length) return;
     const is = (item: { path: string; hash: string }) => done.some((file) => file.path === item.path && file.hash === item.hash);
     // Theirs is on main; what this branch made of it and gave on to a third is not yet.
     const back = this.back.get(branch);
     const [kept, gone]: [Adopted[], Adopted[]] = [[], []];
     for (const item of entry.adopted) (is(item) || is(back?.get(item) ?? item) ? gone : kept).push(item);
     const below = new Set(gone.map((item) => item.path));
-    entry.adopted = kept;
     const paths = new Set(done.map((file) => file.path));
-    entry.served = entry.served.filter((item) => !paths.has(item.path) || (below.has(item.path) && !is(item)));
+    const stays = (item: Served): boolean => !paths.has(item.path) || (below.has(item.path) && !is(item));
+    this.remember(branch, main, entry.served.filter((item) => !stays(item)));
+    entry.adopted = kept;
+    entry.served = entry.served.filter(stays);
     this.save();
   }
 
@@ -619,6 +670,21 @@ export async function lostInMerge(fork: string | null, previous: string | null, 
     const rewritten = of('+').filter((line) => !before.has(line)).length - (removed.length - dropped.length);
     return rewritten > 0 ? [] : dropped;
   });
+}
+
+/**
+ * Whether `result` lacks lines of `main` only because of the base it was merged from: git, merging the two sides as they are, keeps
+ * those lines, and no commit of this branch (`commits`) had them, so that none took them out. It asks nothing of what coop remembers.
+ */
+export async function droppedByBase(fork: string | null, mine: string, main: string, result: string, commits: () => Promise<(string | null)[]>): Promise<boolean> {
+  const lost = lostLines(fork, main, result);
+  if (!size(lost)) return false;
+  // Where the two conflict, this branch wrote something of its own there.
+  const plain = await mergeFile(mine, fork ?? '', main, ['--ours']);
+  const dropped = [...more(lineCounts(result), lineCounts(plain.merged))].filter(([line]) => lost.has(line));
+  if (!dropped.length) return false;
+  const had = (await commits()).map((text) => more(lineCounts(fork), lineCounts(text)));
+  return dropped.some(([line]) => !had.some((lines) => lines.has(line)));
 }
 
 /** Of what `taken` made of `fork`: the lines it replaced or removed, how many of them `text` has again, and how many it added that are still there. */
