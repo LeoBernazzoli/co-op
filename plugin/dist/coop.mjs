@@ -1,6 +1,6 @@
 // packages/daemon/src/cli.ts
 import { spawn as spawn2 } from "node:child_process";
-import { appendFileSync as appendFileSync2 } from "node:fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync4 } from "node:fs";
 import { isAbsolute as isAbsolute2, join as join10, resolve as resolve4 } from "node:path";
 
 // packages/protocol/src/index.ts
@@ -177,7 +177,7 @@ function sanitizeCodeReply(raw) {
 // packages/daemon/src/client.ts
 import { spawn } from "node:child_process";
 import { closeSync, openSync, readFileSync as readFileSync4 } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { connect as connect2 } from "node:net";
 
 // packages/daemon/src/config.ts
 import { createHash as createHash2 } from "node:crypto";
@@ -701,6 +701,17 @@ async function checkedOutAt(root, commit, path) {
   const written = await tryGit(root, ["cat-file", "--filters", `${commit}:${path}`]);
   return written?.split("\n").length === stored.split("\n").length ? written.replace(/\r\n/g, "\n") : stored;
 }
+var mergeAttributes = /* @__PURE__ */ new Map();
+async function mergeAttribute(root, path) {
+  const state = path.split("/").map((_, i, parts) => {
+    const stat = statSync2(join2(root, ...parts.slice(0, i), ".gitattributes"), { throwIfNoEntry: false });
+    return stat ? `${stat.mtimeMs}:${stat.size}` : "";
+  }).join("|");
+  const key2 = `${root}|${path}`;
+  let known = mergeAttributes.get(key2);
+  if (known?.state !== state) mergeAttributes.set(key2, known = { state, value: tryGit(root, ["check-attr", "-z", "merge", "--", path]).then((out) => out?.split("\0")[2] ?? "") });
+  return known.value;
+}
 async function fileSteps(root, from, to, path, most = 50) {
   const log = await tryGit(root, ["--literal-pathspecs", "log", "--first-parent", "--reverse", "-n", String(most), "--format=%H", `${from}..${to}`, "--", path]);
   const commits = (log ?? "").split("\n").filter(Boolean);
@@ -1083,7 +1094,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+5e43eb1034" : "dev";
+var BUILD = true ? "1.4.1+fc32a10044" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1094,7 +1105,7 @@ function env(...names) {
 var option = (key2) => env(`CLAUDE_PLUGIN_OPTION_${key2.toUpperCase()}`, `CLAUDE_PLUGIN_OPTION_${key2}`);
 function readJson(path) {
   try {
-    const parsed = JSON.parse(readFileSync3(path, "utf8"));
+    const parsed = JSON.parse(readFileSync3(path, "utf8").replace(/^\uFEFF/, ""));
     return typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch (error) {
     return error.code === "ENOENT" ? {} : null;
@@ -1164,35 +1175,31 @@ function readState(repo) {
 }
 function request(state, method, path, body, timeoutMs) {
   return new Promise((resolve5, reject) => {
-    const payload = body === void 0 ? void 0 : JSON.stringify(body);
-    const req = httpRequest(
-      {
-        host: "127.0.0.1",
-        port: state.port,
-        method,
-        path,
-        timeout: timeoutMs,
-        headers: {
-          "x-coop-secret": state.secret,
-          ...payload ? { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } : {}
-        }
-      },
-      (res) => {
-        const chunks = [];
-        res.on("data", (chunk) => chunks.push(chunk));
-        res.on("end", () => {
-          if (res.statusCode !== 200) return reject(new Error(`daemon answered ${res.statusCode}`));
-          try {
-            resolve5(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-          } catch (error) {
-            reject(error);
-          }
-        });
+    const payload = body === void 0 ? "" : JSON.stringify(body);
+    const socket = connect2({ host: "127.0.0.1", port: state.port, timeout: timeoutMs });
+    const chunks = [];
+    socket.on("data", (chunk) => chunks.push(chunk));
+    socket.on("end", () => {
+      const answer = Buffer.concat(chunks).toString("utf8");
+      const status3 = /^HTTP\/1\.\d (\d+)/.exec(answer)?.[1];
+      if (status3 !== "200") return reject(new Error(`daemon answered ${status3 ?? "nothing"}`));
+      try {
+        resolve5(JSON.parse(answer.slice(answer.indexOf("\r\n\r\n"))));
+      } catch (error) {
+        reject(error);
       }
+    });
+    socket.on("timeout", () => socket.destroy(new Error("daemon timed out")));
+    socket.on("error", reject);
+    socket.write(
+      `${method} ${path} HTTP/1.0\r
+host: 127.0.0.1:${state.port}\r
+x-coop-secret: ${state.secret}\r
+content-type: application/json\r
+content-length: ${Buffer.byteLength(payload)}\r
+\r
+${payload}`
     );
-    req.on("timeout", () => req.destroy(new Error("daemon timed out")));
-    req.on("error", reject);
-    req.end(payload);
   });
 }
 var ORIGINS = ["start", "hook", "command"];
@@ -1301,9 +1308,9 @@ function symbolsAt(info, ranges, limit = 24) {
 }
 
 // packages/daemon/src/daemon.ts
+import { isUtf8 } from "node:buffer";
 import { createHash as createHash5, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync as existsSync3, lstatSync as lstatSync2, readFileSync as readFileSync7, rmSync as rmSync4, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
-import { createServer } from "node:http";
 import { basename as basename2, dirname as dirname3, extname, join as join9 } from "node:path";
 
 // packages/graph/src/resolve.ts
@@ -1358,7 +1365,7 @@ function pythonModule(name) {
   const [, dots = "", rest = ""] = /^(\.*)(.*)$/.exec(name.replace(/[\s\\]/g, "")) ?? [];
   return (dots.length > 1 ? "../".repeat(dots.length - 1) : dots && "./") + rest.replaceAll(".", "/");
 }
-function resolveAmong(from, specifier, candidates, aliases) {
+function resolveAmong(from, specifier, candidates, aliases, known = candidates) {
   if (from.endsWith(".go")) return goPackage(from, specifier, aliases.modules);
   if (from.endsWith(".rs")) return rustModule(from, specifier, candidates, aliases.crates);
   if (byNamespace(from)) return null;
@@ -1367,16 +1374,25 @@ function resolveAmong(from, specifier, candidates, aliases) {
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
     bases.push(posix.join(posix.dirname(from), specifier));
   } else if (python) {
-    bases.push(specifier, `src/${specifier}`, posix.join(posix.dirname(from), specifier));
+    const own = posix.dirname(from);
+    const dirs = ["."];
+    for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
+    if (dirs[0] === own) dirs.push(dirs.shift());
+    bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, "src", specifier)]));
   } else {
-    aliases = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
-    for (const alias of aliases.paths) {
-      if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
-      if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
-      const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
-      for (const target of alias.targets) bases.push(posix.normalize(target.replace("*", star)));
-    }
-    if (aliases.baseUrl !== null) bases.push(posix.join(aliases.baseUrl, specifier));
+    const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
+    const follow = (among) => {
+      for (const alias of among) {
+        if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
+        if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
+        const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
+        for (const target of alias.targets) bases.push(posix.normalize(target.replace("*", star)));
+      }
+    };
+    follow(paths);
+    if (baseUrl !== null) bases.push(posix.join(baseUrl, specifier));
+    const name = /^(@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? "";
+    if (aliases.packages && Object.hasOwn(aliases.packages, name)) follow(aliases.packages[name]);
   }
   for (const base of bases) {
     const clean = posix.normalize(base).replace(/^\.\//, "").replace(/\/$/, "");
@@ -1404,7 +1420,7 @@ import { existsSync as existsSync2, readFileSync as readFileSync5, readdirSync, 
 import { join as join5, posix as posix2 } from "node:path";
 
 // packages/daemon/src/merge.ts
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync as mkdirSync2, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join4 } from "node:path";
 var MARKER = 15;
@@ -1478,29 +1494,37 @@ process.on("exit", () => {
     }
   }
 });
+var aligned = ["--diff-algorithm=histogram"];
 function mergeTexts(mine, base, theirs, flags = []) {
+  mkdirSync2(tmpdir(), { recursive: true });
   const dir = mkdtempSync(join4(tmpdir(), "coop-merge-"));
   underWay.add(dir);
   const files = ["mine", "base", "theirs"].map((name) => join4(dir, name));
   [mine, base, theirs].forEach((text2, i) => writeFileSync(files[i], text2, { mode: 384 }));
   return new Promise((resolve5, reject) => {
-    runGit(["merge-file", "-p", ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
+    const merge = (how) => runGit(["-c", "merge.conflictStyle=merge", "merge-file", "-p", ...how, ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
+      if (error?.code === 129 && how.length) return merge(aligned = []);
       rmSync(dir, { recursive: true, force: true });
       underWay.delete(dir);
       const status3 = error ? typeof error.code === "number" ? error.code : -1 : 0;
       if (status3 < 0 || status3 > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
       else resolve5({ conflicts: status3, merged: stdout });
     });
+    merge(aligned);
   });
 }
-async function trialMerge(mine, base, theirs) {
+async function trialMerge(mine, base, theirs, driver = "") {
   if ([mine, base, theirs].some((text2) => text2?.includes("\r\n"))) {
     [mine, base, theirs] = [mine, base, theirs].map((text2) => text2?.replace(/\r\n/g, "\n") ?? null);
   }
   if (mine === theirs || mine === base || theirs === base) return { conflicts: [] };
   if (mine === null) return { conflicts: [], whole: "deleted-here" };
   if (theirs === null) return { conflicts: [], whole: "deleted-there" };
-  const { conflicts, merged } = await mergeTexts(mine, base ?? "", theirs);
+  if (driver === "unset" || driver === "binary") {
+    const [ours, other] = [mine, theirs].map((text2) => text2.replace(/\n$/, "").split("\n"));
+    return { conflicts: [{ lines: [1, ours.length], ours, theirs: other }] };
+  }
+  const { conflicts, merged } = await mergeTexts(mine, base ?? "", theirs, driver === "union" ? ["--union"] : []);
   return conflicts === 0 ? { conflicts: [], merged } : { conflicts: parseMerged(merged, mine) };
 }
 function keeps(side, base) {
@@ -1539,7 +1563,8 @@ function parseCollision(merged) {
 }
 async function collision(mine, base, theirs) {
   const [a, b, c] = [mine, base, theirs].map((text2) => text2.replace(/\r\n/g, "\n"));
-  return parseCollision((await mergeTexts(a, b, c, ["--diff3"])).merged);
+  const { conflicts, merged } = await mergeTexts(a, b, c, ["--diff3"]);
+  return conflicts ? parseCollision(merged) : "mine";
 }
 
 // packages/daemon/src/codegraph.ts
@@ -1586,28 +1611,52 @@ function readOptions(root, file, depth = 0) {
   const options = config.compilerOptions ?? {};
   if (typeof options.baseUrl === "string") merged.baseUrl = posix2.join(dir, options.baseUrl.replace(/\\/g, "/"));
   if (options.paths && typeof options.paths === "object") Object.assign(merged, { paths: options.paths, pathsDir: dir });
+  merged.references = [config.references].flat().flatMap((item) => typeof item?.path === "string" ? posix2.join(dir, item.path) : []);
   return merged;
 }
+function aliasOf(pattern, targets) {
+  const star = pattern.indexOf("*");
+  return { prefix: star < 0 ? pattern : pattern.slice(0, star), suffix: star < 0 ? "" : pattern.slice(star + 1), exact: star < 0, targets };
+}
 function aliasesIn(root, dir) {
+  const says = (options) => options.paths !== void 0 || options.baseUrl !== void 0;
   for (const name of ["tsconfig.json", "jsconfig.json"]) {
     try {
-      const options = readOptions(root, posix2.join(dir, name));
+      let options = readOptions(root, posix2.join(dir, name));
+      for (const file of says(options) ? [] : options.references ?? []) {
+        if (!file.endsWith(".json") || posix2.dirname(file) !== posix2.normalize(dir) || !existsSync2(join5(root, file))) continue;
+        const beside = readOptions(root, file);
+        if (!says(beside)) continue;
+        options = beside;
+        break;
+      }
       const paths = [];
       for (const [pattern, targets] of Object.entries(options.paths ?? {})) {
         if (!Array.isArray(targets)) continue;
-        const star = pattern.indexOf("*");
-        paths.push({
-          prefix: star < 0 ? pattern : pattern.slice(0, star),
-          suffix: star < 0 ? "" : pattern.slice(star + 1),
-          exact: star < 0,
-          targets: targets.filter((t) => typeof t === "string").map((t) => posix2.join(options.baseUrl ?? options.pathsDir ?? ".", t.replace(/\\/g, "/")))
-        });
+        paths.push(aliasOf(pattern, targets.filter((t) => typeof t === "string").map((t) => posix2.join(options.baseUrl ?? options.pathsDir ?? ".", t.replace(/\\/g, "/")))));
       }
       return { baseUrl: options.baseUrl ?? null, paths };
     } catch {
     }
   }
   return null;
+}
+function packages(root, files) {
+  const found = {};
+  for (const file of files.filter((file2) => /\/package\.json$/.test(file2)).sort((a, b) => a.split("/").length - b.split("/").length)) {
+    let config = null;
+    try {
+      config = JSON.parse(readFileSync5(join5(root, file), "utf8"));
+    } catch {
+    }
+    const name = config?.name;
+    if (!config || typeof name !== "string" || !name || Object.hasOwn(found, name)) continue;
+    const targets = (value) => typeof value === "string" ? [posix2.join(posix2.dirname(file), value)] : value && typeof value === "object" ? Object.values(value).flatMap(targets) : [];
+    const { exports } = config;
+    const parts = exports && typeof exports === "object" && Object.keys(exports).some((key2) => key2.startsWith(".")) ? Object.entries(exports) : [[".", exports]];
+    found[name] = [...parts.map(([key2, value]) => aliasOf(posix2.join(name, key2), targets(value))), aliasOf(name, targets([config.types, config.main, "src/index", "index"])), aliasOf(`${name}/*`, targets(["*", "src/*"]))];
+  }
+  return found;
 }
 function goModules(root, files) {
   const read = (file) => {
@@ -1666,7 +1715,7 @@ function loadAliases(root, files = []) {
     if (aliases) nested.push([dir, aliases]);
   }
   const rust = crates(root, files);
-  return { ...aliasesIn(root, ".") ?? { baseUrl: null, paths: [] }, nested, modules: goModules(root, files), ...rust.length && { crates: rust } };
+  return { ...aliasesIn(root, ".") ?? { baseUrl: null, paths: [] }, nested, packages: packages(root, files), modules: goModules(root, files), ...rust.length && { crates: rust } };
 }
 var TRAIT_NAMES = new Set("default clone clone_from clone_into eq ne lt le gt ge cmp max min clamp partial_cmp hash fmt type_id borrow_mut from into try_from try_into from_str to_string to_owned as_ref as_mut borrow deref deref_mut drop next into_iter from_iter index add sub mul div neg not serialize deserialize source description".split(" "));
 var PLAIN_TRAITS = /^(Default|Clone|Copy|(Partial)?(Eq|Ord)|Hash|Debug|Display|(Try)?(From|Into)|FromStr|ToString|ToOwned|As(Ref|Mut)|Borrow(Mut)?|Deref(Mut)?|Drop|Index(Mut)?|(Add|Sub|Mul|Div|Rem|Bit(And|Or|Xor)|Sh[lr])(Assign)?|Neg|Not|FromIterator|IntoIterator|Extend|Sum|Product|Send|Sync|Unpin|Error|Serialize|Deserialize)$/;
@@ -2178,16 +2227,13 @@ var LocalGraph = class _LocalGraph {
   lost(path, text2, gone) {
     const found = /* @__PURE__ */ new Set();
     if (!gone.size) return found;
-    const dir = posix2.dirname(path);
-    const inPackage = path.endsWith(".py") && this.graph.resolve("x.py", dir) === `${dir}/__init__.py`;
     for (const { from, names } of this.inspect(path, text2, "imports")?.modules ?? []) {
-      const at = inPackage && !from.startsWith(".") ? "x.py" : path;
-      const now = this.graph.resolve(at, from);
-      const whole = now ? null : this.graph.resolve(at, from, gone);
+      const now = this.graph.resolve(path, from);
+      const whole = now ? null : this.graph.resolve(path, from, gone);
       if (whole && !names.length) found.add(whole);
       for (const name of names) {
-        if (this.graph.resolve(at, `${from}/${name}`)) continue;
-        const source = this.graph.resolve(at, `${from}/${name}`, gone) ?? whole;
+        if (this.graph.resolve(path, `${from}/${name}`)) continue;
+        const source = this.graph.resolve(path, `${from}/${name}`, gone) ?? whole;
         if (source && !(now && this.mayExport(now, name))) found.add(source);
       }
     }
@@ -2373,15 +2419,16 @@ var LocalGraph = class _LocalGraph {
     return ordered.slice(0, LIMITS.maxSymbols);
   }
   /**
-   * Which declarations an Edit is about to touch, found by locating the text it
-   * replaces in the file as it is now. Null when that cannot be told (a whole-file
-   * Write, a notebook, text that is not there): the whole file is then assumed.
+   * Which declarations an edit is about to touch: where the text an Edit replaces is in the
+   * file as it is now, or what a Write leaves different in it. Null when that cannot be told
+   * (a notebook, a text that is not there or not known): the whole file is then assumed.
    */
   editTargets(tool, input, path) {
     if (!this.supported(path)) return null;
     const edits = tool === "Edit" ? [{ old: input.old_string, all: input.replace_all }] : tool === "MultiEdit" && Array.isArray(input.edits) ? input.edits.map((edit) => ({ old: edit?.old_string, all: edit?.replace_all })) : [];
     const known = Array.isArray(input.lines) ? input.lines : [];
-    if (edits.length === 0 && known.length === 0) return null;
+    const content = tool === "Write" && known.length === 0 ? input.content : void 0;
+    if (edits.length === 0 && known.length === 0 && typeof content !== "string") return null;
     let text2;
     try {
       text2 = readFileSync5(join5(this.repo.root, path), "utf8");
@@ -2413,7 +2460,19 @@ var LocalGraph = class _LocalGraph {
         at = text2.indexOf(old, at + old.length);
       }
     }
-    return symbolsAt(info, ranges, LIMITS.maxSymbols);
+    if (typeof content === "string") {
+      const old = text2.replace(/\r\n/g, "\n").split("\n");
+      const next = content.replace(/\r\n/g, "\n").split("\n");
+      const most = Math.min(old.length, next.length);
+      let start = 0;
+      while (start < most && old[start] === next[start]) start++;
+      let end = 0;
+      while (end < most - start && old.at(-1 - end) === next.at(-1 - end)) end++;
+      if (start + end === 0 || start === old.length && start === next.length) return null;
+      const last = old.length - end;
+      ranges.push(last > start ? [start + 1, last] : [Math.max(start, 1), Math.max(start, 1)]);
+    }
+    return symbolsAt(info, ranges, Infinity);
   }
   /** What the symbols being edited use and are used by. With no known targets: every top-level declaration of the file. */
   relations(path, targets) {
@@ -2448,12 +2507,13 @@ var LocalGraph = class _LocalGraph {
 };
 
 // packages/daemon/src/delta.ts
-import { mkdtempSync as mkdtempSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join6 } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 var linesOf = (text2) => text2.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 async function changesBetween(before, after) {
+  mkdirSync3(tmpdir2(), { recursive: true });
   const dir = mkdtempSync2(join6(tmpdir2(), "coop-delta-"));
   try {
     writeFileSync2(join6(dir, "before"), before, { mode: 384 });
@@ -2496,18 +2556,18 @@ function unpack(base, packed) {
 
 // packages/daemon/src/stack.ts
 import { createHash as createHash4 } from "node:crypto";
-import { mkdirSync as mkdirSync3, readFileSync as readFileSync6, readdirSync as readdirSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { mkdirSync as mkdirSync5, readFileSync as readFileSync6, readdirSync as readdirSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join8, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
-import { accessSync, chmodSync as chmodSync2, constants, linkSync, lstatSync, mkdirSync as mkdirSync2, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync3, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { accessSync, chmodSync as chmodSync2, constants, linkSync, lstatSync, mkdirSync as mkdirSync4, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync3, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname2, join as join7, relative as relative2 } from "node:path";
 function writeBatch(root, files, log) {
   const cleanup = [];
   const ensureDirectory = (dir, mode) => {
     if (lstatSync(dir, { throwIfNoEntry: false })) return;
     ensureDirectory(dirname2(dir), mode);
-    mkdirSync2(dir, { mode });
+    mkdirSync4(dir, { mode });
     cleanup.push((rollback) => {
       if (rollback) rmdirSync(dir);
     });
@@ -3262,7 +3322,7 @@ var Stack = class {
     if (changes) {
       if (!changes.some((change) => change.file === file)) changes.push({ file, text: text2, mode: 384 });
     } else {
-      mkdirSync3(this.snapshots, { recursive: true, mode: 448 });
+      mkdirSync5(this.snapshots, { recursive: true, mode: 448 });
       writeFileSync4(file, text2, { mode: 384 });
     }
     return hash;
@@ -3535,10 +3595,10 @@ function goNeeds(path, text2, lights, aliases) {
 }
 function typeNeeds(path, text2, lights) {
   const words = new Set(text2.match(/[\p{L}_][\p{L}\p{N}_]*/gu));
-  const packages = path.endsWith(".java") ? [...text2.matchAll(/^[ \t]*(?:package|import(?:[ \t]+static)?)[ \t]+([\p{L}\p{N}_.]+)/gmu)].map((match) => `/${match[1].replace(new RegExp("\\.(\\p{Lu}.*)?$", "u"), "").replaceAll(".", "/")}`) : null;
+  const packages2 = path.endsWith(".java") ? [...text2.matchAll(/^[ \t]*(?:package|import(?:[ \t]+static)?)[ \t]+([\p{L}\p{N}_.]+)/gmu)].map((match) => `/${match[1].replace(new RegExp("\\.(\\p{Lu}.*)?$", "u"), "").replaceAll(".", "/")}`) : null;
   return lights.filter((light) => {
     if (light.kind !== "edit" || light.path === path || posix3.extname(light.path) !== posix3.extname(path)) return false;
-    if (packages && !packages.some((folder) => `/${posix3.dirname(light.path)}`.endsWith(folder))) return false;
+    if (packages2 && !packages2.some((folder) => `/${posix3.dirname(light.path)}`.endsWith(folder))) return false;
     return [posix3.basename(light.path).split(".", 1)[0], ...(light.symbols ?? []).map(rootSymbol)].some((name) => words.has(name));
   }).map((light) => light.path);
 }
@@ -3906,7 +3966,7 @@ async function runDaemon(repo, origin) {
   let graphSyncedAt = 0;
   let planVersion = 0;
   let lastPlanPublished = "";
-  let lastActivity = Date.now();
+  let idleMinutes = 0;
   const serverNow = () => Date.now() + clockOffset;
   const memoryPath = join9(stateDir(repo), "memory.json");
   const remember = () => {
@@ -3973,8 +4033,8 @@ async function runDaemon(repo, origin) {
     if (relay.send({ t: "presence", ...update, version: ++version })) lastPublished = body;
   };
   const publishPlan = () => {
-    if (!relay?.connected || !config?.sharePlan) return;
-    const update = ownPlan ? { title: ownPlan.title || (ownPlan.tasks.length ? "Task list" : ""), text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : { title: "", text: "", tasks: [], nodes: [] };
+    if (!relay?.connected) return;
+    const update = ownPlan && config?.sharePlan ? { title: ownPlan.title || (ownPlan.tasks.length ? "Task list" : ""), text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : { title: "", text: "", tasks: [], nodes: [] };
     const body = JSON.stringify(update);
     if (body === lastPlanPublished) return;
     if (relay.send({ t: "plan", ...update, version: ++planVersion })) lastPlanPublished = body;
@@ -4417,7 +4477,13 @@ ${state2}`;
     if (symbol && code?.isSupported(resolved)) return { error: `${resolved} declares nothing called "${symbol}"` };
     return { node: nodeId(resolved, symbol) };
   };
+  const tooLong = (value, max) => {
+    const { length } = text(value, Infinity);
+    return length > max ? `the text is ${length} characters, the most is ${max}: shorten it` : void 0;
+  };
   const recordDecision = async (query, text2) => {
+    const long = tooLong(text2, LIMITS.maxDecisionLength);
+    if (long) return { ok: false, error: long };
     const body = text2.trim();
     if (!body) return { ok: false, error: "say what was decided" };
     const { node, error } = await resolveNode(query);
@@ -4499,6 +4565,8 @@ ${state2}`;
     return report;
   };
   const sendNote = (to, text2, about) => {
+    const long = tooLong(text2, LIMITS.maxNoteLength);
+    if (long) return Promise.resolve({ ok: false, online: 0, error: long });
     if (!relay?.connected) return Promise.resolve({ ok: false, online: 0, error: "not connected to the relay" });
     const id = randomBytes(9).toString("hex");
     return new Promise((resolve5) => {
@@ -4802,8 +4870,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!stat.isFile()) return { error: "not a regular file" };
       if (!isInside(path)) return { error: "behind a linked folder" };
       if (stat.size > (isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxCodeBytes)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
-      const text2 = readFileSync7(full, "utf8");
-      return text2.includes("\0") ? { error: "a binary file" } : { text: text2 };
+      const bytes = readFileSync7(full);
+      return bytes.includes(0) || !isUtf8(bytes) ? { error: "a binary file" } : { text: bytes.toString("utf8") };
     } catch (error) {
       const code2 = error.code;
       return code2 === "ENOENT" || code2 === "ENOTDIR" ? hidden.get(path)?.includes("\0") ? { error: "a binary file" } : { text: hidden.get(path) ?? null } : { error: "not readable" };
@@ -4827,7 +4895,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (await isUnmerged(repo.root, request2.path)) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = await (request2.want === "adopt" ? baseCommit(repo.root) : freshCommits()) ?? "";
     const before = base ? await fileAt(repo.root, base, request2.path) : null;
-    const sent = disk.text !== null && disk.text.length > LIMITS.maxCodeBytes && lineEnds(disk.text) === "crlf" ? toLf(disk.text) : disk.text;
+    const converted = disk.text !== null && lineEnds(disk.text) === "crlf" && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ["config", "core.autocrlf"])).stdout.trim()) : lineEnds(before) !== "crlf");
+    const sent = converted ? toLf(disk.text) : disk.text;
     const status3 = disk.text === null ? "deleted" : before === null ? "added" : "modified";
     const whole = async (text2, under = []) => {
       const bytes = Buffer.byteLength(text2);
@@ -5133,8 +5202,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return both.conflicts ? { base, theirs: text2 } : { base: below, theirs: both.merged };
   };
   const tryMerge = async (path, mine, theirs, peer, start = startOf(path)) => {
-    const sides = await sidesOf(path, theirs, peer, start);
-    return trialMerge(mine, sides.base, sides.theirs);
+    const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
+    return trialMerge(mine, sides.base, sides.theirs, driver);
   };
   const conflictCount = (trial) => trial.whole ? 1 : trial.conflicts.length;
   const located = (path, conflicts) => {
@@ -5789,6 +5858,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       for (const [path, { reply: reply2, because }] of got) {
         const mine = readOwn(path);
         if ("error" in mine) return fail(`your ${path} is ${mine.error}`, who3);
+        const flags = await mergeAttribute(repo.root, path) === "union" ? ["--union"] : [];
         const atFork = await adoptionFile(fork, path);
         const ancestor = common === fork ? atFork : await adoptionFile(common, path);
         if (atFork === void 0 || ancestor === void 0) return fail(`cannot read the base of ${path}: ${await fetchMain(repo.root)} and try again`, who3);
@@ -5805,12 +5875,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (atFork !== ancestor && atFork !== null && ancestor !== null) {
           for (const [i, version2] of under.entries()) {
             if (version2 === GONE || version2 === atFork) continue;
-            const aligned = await mergeFile(atFork, ancestor, version2);
-            if (aligned.conflicts) {
-              conflicts.push({ path, count: aligned.conflicts, upstream: true });
+            const aligned2 = await mergeFile(atFork, ancestor, version2, flags);
+            if (aligned2.conflicts) {
+              conflicts.push({ path, count: aligned2.conflicts, upstream: true });
               break;
             }
-            under[i] = aligned.merged;
+            under[i] = aligned2.merged;
           }
           if (conflicts.some((conflict) => conflict.path === path)) continue;
         }
@@ -5833,12 +5903,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
             conflicts.push({ path, count: 1, upstream: true });
             continue;
           }
-          const aligned = await mergeFile(atFork, ancestor, reply2.text);
-          if (aligned.conflicts) {
-            conflicts.push({ path, count: aligned.conflicts, upstream: true });
+          const aligned2 = await mergeFile(atFork, ancestor, reply2.text, flags);
+          if (aligned2.conflicts) {
+            conflicts.push({ path, count: aligned2.conflicts, upstream: true });
             continue;
           }
-          onFork = aligned.merged;
+          onFork = aligned2.merged;
         }
         const entry = { path, original: mine.text, snapshot: reply2.text, onFork, under, added: atFork === null, because };
         if (mine.text === onFork) writes.push({ ...entry, text: null, state: "same" });
@@ -5846,7 +5916,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         else if (mine.text === null) writes.push({ ...entry, text: null, state: "gone", beside: true });
         else if (base === onFork) writes.push({ ...entry, text: null, state: "kept" });
         else {
-          const merged = await mergeFile(mine.text, base ?? "", onFork);
+          const merged = await mergeFile(mine.text, base ?? "", onFork, flags);
           if (merged.conflicts > 0 && /(^|\/)go\.sum$/.test(path)) writes.push({ ...entry, text: (await mergeFile(mine.text, base ?? "", onFork, ["--union"])).merged, state: "merged" });
           else if (merged.conflicts > 0 && isLockFile(path)) writes.push({ ...entry, text: onFork, state: "replaced" });
           else if (merged.conflicts > 0) conflicts.push({ path, count: merged.conflicts });
@@ -6214,7 +6284,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     ...link(),
     now: serverNow(),
     own: own.lights,
-    ownPlan: ownPlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
+    ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
     peers: [...peers.values()],
     plans: [...plans.values()],
     notes: noteHistory,
@@ -6346,6 +6416,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     });
     return joining;
   };
+  const { createServer } = await import("node:http");
   const http = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const route = `${req.method} ${url.pathname}`;
@@ -6374,7 +6445,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       res.writeHead(403).end();
       return;
     }
-    lastActivity = Date.now();
+    if (key3 === secret) idleMinutes = 0;
     void (async () => {
       try {
         if (route === "GET /ping") reply(res, { ok: true, build: BUILD, settings: settings2, origin });
@@ -6473,7 +6544,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   setInterval(() => {
     const owner = readState(repo);
     if (owner?.pid !== process.pid) shutdown(true);
-    else if (Date.now() - lastActivity > IDLE_EXIT_MS) shutdown();
+    else if (++idleMinutes > IDLE_EXIT_MS / 6e4) shutdown();
   }, 6e4);
 }
 
@@ -6585,6 +6656,12 @@ function translate(input, cwd) {
   const before = input.hook_event_name === "PreToolUse";
   const calls = [];
   const write = (path, rest) => calls.push({ tool_name: "Write", tool_input: { file_path: resolve3(cwd, path), ...rest } });
+  const named = () => {
+    if (input.tool_input?.loose !== true || typeof patch !== "string") return [];
+    calls.length = 0;
+    for (const [, path = ""] of patch.matchAll(/^[ \t]*\*\*\* (?:(?:Add|Delete|Update) File|Move to): *(\S.*)$/gm)) write(path.trim(), {});
+    return calls;
+  };
   for (const hunk of hunks ?? []) {
     if (hunk.kind === "add") write(hunk.path, { content: hunk.content });
     else if (hunk.kind === "delete") write(hunk.path, { content: null });
@@ -6595,7 +6672,7 @@ function translate(input, cwd) {
           result = applyChunks(readFileSync8(resolve3(cwd, hunk.path), "utf8"), hunk.chunks);
         } catch {
         }
-        if (!result) return [];
+        if (!result) return named();
       }
       if (hunk.to) {
         write(hunk.path, { content: null });
@@ -6603,7 +6680,7 @@ function translate(input, cwd) {
       } else write(hunk.path, { ...result });
     }
   }
-  return calls;
+  return calls.length ? calls : named();
 }
 var CURSOR_EVENTS = {
   sessionStart: "SessionStart",
@@ -6690,7 +6767,7 @@ function fromCline(input) {
   const from = { ...input, agent: "copilot" };
   const call = input.tool_input ?? {};
   const as = (tool, toolInput) => ({ ...from, tool_name: tool, tool_input: toolInput });
-  if (input.tool_name === "apply_patch") return as("apply_patch", { command: typeof call === "string" ? call : call.input });
+  if (input.tool_name === "apply_patch") return as("apply_patch", { command: typeof call === "string" ? call : call.input, loose: true });
   if (typeof call === "string" || typeof call.path !== "string") return from;
   const { path, old_text: old, new_text: text2, insert_line: line } = call;
   if (input.tool_name === "read_files") return as("Read", { file_path: path });
@@ -6827,6 +6904,9 @@ This checkout:
   coop stop                         Stop the background daemon
   coop version
 
+A file is named from the root of the repository or, in a subfolder, from there when it has that file.
+--help after any command prints this, and does nothing else.
+
 Used by the plugin (not by hand):
   coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp and Cline: reads the hook JSON on stdin
   coop daemon --root <dir>
@@ -6844,6 +6924,43 @@ function readStdin() {
     process.stdin.on("end", () => done(Buffer.concat(chunks).toString("utf8")));
     process.stdin.on("error", () => done(""));
   });
+}
+function parseArgs(args, valued, plain2 = []) {
+  const flags = /* @__PURE__ */ new Map();
+  const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("-")) {
+      rest.push(arg);
+      continue;
+    }
+    const [, name = "", given] = /^([^=]*)(?:=(.*))?$/s.exec(arg) ?? [];
+    if (valued.includes(name)) {
+      const value = given ?? args[++i];
+      if (!value || given === void 0 && value.startsWith("--")) throw new Error(`${name} needs a value (see coop help)`);
+      flags.set(name, value);
+    } else if (!plain2.includes(name)) throw new Error(`unknown option ${name} (see coop help)`);
+    else if (given !== void 0) throw new Error(`${name} takes no value (see coop help)`);
+    else flags.set(name, "true");
+  }
+  return { flags, rest };
+}
+async function nodeHere(typed) {
+  const hash = typed.indexOf("#");
+  const [path, symbol] = hash < 0 ? [typed, ""] : [typed.slice(0, hash), typed.slice(hash)];
+  const repo = findRepo(process.cwd());
+  if (!repo) return typed;
+  if (isAbsolute2(path)) {
+    const inside2 = repoRelative(repo, path);
+    if (!inside2) throw new Error(`${path} is not a file of this checkout (${repo.root})`);
+    return inside2 + symbol;
+  }
+  if (!/[/.]/.test(path) || realPath(".") === repo.root) return typed;
+  const inside = repoRelative(repo, path);
+  if (!inside) return typed;
+  if (existsSync4(path)) return inside + symbol;
+  const { own, peers } = await board();
+  return [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === inside) ? inside + symbol : typed;
 }
 function trace(input, output) {
   const file = process.env.COOP_TRACE;
@@ -6877,6 +6994,7 @@ async function hook(eventFromArgv) {
     const { tool_name: tool = "", tool_input: call } = input.calls?.[0] ?? input;
     const raw = call?.file_path ?? call?.notebook_path;
     const file = typeof raw === "string" ? isAbsolute2(raw) ? raw : resolve4(cwd, raw) : null;
+    if (file && call?.file_path !== void 0) call.file_path = file;
     const home = findRepo(cwd);
     repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
     if (!repo) return;
@@ -6955,9 +7073,10 @@ function lightLines(lights, now) {
   if (lights.length > shown.length) lines.push(`  ... and ${lights.length - shown.length} more`);
   return lines;
 }
-async function who2(json) {
+async function who2(args) {
+  const { flags } = parseArgs(args, [], ["--json"]);
   const r = await board();
-  if (json) {
+  if (flags.has("--json")) {
     console.log(JSON.stringify(r, null, 2));
     return;
   }
@@ -6992,8 +7111,8 @@ function planLines(heading, plan2, full) {
   return lines;
 }
 async function plan(args) {
-  const full = args.includes("--full");
-  const user = args.find((a) => !a.startsWith("--"));
+  const { flags, rest: [user] } = parseArgs(args, [], ["--full"]);
+  const full = flags.has("--full");
   const r = await board();
   if (!r.connected) console.log(`coop: ${await connection(r)}`);
   if (!user) {
@@ -7035,12 +7154,12 @@ async function msg(args) {
     return;
   }
   if (action === "send") {
-    const aboutAt = rest.indexOf("--about");
-    const about = aboutAt >= 0 ? rest[aboutAt + 1] ?? "" : "";
-    const words = rest.filter((_, i) => aboutAt < 0 || i !== aboutAt && i !== aboutAt + 1);
-    const [to, ...text2] = words;
+    const at = rest.findIndex((arg) => arg === "--about" || arg.startsWith("--about="));
+    const option2 = at < 0 ? [] : rest.splice(at, rest[at] === "--about" ? 2 : 1);
+    const about = parseArgs(option2, ["--about"]).flags.get("--about") ?? "";
+    const [to, ...text2] = rest;
     if (!to || text2.length === 0) throw new Error("usage: coop msg send <user|@all> <text> [--about <file>]");
-    const result = await request(await daemonHere(), "POST", "/note", { to, text: text2.join(" "), about }, 8e3);
+    const result = await request(await daemonHere(), "POST", "/note", { to, text: text2.join(" "), about: await nodeHere(about) }, 8e3);
     if (!result.ok) throw new Error(`note not sent: ${result.error ?? "unknown error"}`);
     console.log(
       result.online > 0 ? `coop: delivered to ${result.online} online checkout(s). Their agent sees it at its next step; do not wait for an answer.` : `coop: nobody matching "${to}" is online. The note is kept and delivered when they connect; do not wait for an answer.`
@@ -7059,21 +7178,22 @@ function decisionLine(d, now) {
 async function decide(args) {
   const [node, ...words] = args;
   if (!node || words.length === 0) throw new Error("usage: coop decide <file | file#Symbol | Symbol> <what was decided, and why>");
-  const result = await request(await daemonHere(), "POST", "/decide", { node, text: words.join(" ") }, 15e3);
+  const result = await request(await daemonHere(), "POST", "/decide", { node: await nodeHere(node), text: words.join(" ") }, 15e3);
   if (!result.ok) throw new Error(`decision not recorded: ${result.error ?? "unknown error"}`);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
 }
 async function listDecisions(args) {
+  const { flags, rest } = parseArgs(args, [], ["--json"]);
   const daemon = await daemonHere();
-  if (args[0] === "forget") {
-    if (!args[1]) throw new Error("usage: coop decisions forget <id>");
-    const result = await request(daemon, "POST", "/undecide", { id: args[1] }, 15e3);
+  if (rest[0] === "forget") {
+    if (!rest[1]) throw new Error("usage: coop decisions forget <id>");
+    const result = await request(daemon, "POST", "/undecide", { id: rest[1] }, 15e3);
     if (!result.ok) throw new Error(`not withdrawn: ${result.error ?? "unknown error"}`);
     console.log(`coop: withdrawn the decision about ${result.node ?? "that code"}.`);
     return;
   }
-  const json = args.includes("--json");
-  const query = args.filter((arg) => arg !== "--json").join(" ");
+  const json = flags.has("--json");
+  const query = await nodeHere(rest.join(" "));
   const r = await request(daemon, "GET", `/decisions?q=${encodeURIComponent(query)}`, void 0, 2e4);
   if (json) {
     console.log(JSON.stringify(r));
@@ -7094,11 +7214,12 @@ async function listDecisions(args) {
   console.log(lines.join("\n"));
 }
 async function view(args) {
+  const { flags } = parseArgs(args, [], ["--open", "--no-open"]);
   const daemon = await daemonHere();
   const { key: key2 } = await request(daemon, "GET", "/view/key", void 0, 5e3);
   const url = `http://127.0.0.1:${daemon.port}/view#${key2}`;
   console.log(url);
-  const open = args.includes("--open") || process.stdout.isTTY && !args.includes("--no-open");
+  const open = flags.has("--open") || process.stdout.isTTY && !flags.has("--no-open");
   if (!open) return;
   const [command, commandArgs] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
   try {
@@ -7151,8 +7272,9 @@ function graphLines(r) {
   return lines;
 }
 async function graph(args) {
-  const json = args.includes("--json");
-  const query = args.filter((arg) => arg !== "--json").join(" ").trim();
+  const { flags, rest } = parseArgs(args, [], ["--json"]);
+  const json = flags.has("--json");
+  const query = await nodeHere(rest.join(" ").trim());
   if (!query) throw new Error("usage: coop graph <file | file#Symbol | Symbol>");
   const daemon = await daemonHere();
   const ask = () => request(daemon, "GET", `/graph?q=${encodeURIComponent(query)}`, void 0, 1e4);
@@ -7171,23 +7293,12 @@ async function graph(args) {
   }
   console.log(graphLines(report).join("\n"));
 }
-function parseArgs(args, valued) {
-  const flags = /* @__PURE__ */ new Map();
-  const rest = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (valued.includes(arg)) flags.set(arg, args[++i] ?? "");
-    else if (arg.startsWith("--")) flags.set(arg, "true");
-    else rest.push(arg);
-  }
-  return { flags, rest };
-}
 var SHOW_LINES = 300;
 var HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugin option share_code, or "shareCode": true in .coop.json.';
 async function show(args) {
-  const { flags, rest } = parseArgs(args, ["--from"]);
-  const node = rest[0];
-  if (!node) throw new Error("usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]");
+  const { flags, rest } = parseArgs(args, ["--from"], ["--diff", "--all"]);
+  if (!rest[0]) throw new Error("usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]");
+  const node = await nodeHere(rest[0]);
   const r = await request(await daemonHere(), "POST", "/show", { node, from: flags.get("--from") ?? "", diff: flags.has("--diff") }, 12e3);
   if (!r.ok) throw new Error(`${r.error ?? "no answer"}${/code sharing/.test(r.error ?? "") ? `. ${HOW_TO_SHARE}` : ""}`);
   const what = r.symbol ? `\`${r.symbol}\` in ${r.path}` : r.path;
@@ -7203,9 +7314,9 @@ async function show(args) {
   if (r.truncated) console.log("... cut: too large to send whole");
 }
 async function mergeCheck(args) {
-  const { flags, rest } = parseArgs(args, ["--from"]);
+  const { flags, rest } = parseArgs(args, ["--from"], ["--json"]);
   const json = flags.has("--json");
-  const r = await request(await daemonHere(), "POST", "/merge-check", { path: rest[0] ?? "", from: flags.get("--from") ?? "" }, 9e4);
+  const r = await request(await daemonHere(), "POST", "/merge-check", { path: await nodeHere(rest[0] ?? ""), from: flags.get("--from") ?? "" }, 9e4);
   if (json) {
     console.log(JSON.stringify(r));
     if (r.error) process.exitCode = 1;
@@ -7254,7 +7365,9 @@ var ADOPT_STATE = {
 var fetchHere = async () => fetchMain(findRepo(process.cwd())?.root ?? ".");
 var afterTheirs = async () => `commit, ${await fetchHere()}, coop restack`;
 async function adopt(args) {
-  const { flags, rest } = parseArgs(args, ["--from"]);
+  const { flags, rest: typed } = parseArgs(args, ["--from"], ["--all", "--drop", "--no-deps", "--json"]);
+  const rest = [];
+  for (const path of typed) rest.push(await nodeHere(path));
   const usage = "usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all";
   if (flags.has("--drop")) {
     if (rest.length === 0 && !flags.has("--all")) throw new Error(usage);
@@ -7326,7 +7439,7 @@ async function adopt(args) {
   console.log(lines.join("\n"));
 }
 async function diff(args) {
-  const stat = args.includes("--stat");
+  const stat = parseArgs(args, [], ["--stat"]).flags.has("--stat");
   const r = await request(await daemonHere(), "GET", `/diff${stat ? "?stat=1" : ""}`, void 0, 3e4);
   if (!r.ok) throw new Error(r.error ?? "no answer");
   const on = r.builtOn ? `, without ${r.builtOn.user}'s unmerged work it is built on (${count(r.builtOn.files, "file")} of theirs: coop stack)` : " against main";
@@ -7336,8 +7449,9 @@ async function diff(args) {
 ${r.added.map((path) => `  ${path}`).join("\n")}`);
 }
 async function stackShow(args) {
+  const { flags } = parseArgs(args, [], ["--json"]);
   const r = await request(await daemonHere(), "GET", "/stack", void 0, 2e4);
-  if (args.includes("--json")) {
+  if (flags.has("--json")) {
     console.log(JSON.stringify(r, null, 2));
     return;
   }
@@ -7366,7 +7480,7 @@ async function stackShow(args) {
   console.log(lines.join("\n"));
 }
 async function restack(args) {
-  const { flags, rest } = parseArgs(args, ["--onto"]);
+  const { flags, rest } = parseArgs(args, ["--onto"], ["--landed", "--json"]);
   const r = await request(await daemonHere(), "POST", "/restack", { onto: flags.get("--onto") ?? "", landed: flags.has("--landed"), whose: flags.has("--landed") ? rest[0] ?? "" : "" }, 15e4);
   if (flags.has("--json")) {
     console.log(JSON.stringify(r));
@@ -7438,7 +7552,8 @@ async function restack(args) {
   }
   throw new Error(lines.join("\n"));
 }
-async function status2() {
+async function status2(args) {
+  parseArgs(args, []);
   const r = await board();
   const fork = await forkOf(r);
   const option2 = agentHere() === "Claude Code" ? "the plugin option share_code (/plugin configure coop@coop)" : '"share_code": true in ~/.coop/config.json';
@@ -7459,7 +7574,8 @@ async function status2() {
     ].join("\n")
   );
 }
-async function stop() {
+async function stop(args) {
+  parseArgs(args, []);
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error("not inside a git repository");
   const daemon = await ensureDaemon(repo, { start: false, timeoutMs: 0, origin: "command" });
@@ -7472,6 +7588,12 @@ async function stop() {
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
+  const text2 = command === "decide" ? 1 : command === "msg" && args[0] === "send" ? 2 : 0;
+  const asked = text2 && args.length > text2 + 1 ? [args[text2 - 1]] : args;
+  if (command !== "hook" && command !== "daemon" && asked.some((arg) => arg === "--help" || arg === "-h")) {
+    process.stdout.write(HELP);
+    return;
+  }
   switch (command) {
     case "hook":
       return hook(args[0]);
@@ -7486,7 +7608,7 @@ async function main() {
       });
     }
     case "who":
-      return who2(args.includes("--json"));
+      return who2(args);
     case "plan":
       return plan(args);
     case "graph":
@@ -7512,9 +7634,9 @@ async function main() {
     case "msg":
       return msg(args);
     case "status":
-      return status2();
+      return status2(args);
     case "stop":
-      return stop();
+      return stop(args);
     case "version":
     case "--version":
       console.log(BUILD);
