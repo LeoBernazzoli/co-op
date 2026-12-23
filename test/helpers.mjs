@@ -59,7 +59,11 @@ export async function startRelay(dir, token, { tls } = {}) {
   let output = '';
   child.stdout.on('data', (chunk) => (output += chunk));
   child.stderr.on('data', (chunk) => (output += chunk));
-  const port = await waitFor(() => /listening on wss?:\/\/[^:]+:(\d+)/.exec(output)?.[1], { what: `relay to start: ${output}` });
+  const port = await waitFor(() => /listening on wss?:\/\/[^:]+:(\d+)/.exec(output)?.[1], { timeoutMs: 30_000, what: 'relay to start' }).catch((error) => {
+    // Left running, it would keep the test file from ever ending.
+    child.kill();
+    throw new Error(`${error.message}: ${output}`);
+  });
   return {
     // A certificate names a host: the one the test certificates name.
     url: tls ? `wss://localhost:${port}` : `ws://127.0.0.1:${port}`,
