@@ -784,7 +784,9 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       clearInterval(removed);
       for (const ws of wss.clients) ws.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
-      await new Promise<void>((resolve) => http.close(() => resolve()));
+      // Not waited for: a connection that never finished its TLS handshake is in no list, and would hold it for minutes.
+      http.close();
+      http.closeAllConnections();
       store.close();
     },
   };
