@@ -1152,7 +1152,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+e437a06af6" : "dev";
+var BUILD = true ? "1.4.1+394c3cbef7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2200,6 +2200,7 @@ var LocalGraph = class _LocalGraph {
             if (!one || one.broken || one.namedExports?.has("*") || one.symbols.some((symbol) => symbol.name === name)) return true;
             return one.imports.some((item) => item.local === name && (item.imported === "*" || depth > 5 || stands(found, item.from, item.imported, depth + 1)));
           }
+          if (found) return true;
           if (!this.graph.resolve(at, from, before)) return true;
           const cut = from.lastIndexOf("::");
           return cut > 0 && depth <= 5 && stands(at, from.slice(0, cut), from.slice(cut + 2), depth + 1);
@@ -2245,6 +2246,7 @@ var LocalGraph = class _LocalGraph {
     const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf(".") + 1)];
     const has = (one, name2) => one.symbols.some((symbol) => symbol.name === name2);
     if (type === name) return uses.some((item) => item.imported === name && !stands(item));
+    if (versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === "type"))) return false;
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
     if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) || one.symbols.some((owner) => owner.kind === "interface" && has(one, `${owner.name}.${last}`)))) return false;
     const traits = versions.flatMap(({ one }) => one.bases?.[type] ?? []).filter((trait) => !PLAIN_TRAITS.test(trait));

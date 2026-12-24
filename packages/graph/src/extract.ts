@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { Language, Parser, type Node } from 'web-tree-sitter';
 import { declaredFields, freeNames, importedFields, importedPythonFields, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
 import { extractGo } from './go.ts';
-import type { Check, FileInfo, Signature, SymbolKind } from './model.ts';
+import type { Check, FileInfo, ImportInfo, Signature, SymbolKind } from './model.ts';
 import { pythonModule } from './resolve.ts';
 import { extractRust } from './rust.ts';
 import { extractTypes } from './types.ts';
@@ -413,6 +413,20 @@ function pythonTargets(assignment: Node): string[] {
   return names;
 }
 
+/** Whether an import is in a `try` that goes on without it: `except ImportError:`. */
+function isHandled(node: Node): boolean {
+  let child = node;
+  for (let at = node.parent; at && at.type !== 'function_definition'; child = at, at = at.parent) {
+    if (at.type !== 'try_statement' || at.childForFieldName('body')?.id !== child.id) continue;
+    for (const clause of named(at)) {
+      if (clause.type !== 'except_clause') continue;
+      const caught = named(clause).filter((part) => part.type !== 'block' && part.type !== 'comment');
+      if (!caught.length || caught.some((part) => /\b(ImportError|ModuleNotFoundError|(Base)?Exception)\b/.test(part.text))) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * A Python module: every top-level function, class and assignment is a declaration,
  * and every name bound at module level, imports included, can be imported from it.
@@ -423,6 +437,7 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
     info.namedExports = new Map();
     info.signatures = new Map();
   }
+  const handled = new Set<ImportInfo>();
   // A name bound twice is one or the other: what is known of it no longer holds.
   const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null): void => {
     // A module with `__getattr__` can supply any name.
@@ -450,6 +465,7 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
           if (module) info.imports.push({ local: alias ?? name, imported: name, from }), info.reexports.push({ exported: alias ?? name, imported: name, from });
           else info.imports.push({ local: alias ?? (name.split('.', 1)[0] as string), imported: '*', from: pythonModule(name) });
           bind(info.imports.at(-1)!.local);
+          if (check === 'imports' && isHandled(node)) handled.add(info.imports.at(-1)!);
         }
         if (named(node).some((child) => child.type === 'wildcard_import')) {
           info.imports.push({ local: '*', imported: '*', from });
@@ -500,12 +516,14 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
   if (check === 'imports') {
     info.modules = [];
     for (const node of root.descendantsOfType(['import_statement', 'import_from_statement'])) {
-      const module = node?.childForFieldName('module_name');
-      const names = (node?.childrenForFieldName('name') ?? []).flatMap((item) => (item ? [item.childForFieldName('name')?.text ?? item.text] : []));
+      if (!node || isHandled(node)) continue;
+      const module = node.childForFieldName('module_name');
+      const names = node.childrenForFieldName('name').flatMap((item) => (item ? [item.childForFieldName('name')?.text ?? item.text] : []));
       if (module) info.modules.push({ from: pythonModule(module.text), names });
       else for (const name of names) info.modules.push({ from: pythonModule(name), names: [] });
     }
     importedPythonFields(root, info.imports);
+    for (const item of handled) item.indirect = true;
   }
   return info;
 }
