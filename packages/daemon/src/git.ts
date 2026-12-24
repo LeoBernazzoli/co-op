@@ -183,8 +183,8 @@ export async function headMoves(root: string, path: string, mark: string | null,
   return texts ? since.map(([, , what = ''], i) => ({ what: before >= 0 && i === 0 ? '' : what, text: texts[i] as string | null })) : [];
 }
 
-/** The branch HEAD is on, without a look at the files; '' when it is on none. */
-export const branchNow = async (root: string): Promise<string> => (await tryGit(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']))?.trim() ?? '';
+/** The branch HEAD is on, without a look at the files; '' when it is on none. Not with `--short`: beside a tag of the same name that says `heads/<branch>`. */
+export const branchNow = async (root: string): Promise<string> => (await tryGit(root, ['symbolic-ref', '--quiet', 'HEAD']))?.trim().replace(/^refs\/heads\//, '') ?? '';
 
 export async function treeStatus(root: string): Promise<TreeStatus> {
   const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);

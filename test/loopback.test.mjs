@@ -129,3 +129,12 @@ test('a daemon that slept longer than the idle limit is still there when the com
   await sleep(500);
   assert.ok(await carol.answers());
 });
+
+test('a request for a path that is no address is refused, and the daemon goes on', async () => {
+  const alice = developer('alice', world.clones.alice, relay, TOKEN);
+  await alice.hook('SessionStart');
+  const state = JSON.parse(readFileSync(join(alice.clone, '.git', 'coop', 'daemon.json'), 'utf8'));
+  assert.equal((await fetch(`http://127.0.0.1:${state.port}//`)).status, 400);
+  await sleep(200);
+  assert.ok((await request(state, 'GET', '/ping', undefined, 2_000)).ok);
+});

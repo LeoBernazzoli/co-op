@@ -38,6 +38,11 @@ import { INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import { findRepo, logPath, realPath, repoRelative, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDroid, fromOpenCode, toAntigravity, toCopilot, toCursor, toDroid, translate } from './translate.ts';
 
+// Git gives its hooks variables that name one repository and index, for that command only: an agent, and a daemon, started from there go on after it.
+for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_PREFIX']) delete process.env[name];
+// Windows otherwise looks for `git` and `ssh` in the current folder first, which may be a repository from anywhere.
+process.env.NoDefaultCurrentDirectoryInExePath ??= '1';
+
 const HELP = `coop: a shared board between the coding agents of different developers.
 
 Read the board:
@@ -82,7 +87,7 @@ Leave something for whoever works on that code next:
   coop decisions forget <id>        Withdraw one that no longer holds
 
 Talk (sparingly: read the board first):
-  coop msg send <user|@all> <text> [--about <file>]
+  coop msg send <user|"@all"> <text> [--about <file>]
 
 This checkout:
   coop view [--open|--no-open]      A live page for people: the graph, who is where, plans, decisions.
@@ -201,7 +206,10 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
   let repo: Repo | null = null;
   let output: object | null = null;
   try {
-    const sent = JSON.parse(await readStdin()) as HookInput;
+    // Cursor through Windows PowerShell 5 puts a byte order mark before the JSON, sometimes as three other characters.
+    const sent = JSON.parse((await readStdin()).replace(/^[^{]+/, '')) as HookInput;
+    // The program `grok` runs Claude Code's plugins without their options: its session would replace the daemon with one that has no relay.
+    if (process.env.GROK_HOOK_EVENT && !('cursor_version' in sent)) return;
     sent.hook_event_name ??= eventFromArgv;
     const antigravity = 'conversationId' in sent;
     // Antigravity wants an answer even when there is nothing to say.
@@ -423,7 +431,7 @@ async function msg(args: string[]): Promise<void> {
     const option = at < 0 ? [] : rest.splice(at, rest[at] === '--about' ? 2 : 1);
     const about = parseArgs(option, ['--about']).flags.get('--about') ?? '';
     const [to, ...text] = rest;
-    if (!to || text.length === 0) throw new Error('usage: coop msg send <user|@all> <text> [--about <file>]');
+    if (!to || text.length === 0) throw new Error('usage: coop msg send <user|"@all"> <text> [--about <file>]');
     const result = await request<SendResult>(await daemonHere(), 'POST', '/note', { to, text: text.join(' '), about: await nodeHere(about) }, 8_000);
     if (!result.ok) throw new Error(`note not sent: ${result.error ?? 'unknown error'}`);
     console.log(
@@ -433,7 +441,7 @@ async function msg(args: string[]): Promise<void> {
     );
     return;
   }
-  throw new Error('usage: coop msg send <user|@all> <text> [--about <file>]  |  coop msg inbox');
+  throw new Error('usage: coop msg send <user|"@all"> <text> [--about <file>]  |  coop msg inbox');
 }
 
 /** One decision on one line: what, who, when, and what this checkout knows about its age. */

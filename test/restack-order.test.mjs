@@ -25,6 +25,8 @@ async function setup(t, file, original, snapshot) {
     await dev.hook('SessionStart');
   }
   const [recipient, owner] = devs;
+  // A tag may have the branch's name: neither adopt nor restack takes that for another branch.
+  await git(alice, 'tag', 'feat/alice');
   writeFileSync(join(bob, file), snapshot);
   await owner.hook('PostToolUse', { tool: 'Write', file, toolInput: { content: snapshot } });
   await waitFor(async () => (await recipient.who()).peers.some((peer) => peer.lights.some((l) => l.path === file)), { what: 'the shared file' });
@@ -103,6 +105,16 @@ test('restack signs its merge commit when commit.gpgsign asks, and changes nothi
   assert.equal(await git(alice, 'rev-parse', 'HEAD'), head);
   assert.equal(await git(alice, 'symbolic-ref', 'HEAD'), 'refs/heads/feat/alice\n');
   await assertRetained();
+
+  if (process.platform !== 'win32') {
+    // Another branch is checked out while the key is asked for.
+    const slow = join(alice, '..', 'slow-signer');
+    writeFileSync(slow, `#!/bin/sh\n(unset GIT_DIR GIT_INDEX_FILE; git -C '${alice}' switch -q -c aside) || exit 1\nexec ssh-keygen "$@"\n`, { mode: 0o755 });
+    await git(alice, 'config', 'gpg.ssh.program', slow);
+    assert.match((await recipient.coop('restack')).stderr, /feat\/alice is not checked out any more: nothing was changed/);
+    for (const branch of ['aside', 'feat/alice']) assert.equal(await git(alice, 'rev-parse', `refs/heads/${branch}`), head);
+    await git(alice, 'switch', '-q', 'feat/alice');
+  }
 
   await git(alice, 'config', 'gpg.ssh.program', 'ssh-keygen');
   const done = await recipient.coop('restack');

@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/coop.mjs\" hook PreToolUse",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/coop.mjs\" hook PreToolUse; exit 0",
             "timeout": 8
           }
         ]

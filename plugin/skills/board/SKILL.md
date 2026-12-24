@@ -27,7 +27,7 @@ coop restack                                 once their branch is on main: merge
 coop plan [user] [--full]                    a teammate's plan and task list
 coop decisions [file|Symbol]                 choices already made about that code
 coop decide <file#Symbol> "<choice, then why>"
-coop msg send <user|@all> "<text>" [--about <file>]
+coop msg send <user|"@all"> "<text>" [--about <file>]
 ```
 
 Also: `coop graph <file|Symbol>`, `coop stack`, `coop adopt --drop <file>`, `coop decisions forget <id>`.

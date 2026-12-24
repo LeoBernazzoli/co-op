@@ -2,6 +2,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, openSync, readFileSync } from 'node:fs';
 import { connect } from 'node:net';
+import { homedir } from 'node:os';
 import { BUILD } from './config.ts';
 import type { DaemonState } from './daemon.ts';
 import { logPath, makeStateDir, placeOf, statePath, type Repo } from './repo.ts';
@@ -120,7 +121,8 @@ function spawnDaemon(repo: Repo, script: string, origin: Origin): ChildProcess {
   makeStateDir(repo);
   const out = openSync(logPath(repo), 'a', 0o600);
   const child = spawn(process.execPath, [script, 'daemon', '--root', repo.root, '--origin', origin], {
-    cwd: repo.root,
+    // Windows does not remove or rename a folder that a process works in.
+    cwd: process.platform === 'win32' ? homedir() : repo.root,
     detached: true,
     // On Windows a detached process gets a console window of its own unless told otherwise.
     windowsHide: true,
