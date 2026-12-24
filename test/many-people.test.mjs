@@ -1,6 +1,7 @@
 // A team of five on one file, and half a company on one file (#136): nobody is left out unsaid,
 // and what one agent reads does not grow with the number of people.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -570,4 +571,20 @@ test('changes too large for one message to the relay are on the board without th
   assert.ok(JSON.stringify((await alice.who()).own).length > LIMITS.maxMessageBytes);
   assert.ok(lights.every((light) => !light.symbols));
   assert.equal((await alice.who()).connected, true);
+});
+
+test('coop adopt takes nothing when a teammate stops answering partway or cannot give a file for the moment, or another branch is checked out meanwhile', async (t) => {
+  const files = { 'src/a.ts': 'one()\n', 'src/b.ts': 'one()\n', 'src/z.ts': 'export const one = 1\n' };
+  const { alice, teammate } = await setup(t, files, { COOP_CODE_TIMEOUT_MS: '500' });
+  const theirs = Object.fromEntries(Object.entries(files).map(([path, text]) => [path, text.replace('one', 'uno')]));
+  await teammate('bob', theirs, { answer: ({ path, want }) => (want === 'adopt' && path === 'src/z.ts' ? null : {}) });
+  const busy = { carol: 'is resolving merge conflicts in src/z.ts: there is no version of it', erin: 'is in the middle of a merge: try again when it is done', frank: "is taking a teammate's version at this very moment: only one" };
+  for (const [user, why] of Object.entries(busy)) await teammate(user, theirs, { answer: ({ path, want }) => (want === 'adopt' && path === 'src/z.ts' ? { ok: false, error: `${user} ${why}`, text: '' } : {}) });
+  await teammate('dave', theirs, { answer: ({ want }) => (want === 'adopt' && execFileSync('git', ['checkout', '-q', '-B', 'other'], { cwd: alice.clone }), {}) });
+  for (const [user, why] of [['bob', /src\/z\.ts: bob's checkout did not answer in time\. Nothing was taken/], ...Object.keys(busy).map((user) => [user, /src\/z\.ts: .*\. Nothing was taken/]), ['dave', /feat\/alice is not checked out any more: nothing was taken/]]) {
+    const { code, stdout, stderr } = await alice.coop('adopt', '--all', '--from', user);
+    assert.equal(code, 1, `${user}: ${stdout}`);
+    assert.match(stderr, why);
+    assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
+  }
 });

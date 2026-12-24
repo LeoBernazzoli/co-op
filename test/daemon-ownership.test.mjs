@@ -1,11 +1,12 @@
 // Which daemon speaks for a checkout, and what it does while nobody needs it (#216).
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { findRepo } from '../packages/daemon/src/repo.ts';
-import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { fileURLToPath } from 'node:url';
+import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const posix = { skip: process.platform === 'win32' };
 const FILE = 'src/a.ts';
@@ -209,4 +210,65 @@ test('a worktree whose main clone was renamed is no checkout, and does not make 
   await dev('alice', tree).hook('PostToolUse', { tool: 'Bash' });
   assert.equal(existsSync(world.clones.alice), false);
   rmSync(tree, { recursive: true });
+});
+
+test("a daemon started from a git hook does not keep that command's repository and index", async (t) => {
+  const { world, dev } = await start(t, ['alice', 'bob']);
+  // As `git commit -a` gives them to pre-commit; the index is gone once it ends.
+  const alice = dev('alice', undefined, undefined, { GIT_INDEX_FILE: join(world.clones.alice, '.git/index.lock'), GIT_DIR: join(world.clones.bob, '.git') });
+  await alice.hook('SessionStart');
+  assert.deepEqual((await alice.who()).own, []);
+  writeFileSync(join(alice.clone, 'new.ts'), '');
+  assert.deepEqual((await alice.who()).own.map((light) => light.path), ['new.ts']);
+});
+
+test("a session of the program grok, which runs Claude Code's plugins without their options, leaves the daemon alone", async (t) => {
+  const { dev } = await start(t, ['alice']);
+  const alice = dev('alice');
+  await alice.hook('SessionStart');
+  const { pid } = stateIn(join(alice.clone, '.git'));
+  const input = { hookEventName: 'SessionStart', hook_event_name: 'SessionStart', sessionId: 'g', session_id: 'g', cwd: alice.clone };
+  await run(process.execPath, [COOP, 'hook', 'SessionStart'], { cwd: alice.clone, env: { COOP_SERVER: '', COOP_TOKEN: '', GROK_HOOK_EVENT: 'SessionStart' }, input: JSON.stringify(input) });
+  assert.equal(stateIn(join(alice.clone, '.git')).pid, pid);
+});
+
+test('a lock left beside an index of co-op by a git that was killed goes when the daemon starts', async (t) => {
+  const { dev } = await start(t, ['alice']);
+  const alice = dev('alice');
+  const locks = ['base', 'restack'].map((name) => join(alice.clone, '.git/coop', `${name}.index.lock`));
+  mkdirSync(join(alice.clone, '.git/coop'));
+  for (const lock of locks) writeFileSync(lock, '');
+  await alice.hook('SessionStart');
+  assert.deepEqual(locks.filter((lock) => existsSync(lock)), []);
+});
+
+// Windows looks for a program in the current folder first; elsewhere this only checks that both ways in work.
+test('a git.exe or node.exe in the checkout, or in the home folder, is not run', async (t) => {
+  const { world, dev } = await start(t, ['alice', 'bob']);
+  const home = join(world.dir, 'home');
+  mkdirSync(home);
+  for (const folder of [home, world.clones.alice, world.clones.bob]) for (const name of ['git.exe', 'node.exe']) writeFileSync(join(folder, name), 'not a program');
+  const env = { HOME: home, USERPROFILE: home, NoDefaultCurrentDirectoryInExePath: undefined };
+  const alice = dev('alice', undefined, undefined, env);
+  await alice.hook('SessionStart');
+  assert.deepEqual((await alice.who()).own.map((light) => light.path).sort(), ['git.exe', 'node.exe']);
+
+  const bob = dev('bob');
+  const call = `import { hook } from ${JSON.stringify(new URL('../plugin/hook.js', import.meta.url).href)}; await hook(${JSON.stringify({ agent: 'amp', hook_event_name: 'SessionStart', session_id: 'a', cwd: bob.clone })});`;
+  await run(process.execPath, ['--input-type=module', '-e', call], { cwd: bob.clone, env });
+  assert.ok(stateIn(join(bob.clone, '.git')).pid);
+});
+
+test('coop runs in PowerShell and in cmd', { skip: process.platform !== 'win32' }, async (t) => {
+  const { world } = await start(t, ['alice']);
+  const bin = fileURLToPath(new URL('../plugin/bin', import.meta.url));
+  writeFileSync(join(world.clones.alice, 'node.exe'), 'not a program');
+  for (const shell of [['pwsh', '-NoProfile', '-Command'], ['cmd.exe', '/d', '/c']]) {
+    const coop = (command) => run(shell[0], [...shell.slice(1), command], { cwd: world.clones.alice, env: { PATH: `${bin};${process.env.PATH}`, NoDefaultCurrentDirectoryInExePath: undefined } });
+    const version = await coop('coop version');
+    assert.match(version.stdout, /^\d+\.\d+\.\d+\+/, version.stderr);
+    const refused = await coop('coop no-such-command');
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, /unknown command/);
+  }
 });

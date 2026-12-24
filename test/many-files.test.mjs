@@ -151,7 +151,7 @@ test('a daemon that cannot start costs a hook no wait, and the first one that ca
   await waitFor(async () => (await alice.who()).connected, { what: 'the daemon to serve' });
 });
 
-test('a git worktree that is removed leaves the board; a daemon that only stops keeps its work on it', { skip: process.platform === 'win32' }, async (t) => {
+test('a git worktree that is removed leaves the board; a daemon that only stops keeps its work on it', async (t) => {
   const { world, relay, env, alice, bob } = await start(t, { 'a.txt': 'one\n' });
   const tree = join(world.dir, 'tree');
   await git(alice.clone, 'worktree', 'add', '-q', '-b', 'feat/tree', tree, 'main');
@@ -175,4 +175,32 @@ test('a git worktree that is removed leaves the board; a daemon that only stops 
   await ask(state, '/rescan');
   await waitFor(async () => (await board()).length === 0, { what: 'the board without it' });
   await waitFor(() => { try { return !process.kill(state.pid, 0); } catch { return true; } }, { what: 'its daemon to end' });
+  assert.equal(existsSync(tree), false);
+
+  // As Windows leaves it when a program has its folder in use: empty, and no worktree to git any more.
+  await git(alice.clone, 'worktree', 'add', '-q', '-b', 'feat/left', tree, 'main');
+  await second.hook('SessionStart');
+  const again = async () => (await bob.who()).peers.filter((peer) => peer.user === 'carol').flatMap((peer) => peer.lights);
+  writeFileSync(join(tree, 'a.txt'), 'two\n');
+  await waitFor(async () => (await second.who()).own.length === 1 && (await again()).length === 1, { what: 'the second worktree on the board' });
+  const left = daemon();
+  rmSync(join(tree, '.git'));
+  rmSync(join(tree, 'a.txt'));
+  rmSync(join(alice.clone, '.git/worktrees'), { recursive: true, maxRetries: 5 });
+  await ask(left, '/rescan');
+  await waitFor(async () => (await again()).length === 0, { what: 'the board without the second one' });
+
+  // A clone whose git directory is on a disk that is no longer there: its work stays, as that of someone away.
+  const [clone, disk] = [join(world.dir, 'dave'), join(world.dir, 'disk')];
+  mkdirSync(disk);
+  await git(world.dir, 'clone', '-q', '--separate-git-dir', join(disk, 'repo.git'), join(world.dir, 'origin.git'), clone);
+  const dave = developer('dave', clone, relay, 'tok', env);
+  await dave.hook('SessionStart');
+  writeFileSync(join(clone, 'a.txt'), 'two\n');
+  await waitFor(async () => (await dave.who()).own.length === 1 && (await seesOf(bob, 'dave')()).length === 1, { what: 'the clone on the board' });
+  const apart = JSON.parse(readFileSync(join(disk, 'repo.git/coop/daemon.json'), 'utf8'));
+  rmSync(disk, { recursive: true, maxRetries: 5 });
+  await ask(apart, '/rescan');
+  await waitFor(async () => (await bob.who()).peers.find((peer) => peer.user === 'dave')?.online === false, { what: 'dave to be offline' });
+  assert.deepEqual(await seesOf(bob, 'dave')(), ['a.txt']);
 });

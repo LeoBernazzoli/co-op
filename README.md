@@ -118,7 +118,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
 2. Run `claude plugin marketplace add LeoBernazzoli/co-op`.
 3. Run `claude plugin install coop@coop --config share_code=true`.
-4. In this repository's .claude/settings.json, add "Bash(coop:*)" to permissions.allow. Create the file if it is missing, and keep everything already in it.
+4. In this repository's .claude/settings.json, add "Bash(coop:*)" to permissions.allow, and on Windows "PowerShell(coop:*)" too. Create the file if it is missing, and keep everything already in it.
 5. Do not ask me for my invite. Tell me to type `/plugin configure coop@coop`, paste the whole line I was given as "Your invite" and leave the other options as they are, then to quit and start Claude Code again, and to ask you for `coop status`: it should say "relay: connected".
 ```
 
@@ -185,7 +185,7 @@ claude plugin marketplace add LeoBernazzoli/co-op
 claude plugin install coop@coop --config share_code=true
 ```
 
-Then `/plugin configure coop@coop` in Claude Code for the invite, `{ "permissions": { "allow": ["Bash(coop:*)"] } }` in `.claude/settings.json`, and a new Claude Code session. On the board you have the name you were invited under. Every setting is in [the guide](docs/guide.md#settings).
+Then `/plugin configure coop@coop` in Claude Code for the invite, `{ "permissions": { "allow": ["Bash(coop:*)", "PowerShell(coop:*)"] } }` in `.claude/settings.json`, and a new Claude Code session. On the board you have the name you were invited under. Every setting is in [the guide](docs/guide.md#settings).
 
 </details>
 
@@ -220,7 +220,7 @@ claude plugin marketplace remove coop
 
 In Codex: `codex plugin remove coop@coop && codex plugin marketplace remove coop`, then delete the `coop` script, `~/.coop/config.json` and `.codex/rules/coop.rules`. In OpenCode: delete `~/.config/opencode/plugins/coop` and `~/.coop/config.json`.
 
-What is left: `"Bash(coop:*)"` in `.claude/settings.json`, and co-op's own files in `.git/coop/`, which you can delete once your branches are merged. A background process that is still running stops by itself after 30 minutes. On the relay's machine, run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`.
+What is left: `"Bash(coop:*)"` and `"PowerShell(coop:*)"` in `.claude/settings.json`, and co-op's own files in `.git/coop/`, which you can delete once your branches are merged. A background process that is still running stops by itself after 30 minutes. On the relay's machine, run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`.
 
 ## Privacy, in short
 

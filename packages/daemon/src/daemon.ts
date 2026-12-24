@@ -658,6 +658,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   // One that fails before it serves leaves no lock behind: the next would take it for a daemon that is starting.
   const unlock = (): void => rmSync(lockPath(repo), { force: true });
   process.on('exit', unlock);
+  // Left by a git that was killed: only this daemon writes these two, and with a lock beside them never again.
+  for (const name of ['base.index', 'restack.index']) rmSync(join(stateDir(repo), `${name}.lock`), { force: true });
 
   const log = (line: string) => {
     try {
@@ -966,7 +968,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Another daemon has this checkout, or it is gone. */
   const leave = (): void => {
     // Removed (`git worktree remove`) or moved, maybe with another in its place: there is no work of this one any more. A disk that is not mounted takes the folder around it too.
-    if (existsSync(dirname(repo.root)) && (!existsSync(repo.root) || (existsSync(repo.gitDir) && idFile() !== idAtStart))) {
+    // Windows can leave a removed worktree's folder behind, empty: its git directory is gone while the main clone's is there.
+    const gone = !existsSync(repo.root) || (existsSync(repo.gitDir) ? idFile() !== idAtStart : dirname(repo.gitDir) !== repo.root && basename(dirname(repo.gitDir)) === 'worktrees' && existsSync(dirname(dirname(repo.gitDir))));
+    if (existsSync(dirname(repo.root)) && gone) {
       own = { ...own, lights: [] };
       ownPlan = null;
       publish();
@@ -3342,6 +3346,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         const reply = await askCode(peer, path, '', 'adopt');
         if (!reply.ok && named) return fail(`${path}: ${reply.error}`, who);
+        if (!reply.ok && lostLink) return fail('the relay link went down meanwhile: try again', who);
+        // Refused for the moment, not for what the file is: without it the others would be half of a change.
+        if (!reply.ok && (unanswered.has(reply) || /^(limit reached|that checkout is not connected)| is (resolving merge conflicts in|in the middle of a merge:|taking a teammate's version at) /.test(reply.error))) {
+          return fail(`${path}: ${reply.error}. Nothing was taken: try again later, or name the files you need (--no-deps leaves out what they import)`, who);
+        }
         if (!reply.ok) {
           skipped.push({ path, why: reply.error });
           continue;
@@ -3466,6 +3475,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
 
       const mark = await headMark(repo.root);
+      if ((await branchNow(repo.root)) !== branch) return fail(`${branch} is not checked out any more: nothing was taken`, who);
       // Merging and asking for files can take time. Check again before the
       // synchronous batch so a local edit made while waiting is not lost.
       for (const { path, original } of writes) {
@@ -3945,6 +3955,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       );
     }
     if (commit.code !== 0) return refuse(`could not write the merge commit: ${commit.stderr.trim().split('\n')[0] ?? ''}`, { onto: name, files });
+    // Signing takes its time: the merge would go to whatever branch is checked out by now.
+    if ((await branchNow(repo.root)) !== branch) return refuse(`${branch} is not checked out any more: nothing was changed`, { onto: name, files });
     const moved = await gitResult(repo.root, ['merge', '--ff-only', '--quiet', commit.stdout.trim()], { timeoutMs: 60_000 });
     if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().split('\n')[0] ?? ''}`, { onto: name, files });
     // What still waits for another teammate's branch is from here on measured from the main that was just merged.
@@ -4154,6 +4166,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   // Loaded here and not at the top: every hook reads this file, and none needs it.
   const { createServer } = await import('node:http');
   const http = createServer((req, res) => {
+    // `//` is a path to HTTP and no address to URL: thrown here, it would end the daemon.
+    if (!URL.canParse(req.url ?? '/', 'http://localhost')) return void res.writeHead(400).end();
     const url = new URL(req.url ?? '/', 'http://localhost');
     const route = `${req.method} ${url.pathname}`;
     // A page on another site that resolves its own name to this machine would send that name here.
