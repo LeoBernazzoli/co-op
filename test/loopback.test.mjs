@@ -1,6 +1,6 @@
 // The link between a hook or a command and its checkout's daemon: it goes through no proxy, and its silence ends the daemon.
 import assert from 'node:assert/strict';
-import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -35,7 +35,7 @@ async function serving(server, use) {
   }
 }
 
-test('requests to the own daemon never go to a proxy; the relay link still does', async () => {
+test('requests to the own daemon never go to a proxy; the relay link does from the next session on, and the password in its address is written nowhere', async () => {
   const seen = [];
   const proxy = createServer((req, res) => {
     seen.push({ url: req.url, secret: 'x-coop-secret' in req.headers });
@@ -46,7 +46,9 @@ test('requests to the own daemon never go to a proxy; the relay link still does'
     socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n', () => socket.destroy());
   });
   await serving(proxy, async (port) => {
-    const address = `http://127.0.0.1:${port}`;
+    const address = `http://maya:pr0xy-pass@127.0.0.1:${port}`;
+    // Its daemon runs, without a proxy, when the session that has one starts.
+    await developer('alice', world.clones.alice, { url: 'wss://relay.example.invalid' }, TOKEN).hook('SessionStart');
     const alice = developer('alice', world.clones.alice, { url: 'wss://relay.example.invalid' }, TOKEN, {
       NODE_USE_ENV_PROXY: '1', HTTP_PROXY: address, http_proxy: address, HTTPS_PROXY: address, https_proxy: address, NO_PROXY: 'localhost', no_proxy: 'localhost',
     });
@@ -55,6 +57,10 @@ test('requests to the own daemon never go to a proxy; the relay link still does'
     assert.equal(status.code, 0, status.stderr);
     await waitFor(() => seen.some((request) => request.url.startsWith('relay.example.invalid')), { what: 'the relay link to ask the proxy' });
     assert.deepEqual(seen.filter((request) => request.secret || !request.url.startsWith('relay.example.invalid')), []);
+    const state = join(alice.clone, '.git', 'coop');
+    const written = readdirSync(state, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'));
+    assert.ok(written.some((text) => /^\S+ daemon .* up on port/m.test(text)), 'the log is among them');
+    assert.doesNotMatch([status.stdout, status.stderr, ...written].join('\n'), /pr0xy-pass/);
     await alice.stop();
   });
 });
