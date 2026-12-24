@@ -83,6 +83,14 @@ test('told at the prompt and at a read, stopped once before an edit that would c
   await waitFor(async () => (await claude.who()).peers.find((peer) => peer.user === 'copilot')?.lights.some((light) => light.path === 'src/one.ts'), { what: "Copilot's change on Claude Code's board" });
 });
 
+test('a hook that cannot start lets the call through', { skip: process.platform === 'win32' && 'needs sh' }, async () => {
+  const { command } = hooks.PreToolUse[0].hooks[0];
+  for (const env of [{ PATH: '/nowhere', CLAUDE_PLUGIN_ROOT: PLUGIN }, { CLAUDE_PLUGIN_ROOT: '/nowhere' }]) {
+    const { code, stdout } = await run('/bin/sh', ['-c', command], { env, input: '{}' });
+    assert.deepEqual([code, stdout], [0, '']);
+  }
+});
+
 test('every way Copilot has to write a file is checked', async () => {
   await edit('two');
   await edit('three');

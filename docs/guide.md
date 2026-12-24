@@ -56,7 +56,7 @@ co-op never approves a tool call on your behalf, and if the relay or the daemon 
 
 The [README](../README.md#set-it-up) has prompts that do all of this. Here are the same steps by hand, with every option.
 
-It takes Node.js 22.13 or newer and git 2.40 or newer on every machine, macOS, Linux or Windows. On Windows the `coop` command is a shell script, run by the Git Bash that Claude Code uses there; checkouts whose files end their lines with CRLF, as git makes them on Windows by default, work with teammates' LF ones.
+It takes Node.js 22.13 or newer and git 2.40 or newer on every machine, macOS, Linux or Windows. On Windows the `coop` command runs in Git Bash, PowerShell and cmd. For the agents below that need a script named `coop`, the one shown is for Git Bash; for PowerShell or cmd make `coop.cmd` instead, with `@"<folder>\coop.cmd" %*`, where `<folder>` is the one that holds the `coop` the script runs. Checkouts whose files end their lines with CRLF, as git makes them on Windows by default, work with teammates' LF ones.
 
 **The relay, once per team**, on a machine everyone can reach:
 
@@ -208,10 +208,12 @@ When a checkout cannot get in, `coop status` says whether the certificate is not
 Agents run `coop` through their shell tool. Allow it once, or Claude Code asks (and in some modes refuses) each time. In `.claude/settings.json`, committed so the whole team has it (left uncommitted, the file counts as one of your changes on the board):
 
 ```json
-{ "permissions": { "allow": ["Bash(coop:*)"] } }
+{ "permissions": { "allow": ["Bash(coop:*)", "PowerShell(coop:*)"] } }
 ```
 
-That rule lets the agent run every command below without asking, including the ones that change something: `coop adopt` writes a teammate's unmerged code into your working tree, `coop restack` makes a merge commit on your branch, and `coop decide` and `coop decisions forget` change the team's board. To approve those yourself, allow only the commands that read and talk:
+The second rule is for Windows, where Claude Code may run commands in PowerShell: a `Bash` rule does not count there.
+
+These rules let the agent run every command below without asking, including the ones that change something: `coop adopt` writes a teammate's unmerged code into your working tree, `coop restack` makes a merge commit on your branch, and `coop decide` and `coop decisions forget` change the team's board. To approve those yourself, allow only the commands that read and talk (on Windows each one with `PowerShell` too):
 
 ```json
 { "permissions": { "allow": ["Bash(coop who:*)", "Bash(coop plan:*)", "Bash(coop graph:*)", "Bash(coop show:*)", "Bash(coop merge-check:*)", "Bash(coop diff:*)", "Bash(coop stack:*)", "Bash(coop msg:*)", "Bash(coop status:*)", "Bash(coop view:*)"] } }
@@ -274,14 +276,15 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
    If you skipped step 2, the second line is instead:
    exec "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
 5. In this repository's .cursor/permissions.json, add "coop" to terminalAllowlist, and in .cursor/cli.json add "Shell(coop)" to permissions.allow. Keep everything already there. Tell me that terminalAllowlist replaces the command allowlist in Cursor's settings, so that I can copy mine into it.
-6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to restart Cursor, and then to ask you for `coop status`: it should say "relay: connected".
+6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to check that "Include Third-Party Plugins, Skills, and Other Configs" is on in Cursor's settings, under Agents, to restart Cursor, and then to ask you for `coop status`: it should say "relay: connected".
 ```
 
 What each step is for:
 
-- **With co-op installed in Claude Code on the same machine**, there is nothing to install: Cursor runs the hooks of the Claude Code plugins it finds, as long as "Include Third-Party Plugins, Skills, and Other Configs" is on in its settings, under Agents (it is unless you changed it).
+- **With co-op installed in Claude Code on the same machine**, there is nothing to install: Cursor runs the hooks of the Claude Code plugins it finds.
 - **Without Claude Code**, co-op goes in Cursor's folder for local plugins. To update it, `git -C ~/.cursor/plugins/local/coop pull` and restart; to remove it, delete that folder. Cursor for Enterprise loads no local plugin until an administrator allows it.
 - With both, each call is answered once.
+- Either way, "Include Third-Party Plugins, Skills, and Other Configs" must be on in Cursor's settings, under Agents (it is unless you changed it): without it Cursor runs no plugin's hooks, and `coop status` can still say connected.
 
 The rest is the same either way:
 
@@ -297,8 +300,8 @@ What does not:
 - Cursor has no line for you alone, so its agent is asked to tell you when co-op is not connected.
 - Its plan and task list do not reach the board; the current prompt does.
 - In a workspace with several folders, a prompt and the end of a turn count for the first one; an edit counts for the repository of its file.
-- Cloud agents, and the separate terminal program `grok`, are not covered.
-- On Windows the `coop` file above needs Git Bash. `cursor-agent` there has been reported to run Claude Code's hooks through the wrong shell, which makes them fail; the local plugin's commands are written to work in either shell. The hooks were run on Windows through PowerShell 7, without Cursor; through Windows PowerShell 5 the first one of a checkout can take until its timeout ([#162](https://github.com/LeoBernazzoli/co-op/issues/162)).
+- Cloud agents, and the separate terminal program `grok`, are not covered. `grok` runs the plugins of Claude Code, co-op's hooks included: they do nothing there.
+- On Windows the `coop` file above needs Git Bash (or a `coop.cmd`, see [Install](#install)). `cursor-agent` there has been reported to run Claude Code's hooks through the wrong shell, which makes them fail; the local plugin's commands are written to work in either shell. The hooks were run on Windows through PowerShell 7, without Cursor; through Windows PowerShell 5 the first one of a checkout can take until its timeout ([#162](https://github.com/LeoBernazzoli/co-op/issues/162)), and names with accents arrive garbled: use PowerShell 7.
 
 This follows Cursor's documentation as of December 2026, which now calls it Grok Build, and hook calls its users published; the test suite replays inputs of that shape through the plugin's own hook files. It is not tried in Cursor itself yet.
 
@@ -334,7 +337,7 @@ What does not:
 - Its task list does not reach the board; the current prompt does.
 - A file changed by a shell command is seen after the fact, as in Claude Code.
 - VS Code's older Local agent uses other tools, and co-op does not follow its edits before they are made. The Copilot agent that works on GitHub's servers cannot reach a relay on your network, and is not covered.
-- On Windows the `coop` file above needs Git Bash. The hooks were run there through PowerShell 7, without Copilot.
+- On Windows the `coop` file above needs Git Bash (or a `coop.cmd`, see [Install](#install)). The hooks were run there through PowerShell 7, without Copilot.
 
 This is checked against the program of Copilot CLI 1.0.129, which was read and not run, and GitHub's hooks reference; the test suite replays inputs of that shape. A session is not tried yet.
 
@@ -366,7 +369,7 @@ What does not:
 - OpenCode has no line for you alone, so its agent is asked to tell you when co-op is not connected.
 - It does not say when a session is over: your task stays on the board until the daemon stops, 30 minutes after the last call.
 - A file changed by a shell command is seen after the fact, as in Claude Code. Files on another machine that OpenCode works on are not covered.
-- On Windows the `coop` command needs Git Bash as OpenCode's shell. The hooks start `node` without a shell.
+- On Windows the `coop` command runs in Git Bash and in PowerShell. The hooks start `node` without a shell.
 
 This follows the documentation and the source of OpenCode 2.6.7, which were read and not run; the test suite loads the plugin and calls it as that source does. It is not tried in a live session yet.
 
@@ -445,7 +448,7 @@ What does not:
 - It does not say when a conversation is over: your task stays on the board until the daemon stops, 30 minutes after the last call.
 - In a workspace with several folders, a prompt and the end of a turn count for the first one; an edit counts for the repository of its file.
 - A file changed by a shell command is seen after the fact, as in Claude Code. Remote agents are not covered. In the Antigravity IDE, whether the notes after a call arrive is not documented.
-- On Windows the `coop` file above needs Git Bash.
+- On Windows the `coop` file above needs Git Bash (or a `coop.cmd`, see [Install](#install)).
 
 This follows Google's documentation of December 2026 (app 2.43.0, CLI 1.5.30); the test suite replays inputs of that shape through the plugin's own hook file. It is not tried in Antigravity itself yet.
 
@@ -485,7 +488,7 @@ What does not:
 - Amp does not say when a thread is over: your task stays on the board until the daemon stops, 30 minutes after the last call.
 - With `amp -x`, the prompt and the end of the turn reach co-op only if you add `--plugin-ready-timeout`.
 - A file changed by a shell command, or by a tool that runs on Amp's servers, is seen after the fact. Threads that run in Amp's cloud are not covered.
-- On Windows the folder is `%USERPROFILE%\.config\amp\plugins\coop`, and the `coop` file above needs Git Bash.
+- On Windows the folder is `%USERPROFILE%\.config\amp\plugins\coop`, and the `coop` file above needs Git Bash (or a `coop.cmd`, see [Install](#install)).
 
 This follows Amp's plugin documentation and types of 23 December 2026. The arguments and results of its tools come from its release of 14 May 2026, the last one whose code can be read; the names of the arguments are also in the current program, which was not run. The test suite loads the plugin and calls it in that shape. It is not tried in a live session yet.
 
@@ -525,7 +528,7 @@ What does not:
 - Cline's agent is asked to tell you when co-op is not connected.
 - Its task list does not reach the board; the current prompt does.
 - A file changed by a shell command is seen after the fact, as in Claude Code.
-- On Windows the `coop` file above needs Git Bash.
+- On Windows the `coop` file above needs Git Bash (or a `coop.cmd`, see [Install](#install)).
 
 This follows the documentation and the source of Cline's CLI 3.0.77, which were read and not run; the test suite loads the plugin and calls it as that source does. It is not tried in a live session yet.
 
@@ -551,7 +554,7 @@ coop stack [--json]                what this branch is built on, and whose branc
 coop restack [--onto <ref>] [--landed [<user>]] once the other branch is on main: merge main in, on top of what was shared
 coop decide <file|file#Symbol|Symbol> <text>   record one, for whoever works on that code next
 coop decisions forget <id>         withdraw one that no longer holds
-coop msg send <user|@all> <text> [--about <file>]
+coop msg send <user|"@all"> <text> [--about <file>]
 coop msg inbox
 coop view                          a live page for people: the picture of all of the above
 coop status

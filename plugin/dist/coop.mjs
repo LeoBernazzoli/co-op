@@ -178,6 +178,7 @@ function sanitizeCodeReply(raw) {
 import { spawn } from "node:child_process";
 import { closeSync, openSync, readFileSync as readFileSync4 } from "node:fs";
 import { connect as connect2 } from "node:net";
+import { homedir as homedir2 } from "node:os";
 
 // packages/daemon/src/config.ts
 import { createHash as createHash2 } from "node:crypto";
@@ -368,7 +369,7 @@ async function headMoves(root, path, mark, at) {
   const texts = await filesAt(root, since.map(([commit]) => `${commit}:${path}`));
   return texts ? since.map(([, , what = ""], i) => ({ what: before >= 0 && i === 0 ? "" : what, text: texts[i] })) : [];
 }
-var branchNow = async (root) => (await tryGit(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]))?.trim() ?? "";
+var branchNow = async (root) => (await tryGit(root, ["symbolic-ref", "--quiet", "HEAD"]))?.trim().replace(/^refs\/heads\//, "") ?? "";
 async function treeStatus(root) {
   const out = await git(root, ["-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
   const untracked = [];
@@ -1137,7 +1138,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+fb806beda9" : "dev";
+var BUILD = true ? "1.4.1+709bfde957" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1310,7 +1311,8 @@ function spawnDaemon(repo, script, origin) {
   makeStateDir(repo);
   const out = openSync(logPath(repo), "a", 384);
   const child = spawn(process.execPath, [script, "daemon", "--root", repo.root, "--origin", origin], {
-    cwd: repo.root,
+    // Windows does not remove or rename a folder that a process works in.
+    cwd: process.platform === "win32" ? homedir2() : repo.root,
     detached: true,
     // On Windows a detached process gets a console window of its own unless told otherwise.
     windowsHide: true,
@@ -4227,6 +4229,7 @@ async function runDaemon(repo, origin) {
   if (!acquireLock(repo)) return;
   const unlock = () => rmSync4(lockPath(repo), { force: true });
   process.on("exit", unlock);
+  for (const name of ["base.index", "restack.index"]) rmSync4(join9(stateDir(repo), `${name}.lock`), { force: true });
   const log = (line) => {
     try {
       appendFileSync(logPath(repo), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
@@ -4443,7 +4446,8 @@ async function runDaemon(repo, origin) {
   const freshCommits = () => readingCommits ??= Promise.all([baseCommit(repo.root), headCommit(repo.root)]).then(([fork, at]) => readCommits(fork, at).then(() => fork)).finally(() => readingCommits = null);
   const isOurs = () => readState(repo)?.pid === process.pid;
   const leave = () => {
-    if (existsSync4(dirname3(repo.root)) && (!existsSync4(repo.root) || existsSync4(repo.gitDir) && idFile() !== idAtStart)) {
+    const gone = !existsSync4(repo.root) || (existsSync4(repo.gitDir) ? idFile() !== idAtStart : dirname3(repo.gitDir) !== repo.root && basename2(dirname3(repo.gitDir)) === "worktrees" && existsSync4(dirname3(dirname3(repo.gitDir))));
+    if (existsSync4(dirname3(repo.root)) && gone) {
       own = { ...own, lights: [] };
       ownPlan = null;
       publish();
@@ -6329,6 +6333,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
         const reply2 = await askCode(peer, path, "", "adopt");
         if (!reply2.ok && named2) return fail(`${path}: ${reply2.error}`, who3);
+        if (!reply2.ok && lostLink) return fail("the relay link went down meanwhile: try again", who3);
+        if (!reply2.ok && (unanswered.has(reply2) || /^(limit reached|that checkout is not connected)| is (resolving merge conflicts in|in the middle of a merge:|taking a teammate's version at) /.test(reply2.error))) {
+          return fail(`${path}: ${reply2.error}. Nothing was taken: try again later, or name the files you need (--no-deps leaves out what they import)`, who3);
+        }
         if (!reply2.ok) {
           skipped.push({ path, why: reply2.error });
           continue;
@@ -6433,6 +6441,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(", ")} does not merge with ${peer.user}'s`, { ...who3, conflicts, skipped });
       }
       const mark = await headMark(repo.root);
+      if (await branchNow(repo.root) !== branch) return fail(`${branch} is not checked out any more: nothing was taken`, who3);
       for (const { path, original } of writes) {
         const problem = unsafeToWrite(path);
         if (problem) return fail(`${path} ${problem}`, who3);
@@ -6841,6 +6850,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       );
     }
     if (commit.code !== 0) return refuse(`could not write the merge commit: ${commit.stderr.trim().split("\n")[0] ?? ""}`, { onto: name, files });
+    if (await branchNow(repo.root) !== branch) return refuse(`${branch} is not checked out any more: nothing was changed`, { onto: name, files });
     const moved = await gitResult(repo.root, ["merge", "--ff-only", "--quiet", commit.stdout.trim()], { timeoutMs: 6e4 });
     if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().split("\n")[0] ?? ""}`, { onto: name, files });
     const waiting2 = [];
@@ -7014,6 +7024,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   };
   const { createServer } = await import("node:http");
   const http = createServer((req, res) => {
+    if (!URL.canParse(req.url ?? "/", "http://localhost")) return void res.writeHead(400).end();
     const url = new URL(req.url ?? "/", "http://localhost");
     const route = `${req.method} ${url.pathname}`;
     const port = http.address()?.port;
@@ -7146,7 +7157,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
 
 // packages/daemon/src/translate.ts
 import { readFileSync as readFileSync8 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
+import { homedir as homedir3 } from "node:os";
 import { resolve as resolve3 } from "node:path";
 function parsePatch(patch) {
   let lines = patch.trim().split(/\r?\n/);
@@ -7340,7 +7351,7 @@ function fromOpenCode(input) {
   if (input.tool_name === "patch") return as("apply_patch", { command: call.patchText });
   if (input.tool_name === "todowrite" && Array.isArray(call.todos)) return as("TodoWrite", { todos: call.todos.filter((todo) => todo?.status !== "cancelled") });
   if (typeof call.path !== "string") return from;
-  const file = { file_path: resolve3(String(input.cwd ?? ""), call.path.replace(/^~(?=[/\\])/, homedir2())) };
+  const file = { file_path: resolve3(String(input.cwd ?? ""), call.path.replace(/^~(?=[/\\])/, homedir3())) };
   if (input.tool_name === "read") return as("Read", file);
   if (input.tool_name === "write") return as("Write", { ...file, content: call.content });
   if (input.tool_name === "edit") return as("Edit", { ...file, old_string: call.oldString, new_string: call.newString, replace_all: call.replaceAll });
@@ -7447,6 +7458,8 @@ function toCursor({ hookSpecificOutput: said, decision, reason }) {
 }
 
 // packages/daemon/src/cli.ts
+for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX"]) delete process.env[name];
+process.env.NoDefaultCurrentDirectoryInExePath ??= "1";
 var HELP = `coop: a shared board between the coding agents of different developers.
 
 Read the board:
@@ -7491,7 +7504,7 @@ Leave something for whoever works on that code next:
   coop decisions forget <id>        Withdraw one that no longer holds
 
 Talk (sparingly: read the board first):
-  coop msg send <user|@all> <text> [--about <file>]
+  coop msg send <user|"@all"> <text> [--about <file>]
 
 This checkout:
   coop view [--open|--no-open]      A live page for people: the graph, who is where, plans, decisions.
@@ -7583,7 +7596,8 @@ async function hook(eventFromArgv) {
   let repo = null;
   let output = null;
   try {
-    const sent = JSON.parse(await readStdin());
+    const sent = JSON.parse((await readStdin()).replace(/^[^{]+/, ""));
+    if (process.env.GROK_HOOK_EVENT && !("cursor_version" in sent)) return;
     sent.hook_event_name ??= eventFromArgv;
     const antigravity = "conversationId" in sent;
     if (antigravity) output = {};
@@ -7758,7 +7772,7 @@ async function msg(args) {
     const option2 = at < 0 ? [] : rest.splice(at, rest[at] === "--about" ? 2 : 1);
     const about = parseArgs(option2, ["--about"]).flags.get("--about") ?? "";
     const [to, ...text2] = rest;
-    if (!to || text2.length === 0) throw new Error("usage: coop msg send <user|@all> <text> [--about <file>]");
+    if (!to || text2.length === 0) throw new Error('usage: coop msg send <user|"@all"> <text> [--about <file>]');
     const result = await request(await daemonHere(), "POST", "/note", { to, text: text2.join(" "), about: await nodeHere(about) }, 8e3);
     if (!result.ok) throw new Error(`note not sent: ${result.error ?? "unknown error"}`);
     console.log(
@@ -7766,7 +7780,7 @@ async function msg(args) {
     );
     return;
   }
-  throw new Error("usage: coop msg send <user|@all> <text> [--about <file>]  |  coop msg inbox");
+  throw new Error('usage: coop msg send <user|"@all"> <text> [--about <file>]  |  coop msg inbox');
 }
 function decisionLine(d, now) {
   const flags = [

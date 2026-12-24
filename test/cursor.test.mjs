@@ -185,3 +185,12 @@ test("a call that names no checkout is left alone, and a Windows one is read as 
   assert.equal(fromCursor({ ...base, workspace_roots: ['/c:/Users/maya/shop'] }).cwd, 'c:/Users/maya/shop');
   assert.equal(fromCursor({ ...base, workspace_roots: ['C:\\Users\\maya\\shop'] }).cwd, 'C:\\Users\\maya\\shop');
 });
+
+test('a byte order mark before the input, whole or garbled, is passed over: Cursor on Windows can send one', async () => {
+  // Shaped like Antigravity's, which always gets an answer.
+  const input = JSON.stringify({ conversationId: 'c', workspacePaths: [cursor.clone] });
+  for (const mark of ['', '\uFEFF', '\u00EF\u00BB\u00BF', '\u2229\u2557\u2510']) {
+    const { stdout } = await run(process.execPath, [join(ROOT, 'plugin/dist/coop.mjs'), 'hook', 'Stop'], { cwd: cursor.clone, input: mark + input });
+    assert.equal(stdout, '{}', JSON.stringify(mark));
+  }
+});
