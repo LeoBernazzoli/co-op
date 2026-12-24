@@ -90,6 +90,7 @@ import { GONE, GONE_HASH, LANDED, Stack, type Adopted, asFile, carries, goNeeds,
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   branchName,
+  buildsOn,
   describeNotes,
   gateEdit,
   gatePlan,
@@ -103,6 +104,7 @@ import {
   isBinary,
   isLockFile,
   manifestsOf,
+  mergeOrder,
   noteClashes,
   noteImports,
   noteMoreFiles,
@@ -127,6 +129,7 @@ import {
   type DecisionHit,
   type EditForecast,
   type Hit,
+  type MergeTurn,
   type NearHit,
   type PlanOverlap,
   type SessionState,
@@ -301,6 +304,8 @@ export interface BoardReport {
   own: Light[];
   ownPlan: OwnPlan | null;
   peers: Presence[];
+  /** The order to merge the branches in that are built on one another: see `mergeOrder`. Empty when none is, or without a connection. */
+  mergeOrder: MergeTurn[];
   plans: PeerPlan[];
   /** Recently received notes, newest last. `shown` = already delivered to an agent here. */
   notes: (Note & { shown: boolean })[];
@@ -764,6 +769,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let ownBase: string | null = null;
   /** The commit of main this branch is on, as of the last scan. */
   let ownFork: string | null = null;
+  /** The ref of main, as of the last scan. */
+  let ownMain: string | null = null;
   /** The branch's own commits, as of the last scan, and the range they were read from. */
   let ownCommits: Awaited<ReturnType<typeof branchCommits>> & { range: string } = { range: '', commits: [], last: new Map() };
   /** What commits made of a file, by range and path: see `sharedBase`. */
@@ -886,14 +893,22 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return latest?.prompt ?? '';
   };
 
-  const publish = () => {
-    if (!relay?.connected) return;
+  /** What the others are told of whose unmerged work this branch is built on. */
+  const ownBuiltOn = (): BuiltOn | undefined => {
     const taken = stack.told(own.branch);
     const [first, ...also] = [...new Set(taken.map((item) => item.from))].map((from) => {
       const files = taken.filter((item) => item.from === from);
-      return { clientId: from, user: asSent(files[0]?.user ?? ''), files: files.map(({ path, hash }) => ({ path, hash })) };
+      const newest = [...files].sort((a, b) => b.at - a.at)[0];
+      // Changes made on main itself: their owner has yet to make the branch that will be merged.
+      const branch = ownMain?.endsWith(`/${newest?.branch}`) ? '' : (newest?.branch ?? '');
+      return { clientId: from, user: asSent(newest?.user ?? ''), branch, files: files.map(({ path, hash }) => ({ path, hash })) };
     });
-    const builtOn = first ? { ...first, ...(also.length ? { also } : {}) } : null;
+    return first && { ...first, ...(also.length ? { also } : {}) };
+  };
+
+  const publish = () => {
+    if (!relay?.connected) return;
+    const builtOn = ownBuiltOn();
     let update = { branch: own.rebasing ?? own.branch, what: currentWhat(), lights: own.lights, ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}), ...(ownCommits.commits.length ? { commits: ownCommits.commits } : {}) };
     let body = JSON.stringify(update);
     // Too large for the relay: first without the declarations (the whole files are then assumed), then with fewer files.
@@ -1029,6 +1044,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
       ownFork = fork;
+      ownMain = trunk?.ref ?? null;
       await readCommits(fork, at);
       // Nothing changed since the last scan, by git's own signs: neither did the differences.
       const key = `${base}\n${trunk?.tip}\n${state}`;
@@ -1208,7 +1224,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return name;
   };
   const asSent = (name: string): string => namesSent.get(name.trim().toLowerCase()) ?? name;
-  const named = (on: BuiltOn): BuiltOn => ({ ...on, user: person(on.user), ...(on.also ? { also: on.also.map(named) } : {}) });
+  const named = (on: BuiltOn): BuiltOn => ({ ...on, user: person(on.user), ...(on.branch ? { branch: branchName(on.branch) } : {}), ...(on.also ? { also: on.also.map(named) } : {}) });
 
   /** Tells the checkouts of one user apart by branch, for as long as the name alone could mean another one that is online. */
   const nameApart = (user: string): void => {
@@ -1310,9 +1326,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
     }
   };
-
-  /** Everyone whose unmerged work a teammate's branch is built on, as their board says. */
-  const buildsOn = (peer: Presence): BuiltOn[] => (peer.builtOn ? [peer.builtOn, ...(peer.builtOn.also ?? [])] : []);
 
   /**
    * Whether the branch of checkout `start` is built on that of `target`, through any number of others: the one
@@ -4158,6 +4171,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   const link = (): Link => ({ server: config?.server ?? null, connected: relay?.connected ?? false, key, relayProblem: relayProblem() });
 
+  const orderHere = (): MergeTurn[] => {
+    if (!relay?.connected) return [];
+    const builtOn = ownBuiltOn();
+    const branch = branchName(cleanText(own.rebasing ?? own.branch, LIMITS.maxBranchLength));
+    return mergeOrder([{ clientId, user: person(config?.user), branch, lights: own.lights, ...(builtOn ? { builtOn: named(builtOn) } : {}) }, ...peers.values()]);
+  };
+
   const board = (): BoardReport => ({
     build: BUILD,
     clientId,
@@ -4169,6 +4189,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     own: own.lights,
     ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
     peers: [...peers.values()],
+    mergeOrder: orderHere(),
     plans: [...plans.values()],
     notes: noteHistory,
     graph: graphState(),

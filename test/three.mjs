@@ -20,8 +20,8 @@ export const BOB = 'export function flow(options) {\n  openStore(options)\n  loa
 export const ALICE = BOB.replace('  sortEverything(options)\n', '  sortEverything(options, byDate)\n  audit(options)\n');
 export const CAROL = ALICE.replace('  audit(options)\n', '  audit(options)\n  notify(options)\n');
 
-export async function setup(t) {
-  const world = await makeWorld(FILES, ['alice', 'bob', 'carol']);
+export async function setup(t, names = ['alice', 'bob', 'carol']) {
+  const world = await makeWorld(FILES, names);
   const seed = join(world.dir, 'seed');
   await git(seed, 'config', 'user.name', 'Seed');
   await git(seed, 'config', 'user.email', 'seed@example.invalid');
@@ -32,11 +32,11 @@ export async function setup(t) {
     await relay.stop();
     world.cleanup();
   });
-  for (const name of ['alice', 'bob', 'carol']) {
+  for (const name of names) {
     devs[name] = developer(name, world.clones[name], relay, TOKEN, { COOP_SHARE_CODE: 'true' });
     await devs[name].hook('SessionStart');
   }
-  await waitFor(async () => (await devs.alice.who()).peers.length === 2, { what: 'everyone on the board' });
+  await waitFor(async () => (await devs.alice.who()).peers.length === names.length - 1, { what: 'everyone on the board' });
 
   const read = (dev, file = FLOW) => readFileSync(join(dev.clone, file), 'utf8');
   const write = async (dev, file, content) => {

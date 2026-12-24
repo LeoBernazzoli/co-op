@@ -7,7 +7,7 @@
  * and never say the same thing twice to the same session.
  */
 import { TOP_LEVEL, splitNodeId, symbolsOverlap } from '@coop/graph/model';
-import { LIMITS, visible, type Decision, type Light, type Note, type Presence } from '@coop/protocol';
+import { LIMITS, visible, type BuiltOn, type Decision, type Light, type Note, type Presence } from '@coop/protocol';
 
 /** A teammate's words, in quotes that nothing in them closes. */
 export const quoted = (words: string): string => `"${words.replace(/["\u201c-\u201f\uff02]/g, "'")}"`;
@@ -121,6 +121,66 @@ export const shellName = (user: string): string => shellQuoted(user, /^[A-Za-z0-
 
 /** What `--from` takes for that teammate's checkout: the name alone, unless it names another one too. */
 export const fromName = (peer: { user: string; as?: string }): string => peer.as ?? peer.user;
+
+/** Everyone whose unmerged work a checkout's branch is built on, as its board says. */
+export const buildsOn = (one: Pick<Presence, 'builtOn'>): BuiltOn[] => (one.builtOn ? [one.builtOn, ...(one.builtOn.also ?? [])] : []);
+
+/** One branch in the order to merge them in. */
+export interface MergeTurn {
+  /** The user, or `user:branch` when the same user has another branch too. */
+  name: string;
+  /** The board no longer shows the work that others took from it: it is on main, or its owner is on another branch, renamed it, or left. */
+  unseen?: true;
+  /** It is built on a branch that is itself built on it, through any number of others: neither comes first. */
+  ring?: true;
+}
+
+/**
+ * The order to merge the branches in that are built on one another (#259): each after all it is built on, through any
+ * number of others, so those built on nobody first. Empty when there are none, and without the branches that have
+ * nothing to do with another. Only from the board, where this checkout stands as the others see it: they give the same order.
+ */
+export function mergeOrder(checkouts: readonly Pick<Presence, 'clientId' | 'user' | 'branch' | 'lights' | 'builtOn'>[]): MergeTurn[] {
+  // By branch: one that a person has in two checkouts is merged once.
+  const keyOf = (one: { user: string; branch: string }): string => `${one.user.toLowerCase()}:${one.branch}`;
+  const shows = (one: Pick<Presence, 'lights'>, paths: ReadonlySet<string>): boolean => one.lights.some((light) => light.kind === 'edit' && paths.has(light.path));
+  /** `taken`: the files that others have from it. */
+  const branches = new Map<string, { key: string; user: string; branch: string; on: Set<string>; taken: Set<string> }>();
+  const add = ({ user, branch }: { user: string; branch: string }) => {
+    const key = keyOf({ user, branch });
+    const entry = branches.get(key) ?? { key, user, branch, on: new Set<string>(), taken: new Set<string>() };
+    branches.set(key, entry);
+    return entry;
+  };
+  for (const one of checkouts) {
+    for (const { clientId, user, branch, files } of buildsOn(one)) {
+      const owner = checkouts.find((other) => other.clientId === clientId);
+      const paths = new Set(files.map((file) => file.path));
+      // Not said by an older checkout: then the one its owner is on now, if it shows the work.
+      const below = { user: owner?.user ?? user, branch: branch || (owner && shows(owner, paths) && owner.branch) || '' };
+      if (keyOf(below) === keyOf(one)) continue;
+      const { key, taken } = add(below);
+      for (const path of paths) taken.add(path);
+      add(one).on.add(key);
+    }
+  }
+  /** The branch itself, and all it is built on. */
+  const within = (key: string): Set<string> => {
+    const found = new Set([key]);
+    for (const id of found) for (const next of branches.get(id)?.on ?? []) found.add(next);
+    return found;
+  };
+  const known = [...checkouts, ...branches.values()];
+  return [...branches.values()]
+    .map((entry) => ({ ...entry, within: within(entry.key) }))
+    // What a branch is built on holds less than the branch does; two in a ring hold the same.
+    .sort((a, b) => a.within.size - b.within.size || (a.key < b.key ? -1 : 1))
+    .map(({ key, user, branch, taken, within: held }) => ({
+      name: branch && known.some((other) => other.user.toLowerCase() === user.toLowerCase() && other.branch !== branch) ? `${user}:${branch}` : user,
+      ...(taken.size === 0 || checkouts.some((one) => keyOf(one) === key && shows(one, taken)) ? {} : { unseen: true as const }),
+      ...([...held].some((id) => id !== key && within(id).has(key)) ? { ring: true as const } : {}),
+    }));
+}
 
 /**
  * One peer, described for another agent. Everything in here was written on

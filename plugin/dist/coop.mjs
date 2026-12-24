@@ -101,7 +101,8 @@ function sanitizeBuiltOn(raw, first = true) {
     if (path && isSnapshotHash(f.hash)) files.push({ path, hash: f.hash });
   }
   const also = (first && Array.isArray(r.also) ? r.also : []).slice(0, LIMITS.maxBuiltOn - 1).map((item) => sanitizeBuiltOn(item, false)).filter((item) => item !== null);
-  return clientId && files.length ? { clientId, user: text(r.user, LIMITS.maxUserLength), files, ...also.length ? { also } : {} } : null;
+  const branch = text(r.branch, LIMITS.maxBranchLength);
+  return clientId && files.length ? { clientId, user: text(r.user, LIMITS.maxUserLength), ...branch ? { branch } : {}, files, ...also.length ? { also } : {} } : null;
 }
 function sanitizeUser(raw) {
   return text(raw, LIMITS.maxUserLength);
@@ -1152,7 +1153,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+2846140dce" : "dev";
+var BUILD = true ? "1.4.1+05665f51ec" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2916,6 +2917,40 @@ function ago(ms) {
 var shellQuoted = (word, plain2) => plain2.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
 var shellName = (user) => shellQuoted(user, /^[A-Za-z0-9_.@:/-]+$/);
 var fromName = (peer) => peer.as ?? peer.user;
+var buildsOn = (one) => one.builtOn ? [one.builtOn, ...one.builtOn.also ?? []] : [];
+function mergeOrder(checkouts) {
+  const keyOf = (one) => `${one.user.toLowerCase()}:${one.branch}`;
+  const shows = (one, paths) => one.lights.some((light) => light.kind === "edit" && paths.has(light.path));
+  const branches = /* @__PURE__ */ new Map();
+  const add = ({ user, branch }) => {
+    const key2 = keyOf({ user, branch });
+    const entry = branches.get(key2) ?? { key: key2, user, branch, on: /* @__PURE__ */ new Set(), taken: /* @__PURE__ */ new Set() };
+    branches.set(key2, entry);
+    return entry;
+  };
+  for (const one of checkouts) {
+    for (const { clientId, user, branch, files } of buildsOn(one)) {
+      const owner = checkouts.find((other) => other.clientId === clientId);
+      const paths = new Set(files.map((file) => file.path));
+      const below = { user: owner?.user ?? user, branch: branch || owner && shows(owner, paths) && owner.branch || "" };
+      if (keyOf(below) === keyOf(one)) continue;
+      const { key: key2, taken: taken2 } = add(below);
+      for (const path of paths) taken2.add(path);
+      add(one).on.add(key2);
+    }
+  }
+  const within = (key2) => {
+    const found = /* @__PURE__ */ new Set([key2]);
+    for (const id of found) for (const next of branches.get(id)?.on ?? []) found.add(next);
+    return found;
+  };
+  const known = [...checkouts, ...branches.values()];
+  return [...branches.values()].map((entry) => ({ ...entry, within: within(entry.key) })).sort((a, b) => a.within.size - b.within.size || (a.key < b.key ? -1 : 1)).map(({ key: key2, user, branch, taken: taken2, within: held }) => ({
+    name: branch && known.some((other) => other.user.toLowerCase() === user.toLowerCase() && other.branch !== branch) ? `${user}:${branch}` : user,
+    ...taken2.size === 0 || checkouts.some((one) => keyOf(one) === key2 && shows(one, taken2)) ? {} : { unseen: true },
+    ...[...held].some((id) => id !== key2 && within(id).has(key2)) ? { ring: true } : {}
+  }));
+}
 function describe(hit, now, session, stop2 = false) {
   const { peer, light } = hit;
   const told = `task|${peer.clientId}|${peer.what}`;
@@ -4451,6 +4486,7 @@ async function runDaemon(repo, origin) {
   const stack = new Stack(repo, log);
   let ownBase = null;
   let ownFork = null;
+  let ownMain = null;
   let ownCommits = { range: "", commits: [], last: /* @__PURE__ */ new Map() };
   const fileStepsOf = /* @__PURE__ */ new Map();
   const seenIn = /* @__PURE__ */ new Set();
@@ -4540,14 +4576,19 @@ async function runDaemon(repo, origin) {
     }
     return latest?.prompt ?? "";
   };
-  const publish = () => {
-    if (!relay?.connected) return;
+  const ownBuiltOn = () => {
     const taken2 = stack.told(own.branch);
     const [first, ...also] = [...new Set(taken2.map((item) => item.from))].map((from) => {
       const files = taken2.filter((item) => item.from === from);
-      return { clientId: from, user: asSent(files[0]?.user ?? ""), files: files.map(({ path, hash }) => ({ path, hash })) };
+      const newest = [...files].sort((a, b) => b.at - a.at)[0];
+      const branch = ownMain?.endsWith(`/${newest?.branch}`) ? "" : newest?.branch ?? "";
+      return { clientId: from, user: asSent(newest?.user ?? ""), branch, files: files.map(({ path, hash }) => ({ path, hash })) };
     });
-    const builtOn = first ? { ...first, ...also.length ? { also } : {} } : null;
+    return first && { ...first, ...also.length ? { also } : {} };
+  };
+  const publish = () => {
+    if (!relay?.connected) return;
+    const builtOn = ownBuiltOn();
     let update = { branch: own.rebasing ?? own.branch, what: currentWhat(), lights: own.lights, ...config?.shareCode ? { code: true } : {}, ...builtOn ? { builtOn } : {}, ...adopting ? { taking: adopting } : {}, ...ownCommits.commits.length ? { commits: ownCommits.commits } : {} };
     let body = JSON.stringify(update);
     const tooLarge = () => Buffer.byteLength(body) > LIMITS.maxMessageBytes - 1024;
@@ -4640,6 +4681,7 @@ async function runDaemon(repo, origin) {
       const base = fork ? await stack.effectiveBase(branch, fork) : fork;
       ownBase = base;
       ownFork = fork;
+      ownMain = trunk?.ref ?? null;
       await readCommits(fork, at);
       const key3 = `${base}
 ${trunk?.tip}
@@ -4784,7 +4826,7 @@ ${state2}`;
     return name;
   };
   const asSent = (name) => namesSent.get(name.trim().toLowerCase()) ?? name;
-  const named = (on) => ({ ...on, user: person(on.user), ...on.also ? { also: on.also.map(named) } : {} });
+  const named = (on) => ({ ...on, user: person(on.user), ...on.branch ? { branch: branchName(on.branch) } : {}, ...on.also ? { also: on.also.map(named) } : {} });
   const nameApart = (user) => {
     const same = [...peers.values()].filter((peer) => peer.user.toLowerCase() === user.toLowerCase());
     for (const peer of same) {
@@ -4864,7 +4906,6 @@ ${state2}`;
       }
     }
   };
-  const buildsOn = (peer) => peer.builtOn ? [peer.builtOn, ...peer.builtOn.also ?? []] : [];
   const pathTo = (start, target, gave = false) => {
     const queue = [start];
     for (const id of queue) {
@@ -7149,6 +7190,12 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined: joined2, fork, misfits: misfits2 });
   };
   const link = () => ({ server: config?.server ?? null, connected: relay?.connected ?? false, key: key2, relayProblem: relayProblem() });
+  const orderHere = () => {
+    if (!relay?.connected) return [];
+    const builtOn = ownBuiltOn();
+    const branch = branchName(text(own.rebasing ?? own.branch, LIMITS.maxBranchLength));
+    return mergeOrder([{ clientId, user: person(config?.user), branch, lights: own.lights, ...builtOn ? { builtOn: named(builtOn) } : {} }, ...peers.values()]);
+  };
   const board2 = () => ({
     build: BUILD,
     clientId,
@@ -7160,6 +7207,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     own: own.lights,
     ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
     peers: [...peers.values()],
+    mergeOrder: orderHere(),
     plans: [...plans.values()],
     notes: noteHistory,
     graph: graphState(),
@@ -7789,7 +7837,8 @@ process.env.NoDefaultCurrentDirectoryInExePath ??= "1";
 var HELP = `coop: a shared board between the coding agents of different developers.
 
 Read the board:
-  coop who [--json]                 Who is working where: every checkout's unmerged and planned files
+  coop who [--json]                 Who is working where: every checkout's unmerged and planned files, and
+                                    the order to merge branches in that are built on one another
   coop plan [user] [--full]         What the others intend to do: plans and task lists
   coop graph <file|file#Symbol|Symbol>
                                     A declaration or a file in the code graph: what it uses, what uses it,
@@ -8038,13 +8087,18 @@ async function who2(args) {
   if (r.connected && peers.length === 0) lines.push("", "Nobody else has unmerged work in this repository.");
   for (const peer of peers) {
     const task = peer.what ? `, task: ${quoted(peer.what)}` : "";
-    const onTop = (peer.builtOn ? [peer.builtOn, ...peer.builtOn.also ?? []] : []).map((on) => `, builds on ${on.clientId === r.clientId ? "your" : `${on.user}'s`} unmerged version of ${count(on.files.length, "file")}`).join("");
+    const onTop = buildsOn(peer).map((on) => `, builds on ${on.clientId === r.clientId ? "your" : `${on.user}'s`} unmerged version of ${count(on.files.length, "file")}`).join("");
     lines.push("", `${peer.user}, branch ${peer.branch || "unknown"}, ${peer.online ? "online" : "offline"}${peer.code ? ", shares code" : ""}${onTop}${task}`);
     lines.push(...peer.lights.length ? lightLines(peer.lights, r.now) : ["  (no unmerged changes)"]);
   }
   lines.push("", "you");
   lines.push(...r.own.length ? lightLines(r.own, r.now) : ["  (no unmerged changes)"]);
+  if (r.mergeOrder?.length) lines.push("", mergeOrderLine(r.mergeOrder));
   console.log(lines.join("\n"));
+}
+function mergeOrderLine(order) {
+  const ring = order.filter((turn) => turn.ring).map((turn) => turn.name);
+  return `merge order: ${order.map((turn) => turn.name + (turn.unseen ? " (if not merged yet)" : "")).join(", ")}. ` + (ring.length ? `${ring.join(" and ")} are each built on a branch that is built on theirs: agree who goes first. ` : "") + "A branch built on another needs coop restack once that one is on main. Branches not named wait for nobody.";
 }
 var count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 var MARK = { completed: "[x]", in_progress: "[~]", pending: "[ ]" };
