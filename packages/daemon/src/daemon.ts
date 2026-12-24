@@ -1349,12 +1349,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const news = stack.confirm(own.branch, peer.clientId, mine.files, peer.branch);
     if (news.length === 0) return;
     const shown = news.slice(0, 4).map(safeName).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
-    const order = stack.adopted(own.branch).length ? 'merged before theirs, and after the one it is built on' : 'the one to merge first';
+    const order = stack.adopted(own.branch).length ? `merged before ${peer.user}'s, and after the one it is built on` : `merged before ${peer.user}'s`;
     addNotice(
       `builder|${peer.clientId}|${news.join(',')}`,
       `coop: ${peer.user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. ` +
         `Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. ` +
-        `Your branch is ${order} (then they run coop restack); say so in your final answer.`,
+        `Your branch is ${order} (then they run coop restack); say so in your final answer. ` +
+        `That is about ${peer.user} only: a stop about another teammate's work still counts, and you can still build on another teammate.`,
       false,
       { again: { topic: `builder|${peer.clientId}`, state: order, text: `coop: ${peer.user} now builds on your unmerged version of ${shown} too.` } },
     );
@@ -2587,8 +2588,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const restructure = report.whole === 'deleted-there' && canAdoptFrom(peer, path);
       // So is the way out of two rewrites of the same lines, for the side whose lines are already written.
       const onTop = report.whole !== 'deleted-there' && count > 0 && canAdoptFrom(peer, path);
+      const after = report.whole !== undefined && pathTo(peer.clientId, clientId) !== null;
       const said = restructure ? toldRestructure : toldOnTop;
-      const note = noteTrial(report, before, { between, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', after: report.whole === 'deleted-here' && pathTo(peer.clientId, clientId) !== null, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
+      const note = noteTrial(report, before, { between, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
       if (note && (restructure || (onTop && !report.whole && !isLockFile(path)))) said.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, between: between !== undefined && (note !== undefined || told?.between === true) });
@@ -2596,8 +2598,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Only the latest word about a file and a teammate is worth an agent's attention.
         const prefix = `trial|${key}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
-        // That a file stopped merging is worth holding an agent that is about to finish; that it merges again is not.
-        addNotice(`${prefix}${++trialSeq}`, note, count > 0);
+        // That a file stopped merging is worth holding an agent that is about to finish; that it merges again, or that a teammate has to follow, is not.
+        addNotice(`${prefix}${++trialSeq}`, note, count > 0 && !(after && report.whole === 'deleted-there'));
       }
     };
     // All at once, and each is noted as it comes: a checkout that is slow to answer holds back nobody else's.
@@ -2780,7 +2782,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * version here was not taken from theirs as it is now and does not merge with it (`unfit`), and
    * files of theirs not in this tree that use names this checkout's version removed, or functions
    * of which it now requires a prop or a parameter they do not give (#85) (`hits`).
-   * On a branch that is not built on theirs, only the hits, and only of a teammate who seems done (#107).
+   * On a branch that is not built on theirs, only the hits, and only of a teammate who seems done (#107);
+   * and, done or not, the files changed here that they deleted (#224).
    * Fails open, like checkImports.
    */
   const checkAbove = async (deadline: Promise<void>): Promise<{ hits: BrokenImport[]; unfit: Unfit[] }> => {
@@ -2803,6 +2806,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const item = items.find(({ from }) => from === peer.clientId);
       return item ? light.touchedAt + CLOCK_MARGIN_MS < item.at + clockOffset : items.length > 0;
     };
+    // shortcut: of a file that more than MAX_TRIAL_PEERS teammates change, only those whose turn it is; look at all of them if one is missed.
+    const gone = own.lights.filter((light) => light.kind === 'edit').flatMap(({ path }) =>
+      sharingOn(path).filter(({ peer }) => isApart(peer) && canAdoptFrom(peer, path)).map(async ({ peer, light }) => {
+        const reply = await Promise.race([theirVersion(peer, light), deadline]);
+        const here = readOwn(path);
+        if (!reply?.ok || reply.status !== 'deleted' || reply.path !== path || 'error' in here) return;
+        if ((await tryMerge(path, here.text, reply, peer)).whole !== 'deleted-there' || (await gitFollows(peer, path, here.text ?? '', reply, deadline))) return;
+        found.unfit.push({ peer, path, whole: 'deleted-there', count: 1, apart: true });
+      }),
+    );
     // Only so many files are read: those of the branch this one is built on first, and of each side those that matter, then those that may.
     const files: { peer: Presence; light: Light; apart: boolean; rank: number }[] = [];
     for (const peer of peers.values()) {
@@ -2855,8 +2868,23 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }),
       );
     }
-    await Promise.all(checks);
+    await Promise.all([...checks, ...gone]);
     return found;
+  };
+
+  /** Whether git takes a file they deleted for renamed, to one they added that is mostly the same, and merges this checkout's change into it there. */
+  const gitFollows = async (peer: Presence, path: string, mine: string, gone: CodeReply, deadline: Promise<void>): Promise<boolean> => {
+    const base = await sharedBase(path, gone, peer);
+    if (base === null) return false;
+    const added = peer.lights.filter((light) => light.kind === 'edit' && extname(light.path) === extname(path) && !existsSync(join(repo.root, light.path)));
+    // shortcut: git compares other kinds of files and all of them too; past these, a move that would merge is held for once.
+    const found = await Promise.all(added.slice(0, MAX_STOP_TRIALS).map(async (light) => {
+      const there = await Promise.race([theirVersion(peer, light), deadline]);
+      // git asks for half of the larger one: a little more here, since a hold too many costs a turn and one too few the merge.
+      if (!there?.ok || there.status === 'deleted' || Math.min(landedScore(null, base, there.text), landedScore(null, there.text, base)) < LANDED) return false;
+      return conflictCount(await trialMerge(mine, base, there.text)) === 0;
+    }));
+    return found.includes(true);
   };
 
   /** What a clean merge of the two versions has twice. */
@@ -3951,17 +3979,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (count > 0) await put(versions[count - 1] as string);
       }
     }
-    if (landed.length === 0 && !partly) {
-      return result({ status: 'waiting', files, error: `none of the work this branch shares with ${[...new Set(known.map((item) => item.user))].join(', ')} is on ${name} yet` });
-    }
-    const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join(stateDir(repo), 'restack.index'));
-    const ours = mended.size ? await commitWithFiles(repo.root, head, mended, `coop: ${branch}, with what it had undone`, join(stateDir(repo), 'restack.index')) : head;
-    if (!base || !ours) return refuse('could not write the merge base (see the daemon log)', { onto: name, files });
-    const merged = await gitResult(repo.root, ['merge-tree', '--write-tree', `--merge-base=${base}`, ours, theirs], { timeoutMs: 60_000 });
-    const tree = merged.stdout.split('\n')[0]?.trim() ?? '';
-    if (merged.code === 1 && /^[0-9a-f]{40,64}$/.test(tree)) {
+    /** What did not merge, from what `git merge-tree` printed. */
+    const conflictsIn = async (stdout: string, tree: string): Promise<RestackResult['conflicts']> => {
       // After the tree: one line per side of every file that did not merge, then a blank line.
-      const lines = merged.stdout.split('\n').slice(1);
+      const lines = stdout.split('\n').slice(1);
       const conflicted = [...new Set(lines.slice(0, lines.indexOf('')).map((line) => line.split('\t')[1]).filter((path): path is string => Boolean(path)))];
       const conflicts: RestackResult['conflicts'] = [];
       for (const path of conflicted) {
@@ -3969,6 +3990,24 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const deleted = (await fileAt(repo.root, head, path)) === null ? 'here' : (await fileAt(repo.root, theirs, path)) === null ? 'there' : undefined;
         conflicts.push({ path, count: Math.max(1, (text.match(/^<<<<<<< /gm) ?? []).length), ...(deleted ? { deleted } : {}) });
       }
+      return conflicts;
+    };
+    if (landed.length === 0 && !partly) {
+      const others = [...new Set(known.map((item) => item.user))].join(', ');
+      if (taken.length) return result({ status: 'waiting', files, error: `none of the work this branch shares with ${others} is on ${name} yet` });
+      // Others build on this branch and it on nobody: it goes in by a plain merge, which can conflict as any other.
+      const plain = await gitResult(repo.root, ['merge-tree', '--write-tree', head, theirs], { timeoutMs: 60_000 });
+      const conflicts = plain.code === 1 ? await conflictsIn(plain.stdout, plain.stdout.split('\n')[0]?.trim() ?? '') : [];
+      return result({ status: 'waiting', files, conflicts, error: `this branch waits for nobody: ${others} built on it, and none of that is on ${name} yet` });
+    }
+    const base = await commitWithFiles(repo.root, fork, bases, `coop: merge base of ${branch} and ${name}`, join(stateDir(repo), 'restack.index'));
+    const ours = mended.size ? await commitWithFiles(repo.root, head, mended, `coop: ${branch}, with what it had undone`, join(stateDir(repo), 'restack.index')) : head;
+    if (!base || !ours) return refuse('could not write the merge base (see the daemon log)', { onto: name, files });
+    const merged = await gitResult(repo.root, ['merge-tree', '--write-tree', `--merge-base=${base}`, ours, theirs], { timeoutMs: 60_000 });
+    const tree = merged.stdout.split('\n')[0]?.trim() ?? '';
+    if (merged.code === 1 && /^[0-9a-f]{40,64}$/.test(tree)) {
+      const conflicts = await conflictsIn(merged.stdout, tree);
+      const conflicted = conflicts.map((conflict) => conflict.path);
       // Went back only by the look of it, and it does not merge so: then as built on the version taken last.
       const guesses = last.size ? [] : conflicted.filter((path) => stack.isGuess(branch, path) || (!stack.isProven(branch, path) && taken.some((item) => item.path === path && latest(item)?.baseHash !== item.baseHash)));
       const again = guesses.length ? await restack(onto, force, whose, new Set(guesses)) : null;
