@@ -2,7 +2,8 @@
 // restructure: `coop adopt` takes the new files and the deletions, and the merge
 // after `coop restack` is clean.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -166,6 +167,30 @@ test('a batch that removes a file puts it back when a later write fails', () => 
     assert.ok(!existsSync(join(dir, 'gone.ts')));
     assert.equal(readFileSync(join(dir, 'new.ts'), 'utf8'), 'new\n');
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a batch is written, and taken back, on a disk without hard links', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-batch-'));
+  const { linkSync } = fs;
+  fs.linkSync = () => {
+    throw Object.assign(new Error('no links'), { code: 'ENOTSUP' });
+  };
+  syncBuiltinESMExports();
+  try {
+    const [old, fresh] = [join(dir, 'old.ts'), join(dir, 'new.ts')];
+    writeFileSync(old, 'old\n');
+    mkdirSync(join(dir, 'blocked'));
+    const both = [{ file: old, text: 'changed\n' }, { file: fresh, text: 'new\n' }];
+    assert.throws(() => writeBatch(dir, [...both, { file: join(dir, 'blocked'), text: 'x' }], () => {}), /could not write blocked/);
+    assert.equal(readFileSync(old, 'utf8'), 'old\n');
+    assert.deepEqual(readdirSync(dir).sort(), ['blocked', 'old.ts']);
+    writeBatch(dir, both, () => {});
+    assert.deepEqual([old, fresh].map((file) => readFileSync(file, 'utf8')), ['changed\n', 'new\n']);
+  } finally {
+    fs.linkSync = linkSync;
+    syncBuiltinESMExports();
     rmSync(dir, { recursive: true, force: true });
   }
 });

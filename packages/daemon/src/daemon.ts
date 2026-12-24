@@ -1004,6 +1004,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // A file that is as main has it by now holds nothing unmerged, whatever this branch's history says: it was squashed, or main was rewritten.
       const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
       const [tracked, unlanded] = known || !base ? [{ files: [], gone: [] }, null] : await Promise.all([changedFiles(repo.root, base), moved && changedFiles(repo.root, moved)]);
+      // Not "nothing changed": the board stays as it was.
+      if (base && !known && !tracked) throw new Error('git diff failed');
       const taken = stack.adopted(branch);
       const mine = unlanded && new Set([...unlanded.files, ...untracked, ...taken.map((item) => item.path)]);
       let files = known?.files ?? [...new Set([...(tracked?.files ?? []), ...untracked.sort()])].filter((path) => !mine || mine.has(path));
@@ -1022,9 +1024,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         files = timed.sort((a, b) => rank(a) - rank(b) || (changedAt.get(b) as number) - (changedAt.get(a) as number)).slice(0, LIMITS.maxLights);
       }
       wasCut = cut;
-      const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : new Map<string, FileHunks>());
+      const { hunks: read, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: new Map<string, FileHunks>(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
-      diffed = tracked && read && !cut ? { key, files, gone, hunks: read } : null;
+      diffed = tracked && complete && !cut ? { key, files, gone, hunks: read } : null;
       const hunks = new Map(read);
       if (taken.length > 0) {
         // A file of theirs that git does not track here yet: git would call it deleted, so it is compared by hand.
@@ -1050,7 +1052,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           await code.sync();
         }
         const graph = code;
+        const loose = new Set(untracked);
         const name = async (path: string) => {
+          // git did not say where it differs: the whole file is assumed.
+          if (!loose.has(path) && !hunks.has(path)) return;
           if (gone.has(path) ? existsSync(join(repo.root, path)) : !isInside(path)) return;
           const names = await graph.changedSymbols(path, base, hunks.get(path));
           if (names) symbols.set(path, names);
@@ -1078,8 +1083,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // which can be a sentence in a comment or a string, and no filter on it is airtight. Of a file
         // whose name says it holds secrets, only the path is told (the whole file is then assumed).
         const secret = secretFile(path);
-        const named = secret ? undefined : symbols.get(path)?.filter((name) => !credentialShaped(name));
-        const names = named?.length ? named : undefined;
+        const all = secret ? [] : (symbols.get(path) ?? []);
+        const named = all.filter((name) => !credentialShaped(name));
+        // A list cut at its limit is known by its length: with a name held back it would pass for a complete one.
+        const names = named.length && (named.length === all.length || all.length < LIMITS.maxSymbols) ? named : undefined;
         const areas: string[] = [];
         // git status lists the file when it differs from HEAD.
         const commit = state.includes(` ${path}\0`) ? undefined : ownCommits.last.get(path)?.commit;
@@ -3957,7 +3964,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (commit.code !== 0) return refuse(`could not write the merge commit: ${commit.stderr.trim().split('\n')[0] ?? ''}`, { onto: name, files });
     // Signing takes its time: the merge would go to whatever branch is checked out by now.
     if ((await branchNow(repo.root)) !== branch) return refuse(`${branch} is not checked out any more: nothing was changed`, { onto: name, files });
-    const moved = await gitResult(repo.root, ['merge', '--ff-only', '--quiet', commit.stdout.trim()], { timeoutMs: 60_000 });
+    // No time limit: killed, it leaves the branch moved and unreported, or main's files half written.
+    const moved = await gitResult(repo.root, ['merge', '--ff-only', '--quiet', commit.stdout.trim()], { timeoutMs: 0 });
     if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().split('\n')[0] ?? ''}`, { onto: name, files });
     // What still waits for another teammate's branch is from here on measured from the main that was just merged.
     const waiting: Parameters<Stack['refork']>[2] = [];

@@ -1,4 +1,4 @@
-import { accessSync, chmodSync, constants, linkSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
 export interface FileWrite {
@@ -7,6 +7,17 @@ export interface FileWrite {
   text: string | null;
   /** Omit for a working tree file, whose current permissions should survive. */
   mode?: number;
+}
+
+/** `linkSync`, or false on a disk without hard links (exFAT, some shared folders). */
+function linked(from: string, to: string): boolean {
+  try {
+    linkSync(from, to);
+    return true;
+  } catch (error) {
+    if (['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+    throw error;
+  }
 }
 
 /**
@@ -57,10 +68,14 @@ export function writeBatch(root: string, files: FileWrite[], log: (line: string)
     writeFileSync(next, text, { mode: mode ?? 0o666, flag: 'wx' });
     if (original) {
       if (mode === undefined) chmodSync(next, original.mode & 0o777);
-      linkSync(file, backup);
+      if (!linked(file, backup)) copyFileSync(file, backup);
       renameSync(next, file);
     } else {
-      linkSync(next, file);
+      if (!linked(next, file)) {
+        // A link never replaces a file that has just appeared; a rename does.
+        if (lstatSync(file, { throwIfNoEntry: false })) throw new Error('a file has just appeared there');
+        renameSync(next, file);
+      }
     }
     installed = true;
   };

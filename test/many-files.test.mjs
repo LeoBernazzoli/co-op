@@ -204,3 +204,26 @@ test('a git worktree that is removed leaves the board; a daemon that only stops 
   await waitFor(async () => (await bob.who()).peers.find((peer) => peer.user === 'dave')?.online === false, { what: 'dave to be offline' });
   assert.deepEqual(await seesOf(bob, 'dave')(), ['a.txt']);
 });
+
+test('past 200 changed files the names stay exact, and a file git cannot read takes no other off the board', async (t) => {
+  const code = Array.from({ length: 40 }, (_, i) => `export function f${i}() {\n  return ${i};\n}\n`).join('\n');
+  const many = Array.from({ length: 205 }, (_, i) => `gen/${String(i).padStart(3, '0')}.txt`);
+  const { alice, bob } = await start(t, Object.fromEntries([...many.map((path) => [path, 'one\n']), ['a.ts', code], ['b.bin', 'one\n'], ['src/zz.ts', code]]), { share: false });
+  for (const path of many) writeFileSync(join(alice.clone, path), 'two\n');
+  for (const path of ['a.ts', 'src/zz.ts']) writeFileSync(join(alice.clone, path), code.replace('return 30;', 'return 300;'));
+  const own = async () => new Map((await alice.who()).own.map((light) => [light.path, light.symbols]));
+  await waitFor(async () => (await own()).get('src/zz.ts')?.join() === 'f30', { what: 'the one function changed' });
+
+  writeFileSync(join(alice.clone, '.git/info/attributes'), 'b.bin filter=gone\n');
+  await git(alice.clone, 'config', 'filter.gone.clean', 'coop-no-such-filter');
+  await git(alice.clone, 'config', 'filter.gone.required', 'true');
+  writeFileSync(join(alice.clone, 'b.bin'), 'another\n');
+  await waitFor(async () => (await own()).has('b.bin'), { what: 'the file git cannot read' });
+  const now = await own();
+  assert.equal(now.size, 208);
+  assert.deepEqual(now.get('src/zz.ts'), ['f30']);
+  assert.equal(now.get('a.ts'), undefined, 'where it differs is not known: the whole file is assumed');
+  await waitFor(async () => (await seesOf(bob, 'alice')()).includes('b.bin'), { what: 'bob to see it' });
+  const { json } = await bob.hook('PreToolUse', { tool: 'Edit', file: 'a.ts', toolInput: { old_string: 'return 30;', new_string: 'return 31;' } });
+  assert.equal(json?.hookSpecificOutput?.permissionDecision, 'deny');
+});

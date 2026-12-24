@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { collision, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
 import { MAX_MEASURED_STOPS, codeLines, gateEdit, hitsOn, newSessionState, noteRead, noteTrial, shellPath } from '../packages/daemon/src/policy.ts';
-import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
+import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizeDecisionFields, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 import { run } from './helpers.mjs';
 
 const NOW = 1_800_000_000_000;
@@ -227,6 +227,11 @@ test('what travels for a code request is checked on arrival, and source text is 
   const reply = sanitizeCodeReply({ id: 'request-0001', ok: true, path: 'a.ts', status: 'added', base: 'abc1234', text: source, lines: [3, 9], error: 'x\ny' });
   assert.equal(reply.text, source);
   assert.deepEqual([reply.ok, reply.status, reply.base, reply.lines, reply.error], [true, 'added', 'abc1234', [3, 9], 'x y']);
+  for (const length of [40, 64]) {
+    const commit = 'a'.repeat(length);
+    assert.equal(sanitizeCodeReply({ id: 'request-0001', ok: true, base: commit }).base, commit);
+    assert.equal(sanitizeDecisionFields({ id: 'decision-1', node: 'a.ts', text: 'x', commit }).commit, commit);
+  }
   const huge = sanitizeCodeReply({ id: 'request-0001', ok: true, text: 'x'.repeat(LIMITS.maxCodeBytes + 1) });
   assert.deepEqual([huge.ok, huge.text, huge.error], [false, '', 'the answer was too large']);
   assert.deepEqual(sanitizeCodeReply({ id: 'request-0001', ok: 'yes', base: 'not a commit', lines: [0, 2] }), {

@@ -409,7 +409,7 @@ export function sanitizeDecisionFields(raw: unknown): { id: string; node: string
   const node = text(r.node, LIMITS.maxPathLength + LIMITS.maxSymbolLength + 1);
   const body = text(r.text, LIMITS.maxDecisionLength);
   if (!id || !node || !body) return null;
-  return { id, node, text: body, commit: typeof r.commit === 'string' && /^[0-9a-f]{7,40}$/.test(r.commit) ? r.commit : '' };
+  return { id, node, text: body, commit: isCommit(r.commit) ? r.commit : '' };
 }
 
 const validId = (value: unknown): string => (typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : '');
@@ -443,7 +443,7 @@ export function sanitizeCodeReply(raw: unknown): CodeReply | null {
     path: text(r.path, LIMITS.maxPathLength),
     symbol: text(r.symbol, LIMITS.maxSymbolLength),
     status: r.status === 'added' || r.status === 'deleted' ? r.status : 'modified',
-    base: typeof r.base === 'string' && /^[0-9a-f]{7,40}$/.test(r.base) ? r.base : '',
+    base: isCommit(r.base) ? r.base : '',
     text: fits ? body : '',
     lines,
     truncated: r.truncated === true,
