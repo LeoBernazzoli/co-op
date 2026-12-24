@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { LocalGraph, loadAliases } from '../packages/daemon/src/codegraph.ts';
 import { parseHunks } from '../packages/daemon/src/git.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
+import * as graphModule from '../packages/graph/src/index.ts';
 import { CodeGraph, TOP_LEVEL, isSupported, loadExtractor, loadGrammars, outermost, symbolsAt } from '../packages/graph/src/index.ts';
 import { besideScript, goPackage, resolveAmong } from '../packages/graph/src/resolve.ts';
 import { LIMITS, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
@@ -504,7 +505,8 @@ def again(a, b): pass
   assert.deepEqual(shape('Loan'), ['id', 'taken', 'LIMIT()', 'is_open()', 'close()', 'closed()']);
   assert.deepEqual(shape('Plain'), ['x']);
   for (const name of ['Early', 'Child', 'Decorated', 'Dynamic', 'Made', 'Compat', 'Bare', 'Branch', 'Either', 'Twice']) assert.equal(shape(name), null, name);
-  assert.deepEqual([...api.signatures], [['fee', { params: ['loan', 'item'], props: null }], ['load', { params: ['path'], props: null }]]);
+  const args = [{ name: 'loan', needed: true, by: 'place' }, { name: 'item', needed: true, by: 'place' }, { name: 'today', needed: false }, { name: 'note', needed: true, by: 'name' }];
+  assert.deepEqual([...api.signatures], [['fee', { params: ['loan', 'item'], props: null, args }], ['load', { params: ['path'], props: null, args: [{ name: 'path', needed: true }] }]]);
 });
 
 test('Python: fields are tied to values of an imported class, calls to an imported function (#107)', () => {
@@ -542,6 +544,56 @@ test('Python: fields are tied to values of an imported class, calls to an import
     'def f(fees): fees.late(1)',
   ]) assert.deepEqual(used(code), {}, code);
   assert.deepEqual(used('fee(1)', 'try:\n    from .a import fee\nexcept ImportError:\n    from .b import fee\n'), {}, 'one name from two places');
+});
+
+test('Python: a call is held against the changed parameters by position and by name; silent where they cannot be known (#115)', () => {
+  const local = new LocalGraph({ root: tmpdir() }, graphModule, extract, () => {});
+  /** What is told of `call` once `def place(was)` is `def place(now)`; either may be the whole module instead. */
+  const told = (was, now, call) => {
+    const [before, after] = [was, now].map((text) => (text.includes('\n') ? text : `def place(${text}): pass\n`));
+    const uses = extract('use.py', `from .shop import place\nimport functools\n${call}\n`, 'imports').imports.filter((item) => item.imported === 'place');
+    return [...local.removed('shop.py', before, after, uses), ...[...local.gained('shop.py', before, after, uses)].map(([name, parts]) => `${name} without ${parts}`)];
+  };
+  // [was, now, call, told]
+  for (const [was, now, call, ...expected] of [
+    ['order, urgent=False', 'order, rush=False', 'place(1, urgent=True)', 'place(urgent=)'],
+    ['order, urgent', 'order, rush', 'place(1, urgent=True)', 'place(urgent=)', 'place without rush'],
+    ['order, urgent=False', 'order, currency, urgent=False', 'place(1, urgent=True)', 'place without currency'],
+    ['order, urgent=False', 'order, *, currency, urgent=False', 'place(1, urgent=True)', 'place without currency'],
+    ['order, urgent=False', 'order, *, currency, urgent=False', 'place(1)', 'place without currency'],
+    ['order, urgent', 'order, currency, urgent', 'place(1, 2)', 'place without currency'],
+    ['order, urgent=False', 'order, urgent', 'place(order=1)', 'place without urgent'],
+    ['order, item=1', 'item, order', 'place(1, item=2)', 'place without order'],
+    ['order', 'order, /', 'place(order=1)', 'place(order=)', 'place without order'],
+    ['order, item', 'order', 'place(1, 2)', 'place(order, item)'],
+    ['order, item=1', 'order, *, item=1', 'place(1, 2)', 'place(order, item)'],
+    ['order, item', 'order, *, item', 'place(1, 2)', 'place without item'],
+    // It still fits.
+    ['order, item, rush=False', 'order, item', 'place(1, \\\n  2)'],
+    ['order, urgent=False', 'order, urgent=False, currency="EUR"', 'place(1, urgent=True)'],
+    ['order, urgent=False', 'order, *, urgent: bool', 'place(1, urgent=True)'],
+    ['order, urgent=False', 'urgent, order', 'place(urgent=True, order=1)'],
+    ['order, urgent=False', 'order', 'place(1)'],
+    // What it takes, or is given, is not known.
+    ['order, urgent=False', 'order, **options', 'place(1, urgent=True)'],
+    ['order, **options', 'order', 'place(1, urgent=True)'],
+    ['order, urgent=False', '*orders, rush=False', 'place(1, urgent=True)'],
+    ['order, urgent=False', 'order, currency', 'place(1, urgent=True, **more)'],
+    ['order, urgent=False', 'order, currency', 'place(*more, urgent=True)'],
+    ['order, urgent=False', 'order, rush', 'functools.partial(place, urgent=True)(1)'],
+    ['order, urgent=False', 'order, rush', 'place = functools.partial(place, 1)\nplace(urgent=True)'],
+    ['order, urgent=False', '@click.command()\ndef place(order): pass\n', 'place(1, urgent=True)'],
+    ['order, urgent=False', '@overload\ndef place(order: int): ...\n@overload\ndef place(order: str): ...\ndef place(order, rush=False): pass\n', 'place(1, urgent=True)'],
+    ['order, urgent=False', 'def place(order): pass\nplace = wrap(place)\n', 'place(1, urgent=True)'],
+    // A class is called through what its bases, metaclass and decorators make of it.
+    ['class place:\n    def __init__(self, order, urgent): pass\n', 'class place:\n    def __init__(self, order, rush): pass\n', 'place(1, urgent=True)'],
+    // Wrong before the change too.
+    ['order', 'order, rush', 'place(1, urgent=True)'],
+    ['order, urgent', 'order, urgent, rush', 'place(urgent=True)'],
+  ]) assert.deepEqual(told(was, now, call), expected, `${was} -> ${now}: ${call}`);
+  // A field of a dataclass given by keyword is told as a field, as before.
+  const data = (field) => `@dataclass\nclass place:\n    ${field}: int\n`;
+  assert.deepEqual(told(data('urgent'), data('rush'), 'place(urgent=1)'), ['place.urgent']);
 });
 
 test('Python: declarations with their decorators and members, imports within the repository, importable names', () => {

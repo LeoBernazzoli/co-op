@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, SymbolInfo } from '@coop/graph';
+import type { Aliases, Check, CodeGraph, Extractor, FileInfo, Form, GoModule, Heir, ImportInfo, Signature, SymbolInfo } from '@coop/graph';
 import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, nodeId, outermost, rootSymbol, shapeOf, symbolsAt } from '@coop/graph/model';
 import { byNamespace, packageFolder, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
@@ -254,6 +254,22 @@ const inSpaces = (info: FileInfo | null, name: string, spaces: string[] | undefi
 /** The namespace a Kotlin, Scala, Groovy or Razor file says it is in. shortcut: null, for any, where a Razor file leaves it to its folder and project; work it out if a class that is gone goes unsaid. */
 const spaceIn = (path: string, text: string): string | null =>
   path.endsWith('.razor') ? (/^\uFEFF?@namespace[ \t]+([\w.]+)/m.exec(text)?.[1] ?? null) : [...text.matchAll(/^\uFEFF?package[ \t]+([^\s;{]+)/gm)].map((match) => match[1]).join('.').replaceAll('`', '');
+
+/** Python: the names a call gives that the function does not take, and the parameters it needs and is not given. */
+const unfit = (args: NonNullable<Signature['args']>, { count, names }: { count: number; names: string[] }): { extra: string[]; short: string[] } => ({
+  extra: names.filter((name) => !args.some((arg) => arg.name === name && arg.by !== 'place')),
+  short: args.filter((arg, i) => arg.needed && !(arg.by !== 'name' && i < count) && !(arg.by !== 'place' && names.includes(arg.name))).map((arg) => arg.name),
+});
+
+/** Python: how many arguments can be given by position. */
+const places = (args: NonNullable<Signature['args']>): number => args.filter((arg) => arg.by !== 'name').length;
+
+/** Python: the calls that `args` takes, of an import. One it does not take was wrong already. */
+const taken = (args: NonNullable<Signature['args']>, { calls = [], named = [] }: ImportInfo): { count: number; names: string[] }[] =>
+  [...calls.map((count) => ({ count, names: [] })), ...named].filter((call) => {
+    const { extra, short } = unfit(args, call);
+    return !extra.length && !short.length && call.count <= places(args);
+  });
 
 const lacks = (heir: Heir, label: string): boolean => !heir.members.includes(shapeOf(label));
 
@@ -825,7 +841,7 @@ export class LocalGraph {
     return !exports || exports.has(name) || exports.has('*');
   }
 
-  /** Only report names present here and absent there, and `open(id)` when `open` is there and takes no such call any more. A star re-export could still supply a name. */
+  /** Only report names present here and absent there, `open(id)` when `open` is there and takes no such call any more, and in Python `open(id=)` when it has no such parameter and `open(id)` when it takes fewer by position. A star re-export could still supply a name. */
   removed(path: string, here: string, there: string, imports: ImportInfo[]): string[] {
     const was = this.inspect(path, here, 'exports');
     const before = was?.namedExports;
@@ -844,6 +860,16 @@ export class LocalGraph {
         const [owner, last] = [imported.slice(0, imported.lastIndexOf('.')), imported.slice(imported.lastIndexOf('.') + 1)];
         if (heir ? now?.needs?.get(owner)?.some((label) => label.startsWith(`${last}(`)) : was?.signatures?.has(imported) && now?.signatures?.has(imported) && count < (next[0] as Form).min) continue;
         missing.add(`${imported}(${old.params.join(', ')})`);
+      }
+    }
+    for (const item of imports) {
+      const [old, next] = [was?.signatures?.get(item.imported)?.args, now?.signatures?.get(item.imported)?.args];
+      if (!old || !next) continue;
+      for (const call of taken(old, item)) {
+        const { extra, short } = unfit(next, call);
+        for (const name of extra) missing.add(`${item.imported}(${name}=)`);
+        // With a parameter missing too, `gained` tells that.
+        if (call.count > places(next) && !short.length) missing.add(`${item.imported}(${old.map((arg) => arg.name).join(', ')})`);
       }
     }
     for (const { imported, fields = [], literals = [], indirect, spaces } of imports) {
@@ -873,7 +899,8 @@ export class LocalGraph {
     const before = from?.signatures;
     const after = before && this.inspect(path, now, 'exports')?.signatures;
     if (!before || !after) return found;
-    for (const { imported, jsx = [], calls = [], literals = [], spaces, heir } of imports) {
+    for (const item of imports) {
+      const { imported, jsx = [], calls = [], literals = [], spaces, heir } = item;
       if (!inSpaces(from, imported, spaces)) continue;
       const needed = heir && from?.needs?.get(imported);
       if (needed) {
@@ -896,7 +923,14 @@ export class LocalGraph {
       }
       // A parameter put in the middle: the new ones by name, not the last ones.
       const added = next.params.filter((param) => !old.params.includes(param));
-      for (const count of calls) {
+      if (old.args && next.args) {
+        const [had, has] = [old.args, next.args];
+        for (const call of taken(had, item)) {
+          const { short } = unfit(has, call);
+          const fresh = has.filter(({ name, needed }) => needed && !had.some((arg) => arg.name === name && arg.needed) && !call.names.includes(name)).map((arg) => arg.name);
+          for (const param of short.length === fresh.length ? fresh : short) parts.add(param);
+        }
+      } else for (const count of calls) {
         if (count < old.params.length) continue;
         const short = next.params.slice(count);
         for (const param of short.length === added.length ? added : short) parts.add(param);
