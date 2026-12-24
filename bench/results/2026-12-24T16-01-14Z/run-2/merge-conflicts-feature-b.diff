@@ -1,0 +1,406 @@
+diff --cc src/components/Toolbar.test.tsx
+index 9d40e04,7210aef..0000000
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@@ -12,6 -14,11 +14,14 @@@ function renderToolbar(sort: SortOrder 
+      <Toolbar
+        title="Documents"
+        count={count}
+++<<<<<<< HEAD
+++=======
++       total={count}
++       query=""
++       onQueryChange={vi.fn()}
++       filters={EMPTY_FILTERS}
++       onFiltersChange={vi.fn()}
+++>>>>>>> origin/feature-b
+        sort={sort}
+        onSortChange={onSortChange}
+        onNewDocument={onNewDocument}
+@@@ -66,4 -73,140 +76,143 @@@ describe('Toolbar', () => 
+      renderToolbar(undefined, 0);
+      expect(screen.getByRole('button', { name: /Export/ })).toBeDisabled();
+    });
+++<<<<<<< HEAD
+++=======
++ });
++ 
++ /** A toolbar that keeps its own search and filters, as the Documents page does. */
++ function SearchHarness({
++   initialQuery = '',
++   initialFilters = EMPTY_FILTERS,
++   onChange,
++ }: {
++   initialQuery?: string;
++   initialFilters?: DocumentFilters;
++   onChange?: (query: string, filters: DocumentFilters) => void;
++ }) {
++   const [query, setQuery] = useState(initialQuery);
++   const [filters, setFilters] = useState(initialFilters);
++   return (
++     <div>
++       <p>Outside</p>
++       <Toolbar
++         title="Documents"
++         count={3}
++         total={10}
++         query={query}
++         onQueryChange={(next) => {
++           setQuery(next);
++           onChange?.(next, filters);
++         }}
++         filters={filters}
++         onFiltersChange={(next) => {
++           setFilters(next);
++           onChange?.(query, next);
++         }}
++         sort={{ key: 'updatedAt', direction: 'desc' }}
++         onSortChange={vi.fn()}
++         onNewDocument={vi.fn()}
++         defaultExportFormat="csv"
++         onExport={vi.fn()}
++       />
++     </div>
++   );
++ }
++ 
++ function filtersButton(): HTMLElement {
++   return screen.getByRole('button', { name: /^Filters/ });
++ }
++ 
++ describe('countLabel', () => {
++   it('shows the total alone unless the list is narrowed', () => {
++     expect(countLabel(10, 10, false)).toBe('10 documents');
++     expect(countLabel(3, 10, true)).toBe('3 of 10 documents');
++     expect(countLabel(0, 1, true)).toBe('0 of 1 document');
++   });
++ });
++ 
++ describe('Toolbar search', () => {
++   it('reports each keystroke and shows a clear button only while there is text', async () => {
++     const onChange = vi.fn();
++     render(<SearchHarness onChange={onChange} />);
++     const search = screen.getByRole('searchbox', { name: 'Search documents' });
++     expect(screen.queryByRole('button', { name: 'Clear search' })).not.toBeInTheDocument();
++ 
++     await userEvent.type(search, 'bud');
++     expect(onChange).toHaveBeenLastCalledWith('bud', EMPTY_FILTERS);
++     expect(screen.getByText('3 of 10 documents')).toBeInTheDocument();
++ 
++     await userEvent.click(screen.getByRole('button', { name: 'Clear search' }));
++     expect(search).toHaveValue('');
++     expect(search).toHaveFocus();
++     expect(screen.queryByRole('button', { name: 'Clear search' })).not.toBeInTheDocument();
++     expect(screen.getByText('3 documents')).toBeInTheDocument();
++   });
++ });
++ 
++ describe('Toolbar filters', () => {
++   it('exposes the popup state on the button and lists every filter', async () => {
++     render(<SearchHarness />);
++     expect(filtersButton()).toHaveAttribute('aria-haspopup', 'dialog');
++     expect(filtersButton()).toHaveAttribute('aria-expanded', 'false');
++ 
++     await userEvent.click(filtersButton());
++ 
++     expect(filtersButton()).toHaveAttribute('aria-expanded', 'true');
++     const panel = screen.getByRole('dialog', { name: 'Filters' });
++     expect(filtersButton()).toHaveAttribute('aria-controls', panel.id);
++     for (const label of ['Note', 'Spreadsheet', 'Presentation', 'PDF', 'Starred only']) {
++       expect(screen.getByRole('checkbox', { name: label })).not.toBeChecked();
++     }
++     expect(screen.getByRole('checkbox', { name: 'Note' })).toHaveFocus();
++   });
++ 
++   it('counts active filters on the button and clears them', async () => {
++     const onChange = vi.fn();
++     render(<SearchHarness onChange={onChange} />);
++     await userEvent.click(filtersButton());
++ 
++     await userEvent.click(screen.getByRole('checkbox', { name: 'PDF' }));
++     await userEvent.click(screen.getByRole('checkbox', { name: 'Starred only' }));
++     expect(filtersButton()).toHaveTextContent('Filters (2)');
++     expect(onChange).toHaveBeenLastCalledWith('', { kinds: ['pdf'], starredOnly: true });
++     expect(screen.getByText('3 of 10 documents')).toBeInTheDocument();
++ 
++     await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
++     expect(filtersButton()).toHaveTextContent(/^Filters$/);
++     expect(screen.getByRole('checkbox', { name: 'PDF' })).not.toBeChecked();
++     expect(screen.getByRole('button', { name: 'Clear filters' })).toBeDisabled();
++   });
++ 
++   it('works from the keyboard and closes on Escape, giving focus back to the button', async () => {
++     render(<SearchHarness />);
++     filtersButton().focus();
++ 
++     await userEvent.keyboard('{Enter}');
++     expect(screen.getByRole('checkbox', { name: 'Note' })).toHaveFocus();
++     await userEvent.keyboard(' ');
++     expect(screen.getByRole('checkbox', { name: 'Note' })).toBeChecked();
++     await userEvent.tab();
++     expect(screen.getByRole('checkbox', { name: 'Spreadsheet' })).toHaveFocus();
++ 
++     await userEvent.keyboard('{Escape}');
++     expect(screen.queryByRole('dialog', { name: 'Filters' })).not.toBeInTheDocument();
++     expect(filtersButton()).toHaveAttribute('aria-expanded', 'false');
++     expect(filtersButton()).toHaveFocus();
++     expect(filtersButton()).toHaveTextContent('Filters (1)');
++   });
++ 
++   it('closes on a click outside but not on a click inside', async () => {
++     render(<SearchHarness initialFilters={{ kinds: ['note', 'pdf'], starredOnly: false }} />);
++     expect(filtersButton()).toHaveTextContent('Filters (2)');
++     await userEvent.click(filtersButton());
++ 
++     await userEvent.click(screen.getByRole('checkbox', { name: 'Note' }));
++     expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument();
++ 
++     await userEvent.click(screen.getByText('Outside'));
++     expect(screen.queryByRole('dialog', { name: 'Filters' })).not.toBeInTheDocument();
++     expect(filtersButton()).toHaveTextContent('Filters (1)');
++   });
+++>>>>>>> origin/feature-b
+  });
+diff --cc src/components/Toolbar.tsx
+index e20494f,8b3e428..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -1,8 -1,11 +1,17 @@@
++ import { isNarrowed } from '../lib/filter';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { ExportFormat, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { DocumentFilters, ExportFormat, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
++ import { ExportMenu } from './ExportMenu';
++ import { FiltersMenu } from './FiltersMenu';
++ import { SearchField } from './SearchField';
+++>>>>>>> origin/feature-b
+  
+  export interface ToolbarProps {
+    title: string;
+@@@ -17,9 -26,19 +32,25 @@@
+    onExport: (format: ExportFormat) => void;
+  }
+  
+++<<<<<<< HEAD
+++export function Toolbar({
+++  title,
+++  count,
+++=======
++ /** "10 documents", or "3 of 10 documents" while a search or a filter narrows the list. */
++ export function countLabel(count: number, total: number, narrowed: boolean): string {
++   return narrowed ? `${count} of ${pluralize(total, 'document')}` : pluralize(count, 'document');
++ }
++ 
+  export function Toolbar({
+    title,
+    count,
++   total,
++   query,
++   onQueryChange,
++   filters,
++   onFiltersChange,
+++>>>>>>> origin/feature-b
+    sort,
+    onSortChange,
+    onNewDocument,
+@@@ -30,38 -49,47 +61,69 @@@
+  
+    return (
+      <div className="toolbar" role="toolbar" aria-label="Document actions">
+-       <h1 className="toolbar__title">{title}</h1>
+-       <span className="toolbar__count">{pluralize(count, 'document')}</span>
+-       <span className="toolbar__spacer" />
+-       <label className="toolbar__field">
+-         <span className="toolbar__label">Sort by</span>
+-         <select
+-           className="select"
+-           value={sort.key}
+-           onChange={(event) => {
+-             const key = event.target.value as SortKey;
+-             onSortChange({ key, direction: defaultDirection(key) });
+-           }}
++       <div className="toolbar__group toolbar__group--start">
++         <h1 className="toolbar__title">{title}</h1>
++         <span className="toolbar__count" aria-live="polite">
++           {countLabel(count, total, isNarrowed(query, filters))}
++         </span>
++       </div>
++       <div className="toolbar__group toolbar__group--middle">
++         <SearchField value={query} onChange={onQueryChange} />
++         <FiltersMenu filters={filters} onFiltersChange={onFiltersChange} />
++       </div>
++       <div className="toolbar__group toolbar__group--end">
++         <label className="toolbar__field">
++           <span className="toolbar__label">Sort by</span>
++           <select
++             className="select"
++             value={sort.key}
++             onChange={(event) => {
++               const key = event.target.value as SortKey;
++               onSortChange({ key, direction: defaultDirection(key) });
++             }}
++           >
++             {SORT_KEYS.map((key) => (
++               <option key={key} value={key}>
++                 {SORT_LABELS[key]}
++               </option>
++             ))}
++           </select>
++         </label>
++         <Button
++           variant="ghost"
++           aria-label={ascending ? 'Sort descending' : 'Sort ascending'}
++           title={ascending ? 'Ascending' : 'Descending'}
++           onClick={() => onSortChange({ key: sort.key, direction: ascending ? 'desc' : 'asc' })}
+          >
+++<<<<<<< HEAD
+ +          {SORT_KEYS.map((key) => (
+ +            <option key={key} value={key}>
+ +              {SORT_LABELS[key]}
+ +            </option>
+ +          ))}
+ +        </select>
+ +      </label>
+ +      <Button
+ +        variant="ghost"
+ +        aria-label={ascending ? 'Sort descending' : 'Sort ascending'}
+ +        title={ascending ? 'Ascending' : 'Descending'}
+ +        onClick={() => onSortChange({ key: sort.key, direction: ascending ? 'desc' : 'asc' })}
+ +      >
+ +        {ascending ? '↑' : '↓'}
+ +      </Button>
+ +      <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+ +      <Button variant="primary" onClick={onNewDocument}>
+ +        New document
+ +      </Button>
+++=======
++           {ascending ? '↑' : '↓'}
++         </Button>
++         <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
++         <Button variant="primary" onClick={onNewDocument}>
++           New document
++         </Button>
++       </div>
+++>>>>>>> origin/feature-b
+      </div>
+    );
+  }
+diff --cc src/lib/settings.ts
+index d3d13bf,0af2b6e..0000000
+--- a/src/lib/settings.ts
++++ b/src/lib/settings.ts
+@@@ -37,6 -38,9 +38,12 @@@ export function normalizeSettings(value
+    if (EXPORT_FORMATS.includes(value.defaultExportFormat as ExportFormat)) {
+      settings.defaultExportFormat = value.defaultExportFormat as ExportFormat;
+    }
+++<<<<<<< HEAD
+++=======
++   if (typeof value.rememberListState === 'boolean') {
++     settings.rememberListState = value.rememberListState;
++   }
+++>>>>>>> origin/feature-b
+    return settings;
+  }
+  
+diff --cc src/pages/DocumentsPage.test.tsx
+index 0044826,41bc951..0000000
+--- a/src/pages/DocumentsPage.test.tsx
++++ b/src/pages/DocumentsPage.test.tsx
+@@@ -96,5 -96,70 +96,73 @@@ describe('DocumentsPage', () => 
+      expect(blobs).toHaveLength(1);
+      const exported = JSON.parse(await blobs[0]!.text()) as Array<{ title: string }>;
+      expect(exported.map((doc) => doc.title)).toEqual(['Budget', 'Roadmap']);
+++<<<<<<< HEAD
+++=======
++   });
++ });
++ 
++ describe('DocumentsPage search and filters', () => {
++   const search = () => screen.getByRole('searchbox', { name: 'Search documents' });
++ 
++   it('filters by title as you type and counts what is shown', async () => {
++     renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++ 
++     await userEvent.type(search(), 'BUD');
++     expect(rowTitles()).toEqual(['Budget']);
++     expect(screen.getByText('1 of 2 documents')).toBeInTheDocument();
++ 
++     await userEvent.clear(search());
++     expect(rowTitles()).toEqual(['Budget', 'Roadmap']);
++     expect(screen.getByText('2 documents')).toBeInTheDocument();
++   });
++ 
++   it('filters by type and by star', async () => {
++     renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++     await userEvent.click(screen.getByRole('button', { name: /^Filters/ }));
++ 
++     await userEvent.click(screen.getByRole('checkbox', { name: 'Presentation' }));
++     expect(rowTitles()).toEqual(['Roadmap']);
++     await userEvent.click(screen.getByRole('checkbox', { name: 'Starred only' }));
++     expect(screen.getByText('0 of 2 documents')).toBeInTheDocument();
++   });
++ 
++   it('offers to clear the search and filters when nothing matches', async () => {
++     renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++     await userEvent.type(search(), 'zebra');
++     await userEvent.click(screen.getByRole('button', { name: /^Filters/ }));
++     await userEvent.click(screen.getByRole('checkbox', { name: 'Starred only' }));
++ 
++     expect(screen.getByText('No documents match')).toBeInTheDocument();
++     expect(screen.queryByText('No documents yet')).not.toBeInTheDocument();
++ 
++     await userEvent.click(screen.getByRole('button', { name: 'Clear search and filters' }));
++     expect(search()).toHaveValue('');
++     expect(screen.getByRole('button', { name: /^Filters/ })).toHaveTextContent(/^Filters$/);
++     expect(rowTitles()).toEqual(['Budget', 'Roadmap']);
++   });
++ 
++   it('restores the last search and filters on the next visit when the setting is on', async () => {
++     window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ rememberListState: true }));
++     const first = renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++     await userEvent.type(search(), 'road');
++     await userEvent.click(screen.getByRole('button', { name: /^Filters/ }));
++     await userEvent.click(screen.getByRole('checkbox', { name: 'Presentation' }));
++     first.unmount();
++ 
++     renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++     expect(search()).toHaveValue('road');
++     expect(screen.getByRole('button', { name: /^Filters/ })).toHaveTextContent('Filters (1)');
++     expect(rowTitles()).toEqual(['Roadmap']);
++   });
++ 
++   it('resets the search and filters on the next visit when the setting is off', async () => {
++     const first = renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++     await userEvent.type(search(), 'road');
++     first.unmount();
++ 
++     renderWithSettings(<DocumentsPage initialDocuments={documents} />);
++     expect(search()).toHaveValue('');
++     expect(rowTitles()).toEqual(['Budget', 'Roadmap']);
+++>>>>>>> origin/feature-b
+    });
+  });
+diff --cc src/pages/DocumentsPage.tsx
+index 56cae55,43d0ea9..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -5,8 -5,9 +5,12 @@@ import { SEED_DOCUMENTS } from '../data
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+  import { downloadDocuments } from '../lib/export';
+++<<<<<<< HEAD
+++=======
++ import { EMPTY_FILTERS, clearListState, filterDocuments, loadListState, saveListState } from '../lib/filter';
+++>>>>>>> origin/feature-b
+  import { defaultDirection, sortDocuments } from '../lib/sort';
+- import type { DocumentItem, SortOrder } from '../types';
++ import type { DocumentFilters, DocumentItem, ListState, SortOrder } from '../types';
+  
+  interface DocumentsPageProps {
+    /** Documents to start with. Defaults to the bundled sample data. */

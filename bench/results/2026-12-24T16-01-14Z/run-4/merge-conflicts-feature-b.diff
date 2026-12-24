@@ -1,0 +1,117 @@
+diff --cc src/components/Toolbar.tsx
+index 770718e,88af288..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -2,9 -2,8 +2,14 @@@ import { useRef } from 'react'
+  import { EMPTY_LIST_QUERY, isNarrowed } from '../lib/filter';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { ExportFormat, ListQuery, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { ListQuery, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
+++>>>>>>> origin/feature-b
+  import { FilterMenu } from './FilterMenu';
+  
+  export interface ToolbarProps {
+@@@ -34,8 -29,6 +39,11 @@@ export function Toolbar(
+    sort,
+    onSortChange,
+    onNewDocument,
+++<<<<<<< HEAD
+ +  defaultExportFormat = 'csv',
+ +  onExport = () => {},
+++=======
+++>>>>>>> origin/feature-b
+  }: ToolbarProps) {
+    const ascending = sort.direction === 'asc';
+    const searchRef = useRef<HTMLInputElement>(null);
+@@@ -104,7 -97,6 +112,10 @@@
+          >
+            {ascending ? '↑' : '↓'}
+          </Button>
+++<<<<<<< HEAD
+ +        <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+++=======
+++>>>>>>> origin/feature-b
+          <Button variant="primary" onClick={onNewDocument}>
+            New document
+          </Button>
+diff --cc src/pages/DocumentsPage.tsx
+index a3e0c7c,16ce450..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -6,7 -6,6 +6,10 @@@ import { Toolbar } from '../components/
+  import { SEED_DOCUMENTS } from '../data/documents';
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+++<<<<<<< HEAD
+ +import { downloadDocuments } from '../lib/export';
+++=======
+++>>>>>>> origin/feature-b
+  import {
+    EMPTY_LIST_QUERY,
+    filterDocuments,
+diff --cc src/styles/components.css
+index 6f14527,c64725f..0000000
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@@ -235,52 -235,6 +235,55 @@@
+    border-top: 1px solid var(--color-border);
+  }
+  
+++<<<<<<< HEAD
+ +/* Export menu */
+ +
+ +.export-menu {
+ +  position: relative;
+ +}
+ +
+ +.export-menu__list {
+ +  position: absolute;
+ +  top: calc(100% + var(--space-1));
+ +  right: 0;
+ +  z-index: 10;
+ +  display: flex;
+ +  flex-direction: column;
+ +  min-width: 160px;
+ +  padding: var(--space-1) 0;
+ +  background: var(--color-surface);
+ +  border: 1px solid var(--color-border);
+ +  border-radius: var(--radius-md);
+ +  box-shadow: var(--shadow-popover);
+ +}
+ +
+ +.export-menu__item {
+ +  display: block;
+ +  width: 100%;
+ +  padding: var(--space-2) var(--space-4);
+ +  border: none;
+ +  background: none;
+ +  text-align: left;
+ +  white-space: nowrap;
+ +  cursor: pointer;
+ +}
+ +
+ +.export-menu__item:hover,
+ +.export-menu__item:focus-visible {
+ +  background: var(--color-bg);
+ +}
+ +
+ +.export-menu__item:focus-visible {
+ +  outline-offset: -2px;
+ +}
+ +
+ +.export-menu__hint {
+ +  color: var(--color-text-muted);
+ +  font-size: var(--font-size-sm);
+ +}
+ +
+++=======
+++>>>>>>> origin/feature-b
+  /* Document list */
+  
+  .document-list {

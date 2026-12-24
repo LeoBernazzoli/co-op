@@ -1,0 +1,181 @@
+.....E.F..............F.........EE..EE...EE.......E...EE......E...E...
+======================================================================
+ERROR: test_lends_renews_and_takes_back (tests.test_cli.CliTest.test_lends_renews_and_takes_back)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_cli.py", line 30, in test_lends_renews_and_takes_back
+    self.assertEqual(self.toolshed("lend", "T0002", "M0002"), ["L0004  due 2026-03-27"])
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/test_cli.py", line 23, in toolshed
+    self.assertEqual(main(["--db", self.db, "--today", today, *args], out), code)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/toolshed/cli/__init__.py", line 19, in main
+    run(args, storage, out)
+  File "<workspace>/integration/toolshed/cli/commands.py", line 31, in run
+    print(f"{loan.id}  due {loan.due}", file=out)
+                            ^^^^^^^^
+AttributeError: 'Loan' object has no attribute 'due'
+
+======================================================================
+ERROR: test_lists_what_is_overdue (tests.test_http.HttpTest.test_lists_what_is_overdue)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_http.py", line 40, in test_lists_what_is_overdue
+    self.storage.save_loan(make_loan(due=date(2026, 3, 18)))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'due'
+
+======================================================================
+ERROR: test_a_renewal_counts_from_the_day_it_is_made (tests.test_loans.LoanServiceTest.test_a_renewal_counts_from_the_day_it_is_made)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_loans.py", line 36, in test_a_renewal_counts_from_the_day_it_is_made
+    self.assertEqual((renewed.due, renewed.renewals), (date(2026, 3, 13), 1))
+                      ^^^^^^^^^^^
+AttributeError: 'Loan' object has no attribute 'due'
+
+======================================================================
+ERROR: test_lends_until_the_members_due_date (tests.test_loans.LoanServiceTest.test_lends_until_the_members_due_date)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_loans.py", line 16, in test_lends_until_the_members_due_date
+    self.assertEqual(self.loans.lend("T0001", "M0001", DAY).due, date(2026, 3, 15))
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'Loan' object has no attribute 'due'
+
+======================================================================
+ERROR: test_the_return_reports_the_fee (tests.test_loans.LoanServiceTest.test_the_return_reports_the_fee)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_loans.py", line 29, in test_the_return_reports_the_fee
+    self.assertEqual((closed.returned, fee), (date(2026, 3, 12), 100))
+                      ^^^^^^^^^^^^^^^
+AttributeError: 'Loan' object has no attribute 'returned'. Did you mean: 'returned_on'?
+
+======================================================================
+ERROR: test_return_with_a_note_prints_as_before_and_keeps_the_note (tests.test_notes.CommandTest.test_return_with_a_note_prints_as_before_and_keeps_the_note)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_notes.py", line 73, in test_return_with_a_note_prints_as_before_and_keeps_the_note
+    self.assertEqual(self.toolshed("lend", "T0002", "M0002"), ["L0004  due 2026-03-27"])
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/test_notes.py", line 62, in toolshed
+    self.assertEqual(main(["--db", self.db, "--today", "2026-03-20", *args], out), 0)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/toolshed/cli/__init__.py", line 19, in main
+    run(args, storage, out)
+  File "<workspace>/integration/toolshed/cli/commands.py", line 31, in run
+    print(f"{loan.id}  due {loan.due}", file=out)
+                            ^^^^^^^^
+AttributeError: 'Loan' object has no attribute 'due'
+
+======================================================================
+ERROR: test_return_without_a_note_leaves_it_empty (tests.test_notes.CommandTest.test_return_without_a_note_leaves_it_empty)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_notes.py", line 78, in test_return_without_a_note_leaves_it_empty
+    self.toolshed("lend", "T0002", "M0002")
+  File "<workspace>/integration/tests/test_notes.py", line 62, in toolshed
+    self.assertEqual(main(["--db", self.db, "--today", "2026-03-20", *args], out), 0)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/toolshed/cli/__init__.py", line 19, in main
+    run(args, storage, out)
+  File "<workspace>/integration/toolshed/cli/commands.py", line 31, in run
+    print(f"{loan.id}  due {loan.due}", file=out)
+                            ^^^^^^^^
+AttributeError: 'Loan' object has no attribute 'due'
+
+======================================================================
+ERROR: test_not_after_the_return (tests.test_periods.CanRenewTest.test_not_after_the_return)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_periods.py", line 25, in test_not_after_the_return
+    self.assertFalse(can_renew(make_loan(returned=date(2026, 3, 2)), date(2026, 3, 3)))
+                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'returned'
+
+======================================================================
+ERROR: test_overdue_lists_open_loans_the_latest_first (tests.test_reports.ReportsTest.test_overdue_lists_open_loans_the_latest_first)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_reports.py", line 12, in setUp
+    self.storage.save_loan(make_loan("L0001", "T0002", "M0002", due=date(2026, 3, 18)))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'due'
+
+======================================================================
+ERROR: test_usage_counts_the_days_out (tests.test_reports.ReportsTest.test_usage_counts_the_days_out)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_reports.py", line 12, in setUp
+    self.storage.save_loan(make_loan("L0001", "T0002", "M0002", due=date(2026, 3, 18)))
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'due'
+
+======================================================================
+ERROR: test_a_loan_comes_back_as_saved_open_and_returned (tests.test_storage.MemoryStorageTest.test_a_loan_comes_back_as_saved_open_and_returned)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_storage.py", line 30, in test_a_loan_comes_back_as_saved_open_and_returned
+    closed = make_loan(returned=date(2026, 3, 5), renewals=1)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'returned'
+
+======================================================================
+ERROR: test_a_loan_comes_back_as_saved_open_and_returned (tests.test_storage.SqliteStorageTest.test_a_loan_comes_back_as_saved_open_and_returned)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_storage.py", line 30, in test_a_loan_comes_back_as_saved_open_and_returned
+    closed = make_loan(returned=date(2026, 3, 5), renewals=1)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<workspace>/integration/tests/helpers.py", line 12, in make_loan
+    return Loan(**{"id": id, "item_id": item_id, "member_id": member_id, "lent_on": date(2026, 3, 1), "due_on": date(2026, 3, 8), **fields})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: Loan.__init__() got an unexpected keyword argument 'returned'
+
+======================================================================
+FAIL: test_reports (tests.test_cli.CliTest.test_reports)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_cli.py", line 35, in test_reports
+    self.assertEqual(self.toolshed("overdue"), ["L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $1.50"])
+AssertionError: Lists differ: ['L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $3.00'] != ['L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $1.50']
+
+First differing element 0:
+'L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $3.00'
+'L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $1.50'
+
+- ['L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $3.00']
+?                                                                      ^ ^
+
++ ['L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $1.50']
+?                                                                      ^ ^
+
+
+======================================================================
+FAIL: test_has_a_ceiling (tests.test_fees.LateFeeTest.test_has_a_ceiling)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_fees.py", line 41, in test_has_a_ceiling
+    self.assertEqual(late_fee(make_loan(), DRILL, date(2026, 4, 3)), 1440)
+AssertionError: 1500 != 1440
+
+----------------------------------------------------------------------
+Ran 70 tests in 0.070s
+
+FAILED (failures=2, errors=12)

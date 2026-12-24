@@ -1,0 +1,37 @@
+....................................................EFF.............
+======================================================================
+ERROR: test_a_member_without_loans (tests.test_statement.StatementHttpTest.test_a_member_without_loans)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_statement.py", line 139, in test_a_member_without_loans
+    self.assertEqual((status, body["open"], body["returned"], body["totals"]), (200, [], [], {"open": 0, "late": 0, "fees": 0}))
+                              ~~~~^^^^^^^^
+KeyError: 'open'
+
+======================================================================
+FAIL: test_an_unknown_member_is_404 (tests.test_statement.StatementHttpTest.test_an_unknown_member_is_404)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_statement.py", line 142, in test_an_unknown_member_is_404
+    self.assertEqual(self.get("/members/M9999/statement"), (404, {"error": "no member with id 'M9999'"}))
+AssertionError: Tuples differ: (404, {'error': 'no such endpoint'}) != (404, {'error': "no member with id 'M9999'"})
+
+First differing element 1:
+{'error': 'no such endpoint'}
+{'error': "no member with id 'M9999'"}
+
+- (404, {'error': 'no such endpoint'})
++ (404, {'error': "no member with id 'M9999'"})
+
+======================================================================
+FAIL: test_returns_the_statement_as_json (tests.test_statement.StatementHttpTest.test_returns_the_statement_as_json)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_statement.py", line 122, in test_returns_the_statement_as_json
+    self.assertEqual(status, 200)
+AssertionError: 404 != 200
+
+----------------------------------------------------------------------
+Ran 68 tests in 0.079s
+
+FAILED (failures=2, errors=1)

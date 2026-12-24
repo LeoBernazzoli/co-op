@@ -42,7 +42,7 @@ The summary reports the **textual conflict rate**, the **collision rate** (`text
 
 A scenario is a pair of tasks on one app, `tasks/<name>/feature-a.md` and `feature-b.md`, written so that the two features overlap in one particular way. Three, `five-people`, `five-people-ts` and `five-people-go`, go on to `feature-e.md`. Each run uses one scenario (`--scenario`, default `toolbar`), and its report records which (`scenario`; reports without the field ran `toolbar`).
 
-The first three share the small app in `app/`. There are three, so that co-op is not tuned to a single case, and the 1.0 targets hold for each of them. The other three ask how co-op does with another language, a larger repository and harder tasks (#99). The `five-people` scenarios ask what happens with a team of five (#135); of these only `five-people` has a [result with models](#five-people-2026-12-23).
+The first three share the small app in `app/`. There are three, so that co-op is not tuned to a single case, and the 1.0 targets hold for each of them. The other three ask how co-op does with another language, a larger repository and harder tasks (#99). The `five-people` scenarios ask what happens with a team of five (#135); of these only `five-people` has a [result with models](#five-people-three-runs).
 
 | Scenario | Language | Size of the app | Difficulty |
 | --- | --- | --- | --- |
@@ -196,6 +196,20 @@ The exit code is 0 when the experiment ran, whatever it found. It is 1 when a ru
 
 ## Results so far
 
+### The three pairs again, 2026-12-24
+
+Five runs in each of `toolbar`, `field-rename` and `module-split`, on a build of main after 1.4.1, with code sharing: 15 clean merges out of 15, against none out of 27 without co-op. Means to a merged result, with `claude-opus-5-5`:
+
+| Scenario | Clean without `coop restack` | Clean with it | Cost with co-op | Cost without | Time with co-op | Time without | Report |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `toolbar` | 0 of 5 | **5 of 5** | $2.95 | $3.04 | 321 s | 358 s | `2026-12-24T16-01-14Z` |
+| `field-rename` | 5 of 5 | **5 of 5** | $1.69 | $2.02 | 164 s | 221 s | `2026-12-24T16-29-18Z` |
+| `module-split` | 0 of 5 | **5 of 5** | $2.27 | $2.15 | 304 s | 279 s | `2026-12-24T16-44-19Z` |
+
+The runs without co-op are those of December 20 and 21, in the table of 1.0 below: same model, same version of Claude Code, same machine, not the same day. In every run one session built its branch on the other's. A review of that build found defects that these runs did not meet (#263, #264).
+
+### The batch 1.0 was released on, 2026-12-21
+
 co-op 1.0 was released on a batch of five runs in each of `toolbar`, `field-rename` and `module-split`: 15 clean merges out of 15, against none out of 27 without co-op. Means to a merged result, with `claude-opus-5-5`:
 
 | Scenario | Cost with co-op | Cost without | Time with co-op | Time without | Reports with co-op | Reports without |
@@ -208,9 +222,17 @@ Costs and times without co-op are of 6 of the 9 runs of each scenario: the other
 
 The two batches before it, the same day, had 14 clean merges out of 15 each: `field-rename` failed once in `2026-12-21T13-48-10Z`, `module-split` once in `2026-12-21T15-20-27Z`. Single runs of the three scenarios on later builds, up to 1.1, were clean 11 times out of 12: `toolbar` in `2026-12-21T19-08-01Z` merged and did not build.
 
-### Five people, 2026-12-23
+### Five people, three runs
 
-One run of `five-people` with `claude-opus-5-5`, on a build of co-op 1.4.1 with code sharing: four of the five branches merged without a conflict. `feature-d` did not, on `toolshed/cli.py`, which main had deleted by then. main with the four was not built or tested, so this does not say that they work together. The five sessions cost $4.47. Report: `2026-12-23T22-08-57Z`.
+`five-people` with `claude-opus-5-5` and code sharing, one run on each of three builds after 1.4.1. After the first two, what had gone wrong was corrected.
+
+| Report | Branches merged without a conflict | What did not | Cost of the five sessions | Slowest session |
+| --- | --- | --- | --- | --- |
+| `2026-12-23T22-08-57Z` | 4 of 5 | `feature-d`, on `toolshed/cli.py`, which main had deleted by then | $4.47 | 265 s |
+| `2026-12-24T09-56-17Z` | 4 of 5 | `feature-e`, on three files: its session had ended when another one changed the line next to its own | $4.26 | 215 s |
+| `2026-12-24T15-53-09Z` | **5 of 5** | – | $4.92 | 319 s |
+
+In the third, main with all five builds and passes its 91 tests. In the first two, main with the four was not built or tested. One run that works is not a rate, and there is no run without co-op to compare with: the scripted edits, merged with git alone, stop at the third branch.
 
 ### Other languages and sizes, 2026-12-22
 

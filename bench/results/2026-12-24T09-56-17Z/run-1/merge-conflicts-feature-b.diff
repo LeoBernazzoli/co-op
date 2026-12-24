@@ -1,0 +1,113 @@
+diff --cc tests/test_command.py
+index 48e814d,b85b624..0000000
+--- a/tests/test_command.py
++++ b/tests/test_command.py
+@@@ -10,7 -10,7 +10,11 @@@ from toolshed.cli.parser import build_p
+  
+  PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
+  
+++<<<<<<< HEAD
+ +COMMANDS = {"seed", "items", "join", "lend", "return", "renew", "overdue", "usage", "serve"}
+++=======
++ COMMANDS = {"seed", "items", "join", "lend", "return", "renew", "overdue", "usage", "statement", "serve"}
+++>>>>>>> origin/feature-b
+  
+  
+  def subcommands(parser: argparse.ArgumentParser) -> set[str]:
+diff --cc tests/test_fees.py
+index 5268ce2,b6928a5..0000000
+--- a/tests/test_fees.py
++++ b/tests/test_fees.py
+@@@ -38,6 -38,5 +38,10 @@@ class LateFeeTest(unittest.TestCase)
+          for item in (HAMMER, DRILL, TRIMMER):
+              with self.subTest(item.category):
+                  self.assertEqual(late_fee(make_loan(), item, date(2027, 3, 8)), MAX_FEE)
+++<<<<<<< HEAD
+ +        # 25 days late, 24 charged at 60: just under the ceiling; one day more and it would pass it.
+ +        self.assertEqual(late_fee(make_loan(), DRILL, date(2026, 4, 2)), 1440)
+++=======
++         self.assertEqual(late_fee(make_loan(), DRILL, date(2026, 4, 3)), 1440)
+++>>>>>>> origin/feature-b
+          self.assertEqual(late_fee(make_loan(), DRILL, date(2026, 4, 4)), MAX_FEE)
+diff --cc toolshed/cli/commands.py
+index 5c37411,b1a2ba8..0000000
+--- a/toolshed/cli/commands.py
++++ b/toolshed/cli/commands.py
+@@@ -8,6 -8,7 +8,10 @@@ from wsgiref.simple_server import make_
+  from toolshed.http import create_app
+  from toolshed.money import format_cents
+  from toolshed.reports.overdue import overdue
+++<<<<<<< HEAD
+++=======
++ from toolshed.reports.statement import Statement, statement
+++>>>>>>> origin/feature-b
+  from toolshed.reports.usage import usage
+  from toolshed.seed import seed
+  from toolshed.services import CatalogService, LoanService, MemberService
+@@@ -27,18 -28,34 +31,49 @@@ def run(args: argparse.Namespace, stora
+          print(f"{member.id}  {member.name}", file=out)
+      elif args.command == "lend":
+          loan = LoanService(storage).lend(args.item, args.member, today)
+++<<<<<<< HEAD
+ +        print(f"{loan.id}  due {loan.due_on}", file=out)
+ +    elif args.command == "return":
+ +        loan, fee = LoanService(storage).give_back(args.loan, today, args.note)
+ +        print(f"{loan.id}  returned {loan.returned_on}, fee {format_cents(fee)}", file=out)
+ +    elif args.command == "renew":
+ +        loan = LoanService(storage).renew(args.loan, today)
+ +        print(f"{loan.id}  due {loan.due_on}", file=out)
+++=======
++         print(f"{loan.id}  due {loan.due}", file=out)
++     elif args.command == "return":
++         loan, fee = LoanService(storage).give_back(args.loan, today, args.note)
++         print(f"{loan.id}  returned {loan.returned}, fee {format_cents(fee)}", file=out)
++     elif args.command == "renew":
++         loan = LoanService(storage).renew(args.loan, today)
++         print(f"{loan.id}  due {loan.due}", file=out)
+++>>>>>>> origin/feature-b
+      elif args.command == "overdue":
+          for late in overdue(storage, today):
+              print(f"{late.loan_id}  {late.member}  {late.item}  due {late.due}, {late.days} days late, {format_cents(late.fee)}", file=out)
+      elif args.command == "usage":
+          for row in usage(storage, today):
+              print(f"{row.item}  {row.loans} loans, {row.days_out} days out", file=out)
+++<<<<<<< HEAD
+ +    elif args.command == "serve":
+ +        make_server("127.0.0.1", args.port, create_app(storage)).serve_forever()
+++=======
++     elif args.command == "statement":
++         print_statement(statement(storage, args.member, today), out)
++     elif args.command == "serve":
++         make_server("127.0.0.1", args.port, create_app(storage)).serve_forever()
++ 
++ 
++ def print_statement(member_statement: Statement, out: TextIO) -> None:
++     print(f"{member_statement.member.id}  {member_statement.member.name}", file=out)
++     if not member_statement.open and not member_statement.returned:
++         print("No loans", file=out)
++         return
++     for row in member_statement.open:
++         left = f"{row.days_left} days left" if row.days_left >= 0 else f"{-row.days_left} days late"
++         print(f"{row.loan_id}  {row.item}  taken {row.lent_on}, due {row.due_on}, {left}, {format_cents(row.fee)}", file=out)
++     for row in member_statement.returned:
++         print(f"{row.loan_id}  {row.item}  taken {row.lent_on}, returned {row.returned_on}, {row.days_late} days late, {format_cents(row.fee)}", file=out)
++     totals = member_statement.totals
++     print(f"{totals.open} open, {totals.late} late, fees {format_cents(totals.fees)}", file=out)
+++>>>>>>> origin/feature-b
+diff --cc toolshed/cli/parser.py
+index 206ee88,1018bdf..0000000
+--- a/toolshed/cli/parser.py
++++ b/toolshed/cli/parser.py
+@@@ -34,6 -34,9 +34,12 @@@ def build_parser() -> argparse.Argument
+      commands.add_parser("overdue", help="list the loans past their due date")
+      commands.add_parser("usage", help="list how much each item is used")
+  
+++<<<<<<< HEAD
+++=======
++     member_statement = commands.add_parser("statement", help="what a member has borrowed, and what they owe")
++     member_statement.add_argument("member")
++ 
+++>>>>>>> origin/feature-b
+      serve = commands.add_parser("serve", help="run the JSON API")
+      serve.add_argument("--port", type=int, default=8000)
+      return parser
