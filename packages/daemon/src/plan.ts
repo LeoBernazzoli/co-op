@@ -98,7 +98,8 @@ export function mentionedFiles(text: string, files: string[]): string[] {
   }
 
   const found = new Set<string>();
-  for (const raw of text.match(/[A-Za-z0-9_@.+\-/[\]()]+/g) ?? []) {
+  // The text and the target of a Markdown link are two tokens.
+  for (const raw of text.replaceAll('](', ' ').match(/[A-Za-z0-9_@.+\-/[\]()]+/g) ?? []) {
     // Shed what prose and Markdown wrap around a path: `./x.ts`, `(x.ts)`, `x.ts:42`, `x.ts.`
     const token = raw
       .replace(/^[([]+/, '')

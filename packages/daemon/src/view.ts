@@ -35,6 +35,7 @@ export interface ViewLight {
   kind: Light['kind'];
   touchedAt: number;
   active: boolean;
+  commit: string | undefined;
 }
 
 export interface ViewNode {
@@ -78,8 +79,8 @@ export const MAX_VIEW_NODES = 140;
 const MAX_OVERLAPS = 100;
 const MAX_NEIGHBOURS = 6;
 
-/** By the rule of the stop: a whole file overlaps all that is in it, a class its members. And over a link, when both ends are lit. */
-function findOverlaps(nodes: Iterable<ViewNode>, graph: GraphLookup | null): ViewOverlap[] {
+/** By the rule of the stop: a whole file overlaps all that is in it, a class its members. And over a link, when both ends are lit. A commit both have is no overlap. */
+function findOverlaps(nodes: Iterable<ViewNode>, graph: GraphLookup | null, sameCommit: (a: ViewLight, b: ViewLight) => boolean): ViewOverlap[] {
   const found: ViewOverlap[] = [];
   const add = (first: ViewNode, others: Iterable<ViewNode>, uses: boolean) => {
     const ids = new Set([first.id]);
@@ -87,7 +88,7 @@ function findOverlaps(nodes: Iterable<ViewNode>, graph: GraphLookup | null): Vie
     for (const other of others) {
       for (const a of first.lights) {
         for (const b of other.lights) {
-          if (a.person === b.person || (a.kind !== 'edit' && b.kind !== 'edit')) continue;
+          if (a.person === b.person || (a.kind !== 'edit' && b.kind !== 'edit') || sameCommit(a, b)) continue;
           ids.add(other.id);
           for (const light of [a, b]) {
             const had = lights.get(light.person);
@@ -125,8 +126,8 @@ function findOverlaps(nodes: Iterable<ViewNode>, graph: GraphLookup | null): Vie
   return found.sort((a, b) => active(b) - active(a));
 }
 
-export function buildViewGraph(input: { now: number; people: ViewPerson[]; decisions: Decision[]; focus: string[]; graph: GraphLookup | null }): ViewGraph {
-  const { now, people, graph } = input;
+export function buildViewGraph(input: { now: number; people: ViewPerson[]; decisions: Decision[]; focus: string[]; graph: GraphLookup | null; /** This branch's own. */ commits?: string[] }): ViewGraph {
+  const { now, people, graph, commits = [] } = input;
   const nodes = new Map<string, ViewNode>();
 
   const node = (id: string, context: boolean): ViewNode => {
@@ -156,15 +157,17 @@ export function buildViewGraph(input: { now: number; people: ViewPerson[]; decis
       for (const id of light.symbols?.length ? light.symbols.map((symbol) => nodeId(light.path, symbol)) : [light.path]) {
         const lights = node(id, false).lights;
         const mine = lights.find((l) => l.person === index);
-        if (!mine) lights.push({ person: index, kind: light.kind, touchedAt: light.touchedAt, active });
-        else if (mine.kind === 'intent' && light.kind === 'edit') Object.assign(mine, { kind: light.kind, touchedAt: light.touchedAt, active });
+        if (!mine) lights.push({ person: index, kind: light.kind, touchedAt: light.touchedAt, active, commit: light.commit });
+        else if (mine.kind === 'intent' && light.kind === 'edit') Object.assign(mine, { kind: light.kind, touchedAt: light.touchedAt, active, commit: light.commit });
       }
     }
   });
   for (const decision of input.decisions) node(decision.node, false).decisions++;
   for (const id of input.focus) node(id, false);
 
-  const overlaps = findOverlaps(nodes.values(), graph);
+  /** Whether `mine` is this checkout's, and the teammate's change a commit this branch has too. */
+  const isHere = (mine: ViewLight, theirs: ViewLight) => people[mine.person]?.own === true && theirs.commit !== undefined && commits.includes(theirs.commit);
+  const overlaps = findOverlaps(nodes.values(), graph, (a, b) => (a.commit !== undefined && a.commit === b.commit) || isHere(a, b) || isHere(b, a));
   const overlapping = new Set(overlaps.flatMap((o) => o.ids));
 
   // Where people overlap first, then what is being edited right now, then other changes, then plans and decisions.

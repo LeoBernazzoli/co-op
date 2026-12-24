@@ -338,6 +338,17 @@ test('the overlaps of the picture follow the rule of the stop, and are found bef
   ]) assert.deepEqual(overlaps(person('me', [mine]), person('bob', [theirs])), [], what);
   assert.deepEqual(overlaps(person('me', [light('api.ts', 'edit', ['Api', 'Api.get'])])), [], 'one person alone');
 
+  // A commit that both branches have, as when one was started from the other, is no overlap; what is changed on top of it is.
+  const at = (path, commit) => ({ ...light(path, 'edit'), commit });
+  const listed = (commits, ...people) => buildViewGraph({ now: NOW, people, decisions: [], focus: [], graph, commits }).overlaps.length;
+  const [me, bob, carol] = [(l) => person('me', [l]), (l) => person('bob', [l]), (l) => person('carol', [l])];
+  assert.equal(listed([], me(light('cart.ts', 'edit')), bob(light('cart.ts', 'edit'))), 1, 'neither is committed');
+  assert.equal(listed(['c1'], me(at('cart.ts', 'c1')), bob(at('cart.ts', 'c1'))), 0);
+  assert.equal(listed(['c1'], me(light('cart.ts', 'edit')), bob(at('cart.ts', 'c1'))), 0, 'mine is made from theirs');
+  assert.equal(listed(['c1'], me(at('cart.ts', 'c1')), bob(light('cart.ts', 'edit'))), 1, 'theirs has moved on');
+  assert.equal(listed([], bob(at('cart.ts', 'c1')), carol(at('cart.ts', 'c1'))), 0, 'two teammates');
+  assert.equal(listed(['c1'], bob(at('cart.ts', 'c1')), carol(light('cart.ts', 'edit'))), 1, 'what is here still overlaps between two others');
+
   // A teammate with more changed files than the picture holds pushes nobody's overlap out of it.
   const crowd = person('carol', Array.from({ length: MAX_VIEW_NODES + 10 }, (_, i) => light(`gen/f${i}.ts`, 'edit')));
   const full = view(person('me', [light('zz.ts', 'edit', ['pay'])]), person('bob', [light('zz.ts', 'edit', ['pay'])]), crowd);
