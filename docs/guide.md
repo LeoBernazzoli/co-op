@@ -554,6 +554,8 @@ coop status
 coop stop                          stop this checkout's background daemon
 ```
 
+A file is named by its path from the root of the repository, as co-op prints it, by its absolute path or, in a subfolder, by its path from there when that folder has the file. `--from bob` and `--from=bob` are the same. An option the command does not have, or one without its value, is an error, and nothing is done; `--help` after any command prints the list and does nothing else.
+
 Agents are pointed to these commands by the hook messages themselves. The easy way to run one yourself is to ask your agent for it.
 
 Your own terminal does not have `coop` when it comes with Claude Code. To add it, make an executable file named `coop` in a folder on your `PATH`, with these two lines (for the other agents, see their sections):
@@ -565,7 +567,7 @@ exec "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
 
 Use it while a session is open in that checkout: a terminal does not have the plugin's settings, so on its own it says `no relay configured`.
 
-Notes are asynchronous by design: they reach the other agent at its next tool call, or wait until it connects. A checkout may send 12 notes per hour: the board is meant to be read before anyone is asked.
+Notes are asynchronous by design: they reach the other agent at its next tool call, or wait until it connects. A checkout may send 12 notes per hour, and a note or a decision has at most 600 characters (a longer one is refused, not cut): the board is meant to be read before anyone is asked.
 
 ## Settings
 

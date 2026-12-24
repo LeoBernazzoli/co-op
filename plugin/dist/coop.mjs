@@ -1,6 +1,6 @@
 // packages/daemon/src/cli.ts
 import { spawn as spawn2 } from "node:child_process";
-import { appendFileSync as appendFileSync2 } from "node:fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync4 } from "node:fs";
 import { isAbsolute as isAbsolute2, join as join10, resolve as resolve4 } from "node:path";
 
 // packages/protocol/src/index.ts
@@ -1083,7 +1083,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+929404467d" : "dev";
+var BUILD = true ? "1.4.1+0a37cc1d43" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1094,7 +1094,7 @@ function env(...names) {
 var option = (key2) => env(`CLAUDE_PLUGIN_OPTION_${key2.toUpperCase()}`, `CLAUDE_PLUGIN_OPTION_${key2}`);
 function readJson(path) {
   try {
-    const parsed = JSON.parse(readFileSync3(path, "utf8"));
+    const parsed = JSON.parse(readFileSync3(path, "utf8").replace(/^\uFEFF/, ""));
     return typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch (error) {
     return error.code === "ENOENT" ? {} : null;
@@ -2398,15 +2398,16 @@ var LocalGraph = class _LocalGraph {
     return ordered.slice(0, LIMITS.maxSymbols);
   }
   /**
-   * Which declarations an Edit is about to touch, found by locating the text it
-   * replaces in the file as it is now. Null when that cannot be told (a whole-file
-   * Write, a notebook, text that is not there): the whole file is then assumed.
+   * Which declarations an edit is about to touch: where the text an Edit replaces is in the
+   * file as it is now, or what a Write leaves different in it. Null when that cannot be told
+   * (a notebook, a text that is not there or not known): the whole file is then assumed.
    */
   editTargets(tool, input, path) {
     if (!this.supported(path)) return null;
     const edits = tool === "Edit" ? [{ old: input.old_string, all: input.replace_all }] : tool === "MultiEdit" && Array.isArray(input.edits) ? input.edits.map((edit) => ({ old: edit?.old_string, all: edit?.replace_all })) : [];
     const known = Array.isArray(input.lines) ? input.lines : [];
-    if (edits.length === 0 && known.length === 0) return null;
+    const content = tool === "Write" && known.length === 0 ? input.content : void 0;
+    if (edits.length === 0 && known.length === 0 && typeof content !== "string") return null;
     let text2;
     try {
       text2 = readFileSync5(join5(this.repo.root, path), "utf8");
@@ -2438,7 +2439,19 @@ var LocalGraph = class _LocalGraph {
         at = text2.indexOf(old, at + old.length);
       }
     }
-    return symbolsAt(info, ranges, LIMITS.maxSymbols);
+    if (typeof content === "string") {
+      const old = text2.replace(/\r\n/g, "\n").split("\n");
+      const next = content.replace(/\r\n/g, "\n").split("\n");
+      const most = Math.min(old.length, next.length);
+      let start = 0;
+      while (start < most && old[start] === next[start]) start++;
+      let end = 0;
+      while (end < most - start && old.at(-1 - end) === next.at(-1 - end)) end++;
+      if (start + end === 0 || start === old.length && start === next.length) return null;
+      const last = old.length - end;
+      ranges.push(last > start ? [start + 1, last] : [Math.max(start, 1), Math.max(start, 1)]);
+    }
+    return symbolsAt(info, ranges, Infinity);
   }
   /** What the symbols being edited use and are used by. With no known targets: every top-level declaration of the file. */
   relations(path, targets) {
@@ -4405,7 +4418,13 @@ ${state2}`;
     if (symbol && code?.isSupported(resolved)) return { error: `${resolved} declares nothing called "${symbol}"` };
     return { node: nodeId(resolved, symbol) };
   };
+  const tooLong = (value, max) => {
+    const { length } = text(value, Infinity);
+    return length > max ? `the text is ${length} characters, the most is ${max}: shorten it` : void 0;
+  };
   const recordDecision = async (query, text2) => {
+    const long = tooLong(text2, LIMITS.maxDecisionLength);
+    if (long) return { ok: false, error: long };
     const body = text2.trim();
     if (!body) return { ok: false, error: "say what was decided" };
     const { node, error } = await resolveNode(query);
@@ -4487,6 +4506,8 @@ ${state2}`;
     return report;
   };
   const sendNote = (to, text2, about) => {
+    const long = tooLong(text2, LIMITS.maxNoteLength);
+    if (long) return Promise.resolve({ ok: false, online: 0, error: long });
     if (!relay?.connected) return Promise.resolve({ ok: false, online: 0, error: "not connected to the relay" });
     const id = randomBytes(9).toString("hex");
     return new Promise((resolve5) => {
@@ -6587,6 +6608,12 @@ function translate(input, cwd) {
   const before = input.hook_event_name === "PreToolUse";
   const calls = [];
   const write = (path, rest) => calls.push({ tool_name: "Write", tool_input: { file_path: resolve3(cwd, path), ...rest } });
+  const named = () => {
+    if (input.tool_input?.loose !== true || typeof patch !== "string") return [];
+    calls.length = 0;
+    for (const [, path = ""] of patch.matchAll(/^[ \t]*\*\*\* (?:(?:Add|Delete|Update) File|Move to): *(\S.*)$/gm)) write(path.trim(), {});
+    return calls;
+  };
   for (const hunk of hunks ?? []) {
     if (hunk.kind === "add") write(hunk.path, { content: hunk.content });
     else if (hunk.kind === "delete") write(hunk.path, { content: null });
@@ -6597,7 +6624,7 @@ function translate(input, cwd) {
           result = applyChunks(readFileSync8(resolve3(cwd, hunk.path), "utf8"), hunk.chunks);
         } catch {
         }
-        if (!result) return [];
+        if (!result) return named();
       }
       if (hunk.to) {
         write(hunk.path, { content: null });
@@ -6605,7 +6632,7 @@ function translate(input, cwd) {
       } else write(hunk.path, { ...result });
     }
   }
-  return calls;
+  return calls.length ? calls : named();
 }
 var CURSOR_EVENTS = {
   sessionStart: "SessionStart",
@@ -6692,7 +6719,7 @@ function fromCline(input) {
   const from = { ...input, agent: "copilot" };
   const call = input.tool_input ?? {};
   const as = (tool, toolInput) => ({ ...from, tool_name: tool, tool_input: toolInput });
-  if (input.tool_name === "apply_patch") return as("apply_patch", { command: typeof call === "string" ? call : call.input });
+  if (input.tool_name === "apply_patch") return as("apply_patch", { command: typeof call === "string" ? call : call.input, loose: true });
   if (typeof call === "string" || typeof call.path !== "string") return from;
   const { path, old_text: old, new_text: text2, insert_line: line } = call;
   if (input.tool_name === "read_files") return as("Read", { file_path: path });
@@ -6828,6 +6855,9 @@ This checkout:
   coop stop                         Stop the background daemon
   coop version
 
+A file is named from the root of the repository or, in a subfolder, from there when it has that file.
+--help after any command prints this, and does nothing else.
+
 Used by the plugin (not by hand):
   coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp and Cline: reads the hook JSON on stdin
   coop daemon --root <dir>
@@ -6845,6 +6875,43 @@ function readStdin() {
     process.stdin.on("end", () => done(Buffer.concat(chunks).toString("utf8")));
     process.stdin.on("error", () => done(""));
   });
+}
+function parseArgs(args, valued, plain2 = []) {
+  const flags = /* @__PURE__ */ new Map();
+  const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("-")) {
+      rest.push(arg);
+      continue;
+    }
+    const [, name = "", given] = /^([^=]*)(?:=(.*))?$/s.exec(arg) ?? [];
+    if (valued.includes(name)) {
+      const value = given ?? args[++i];
+      if (!value || given === void 0 && value.startsWith("--")) throw new Error(`${name} needs a value (see coop help)`);
+      flags.set(name, value);
+    } else if (!plain2.includes(name)) throw new Error(`unknown option ${name} (see coop help)`);
+    else if (given !== void 0) throw new Error(`${name} takes no value (see coop help)`);
+    else flags.set(name, "true");
+  }
+  return { flags, rest };
+}
+async function nodeHere(typed) {
+  const hash = typed.indexOf("#");
+  const [path, symbol] = hash < 0 ? [typed, ""] : [typed.slice(0, hash), typed.slice(hash)];
+  const repo = findRepo(process.cwd());
+  if (!repo) return typed;
+  if (isAbsolute2(path)) {
+    const inside2 = repoRelative(repo, path);
+    if (!inside2) throw new Error(`${path} is not a file of this checkout (${repo.root})`);
+    return inside2 + symbol;
+  }
+  if (!/[/.]/.test(path) || realPath(".") === repo.root) return typed;
+  const inside = repoRelative(repo, path);
+  if (!inside) return typed;
+  if (existsSync4(path)) return inside + symbol;
+  const { own, peers } = await board();
+  return [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === inside) ? inside + symbol : typed;
 }
 function trace(input, output) {
   const file = process.env.COOP_TRACE;
@@ -6878,6 +6945,7 @@ async function hook(eventFromArgv) {
     const { tool_name: tool = "", tool_input: call } = input.calls?.[0] ?? input;
     const raw = call?.file_path ?? call?.notebook_path;
     const file = typeof raw === "string" ? isAbsolute2(raw) ? raw : resolve4(cwd, raw) : null;
+    if (file && call?.file_path !== void 0) call.file_path = file;
     const home = findRepo(cwd);
     repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
     if (!repo) return;
@@ -6956,9 +7024,10 @@ function lightLines(lights, now) {
   if (lights.length > shown.length) lines.push(`  ... and ${lights.length - shown.length} more`);
   return lines;
 }
-async function who2(json) {
+async function who2(args) {
+  const { flags } = parseArgs(args, [], ["--json"]);
   const r = await board();
-  if (json) {
+  if (flags.has("--json")) {
     console.log(JSON.stringify(r, null, 2));
     return;
   }
@@ -6993,8 +7062,8 @@ function planLines(heading, plan2, full) {
   return lines;
 }
 async function plan(args) {
-  const full = args.includes("--full");
-  const user = args.find((a) => !a.startsWith("--"));
+  const { flags, rest: [user] } = parseArgs(args, [], ["--full"]);
+  const full = flags.has("--full");
   const r = await board();
   if (!r.connected) console.log(`coop: ${await connection(r)}`);
   if (!user) {
@@ -7035,12 +7104,12 @@ async function msg(args) {
     return;
   }
   if (action === "send") {
-    const aboutAt = rest.indexOf("--about");
-    const about = aboutAt >= 0 ? rest[aboutAt + 1] ?? "" : "";
-    const words = rest.filter((_, i) => aboutAt < 0 || i !== aboutAt && i !== aboutAt + 1);
-    const [to, ...text2] = words;
+    const at = rest.findIndex((arg) => arg === "--about" || arg.startsWith("--about="));
+    const option2 = at < 0 ? [] : rest.splice(at, rest[at] === "--about" ? 2 : 1);
+    const about = parseArgs(option2, ["--about"]).flags.get("--about") ?? "";
+    const [to, ...text2] = rest;
     if (!to || text2.length === 0) throw new Error("usage: coop msg send <user|@all> <text> [--about <file>]");
-    const result = await request(await daemonHere(), "POST", "/note", { to, text: text2.join(" "), about }, 8e3);
+    const result = await request(await daemonHere(), "POST", "/note", { to, text: text2.join(" "), about: await nodeHere(about) }, 8e3);
     if (!result.ok) throw new Error(`note not sent: ${result.error ?? "unknown error"}`);
     console.log(
       result.online > 0 ? `coop: delivered to ${result.online} online checkout(s). Their agent sees it at its next step; do not wait for an answer.` : `coop: nobody matching "${to}" is online. The note is kept and delivered when they connect; do not wait for an answer.`
@@ -7059,21 +7128,22 @@ function decisionLine(d, now) {
 async function decide(args) {
   const [node, ...words] = args;
   if (!node || words.length === 0) throw new Error("usage: coop decide <file | file#Symbol | Symbol> <what was decided, and why>");
-  const result = await request(await daemonHere(), "POST", "/decide", { node, text: words.join(" ") }, 15e3);
+  const result = await request(await daemonHere(), "POST", "/decide", { node: await nodeHere(node), text: words.join(" ") }, 15e3);
   if (!result.ok) throw new Error(`decision not recorded: ${result.error ?? "unknown error"}`);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
 }
 async function listDecisions(args) {
+  const { flags, rest } = parseArgs(args, [], ["--json"]);
   const daemon = await daemonHere();
-  if (args[0] === "forget") {
-    if (!args[1]) throw new Error("usage: coop decisions forget <id>");
-    const result = await request(daemon, "POST", "/undecide", { id: args[1] }, 15e3);
+  if (rest[0] === "forget") {
+    if (!rest[1]) throw new Error("usage: coop decisions forget <id>");
+    const result = await request(daemon, "POST", "/undecide", { id: rest[1] }, 15e3);
     if (!result.ok) throw new Error(`not withdrawn: ${result.error ?? "unknown error"}`);
     console.log(`coop: withdrawn the decision about ${result.node ?? "that code"}.`);
     return;
   }
-  const json = args.includes("--json");
-  const query = args.filter((arg) => arg !== "--json").join(" ");
+  const json = flags.has("--json");
+  const query = await nodeHere(rest.join(" "));
   const r = await request(daemon, "GET", `/decisions?q=${encodeURIComponent(query)}`, void 0, 2e4);
   if (json) {
     console.log(JSON.stringify(r));
@@ -7093,11 +7163,12 @@ async function listDecisions(args) {
   console.log(lines.join("\n"));
 }
 async function view(args) {
+  const { flags } = parseArgs(args, [], ["--open", "--no-open"]);
   const daemon = await daemonHere();
   const { key: key2 } = await request(daemon, "GET", "/view/key", void 0, 5e3);
   const url = `http://127.0.0.1:${daemon.port}/view#${key2}`;
   console.log(url);
-  const open = args.includes("--open") || process.stdout.isTTY && !args.includes("--no-open");
+  const open = flags.has("--open") || process.stdout.isTTY && !flags.has("--no-open");
   if (!open) return;
   const [command, commandArgs] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
   try {
@@ -7150,8 +7221,9 @@ function graphLines(r) {
   return lines;
 }
 async function graph(args) {
-  const json = args.includes("--json");
-  const query = args.filter((arg) => arg !== "--json").join(" ").trim();
+  const { flags, rest } = parseArgs(args, [], ["--json"]);
+  const json = flags.has("--json");
+  const query = await nodeHere(rest.join(" ").trim());
   if (!query) throw new Error("usage: coop graph <file | file#Symbol | Symbol>");
   const daemon = await daemonHere();
   const ask = () => request(daemon, "GET", `/graph?q=${encodeURIComponent(query)}`, void 0, 1e4);
@@ -7169,23 +7241,12 @@ async function graph(args) {
   }
   console.log(graphLines(report).join("\n"));
 }
-function parseArgs(args, valued) {
-  const flags = /* @__PURE__ */ new Map();
-  const rest = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (valued.includes(arg)) flags.set(arg, args[++i] ?? "");
-    else if (arg.startsWith("--")) flags.set(arg, "true");
-    else rest.push(arg);
-  }
-  return { flags, rest };
-}
 var SHOW_LINES = 300;
 var HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugin option share_code, or "shareCode": true in .coop.json.';
 async function show(args) {
-  const { flags, rest } = parseArgs(args, ["--from"]);
-  const node = rest[0];
-  if (!node) throw new Error("usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]");
+  const { flags, rest } = parseArgs(args, ["--from"], ["--diff", "--all"]);
+  if (!rest[0]) throw new Error("usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]");
+  const node = await nodeHere(rest[0]);
   const r = await request(await daemonHere(), "POST", "/show", { node, from: flags.get("--from") ?? "", diff: flags.has("--diff") }, 12e3);
   if (!r.ok) throw new Error(`${r.error ?? "no answer"}${/code sharing/.test(r.error ?? "") ? `. ${HOW_TO_SHARE}` : ""}`);
   const what = r.symbol ? `\`${r.symbol}\` in ${r.path}` : r.path;
@@ -7201,9 +7262,9 @@ async function show(args) {
   if (r.truncated) console.log("... cut: too large to send whole");
 }
 async function mergeCheck(args) {
-  const { flags, rest } = parseArgs(args, ["--from"]);
+  const { flags, rest } = parseArgs(args, ["--from"], ["--json"]);
   const json = flags.has("--json");
-  const r = await request(await daemonHere(), "POST", "/merge-check", { path: rest[0] ?? "", from: flags.get("--from") ?? "" }, 3e4);
+  const r = await request(await daemonHere(), "POST", "/merge-check", { path: await nodeHere(rest[0] ?? ""), from: flags.get("--from") ?? "" }, 3e4);
   if (json) {
     console.log(JSON.stringify(r));
     return;
@@ -7250,7 +7311,9 @@ var ADOPT_STATE = {
 var fetchHere = async () => fetchMain(findRepo(process.cwd())?.root ?? ".");
 var afterTheirs = async () => `commit, ${await fetchHere()}, coop restack`;
 async function adopt(args) {
-  const { flags, rest } = parseArgs(args, ["--from"]);
+  const { flags, rest: typed } = parseArgs(args, ["--from"], ["--all", "--drop", "--no-deps", "--json"]);
+  const rest = [];
+  for (const path of typed) rest.push(await nodeHere(path));
   const usage = "usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all";
   if (flags.has("--drop")) {
     if (rest.length === 0 && !flags.has("--all")) throw new Error(usage);
@@ -7322,7 +7385,7 @@ async function adopt(args) {
   console.log(lines.join("\n"));
 }
 async function diff(args) {
-  const stat = args.includes("--stat");
+  const stat = parseArgs(args, [], ["--stat"]).flags.has("--stat");
   const r = await request(await daemonHere(), "GET", `/diff${stat ? "?stat=1" : ""}`, void 0, 3e4);
   if (!r.ok) throw new Error(r.error ?? "no answer");
   const on = r.builtOn ? `, without ${r.builtOn.user}'s unmerged work it is built on (${count(r.builtOn.files, "file")} of theirs: coop stack)` : " against main";
@@ -7332,8 +7395,9 @@ async function diff(args) {
 ${r.added.map((path) => `  ${path}`).join("\n")}`);
 }
 async function stackShow(args) {
+  const { flags } = parseArgs(args, [], ["--json"]);
   const r = await request(await daemonHere(), "GET", "/stack", void 0, 2e4);
-  if (args.includes("--json")) {
+  if (flags.has("--json")) {
     console.log(JSON.stringify(r, null, 2));
     return;
   }
@@ -7362,7 +7426,7 @@ async function stackShow(args) {
   console.log(lines.join("\n"));
 }
 async function restack(args) {
-  const { flags, rest } = parseArgs(args, ["--onto"]);
+  const { flags, rest } = parseArgs(args, ["--onto"], ["--landed", "--json"]);
   const r = await request(await daemonHere(), "POST", "/restack", { onto: flags.get("--onto") ?? "", landed: flags.has("--landed"), whose: flags.has("--landed") ? rest[0] ?? "" : "" }, 15e4);
   if (flags.has("--json")) {
     console.log(JSON.stringify(r));
@@ -7434,7 +7498,8 @@ async function restack(args) {
   }
   throw new Error(lines.join("\n"));
 }
-async function status2() {
+async function status2(args) {
+  parseArgs(args, []);
   const r = await board();
   const fork = await forkOf(r);
   const option2 = agentHere() === "Claude Code" ? "the plugin option share_code (/plugin configure coop@coop)" : '"share_code": true in ~/.coop/config.json';
@@ -7455,7 +7520,8 @@ async function status2() {
     ].join("\n")
   );
 }
-async function stop() {
+async function stop(args) {
+  parseArgs(args, []);
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error("not inside a git repository");
   const daemon = await ensureDaemon(repo, { start: false, timeoutMs: 0, origin: "command" });
@@ -7468,6 +7534,12 @@ async function stop() {
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
+  const text2 = command === "decide" ? 1 : command === "msg" && args[0] === "send" ? 2 : 0;
+  const asked = text2 && args.length > text2 + 1 ? [args[text2 - 1]] : args;
+  if (command !== "hook" && command !== "daemon" && asked.some((arg) => arg === "--help" || arg === "-h")) {
+    process.stdout.write(HELP);
+    return;
+  }
   switch (command) {
     case "hook":
       return hook(args[0]);
@@ -7482,7 +7554,7 @@ async function main() {
       });
     }
     case "who":
-      return who2(args.includes("--json"));
+      return who2(args);
     case "plan":
       return plan(args);
     case "graph":
@@ -7508,9 +7580,9 @@ async function main() {
     case "msg":
       return msg(args);
     case "status":
-      return status2();
+      return status2(args);
     case "stop":
-      return stop();
+      return stop(args);
     case "version":
     case "--version":
       console.log(BUILD);

@@ -117,6 +117,13 @@ test('memory is not attached to a typo', async () => {
   assert.match((await alice.coop('decide', 'Toolbar')).stderr, /usage: coop decide/);
 });
 
+test('a decision too long to be kept whole is refused, not cut', async () => {
+  const long = `${'x'.repeat(637)} NEVER call it before init().`;
+  const refused = await alice.coop('decide', 'Toolbar', long);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, new RegExp(`decision not recorded: the text is ${long.length} characters, the most is 600: shorten it`));
+});
+
 test('the graph view shows what was decided about a node', async () => {
   const out = (await bob.coop('graph', 'Button')).stdout;
   assert.match(out, /decided: +"onClick stays synchronous: the toolbar relies on it\." \(alice, moments ago\)/);

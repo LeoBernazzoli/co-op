@@ -1006,9 +1006,9 @@ export class LocalGraph {
   }
 
   /**
-   * Which declarations an Edit is about to touch, found by locating the text it
-   * replaces in the file as it is now. Null when that cannot be told (a whole-file
-   * Write, a notebook, text that is not there): the whole file is then assumed.
+   * Which declarations an edit is about to touch: where the text an Edit replaces is in the
+   * file as it is now, or what a Write leaves different in it. Null when that cannot be told
+   * (a notebook, a text that is not there or not known): the whole file is then assumed.
    */
   editTargets(tool: string, input: Record<string, unknown>, path: string): string[] | null {
     if (!this.supported(path)) return null;
@@ -1020,7 +1020,8 @@ export class LocalGraph {
           : [];
     // A translated patch says which lines it changes (translate.ts).
     const known = Array.isArray(input.lines) ? (input.lines as [number, number][]) : [];
-    if (edits.length === 0 && known.length === 0) return null;
+    const content = tool === 'Write' && known.length === 0 ? input.content : undefined;
+    if (edits.length === 0 && known.length === 0 && typeof content !== 'string') return null;
     let text: string;
     try {
       text = readFileSync(join(this.repo.root, path), 'utf8');
@@ -1054,7 +1055,21 @@ export class LocalGraph {
         at = text.indexOf(old, at + old.length);
       }
     }
-    return symbolsAt(info, ranges, LIMITS.maxSymbols);
+    if (typeof content === 'string') {
+      const old = text.replace(/\r\n/g, '\n').split('\n');
+      const next = content.replace(/\r\n/g, '\n').split('\n');
+      const most = Math.min(old.length, next.length);
+      let start = 0;
+      while (start < most && old[start] === next[start]) start++;
+      let end = 0;
+      while (end < most - start && old.at(-1 - end) === next.at(-1 - end)) end++;
+      if (start + end === 0 || (start === old.length && start === next.length)) return null;
+      // An insertion counts as a change to the line it goes after.
+      const last = old.length - end;
+      ranges.push(last > start ? [start + 1, last] : [Math.max(start, 1), Math.max(start, 1)]);
+    }
+    // All of them: one left out would let through an edit of what a teammate is changing.
+    return symbolsAt(info, ranges, Infinity);
   }
 
   /** What the symbols being edited use and are used by. With no known targets: every top-level declaration of the file. */

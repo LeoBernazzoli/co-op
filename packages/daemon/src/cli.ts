@@ -3,7 +3,7 @@
  * commands people and agents run by hand to read the shared board.
  */
 import { spawn } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { visible, type Light, type PlanTask } from '@coop/protocol';
 import { ensureDaemon, ORIGINS, request, type Origin } from './client.ts';
@@ -34,7 +34,7 @@ import { fetchMain, forkNote } from './git.ts';
 import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, codeLines, nameList, personName, quoted, safeName, shellName, shellPath } from './policy.ts';
 import { INVITE_NOT_WHOLE, isFinal } from './relay.ts';
-import { findRepo, logPath, type Repo } from './repo.ts';
+import { findRepo, logPath, realPath, repoRelative, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDroid, fromOpenCode, toAntigravity, toCopilot, toCursor, toDroid, translate } from './translate.ts';
 
 const HELP = `coop: a shared board between the coding agents of different developers.
@@ -89,6 +89,9 @@ This checkout:
   coop stop                         Stop the background daemon
   coop version
 
+A file is named from the root of the repository or, in a subfolder, from there when it has that file.
+--help after any command prints this, and does nothing else.
+
 Used by the plugin (not by hand):
   coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp and Cline: reads the hook JSON on stdin
   coop daemon --root <dir>
@@ -111,6 +114,50 @@ function readStdin(): Promise<string> {
     process.stdin.on('end', () => done(Buffer.concat(chunks).toString('utf8')));
     process.stdin.on('error', () => done(''));
   });
+}
+
+/** Options with a value (`--x y` or `--x=y`), options without, and what is left. Throws on any other, before the command does something else than asked. */
+function parseArgs(args: string[], valued: string[], plain: string[] = []): { flags: Map<string, string>; rest: string[] } {
+  const flags = new Map<string, string>();
+  const rest: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] as string;
+    if (!arg.startsWith('-')) {
+      rest.push(arg);
+      continue;
+    }
+    const [, name = '', given] = /^([^=]*)(?:=(.*))?$/s.exec(arg) ?? [];
+    if (valued.includes(name)) {
+      const value = given ?? args[++i];
+      if (!value || (given === undefined && value.startsWith('--'))) throw new Error(`${name} needs a value (see coop help)`);
+      flags.set(name, value);
+    } else if (!plain.includes(name)) throw new Error(`unknown option ${name} (see coop help)`);
+    else if (given !== undefined) throw new Error(`${name} takes no value (see coop help)`);
+    else flags.set(name, 'true');
+  }
+  return { flags, rest };
+}
+
+/**
+ * What was typed (a path, `path#Symbol` or a declaration's name) as the board has it, from the root of the checkout: an absolute
+ * path, and in a subfolder one of a file that is there, here or in a change on the board. Anything else stays as typed.
+ */
+async function nodeHere(typed: string): Promise<string> {
+  const hash = typed.indexOf('#');
+  const [path, symbol] = hash < 0 ? [typed, ''] : [typed.slice(0, hash), typed.slice(hash)];
+  const repo = findRepo(process.cwd());
+  if (!repo) return typed;
+  if (isAbsolute(path)) {
+    const inside = repoRelative(repo, path);
+    if (!inside) throw new Error(`${path} is not a file of this checkout (${repo.root})`);
+    return inside + symbol;
+  }
+  if (!/[/.]/.test(path) || realPath('.') === repo.root) return typed;
+  const inside = repoRelative(repo, path);
+  if (!inside) return typed;
+  if (existsSync(path)) return inside + symbol;
+  const { own, peers } = await board();
+  return [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === inside) ? inside + symbol : typed;
 }
 
 /**
@@ -159,6 +206,8 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     const { tool_name: tool = '', tool_input: call } = input.calls?.[0] ?? input;
     const raw = call?.file_path ?? call?.notebook_path;
     const file = typeof raw === 'string' ? (isAbsolute(raw) ? raw : resolve(cwd, raw)) : null;
+    // The daemon does not know the folder this session works in.
+    if (file && call?.file_path !== undefined) call.file_path = file;
     // The edited file decides which checkout this is about. Plan files live outside
     // any project, and other events carry no file: those belong to the session's directory.
     const home = findRepo(cwd);
@@ -270,9 +319,10 @@ function lightLines(lights: Light[], now: number): string[] {
   return lines;
 }
 
-async function who(json: boolean): Promise<void> {
+async function who(args: string[]): Promise<void> {
+  const { flags } = parseArgs(args, [], ['--json']);
   const r = await board();
-  if (json) {
+  if (flags.has('--json')) {
     console.log(JSON.stringify(r, null, 2));
     return;
   }
@@ -314,8 +364,8 @@ function planLines(heading: string, plan: OwnPlan, full: boolean): string[] {
 }
 
 async function plan(args: string[]): Promise<void> {
-  const full = args.includes('--full');
-  const user = args.find((a) => !a.startsWith('--'));
+  const { flags, rest: [user] } = parseArgs(args, [], ['--full']);
+  const full = flags.has('--full');
   const r = await board();
   if (!r.connected) console.log(`coop: ${await connection(r)}`);
 
@@ -360,12 +410,13 @@ async function msg(args: string[]): Promise<void> {
     return;
   }
   if (action === 'send') {
-    const aboutAt = rest.indexOf('--about');
-    const about = aboutAt >= 0 ? (rest[aboutAt + 1] ?? '') : '';
-    const words = rest.filter((_, i) => aboutAt < 0 || (i !== aboutAt && i !== aboutAt + 1));
-    const [to, ...text] = words;
+    // The text is free, words that look like options included: only --about is one.
+    const at = rest.findIndex((arg) => arg === '--about' || arg.startsWith('--about='));
+    const option = at < 0 ? [] : rest.splice(at, rest[at] === '--about' ? 2 : 1);
+    const about = parseArgs(option, ['--about']).flags.get('--about') ?? '';
+    const [to, ...text] = rest;
     if (!to || text.length === 0) throw new Error('usage: coop msg send <user|@all> <text> [--about <file>]');
-    const result = await request<SendResult>(await daemonHere(), 'POST', '/note', { to, text: text.join(' '), about }, 8_000);
+    const result = await request<SendResult>(await daemonHere(), 'POST', '/note', { to, text: text.join(' '), about: await nodeHere(about) }, 8_000);
     if (!result.ok) throw new Error(`note not sent: ${result.error ?? 'unknown error'}`);
     console.log(
       result.online > 0
@@ -389,22 +440,23 @@ function decisionLine(d: ListedDecision, now: number): string {
 async function decide(args: string[]): Promise<void> {
   const [node, ...words] = args;
   if (!node || words.length === 0) throw new Error('usage: coop decide <file | file#Symbol | Symbol> <what was decided, and why>');
-  const result = await request<DecideResult>(await daemonHere(), 'POST', '/decide', { node, text: words.join(' ') }, 15_000);
+  const result = await request<DecideResult>(await daemonHere(), 'POST', '/decide', { node: await nodeHere(node), text: words.join(' ') }, 15_000);
   if (!result.ok) throw new Error(`decision not recorded: ${result.error ?? 'unknown error'}`);
   console.log(`coop: recorded for ${result.node}. Agents working on that code, or next to it, are shown it once.`);
 }
 
 async function listDecisions(args: string[]): Promise<void> {
+  const { flags, rest } = parseArgs(args, [], ['--json']);
   const daemon = await daemonHere();
-  if (args[0] === 'forget') {
-    if (!args[1]) throw new Error('usage: coop decisions forget <id>');
-    const result = await request<DecideResult>(daemon, 'POST', '/undecide', { id: args[1] }, 15_000);
+  if (rest[0] === 'forget') {
+    if (!rest[1]) throw new Error('usage: coop decisions forget <id>');
+    const result = await request<DecideResult>(daemon, 'POST', '/undecide', { id: rest[1] }, 15_000);
     if (!result.ok) throw new Error(`not withdrawn: ${result.error ?? 'unknown error'}`);
     console.log(`coop: withdrawn the decision about ${result.node ?? 'that code'}.`);
     return;
   }
-  const json = args.includes('--json');
-  const query = args.filter((arg) => arg !== '--json').join(' ');
+  const json = flags.has('--json');
+  const query = await nodeHere(rest.join(' '));
   const r = await request<DecisionsReport>(daemon, 'GET', `/decisions?q=${encodeURIComponent(query)}`, undefined, 20_000);
   if (json) {
     console.log(JSON.stringify(r));
@@ -429,12 +481,13 @@ async function listDecisions(args: string[]): Promise<void> {
  * which browsers keep to themselves: it is never sent in a request line.
  */
 async function view(args: string[]): Promise<void> {
+  const { flags } = parseArgs(args, [], ['--open', '--no-open']);
   const daemon = await daemonHere();
   const { key } = await request<{ key: string }>(daemon, 'GET', '/view/key', undefined, 5_000);
   const url = `http://127.0.0.1:${daemon.port}/view#${key}`;
   console.log(url);
   // An agent's shell is not a terminal: it gets the address to pass on, and no window opens behind the user's back.
-  const open = args.includes('--open') || (process.stdout.isTTY && !args.includes('--no-open'));
+  const open = flags.has('--open') || (process.stdout.isTTY && !flags.has('--no-open'));
   if (!open) return;
   const [command, commandArgs] =
     process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
@@ -493,8 +546,9 @@ function graphLines(r: GraphReport): string[] {
 }
 
 async function graph(args: string[]): Promise<void> {
-  const json = args.includes('--json');
-  const query = args.filter((arg) => arg !== '--json').join(' ').trim();
+  const { flags, rest } = parseArgs(args, [], ['--json']);
+  const json = flags.has('--json');
+  const query = await nodeHere(rest.join(' ').trim());
   if (!query) throw new Error('usage: coop graph <file | file#Symbol | Symbol>');
   const daemon = await daemonHere();
   const ask = () => request<GraphReport>(daemon, 'GET', `/graph?q=${encodeURIComponent(query)}`, undefined, 10_000);
@@ -515,26 +569,13 @@ async function graph(args: string[]): Promise<void> {
   console.log(graphLines(report).join('\n'));
 }
 
-/** Flags with a value, flags without, and what is left. */
-function parseArgs(args: string[], valued: string[]): { flags: Map<string, string>; rest: string[] } {
-  const flags = new Map<string, string>();
-  const rest: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i] as string;
-    if (valued.includes(arg)) flags.set(arg, args[++i] ?? '');
-    else if (arg.startsWith('--')) flags.set(arg, 'true');
-    else rest.push(arg);
-  }
-  return { flags, rest };
-}
-
 const SHOW_LINES = 300;
 const HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugin option share_code, or "shareCode": true in .coop.json.';
 
 async function show(args: string[]): Promise<void> {
-  const { flags, rest } = parseArgs(args, ['--from']);
-  const node = rest[0];
-  if (!node) throw new Error('usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]');
+  const { flags, rest } = parseArgs(args, ['--from'], ['--diff', '--all']);
+  if (!rest[0]) throw new Error('usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]');
+  const node = await nodeHere(rest[0]);
   const r = await request<ShowResult>(await daemonHere(), 'POST', '/show', { node, from: flags.get('--from') ?? '', diff: flags.has('--diff') }, 12_000);
   if (!r.ok) throw new Error(`${r.error ?? 'no answer'}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`);
 
@@ -552,9 +593,9 @@ async function show(args: string[]): Promise<void> {
 }
 
 async function mergeCheck(args: string[]): Promise<void> {
-  const { flags, rest } = parseArgs(args, ['--from']);
+  const { flags, rest } = parseArgs(args, ['--from'], ['--json']);
   const json = flags.has('--json');
-  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: rest[0] ?? '', from: flags.get('--from') ?? '' }, 30_000);
+  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: await nodeHere(rest[0] ?? ''), from: flags.get('--from') ?? '' }, 30_000);
   if (json) {
     console.log(JSON.stringify(r));
     return;
@@ -603,7 +644,9 @@ const fetchHere = async (): Promise<string> => fetchMain(findRepo(process.cwd())
 const afterTheirs = async (): Promise<string> => `commit, ${await fetchHere()}, coop restack`;
 
 async function adopt(args: string[]): Promise<void> {
-  const { flags, rest } = parseArgs(args, ['--from']);
+  const { flags, rest: typed } = parseArgs(args, ['--from'], ['--all', '--drop', '--no-deps', '--json']);
+  const rest: string[] = [];
+  for (const path of typed) rest.push(await nodeHere(path));
   const usage = 'usage: coop adopt <file>... --from <user> [--no-deps]  |  coop adopt --all --from <user>  |  coop adopt --drop <file>... | --drop --all';
   if (flags.has('--drop')) {
     if (rest.length === 0 && !flags.has('--all')) throw new Error(usage);
@@ -684,7 +727,7 @@ async function adopt(args: string[]): Promise<void> {
 }
 
 async function diff(args: string[]): Promise<void> {
-  const stat = args.includes('--stat');
+  const stat = parseArgs(args, [], ['--stat']).flags.has('--stat');
   const r = await request<OwnDiff>(await daemonHere(), 'GET', `/diff${stat ? '?stat=1' : ''}`, undefined, 30_000);
   if (!r.ok) throw new Error(r.error ?? 'no answer');
   const on = r.builtOn ? `, without ${r.builtOn.user}'s unmerged work it is built on (${count(r.builtOn.files, 'file')} of theirs: coop stack)` : ' against main';
@@ -694,8 +737,9 @@ async function diff(args: string[]): Promise<void> {
 }
 
 async function stackShow(args: string[]): Promise<void> {
+  const { flags } = parseArgs(args, [], ['--json']);
   const r = await request<StackReport>(await daemonHere(), 'GET', '/stack', undefined, 20_000);
-  if (args.includes('--json')) {
+  if (flags.has('--json')) {
     console.log(JSON.stringify(r, null, 2));
     return;
   }
@@ -726,7 +770,7 @@ async function stackShow(args: string[]): Promise<void> {
 }
 
 async function restack(args: string[]): Promise<void> {
-  const { flags, rest } = parseArgs(args, ['--onto']);
+  const { flags, rest } = parseArgs(args, ['--onto'], ['--landed', '--json']);
   const r = await request<RestackResult>(await daemonHere(), 'POST', '/restack', { onto: flags.get('--onto') ?? '', landed: flags.has('--landed'), whose: flags.has('--landed') ? (rest[0] ?? '') : '' }, 150_000);
   if (flags.has('--json')) {
     console.log(JSON.stringify(r));
@@ -814,7 +858,8 @@ async function restack(args: string[]): Promise<void> {
   throw new Error(lines.join('\n'));
 }
 
-async function status(): Promise<void> {
+async function status(args: string[]): Promise<void> {
+  parseArgs(args, []);
   const r = await board();
   const fork = await forkOf(r);
   const option = agentHere() === 'Claude Code' ? 'the plugin option share_code (/plugin configure coop@coop)' : '"share_code": true in ~/.coop/config.json';
@@ -836,7 +881,8 @@ async function status(): Promise<void> {
   );
 }
 
-async function stop(): Promise<void> {
+async function stop(args: string[]): Promise<void> {
+  parseArgs(args, []);
   const repo = findRepo(process.cwd());
   if (!repo) throw new Error('not inside a git repository');
   const daemon = await ensureDaemon(repo, { start: false, timeoutMs: 0, origin: 'command' });
@@ -850,6 +896,13 @@ async function stop(): Promise<void> {
 
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
+  // In the free text of `decide` and `msg send`, --help counts only where it cannot be a word of it.
+  const text = command === 'decide' ? 1 : command === 'msg' && args[0] === 'send' ? 2 : 0;
+  const asked = text && args.length > text + 1 ? [args[text - 1]] : args;
+  if (command !== 'hook' && command !== 'daemon' && asked.some((arg) => arg === '--help' || arg === '-h')) {
+    process.stdout.write(HELP);
+    return;
+  }
   switch (command) {
     case 'hook':
       return hook(args[0]);
@@ -865,7 +918,7 @@ async function main(): Promise<void> {
       });
     }
     case 'who':
-      return who(args.includes('--json'));
+      return who(args);
     case 'plan':
       return plan(args);
     case 'graph':
@@ -891,9 +944,9 @@ async function main(): Promise<void> {
     case 'msg':
       return msg(args);
     case 'status':
-      return status();
+      return status(args);
     case 'stop':
-      return stop();
+      return stop(args);
     case 'version':
     case '--version':
       console.log(BUILD);
