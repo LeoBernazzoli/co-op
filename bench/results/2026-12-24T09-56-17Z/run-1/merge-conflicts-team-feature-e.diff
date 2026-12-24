@@ -1,0 +1,121 @@
+diff --cc pyproject.toml
+index f5c3a0d,9314d84..0000000
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@@ -14,3 -14,6 +14,9 @@@ toolshed = "toolshed.cli:main
+  
+  [tool.setuptools.packages.find]
+  include = ["toolshed*"]
+++<<<<<<< HEAD
+++=======
++ 
++ [project.optional-dependencies]
++ labels = ["segno>=1.6"]
+++>>>>>>> origin/feature-e-team
+diff --cc toolshed/cli/commands.py
+index fa7d337,c249670..0000000
+--- a/toolshed/cli/commands.py
++++ b/toolshed/cli/commands.py
+@@@ -6,9 -6,9 +6,15 @@@ from typing import TextI
+  from wsgiref.simple_server import make_server
+  
+  from toolshed.http import create_app
+++<<<<<<< HEAD
+ +from toolshed.money import format_cents
+ +from toolshed.reports.overdue import overdue
+ +from toolshed.reports.statement import Statement, statement
+++=======
++ from toolshed.labels import label
++ from toolshed.money import format_cents
++ from toolshed.reports.overdue import overdue
+++>>>>>>> origin/feature-e-team
+  from toolshed.reports.usage import usage
+  from toolshed.seed import seed
+  from toolshed.services import CatalogService, LoanService, MemberService
+@@@ -28,34 -28,21 +34,52 @@@ def run(args: argparse.Namespace, stora
+          print(f"{member.id}  {member.name}", file=out)
+      elif args.command == "lend":
+          loan = LoanService(storage).lend(args.item, args.member, today)
+++<<<<<<< HEAD
+ +        print(f"{loan.id}  due {loan.due_on}", file=out)
+ +    elif args.command == "return":
+ +        loan, fee = LoanService(storage).give_back(args.loan, today, args.note)
+ +        print(f"{loan.id}  returned {loan.returned_on}, fee {format_cents(fee)}", file=out)
+ +    elif args.command == "renew":
+ +        loan = LoanService(storage).renew(args.loan, today)
+ +        print(f"{loan.id}  due {loan.due_on}", file=out)
+++=======
++         print(f"{loan.id}  due {loan.due}", file=out)
++     elif args.command == "return":
++         loan, fee = LoanService(storage).give_back(args.loan, today)
++         print(f"{loan.id}  returned {loan.returned}, fee {format_cents(fee)}", file=out)
++     elif args.command == "renew":
++         loan = LoanService(storage).renew(args.loan, today)
++         print(f"{loan.id}  due {loan.due}", file=out)
++     elif args.command == "label":
++         for line in label(CatalogService(storage).get(args.item)):
++             print(line, file=out)
+++>>>>>>> origin/feature-e-team
+      elif args.command == "overdue":
+          for late in overdue(storage, today):
+              print(f"{late.loan_id}  {late.member}  {late.item}  due {late.due}, {late.days} days late, {format_cents(late.fee)}", file=out)
+      elif args.command == "usage":
+          for row in usage(storage, today):
+              print(f"{row.item}  {row.loans} loans, {row.days_out} days out", file=out)
+++<<<<<<< HEAD
+ +    elif args.command == "statement":
+ +        print_statement(statement(storage, args.member, today), out)
+ +    elif args.command == "serve":
+ +        make_server("127.0.0.1", args.port, create_app(storage)).serve_forever()
+ +
+ +
+ +def print_statement(member_statement: Statement, out: TextIO) -> None:
+ +    print(f"{member_statement.member.id}  {member_statement.member.name}", file=out)
+ +    if not member_statement.open and not member_statement.returned:
+ +        print("No loans", file=out)
+ +        return
+ +    for row in member_statement.open:
+ +        left = f"{row.days_left} days left" if row.days_left >= 0 else f"{-row.days_left} days late"
+ +        print(f"{row.loan_id}  {row.item}  taken {row.lent_on}, due {row.due_on}, {left}, {format_cents(row.fee)}", file=out)
+ +    for row in member_statement.returned:
+ +        print(f"{row.loan_id}  {row.item}  taken {row.lent_on}, returned {row.returned_on}, {row.days_late} days late, {format_cents(row.fee)}", file=out)
+ +    totals = member_statement.totals
+ +    print(f"{totals.open} open, {totals.late} late, fees {format_cents(totals.fees)}", file=out)
+++=======
++     elif args.command == "serve":
++         make_server("127.0.0.1", args.port, create_app(storage)).serve_forever()
+++>>>>>>> origin/feature-e-team
+diff --cc toolshed/cli/parser.py
+index 1018bdf,8432d98..0000000
+--- a/toolshed/cli/parser.py
++++ b/toolshed/cli/parser.py
+@@@ -26,17 -26,16 +26,29 @@@ def build_parser() -> argparse.Argument
+  
+      give_back = commands.add_parser("return", help="take an item back")
+      give_back.add_argument("loan")
+++<<<<<<< HEAD
+ +    give_back.add_argument("--note", default="", help="what to remember about the return, such as a missing charger")
+++=======
+++>>>>>>> origin/feature-e-team
+  
+      renew = commands.add_parser("renew", help="extend a loan")
+      renew.add_argument("loan")
+  
+++<<<<<<< HEAD
+ +    commands.add_parser("overdue", help="list the loans past their due date")
+ +    commands.add_parser("usage", help="list how much each item is used")
+ +
+ +    member_statement = commands.add_parser("statement", help="what a member has borrowed, and what they owe")
+ +    member_statement.add_argument("member")
+ +
+++=======
++     label_item = commands.add_parser("label", help="print the shelf label of an item")
++     label_item.add_argument("item")
++ 
++     commands.add_parser("overdue", help="list the loans past their due date")
++     commands.add_parser("usage", help="list how much each item is used")
++ 
+++>>>>>>> origin/feature-e-team
+      serve = commands.add_parser("serve", help="run the JSON API")
+      serve.add_argument("--port", type=int, default=8000)
+      return parser

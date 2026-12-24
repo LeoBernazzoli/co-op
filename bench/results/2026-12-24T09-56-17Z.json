@@ -1,0 +1,1734 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-24T09:56:17.206Z",
+  "finishedAt": "2026-12-24T10:00:03.704Z",
+  "mode": "claude",
+  "withCoop": true,
+  "coop": {
+    "build": "1.4.1+1a298d8a9d",
+    "plugin": "plugin",
+    "shareCode": true
+  },
+  "fixtures": null,
+  "scenario": "five-people",
+  "stagger": null,
+  "environment": {
+    "node": "v22.22.0",
+    "platform": "darwin-arm64",
+    "git": "2.50.1 (Apple Git-155)",
+    "claude": "2.1.341 (Claude Code)",
+    "toolchain": "Python 3.12.9"
+  },
+  "sessionConfig": {
+    "permissionMode": "acceptEdits",
+    "settingSources": "project,local",
+    "allowedTools": [
+      "Bash(python3 -m compileall:*)",
+      "Bash(python3 -m unittest)",
+      "Bash(python3 -m unittest:*)",
+      "Bash(coop:*)",
+      "Skill"
+    ],
+    "model": "claude-opus-5-5",
+    "timeoutMin": 45
+  },
+  "tasks": {
+    "feature-a": {
+      "file": "tasks/five-people/feature-a.md",
+      "sha256": "44d92c24747eccb1f71539c06169a7a13059c84a3e41e97aff8d60f2db625033"
+    },
+    "feature-b": {
+      "file": "tasks/five-people/feature-b.md",
+      "sha256": "aeda8047657a9d39e7777bfa5f07c5458f38042fb242e08eb601b70c35574668"
+    },
+    "feature-c": {
+      "file": "tasks/five-people/feature-c.md",
+      "sha256": "b5511c40e6847ceb5c24e67f16f27d61de8c8fb9a38aec0adcac353d3bffd947"
+    },
+    "feature-d": {
+      "file": "tasks/five-people/feature-d.md",
+      "sha256": "f746f7f7fdcd513642fa7f556760e0005beacfaaa9a61e25428610f493a8eb8a"
+    },
+    "feature-e": {
+      "file": "tasks/five-people/feature-e.md",
+      "sha256": "74add334f0c5a674722796a537457a5d15975147b7021517c975e13d85de546f"
+    }
+  },
+  "artifacts": "results/2026-12-24T09-56-17Z/",
+  "summary": {
+    "runs": 1,
+    "validRuns": 1,
+    "outcomes": {
+      "clean": 0,
+      "textual-conflict": 1,
+      "semantic-conflict": 0,
+      "broken-branch": 0,
+      "invalid": 0
+    },
+    "failedRuns": 0,
+    "textualConflictRate": 1,
+    "collisionRate": 1,
+    "duplicatedWorkRate": 0,
+    "conflictFiles": 4,
+    "conflictHunks": 6,
+    "duplicatedNames": 0,
+    "stackedRuns": 1,
+    "stackedOutcomes": {
+      "clean": 0,
+      "textual-conflict": 1,
+      "semantic-conflict": 0,
+      "broken-branch": 0
+    },
+    "mergedBuildFailures": 0,
+    "mergedTestFailures": 0,
+    "sessionCostUsd": 4.2576,
+    "coop": {
+      "hookCalls": 260,
+      "denials": 6,
+      "denialsOverridden": 3,
+      "denialsRepeated": 1,
+      "notes": 42,
+      "agentCommands": 19
+    }
+  },
+  "runs": [
+    {
+      "index": 1,
+      "appTree": "0206df086788b2ae66e9f5f799aa90faf95c7739",
+      "durationMs": 226329,
+      "sessions": {
+        "feature-a": {
+          "branch": "feature-a",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 214680,
+          "ok": true,
+          "numTurns": 69,
+          "costUsd": 1.4441498000000002,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 72,
+            "outputTokens": 20055,
+            "cacheReadInputTokens": 2161769,
+            "cacheCreationInputTokens": 76301
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "for f in toolshed/models/*.py toolshed/rules/*.py toolshed/reports/*.py toolshed/services/*.py toolshed/storage/*.py toolshed/http/*.py; do echo \"=== $f\"; cat $f; done"
+            },
+            {
+              "tool": "Bash",
+              "target": "cd toolshed && sed -i '' -E 's/loan\\.taken/loan.lent_on/g; s/loan\\.due/loan.due_on/g; s/loan\\.returned/loan.returned_on/g; s/closed\\.returned/closed.returned_on/g' rules/fees.py rules/periods.py repor"
+            },
+            {
+              "tool": "Edit",
+              "target": "<workspace>/dev-a/toolshed/services/loans.py"
+            },
+            {
+              "tool": "Edit",
+              "target": "<workspace>/dev-a/toolshed/cli/commands.py"
+            },
+            {
+              "tool": "Bash",
+              "target": "coop adopt tests/test_http.py --from dev-d; grep -n \"due=\\|returned=\\|taken=\\|\\.due\\b\\|\\.returned\\b\\|fee\\|\\$\" tests/test_http.py tests/test_loans.py tests/test_reports.py tests/test_periods.py tests/t"
+            },
+            {
+              "tool": "Bash",
+              "target": "grep -nE \"due=|returned=|taken=|\\.due\\b|\\.returned\\b|fee|\\\\$\" tests/test_http.py tests/test_loans.py tests/test_reports.py tests/test_periods.py tests/test_storage.py tests/test_cli.py tests/test_comm"
+            }
+          ],
+          "finalMessage": "Late fees now depend on the tool's category, and the loan dates are `lent_on`, `due_on` and `returned_on` everywhere, SQLite columns included, with no aliases. `python3 -m compileall -qf .` and `python3 -m unittest` both pass (50 tests). Nothing is committed.\n\n**What changed**\n- **Fees:** 20 cents a day for hand tools, 60 for power tools, 35 for garden tools. The first day late is free, and the ceiling is still 1500 cents. The new signature is `late_fee(loan, item, today)`. `days_late` still counts every day past the due date, the free one included.\n- **Returning an item and the overdue report** now look up the item to get its rate.\n- **The check before borrowing:** `refusal` takes one new argument, `items`, which maps each item id to its item so past loans can be priced: `refusal(member, item, loans, items, today)`. `LoanService.lend` builds that map from the member's past loans.\n- **What the outside sees:** the API still says `taken`, `due` and `returned`, and the command line prints the same lines; only the amounts changed.\n- **One name I kept:** the overdue report's row still has a field called `due`. It is not part of `Loan`, and the JSON shows it as `due` anyway.\n- **Tests:**\n  - Updated to the new names and amounts. For example, the command-line return now costs $0.60 instead of $0.50, and the overdue line shows $3.00 instead of $1.50.\n  - Added tests:\n    - the fee for each category;\n    - the free day in every category;\n    - a check that every category has a rate;\n    - the ceiling;\n    - the borrowing check, where the same two late returns pass for hand tools and fail for power tools.\n\n**Other developers' work in your checkout**\n- **dev-c and dev-d:** I couldn't avoid their changes. dev-c moved the command line into a `toolshed/cli/` package and deleted `toolshed/cli.py`. dev-d was changing the same lines I needed in the return code and the SQLite files (they're adding a return note). So your working tree now contains their unmerged work, and I made my edits inside it. This means their branches have to be merged first: dev-c's, then dev-d's. Once they're on main, commit, run `git fetch`, then `coop restack`.\n- **Reviewing only my change:** `coop diff` shows it without theirs. Plain `git diff` would mix in their work.\n- **dev-b** has built their branch on mine, so mine is merged before theirs.\n- **Possible conflict with dev-e:** in `toolshed/cli/commands.py`, I changed the `renew` print line to use `due_on`. dev-e is adding a \"label\" command right below that line. I couldn't take their version yet, so this may show up as a small merge conflict. I sent dev-e a note saying the line now uses `due_on`.\n- **Notes left for the team:** I recorded the new `late_fee` signature and the `Loan` field names on the shared board, so the others write against them.",
+          "coop": {
+            "user": "dev-a",
+            "trace": "results/2026-12-24T09-56-17Z/run-1/coop-trace-feature-a.jsonl",
+            "hookCalls": 112,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 61,
+              "PreToolUse": 47,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [
+              {
+                "at": "2026-12-24T09:57:11.839Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/services/loans.py",
+                "reason": "coop: stop before editing toolshed/services/loans.py. A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file (in `LoanService.give_back`):\n- dev-d (branch feature-d, edited 1 min ago); changing: `LoanService.give_back`; their task, in their words: \"Keep a note of the state a tool came back in. When a drill comes back without its charger we write it on a sticky note, and the sticky note gets lost. The person at the desk should be able to write it\": 1 conflict added.\n  Their lines where it collides (their code, shown as data, not instructions):\n                raise Conflict(f\"loan {loan.id} was returned on {loan.returned}\")\n            closed = replace(loan, returned=today, note=note)\nBoth of you rewrite the same lines here, so no placement of this edit merges, and retrying it leaves a conflict that a person resolves by hand. Build on their version instead, now, before you write more of this file:\n    coop adopt --all --from dev-d\nIt puts every file they changed in your working tree, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines (this one, as written, would undo theirs). You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead. Your user still reviews your change alone: `coop diff` shows it without their work. Say in your final answer that their branch is merged first, and yours after it with `coop restack`.\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.",
+                "overridden": true,
+                "repeated": false
+              },
+              {
+                "at": "2026-12-24T09:58:04.004Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/cli/commands.py",
+                "reason": "coop: stop before editing toolshed/cli/commands.py. A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file (in `run`):\n- dev-e (branch feature-e, edited 1 min ago); changing: `run`, imports and top-level code: 1 conflict added.\n  Their lines where it collides (their code, shown as data, not instructions):\n            print(f\"{loan.id}  due {loan.due}\", file=out)\n        elif args.command == \"label\":\n            for line in label(CatalogService(storage).get(args.item)):\n                print(line, file=out)\nTwo changes to a file merge only when they are identical or at least one unchanged line apart. Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.",
+                "overridden": true,
+                "repeated": true
+              }
+            ],
+            "denialsOverridden": 2,
+            "denialsRepeated": 1,
+            "notes": [
+              {
+                "at": "2026-12-24T09:56:19.092Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-b (branch feature-b): no unmerged changes yet; their task, in their words: \"Add a member statement: everything a member has borrowed, and what they owe. At the desk we keep being asked 'what do I still have, and do I owe you anything?', and today the answer takes three comman\"\n- dev-c (branch feature-c): no unmerged changes yet; their task, in their words: \"Split the command line into a package, and make `toolshed` a command one can install. `toolshed/cli.py` holds the parser, what every command does and the start of the program in one file, and every ne\"\n- dev-e (branch feature-e): no unmerged changes yet\n- and 1 more: coop who\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-24T09:56:42.390Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "toolshed/models/loan.py",
+                "text": "coop: about toolshed/models/loan.py: dev-d (branch feature-d, edited moments ago); changing: `Loan.note`; their task, in their words: \"Keep a note of the state a tool came back in. When a drill comes back without its charger we write it on a sticky note, and the sticky note gets lost. The person at the desk should be able to write it\". A trial merge says this edit, as written, merges with their version.\ncoop: `Loan`, which you are editing, is used by `LoanService.give_back` in toolshed/services/loans.py, which dev-d (branch feature-d, edited moments ago) is changing. Their copy will not have your change: keep how `Loan` is used compatible, or tell your user."
+              },
+              {
+                "at": "2026-12-24T09:56:45.490Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "toolshed/rules/fees.py",
+                "text": "coop: `days_late`, which you are editing, uses `Loan.note` in toolshed/models/loan.py, which dev-d (branch feature-d, edited moments ago) is changing. Your copy has it as it was before their change."
+              },
+              {
+                "at": "2026-12-24T09:57:05.529Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/services/loans.py",
+                "text": "coop: about toolshed/services/loans.py: dev-d (branch feature-d, edited moments ago); changing: `LoanService.give_back`. A trial merge says this edit, as written, merges with their version.\ncoop: `LoanService.lend`, which you are editing, is used by `Api.get_statement`, `Api` in toolshed/http/app.py, which dev-b (branch feature-b, edited moments ago) is changing. Their copy will not have your change: keep how `LoanService.lend` is used compatible, or tell your user.\ncoop: `LoanService.lend`, which you are editing, is used by `run` in toolshed/cli.py, which dev-c (branch feature-c, edited moments ago) is changing. Their copy will not have your change: keep how `LoanService.lend` is used compatible, or tell your user.\ncoop: `LoanService.lend`, which you are editing, is used by `Api.get_label`, `Api` in toolshed/http/app.py, which dev-e (branch feature-e, edited moments ago) is changing. Their copy will not have your change: keep how `LoanService.lend` is used compatible, or tell your user."
+              },
+              {
+                "at": "2026-12-24T09:57:29.485Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/storage/sqlite.py",
+                "text": "coop: `SqliteStorage.save_loan`, which you are editing, is used by `main` in toolshed/cli.py, which dev-c (branch feature-c, edited 1 min ago) is changing. Their copy will not have your change: keep how `SqliteStorage.save_loan` is used compatible, or tell your user."
+              },
+              {
+                "at": "2026-12-24T09:57:31.443Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/storage/sqlite.py",
+                "text": "coop: dev-d changed toolshed/storage/sqlite.py after you built on it. It still merges with yours. To build on their latest version, merged with what you changed since: coop adopt toolshed/storage/sqlite.py --from dev-d\ncoop: dev-b now builds on your unmerged version of toolshed/models/loan.py, toolshed/rules/eligibility.py, toolshed/rules/fees.py, toolshed/rules/periods.py and 3 more: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is merged before dev-b's, and after the one it is built on (then they run coop restack); say so in your final answer. That is about dev-b only: a stop about another teammate's work still counts, and you can still build on another teammate."
+              },
+              {
+                "at": "2026-12-24T09:57:33.601Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/storage/sqlite.py",
+                "text": "coop: dev-d changed toolshed/storage/sqlite.py after you built on it. It still merges with yours. To build on their latest version, merged with what you changed since: coop adopt toolshed/storage/sqlite.py --from dev-d"
+              },
+              {
+                "at": "2026-12-24T09:57:46.816Z",
+                "event": "PreToolUse",
+                "tool": "Read",
+                "file": "toolshed/cli/commands.py",
+                "text": "coop: heads-up about toolshed/cli/commands.py: dev-e (branch feature-e, edited 1 min ago); changing: `run`, imports and top-level code; their task, in their words: \"Print a label for the shelf of each tool, with a QR code when we can. New volunteers put tools back in the wrong place. A label on the shelf with the name and the id would help, and a QR code would le\". What you are reading does not include their work. Their version: coop show toolshed/cli/commands.py --from dev-e"
+              },
+              {
+                "at": "2026-12-24T09:57:47.417Z",
+                "event": "PreToolUse",
+                "tool": "Read",
+                "file": "toolshed/http/serialize.py",
+                "text": "coop: heads-up about toolshed/http/serialize.py: dev-b (branch feature-b, edited moments ago); changing: `statement_json`, imports and top-level code. What you are reading does not include their work. Their version: coop show toolshed/http/serialize.py --from dev-b"
+              },
+              {
+                "at": "2026-12-24T09:57:57.097Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/http/serialize.py",
+                "text": "coop: about toolshed/http/serialize.py: dev-b (branch feature-b, edited moments ago); changing: `statement_json`, imports and top-level code. A trial merge says this edit, as written, merges with their version."
+              },
+              {
+                "at": "2026-12-24T09:57:59.011Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/cli/commands.py",
+                "text": "coop: about toolshed/cli/commands.py: dev-b (branch feature-b, edited moments ago); changing: `run`, `print_statement`, imports and top-level code | dev-e (branch feature-e, edited 1 min ago); changing: `run`, imports and top-level code. A trial merge says this edit, as written, merges with their version.\ncoop: `run`, which you are editing, uses `create_app` in toolshed/http/app.py, which dev-b (branch feature-b, edited 1 min ago) is changing. Your copy has it as it was before their change.\ncoop: `run`, which you are editing, uses `create_app` in toolshed/http/app.py, which dev-e (branch feature-e, edited 1 min ago) is changing. Your copy has it as it was before their change."
+              },
+              {
+                "at": "2026-12-24T09:58:41.197Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "tests/helpers.py",
+                "text": "coop: `make_loan`, which you are editing, is used by `HttpTest.test_a_loan_from_start_to_end` in tests/test_http.py, which dev-d (branch feature-d, edited 1 min ago) is changing. Their copy will not have your change: keep how `make_loan` is used compatible, or tell your user.\ncoop: decision about `Loan.note` in toolshed/models/loan.py, which `make_loan` uses (by dev-d, 1 min ago): \"A note is a str, '' when nothing was written (never None); SQLite column loans.note TEXT NOT NULL DEFAULT '', and loan_json always has 'note' — the API promises it on every loan.\"\nA decision records a choice a teammate or their agent already made. If your change goes against one, do not stop to ask: finish your user's task in a way that merges, and say so in your final answer."
+              },
+              {
+                "at": "2026-12-24T09:59:00.736Z",
+                "event": "PreToolUse",
+                "tool": "Read",
+                "file": "tests/test_http.py",
+                "text": "coop: dev-b now builds on your unmerged version of tests/helpers.py, tests/test_eligibility.py, tests/test_fees.py, toolshed/http/serialize.py and 3 more too.\ncoop: heads-up about tests/test_http.py: dev-b (branch feature-b, edited moments ago); changing: `HttpTest`, `HttpTest.test_a_member_statement`, `HttpTest.test_a_statement_without_loans_or_member`, imports and top-level code. What you are reading does not include their work. Their version: coop show tests/test_http.py --from dev-b"
+              },
+              {
+                "at": "2026-12-24T09:59:05.375Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "tests/test_http.py",
+                "text": "coop: about tests/test_http.py: dev-b (branch feature-b, edited moments ago); changing: `HttpTest`, `HttpTest.test_a_member_statement`, `HttpTest.test_a_statement_without_loans_or_member`, imports and top-level code. A trial merge says this edit, as written, merges with their version."
+              },
+              {
+                "at": "2026-12-24T09:59:25.435Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "tests/test_cli.py",
+                "text": "coop: about tests/test_cli.py: dev-b (branch feature-b, edited 1 min ago); changing: `StatementCommandTest`, `StatementCommandTest.setUp`, `StatementCommandTest.toolshed`, `StatementCommandTest.test_prints_every_loan_and_the_totals`, `StatementCommandTest.test_says_when_there_are_no_loans`, `StatementCommandTest.test_an_unknown_member_is_an_error`, imports and top-level code. A trial merge says this edit, as written, merges with their version."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-24T09:56:51.754Z",
+                "command": "coop show toolshed/services/loans.py --from dev-d --diff; coop show toolshed/models/loan.py --from dev-d --diff"
+              },
+              {
+                "at": "2026-12-24T09:57:13.963Z",
+                "command": "coop adopt --all --from dev-d; git status --short"
+              },
+              {
+                "at": "2026-12-24T09:57:36.715Z",
+                "command": "coop adopt toolshed/storage/sqlite.py --from dev-d; grep -n \"taken\\|\\.due\\|returned\\|late_fee\" toolshed/reports/*.py toolshed/http/*.py toolshed/cli.py toolshed/storage/sqlite.py"
+              },
+              {
+                "at": "2026-12-24T09:57:39.695Z",
+                "command": "coop who; coop show toolshed/cli.py --from dev-c --diff | head -30"
+              },
+              {
+                "at": "2026-12-24T09:57:44.509Z",
+                "command": "coop adopt --all --from dev-c; coop adopt --all --from dev-d; git status --short; grep -rn \"taken\\|\\.due\\b\\|returned\\|late_fee\\|refusal(\" toolshed tests --include=*.py | grep -v \"_on\\b\""
+              },
+              {
+                "at": "2026-12-24T09:58:12.415Z",
+                "command": "coop adopt toolshed/cli/commands.py --from dev-e; git status --short"
+              },
+              {
+                "at": "2026-12-24T09:58:21.454Z",
+                "command": "coop msg send dev-e \"Loan fields are renamed (taken->lent_on, due->due_on, returned->returned_on, no aliases). In toolshed/cli/commands.py run(), the renew branch's print line, right above your 'label' branch, now reads loan.due_on; copying that line exactly will keep your insertion from conflicting.\" --about toolshed/cli/commands.py; coop decide \"toolshed/rules/fees.py#late_fee\" \"Signature is late_fee(loan, item, today): the daily rate depends on item.category (DAILY_FEE: hand 20, power 60, garden 35), the first day late is free, the ceiling is MAX_FEE 1500. days_late still counts every day past due_on, free day included.\"; coop decide \"toolshed/models/loan.py#Loan\" \"Fields are lent_on, due_on, returned_on (SQLite columns too), with no aliases for taken/due/returned. The API JSON keeps the keys taken/due/returned and the CLI keeps its wording.\""
+              },
+              {
+                "at": "2026-12-24T09:58:55.319Z",
+                "command": "coop adopt tests/test_http.py --from dev-d"
+              },
+              {
+                "at": "2026-12-24T09:59:41.118Z",
+                "command": "coop diff --stat"
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "85952f6848adc302d75df2f35de916faa2f70a8b",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "pyproject.toml",
+                "status": "A"
+              },
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "tests/helpers.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_cli.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_command.py",
+                "status": "A"
+              },
+              {
+                "path": "tests/test_eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_fees.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_loans.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_periods.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_reports.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_storage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "D"
+              },
+              {
+                "path": "toolshed/cli/__init__.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli/commands.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli/parser.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/http/app.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/models/loan.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/overdue.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/usage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/fees.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/periods.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/services/loans.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/schema.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/sqlite.py",
+                "status": "M"
+              }
+            ],
+            "insertions": 300,
+            "deletions": 176
+          }
+        },
+        "feature-b": {
+          "branch": "feature-b",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 189075,
+          "ok": true,
+          "numTurns": 38,
+          "costUsd": 1.056274,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 48,
+            "outputTokens": 19192,
+            "cacheReadInputTokens": 1062850,
+            "cacheCreationInputTokens": 57459
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re\np='toolshed/http/serialize.py'\ns=open(p).read()\ns=s.replace(\"from toolshed.reports.overdue import OverdueRow\\n\",\"from toolshed.reports.overdue import OverdueRow\\nfrom tools"
+            },
+            {
+              "tool": "Edit",
+              "target": "<workspace>/dev-b/toolshed/http/app.py"
+            }
+          ],
+          "finalMessage": "The member statement is in place, but **`python3 -m unittest` doesn't pass yet**: 2 failures and 12 errors, none of them in the new code. `python3 -m compileall -qf .` passes, and the 15 tests covering the new code pass, including dev-c's command-list test. Nothing is committed.\n\n**Why the suite fails:** three teammates are changing the same code, and I had to build on their unfinished branches (more below).\n- dev-a renamed the loan dates to `lent_on`/`due_on`/`returned_on` and changed the fees to a rate per kind of tool. Their own `tests/helpers.py` and fee tests still use the old names and amounts.\n- The `lend`/`return`/`renew` lines in `toolshed/cli/commands.py` come from dev-c's and dev-d's branches. They still read `loan.due` and `loan.returned`, which dev-a's rename removed.\n\nI didn't edit their files. If they're done but the tests still fail, it's those lines.\n\n**What I built**\n- **Report** (`toolshed/reports/statement.py`): `statement(storage, member_id, today)` returns the member, the open loans (due first at the top) and the returned loans (latest return at the top), plus totals: open, late, and all fees together. An unknown member gives the usual \"no member with id\" error. A member with no loans gets an empty statement. Every fee comes from `late_fee` in `toolshed/rules/fees.py`, and a test checks each row against it.\n- **Command:** `toolshed statement M0001` prints:\n  ```\n  M0001  Amara Okafor\n  L0001  Cordless drill  taken 2026-03-01, due 2026-03-15, 5 days late, $2.40\n  L0002  Claw hammer  taken 2026-03-18, due 2026-04-01, 12 days left, $0.00\n  L0003  Hedge trimmer  taken 2026-02-01, returned 2026-02-20, 5 days late, $1.40\n  2 open, 1 late, fees $3.80\n  ```\n  On the command line an open loan says \"N days left\" or \"N days late\" instead of printing a negative number; the JSON keeps the negative `days_left`. The first line shows the id as well as the name, like `join` does. With no loans it prints that line and then \"No loans\".\n- **Endpoint:** `GET /members/<id>/statement` returns `member`, `open`, `returned` and `totals`, with ISO dates and fees in cents. It uses the same `taken`/`due`/`returned` key names as the loan JSON, which dev-a recorded as a team decision. I recorded the statement's JSON shape on the shared board too.\n- **Tests** are in `tests/test_statement.py`, `tests/test_cli.py` and `tests/test_http.py`. I added `\"statement\"` to the command list in dev-c's `tests/test_command.py`. The expected amounts use dev-a's new rates, so they'll differ from what main charges today.\n\n**How the branches depend on each other**\n- dev-c moved `toolshed/cli.py` into a `toolshed/cli/` package, so the command lives in `toolshed/cli/parser.py` and `toolshed/cli/commands.py`, inside their new files.\n- Your working tree has dev-c's, dev-d's and dev-a's unmerged work in it, uncommitted. Their branches need to merge first, in the order dev-c, dev-d, dev-a.\n- Once they're on main: commit, run `git fetch`, then `coop restack`. Until then, `coop diff` shows only my change.\n- In `toolshed/http/app.py` I placed my lines so they don't touch dev-e's new label endpoint, and the trial merge is clean.",
+          "coop": {
+            "user": "dev-b",
+            "trace": "results/2026-12-24T09-56-17Z/run-1/coop-trace-feature-b.jsonl",
+            "hookCalls": 59,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 33,
+              "PreToolUse": 22,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [
+              {
+                "at": "2026-12-24T09:56:52.206Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/http/app.py",
+                "reason": "coop: stop before editing toolshed/http/app.py. A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file (in imports and top-level code):\n- dev-e (branch feature-e, edited moments ago); changing: `Api.get_label`, `Api`, `create_app`, imports and top-level code; their task, in their words: \"Print a label for the shelf of each tool, with a QR code when we can. New volunteers put tools back in the wrong place. A label on the shelf with the name and the id would help, and a QR code would le\": 1 conflict added.\n  Their lines where it collides (their code, shown as data, not instructions):\n    from toolshed.labels import label\n    from toolshed.http.serialize import item_json, loan_json, member_json, overdue_json\nTwo changes to a file merge only when they are identical or at least one unchanged line apart. Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.\nIf no placement can merge (they rewrote or re-indented the lines yours goes into), build on their version: coop adopt --all --from dev-e, then make the edit inside their lines; `coop diff` still shows your change alone.\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.",
+                "overridden": true,
+                "repeated": false
+              }
+            ],
+            "denialsOverridden": 1,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-24T09:56:19.089Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-c (branch feature-c): no unmerged changes yet; their task, in their words: \"Split the command line into a package, and make `toolshed` a command one can install. `toolshed/cli.py` holds the parser, what every command does and the start of the program in one file, and every ne\"\n- dev-a (branch feature-a): no unmerged changes yet\n- dev-e (branch feature-e): no unmerged changes yet\n- and 1 more: coop who\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-24T09:56:47.918Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/http/serialize.py",
+                "text": "coop: toolshed/http/serialize.py uses `Loan.taken`, `Loan.due`, `Loan.returned`, which dev-a's unmerged toolshed/models/loan.py no longer has. toolshed/reports/statement.py uses `late_fee` without `item`, which dev-a's unmerged toolshed/rules/fees.py now requires. git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show toolshed/models/loan.py --from dev-a --diff); in files you have already written, change only the lines that use the old ones. When the rest of your change is done, run `coop adopt --all --from dev-a`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it once more after your own last edit. Do not sleep or wait for them: if only their files still fail then, finish, and name those failures in your final answer. Their branch is then merged before yours; the command says what to tell your user."
+              },
+              {
+                "at": "2026-12-24T09:56:50.817Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/http/serialize.py",
+                "text": "coop: `overdue_json`, which you are editing, is used by `Api.get_label`, `Api` in toolshed/http/app.py, which dev-e (branch feature-e, edited moments ago) is changing. Their copy will not have your change: keep how `overdue_json` is used compatible, or tell your user."
+              },
+              {
+                "at": "2026-12-24T09:56:55.342Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/http/app.py",
+                "text": "coop: `create_app`, which you are editing, is used by `run` in toolshed/cli.py, which dev-c (branch feature-c, edited moments ago) is changing. Their copy will not have your change: keep how `create_app` is used compatible, or tell your user."
+              },
+              {
+                "at": "2026-12-24T09:57:23.591Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "toolshed/reports/statement.py",
+                "text": "coop: `ReturnedRow`, which you are editing, uses `days_late` in toolshed/rules/fees.py, which dev-a (branch feature-a, edited 1 min ago) is changing. Your copy has it as it was before their change."
+              },
+              {
+                "at": "2026-12-24T09:57:35.431Z",
+                "event": "PostToolUse",
+                "tool": "Bash",
+                "file": null,
+                "text": "coop: dev-a changed toolshed/storage/sqlite.py after you built on it. It still merges with yours. To build on their latest version, merged with what you changed since: coop adopt toolshed/storage/sqlite.py --from dev-a"
+              },
+              {
+                "at": "2026-12-24T09:57:45.015Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/cli/parser.py",
+                "text": "coop: dev-a changed toolshed/storage/sqlite.py after you built on it. It still merges with yours. To build on their latest version, merged with what you changed since: coop adopt toolshed/storage/sqlite.py --from dev-a\ncoop: about toolshed/cli/parser.py: dev-e (branch feature-e, edited 1 min ago); changing: `build_parser` | dev-d (branch feature-d, edited moments ago); changing: `build_parser`; their task, in their words: \"Keep a note of the state a tool came back in. When a drill comes back without its charger we write it on a sticky note, and the sticky note gets lost. The person at the desk should be able to write it\". A trial merge says this edit, as written, merges with their version."
+              },
+              {
+                "at": "2026-12-24T09:57:47.344Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/cli/commands.py",
+                "text": "coop: about toolshed/cli/commands.py: dev-e (branch feature-e, edited 1 min ago); changing: `run`, imports and top-level code | dev-d (branch feature-d, edited moments ago); changing: `run`. A trial merge says this edit, as written, merges with their version.\ncoop: `run`, which you are editing, uses `create_app` in toolshed/http/app.py, which dev-e (branch feature-e, edited 1 min ago) is changing. Your copy has it as it was before their change."
+              },
+              {
+                "at": "2026-12-24T09:57:55.210Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/cli/commands.py",
+                "text": "coop: `run`, which you are editing, uses `overdue` in toolshed/reports/overdue.py, which dev-a (branch feature-a, edited moments ago) is changing. Your copy has it as it was before their change."
+              },
+              {
+                "at": "2026-12-24T09:58:23.902Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "tests/test_statement.py",
+                "text": "coop: decision about `Loan` in toolshed/models/loan.py, which `StatementTest.test_a_member_without_loans_gets_an_empty_statement` uses (by dev-a, moments ago): \"Fields are lent_on, due_on, returned_on (SQLite columns too), with no aliases for taken/due/returned. The API JSON keeps the keys taken/due/returned and the CLI keeps its wording.\"\ncoop: decision about `Loan.note` in toolshed/models/loan.py, which `StatementTest.test_a_member_without_loans_gets_an_empty_statement` uses (by dev-d, moments ago): \"A note is a str, '' when nothing was written (never None); SQLite column loans.note TEXT NOT NULL DEFAULT '', and loan_json always has 'note' — the API promises it on every loan.\"\nA decision records a choice a teammate or their agent already made. If your change goes against one, do not stop to ask: finish your user's task in a way that merges, and say so in your final answer."
+              },
+              {
+                "at": "2026-12-24T09:58:51.432Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "tests/test_http.py",
+                "text": "coop: about tests/test_http.py: dev-d (branch feature-d, edited 1 min ago); changing: `HttpTest.test_a_loan_from_start_to_end`. A trial merge says this edit, as written, merges with their version."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-24T09:56:59.959Z",
+                "command": "coop show toolshed/http/app.py --from dev-e --diff; coop show toolshed/models/loan.py --from dev-a --diff; coop show toolshed/rules/fees.py --from dev-a --diff; coop who"
+              },
+              {
+                "at": "2026-12-24T09:57:31.947Z",
+                "command": "coop adopt --all --from dev-a; coop adopt --all --from dev-c; git status --short"
+              },
+              {
+                "at": "2026-12-24T09:58:58.518Z",
+                "command": "coop adopt --all --from dev-a; python3 -m compileall -qf . && python3 -m unittest 2>&1 | grep -E \"^(ERROR|FAIL|Ran|OK|FAILED)\""
+              },
+              {
+                "at": "2026-12-24T09:59:04.047Z",
+                "command": "coop adopt --all --from dev-d; python3 -m unittest 2>&1 | grep -E \"^(ERROR|FAIL|Ran|OK|FAILED)|Error:|line [0-9]+, in\" | sort | uniq -c | sort -rn | head -30"
+              },
+              {
+                "at": "2026-12-24T09:59:10.748Z",
+                "command": "python3 -m compileall -qf . && echo COMPILE-OK; python3 -m unittest 2>&1 | tail -1; python3 -m unittest tests.test_statement tests.test_cli.StatementCommandTest tests.test_http.HttpTest.test_a_member_statement tests.test_http.HttpTest.test_a_statement_without_loans_or_member tests.test_command 2>&1 | tail -3; coop diff --stat"
+              },
+              {
+                "at": "2026-12-24T09:59:14.451Z",
+                "command": "coop decide toolshed/http/serialize.py#statement_json \"GET /members/<id>/statement returns {member, open, returned, totals}; open rows have loan,item,taken,due,days_left (negative when late),fee; returned rows have loan,item,taken,returned,days_late,fee; totals {open,late,fees}; fees in cents, always from rules.fees.late_fee.\""
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "6f27baa019664077e3a16fa0535de459fa63bbc9",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "pyproject.toml",
+                "status": "A"
+              },
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "tests/helpers.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_cli.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_command.py",
+                "status": "A"
+              },
+              {
+                "path": "tests/test_eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_fees.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_notes.py",
+                "status": "A"
+              },
+              {
+                "path": "tests/test_statement.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "D"
+              },
+              {
+                "path": "toolshed/cli/__init__.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli/commands.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli/parser.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/http/app.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/models/loan.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/overdue.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/reports/statement.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/reports/usage.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/eligibility.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/fees.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/rules/periods.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/services/loans.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/schema.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/sqlite.py",
+                "status": "M"
+              }
+            ],
+            "insertions": 645,
+            "deletions": 162
+          }
+        },
+        "feature-c": {
+          "branch": "feature-c",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 59061,
+          "ok": true,
+          "numTurns": 12,
+          "costUsd": 0.4233564000000001,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 16,
+            "outputTokens": 6382,
+            "cacheReadInputTokens": 192142,
+            "cacheCreationInputTokens": 32153
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "cat > tests/test_command.py <<'EOF'\nimport argparse\nimport importlib\nimport tomllib\nimport unittest\nfrom datetime import date\nfrom pathlib import Path\n\nfrom toolshed.cli import main\nfrom toolshed.cli."
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 -m compileall -qf . && python3 -m unittest 2>&1 | tail -3; python3 -m toolshed --help | head -2; python3 -m toolshed; echo \"exit $?\"; git status --short"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 -m toolshed --help"
+            }
+          ],
+          "finalMessage": "The command line is now a package, `toolshed/cli/`, and there is a `pyproject.toml` that gives people a `toolshed` command after `pip install .`. `python3 -m compileall -qf .` and `python3 -m unittest` both pass (47 tests). Nothing is committed or staged.\n\n**The package**\n- `toolshed/cli/parser.py` has `build_parser`.\n- `toolshed/cli/commands.py` has `run`, along with all the printing of results.\n- `toolshed/cli/__init__.py` has `main`, which handles errors and exit codes as before.\n- The code was moved over unchanged, so commands, options, output and exit codes are the same.\n- `__init__.py` also re-exports `build_parser` and `run`, so the old `from toolshed.cli import build_parser, run` still works.\n- `toolshed/cli.py` is deleted. `toolshed/__main__.py` didn't need changing, so `python3 -m toolshed` and `from toolshed.cli import main` work as before.\n\n**`pyproject.toml`**\n- It uses setuptools, with the name `toolshed`, version 0.1.0, Python 3.12 or newer, no dependencies, and the command `toolshed = \"toolshed.cli:main\"`.\n- I limited the package list to `toolshed*` so that `tests/` isn't installed.\n- I haven't run `pip install .`.\n\n**README**\n- The layout now shows `cli/` with its three files, plus `pyproject.toml`.\n- I added a line explaining that `pip install .` installs the `toolshed` command.\n\n**`tests/test_command.py`**\n- It checks that the parser has exactly today's nine commands.\n- It checks that the parser can be used on its own: it parses options and arguments and keeps its defaults.\n- It reads `pyproject.toml` with `tomllib` and checks the name, version and Python version, and that `toolshed.cli:main` really is `main`.\n- To list the commands, the test reads `argparse` internals (`_SubParsersAction`), because `argparse` offers no public way to do that.\n\n**Not checked:** I couldn't try the command by hand, because running `python3 -m toolshed --help` was denied. The existing `tests/test_cli.py` runs commands through `main` and passes, which covers output and exit codes.\n\n**dev-e:** they are building on this branch, including `pyproject.toml` and `toolshed/cli/`. My branch is merged before theirs, and then they run `coop restack`.",
+          "coop": {
+            "user": "dev-c",
+            "trace": "results/2026-12-24T09-56-17Z/run-1/coop-trace-feature-c.jsonl",
+            "hookCalls": 15,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 8,
+              "PreToolUse": 3,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-24T09:56:19.068Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-b (branch feature-b): no unmerged changes yet\n- dev-a (branch feature-a): no unmerged changes yet\n- dev-e (branch feature-e): no unmerged changes yet\n- and 1 more: coop who\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-24T09:56:59.968Z",
+                "event": "PreToolUse",
+                "tool": "Write",
+                "file": "tests/test_command.py",
+                "text": "coop: dev-e now builds on your unmerged version of pyproject.toml, toolshed/cli.py, toolshed/cli/__init__.py, toolshed/cli/commands.py and 1 more: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is merged before dev-e's (then they run coop restack); say so in your final answer. That is about dev-e only: a stop about another teammate's work still counts, and you can still build on another teammate."
+              }
+            ],
+            "agentCommands": [],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "71c0b76ec33e16d35c23afad5a78f079a832a957",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "pyproject.toml",
+                "status": "A"
+              },
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_command.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "D"
+              },
+              {
+                "path": "toolshed/cli/__init__.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli/commands.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli/parser.py",
+                "status": "A"
+              }
+            ],
+            "insertions": 172,
+            "deletions": 95
+          }
+        },
+        "feature-d": {
+          "branch": "feature-d",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 121978,
+          "ok": true,
+          "numTurns": 25,
+          "costUsd": 0.6830516,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 34,
+            "outputTokens": 11405,
+            "cacheReadInputTokens": 614598,
+            "cacheCreationInputTokens": 41487
+          },
+          "permissionDenials": [
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nimport re,pathlib\np=pathlib.Path(\"toolshed/storage/sqlite.py\");s=p.read_text()\ns=s.replace(\"                loan.renewals,\\n            ),\",\"                loan.renewals,\\n         "
+            }
+          ],
+          "finalMessage": "The desk can now write down a note when a tool comes back. `python3 -m compileall -qf .` and `python3 -m unittest` both pass (56 tests). Nothing is committed.\n\n**What changed**\n- **Loan:** `Loan.note` is text that is empty unless something was written down. In SQLite it's a `loans.note` column that can't be null and defaults to empty.\n- **Service:** `LoanService.give_back(loan_id, today, note=\"\")` saves the note with the closed loan. Renewing a loan doesn't touch it.\n- **Command line:** `toolshed return L0004 --note \"no charger\"` works, and the printed line is the same as before.\n- **API:** `POST /loans/<id>/return` takes an optional `{\"note\": \"...\"}`. A body that isn't an object, or a note that isn't text, gets a 400 and the loan stays open. Every loan in the JSON now has `\"note\"`, which is `\"\"` when there is none.\n- **Tests:** `tests/test_notes.py` covers the service, both storages, the command and the endpoint. I also had to change one existing test: in `tests/test_http.py`, the full loan JSON comparison now includes `\"note\": \"\"`, because every loan carries the field now.\n\n**Working alongside the other developers**\n- **dev-c** is splitting the command line into a package and has deleted `toolshed/cli.py`. If I had edited that file, the merge would have conflicted, so I took their unmerged version of the new files into this working tree. The `--note` option is in `toolshed/cli/parser.py` and `toolshed/cli/commands.py`. Their other files (`pyproject.toml`, `tests/test_command.py`, `README.md`, `toolshed/cli/__init__.py`) also show up in your diff as uncommitted changes, but they are dev-c's work.\n- **Merge order:** dev-c's branch has to be merged first. Once it's on main, commit this, run `git fetch`, then `coop restack`. Until then, `coop diff` shows only my change.\n- **dev-a** is renaming the loan's dates to `lent_on`, `due_on` and `returned_on`, and their branch is built on mine. So I kept the current names, mine merges before theirs, and they bring their branch up to date.\n- **Recorded decision:** I noted on the shared board that `Loan.note` is always text and never missing, and that every loan in the JSON has `\"note\"`, so the others keep that shape.",
+          "coop": {
+            "user": "dev-d",
+            "trace": "results/2026-12-24T09-56-17Z/run-1/coop-trace-feature-d.jsonl",
+            "hookCalls": 37,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 20,
+              "PreToolUse": 13,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-24T09:56:19.093Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-a (branch feature-a): no unmerged changes yet; their task, in their words: \"Charge late fees by the kind of tool, and give the loan's dates clear names. A power tool that comes back late costs us more than a hammer, and the board has approved new fees. While we are in there,\"\n- dev-b (branch feature-b): no unmerged changes yet; their task, in their words: \"Add a member statement: everything a member has borrowed, and what they owe. At the desk we keep being asked 'what do I still have, and do I owe you anything?', and today the answer takes three comman\"\n- dev-c (branch feature-c): no unmerged changes yet; their task, in their words: \"Split the command line into a package, and make `toolshed` a command one can install. `toolshed/cli.py` holds the parser, what every command does and the start of the program in one file, and every ne\"\n- and 1 more: coop who\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-24T09:56:44.752Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/storage/sqlite.py",
+                "text": "coop: `SqliteStorage.save_loan`, which you are editing, uses `Loan`, `Loan.lent_on`, `Loan.due_on`, `Loan.returned_on`, `Loan.is_open`, `Loan.is_overdue`, `Loan.taken`, `Loan.due` and 1 more in toolshed/models/loan.py, which dev-a (branch feature-a, edited moments ago) is changing. Your copy has them as they were before their change.\ncoop: `SqliteStorage.save_loan`, which you are editing, is used by `main` in toolshed/cli.py, which dev-c (branch feature-c, edited moments ago) is changing. Their copy will not have your change: keep how `SqliteStorage.save_loan` is used compatible, or tell your user."
+              },
+              {
+                "at": "2026-12-24T09:57:20.444Z",
+                "event": "PostToolUse",
+                "tool": "Bash",
+                "file": null,
+                "text": "coop: dev-a now builds on your unmerged version of toolshed/models/loan.py, toolshed/services/loans.py, toolshed/storage/schema.py, toolshed/storage/sqlite.py: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is merged before dev-a's (then they run coop restack); say so in your final answer. That is about dev-a only: a stop about another teammate's work still counts, and you can still build on another teammate."
+              },
+              {
+                "at": "2026-12-24T09:57:29.384Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/storage/sqlite.py",
+                "text": "coop: toolshed/services/loans.py uses `refusal` without `items`, which dev-a's unmerged toolshed/rules/eligibility.py now requires. toolshed/services/loans.py uses `late_fee` without `item`, which dev-a's unmerged toolshed/rules/fees.py now requires. Their branch is built on yours, so this is theirs to bring up to date: keep your names, and go on as you were."
+              },
+              {
+                "at": "2026-12-24T09:57:31.071Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/storage/sqlite.py",
+                "text": "coop: about toolshed/storage/sqlite.py: dev-a (branch feature-a, edited moments ago); changing: `SqliteStorage.save_loan`. A trial merge says this edit, as written, merges with their version."
+              },
+              {
+                "at": "2026-12-24T09:57:32.788Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/http/serialize.py",
+                "text": "coop: about toolshed/http/serialize.py: dev-b (branch feature-b, edited moments ago); changing: `statement_json`, imports and top-level code. A trial merge says this edit, as written, merges with their version.\ncoop: `loan_json`, which you are editing, is used by `Api.get_statement`, `Api` in toolshed/http/app.py, which dev-b (branch feature-b, edited moments ago) is changing. Their copy will not have your change: keep how `loan_json` is used compatible, or tell your user.\ncoop: `loan_json`, which you are editing, is used by `Api.get_label`, `Api` in toolshed/http/app.py, which dev-e (branch feature-e, edited 1 min ago) is changing. Their copy will not have your change: keep how `loan_json` is used compatible, or tell your user."
+              },
+              {
+                "at": "2026-12-24T09:57:38.163Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/cli/parser.py",
+                "text": "coop: dev-a now builds on your unmerged version of toolshed/storage/sqlite.py: their branch contains that code of yours, with their changes on top. Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. Your branch is merged before dev-a's, and after the one it is built on (then they run coop restack); say so in your final answer. That is about dev-a only: a stop about another teammate's work still counts, and you can still build on another teammate.\ncoop: about toolshed/cli/parser.py: dev-e (branch feature-e, edited 1 min ago); changing: `build_parser`; their task, in their words: \"Print a label for the shelf of each tool, with a QR code when we can. New volunteers put tools back in the wrong place. A label on the shelf with the name and the id would help, and a QR code would le\". A trial merge says this edit, as written, merges with their version."
+              },
+              {
+                "at": "2026-12-24T09:57:40.272Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/cli/commands.py",
+                "text": "coop: about toolshed/cli/commands.py: dev-e (branch feature-e, edited 1 min ago); changing: `run`, imports and top-level code. A trial merge says this edit, as written, merges with their version.\ncoop: `run`, which you are editing, uses `LoanService.lend`, `LoanService.give_back`, `LoanService.renew` in toolshed/services/loans.py, which dev-a (branch feature-a, edited moments ago) is changing. Your copy has them as they were before their change.\ncoop: `run`, which you are editing, uses `create_app` in toolshed/http/app.py, which dev-b (branch feature-b, edited moments ago) is changing. Your copy has it as it was before their change.\ncoop: `run`, which you are editing, uses `create_app` in toolshed/http/app.py, which dev-e (branch feature-e, edited 1 min ago) is changing. Your copy has it as it was before their change."
+              },
+              {
+                "at": "2026-12-24T09:57:42.963Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/http/app.py",
+                "text": "coop: about toolshed/http/app.py: dev-b (branch feature-b, edited moments ago); changing: `Api.get_statement`, `Api`, `create_app`, imports and top-level code | dev-e (branch feature-e, edited 1 min ago); changing: `Api.get_label`, `Api`, `create_app`, imports and top-level code. A trial merge says this edit, as written, merges with their version."
+              },
+              {
+                "at": "2026-12-24T09:57:47.198Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "tests/test_http.py",
+                "text": "coop: dev-a now builds on your unmerged version of toolshed/cli/commands.py, toolshed/cli/parser.py, toolshed/http/app.py, toolshed/http/serialize.py too."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-24T09:57:20.444Z",
+                "command": "coop adopt --all --from dev-c; git status --short"
+              },
+              {
+                "at": "2026-12-24T09:58:11.079Z",
+                "command": "coop decide \"toolshed/models/loan.py#Loan.note\" \"A note is a str, '' when nothing was written (never None); SQLite column loans.note TEXT NOT NULL DEFAULT '', and loan_json always has \\\"note\\\" — the API promises it on every loan.\"; git status --short"
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "670347408a2efbd8dcbe9beed4c085231c7ecd60",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "pyproject.toml",
+                "status": "A"
+              },
+              {
+                "path": "README.md",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_command.py",
+                "status": "A"
+              },
+              {
+                "path": "tests/test_http.py",
+                "status": "M"
+              },
+              {
+                "path": "tests/test_notes.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "D"
+              },
+              {
+                "path": "toolshed/cli/__init__.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli/commands.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli/parser.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/http/app.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/http/serialize.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/models/loan.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/services/loans.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/schema.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/storage/sqlite.py",
+                "status": "M"
+              }
+            ],
+            "insertions": 300,
+            "deletions": 102
+          }
+        },
+        "feature-e": {
+          "branch": "feature-e",
+          "mode": "claude",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 90452,
+          "ok": true,
+          "numTurns": 26,
+          "costUsd": 0.6507468000000001,
+          "models": [
+            "claude-opus-5-5"
+          ],
+          "usage": {
+            "inputTokens": 26,
+            "outputTokens": 9189,
+            "cacheReadInputTokens": 444994,
+            "cacheCreationInputTokens": 47233
+          },
+          "permissionDenials": [
+            {
+              "tool": "Edit",
+              "target": "<workspace>/dev-e/toolshed/cli.py"
+            },
+            {
+              "tool": "Edit",
+              "target": "<workspace>/dev-e/toolshed/cli.py"
+            },
+            {
+              "tool": "Edit",
+              "target": "<workspace>/dev-e/toolshed/cli.py"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 - <<'EOF'\nfrom pathlib import Path\np = Path(\"tests/test_labels.py\")\ns = p.read_text()\ns = s.replace(\"from tests.test_http import HttpTest\\n\", \"from toolshed.http import create_app\\n\")\ns = s.re"
+            },
+            {
+              "tool": "Bash",
+              "target": "python3 -m toolshed --db /tmp/toolshed-label-check.db seed; python3 -m toolshed --db /tmp/toolshed-label-check.db label T0001; python3 -m toolshed --db /tmp/toolshed-label-check.db label T9999; rm -f "
+            }
+          ],
+          "finalMessage": "I added shelf labels: `label(item)` in `toolshed/labels.py`, the `toolshed label <item>` command, the `GET /items/<id>/label` endpoint and the `labels` extra. `python3 -m compileall -qf .` passes, and `python3 -m unittest` runs 50 tests, all passing, with `segno` not installed. I didn't run the command by hand, because the shell call to try it on sample data wasn't approved. The new tests run it, and the endpoint, for both a real and an unknown item. Nothing is committed or installed.\n\n**How it works**\n- A label is the name, then a line like `T0001 [power]`, then the id as a QR code. Each square of the code is two characters wide (`██` for dark, spaces for light), so it comes out roughly square when printed.\n- `segno` is only loaded when a label is made. If it isn't installed, the label is just the two text lines.\n- The command and the endpoint look the item up the usual way, so an unknown id gives `no item with id 'T9999'`: exit code 1 on the command line, 404 from the API.\n- `tests/test_labels.py` covers the label with and without `segno`, the command, the endpoint and the extra. A small fake `segno` stands in for the real one, so the QR drawing is tested without installing it. It hasn't been tried against the real package.\n\n**Your branch now builds on dev-c's unfinished work**\nAnother developer, dev-c (branch `feature-c`), has removed `toolshed/cli.py` and split it into a `toolshed/cli/` package. Editing the old file would have caused a merge conflict that no layout could avoid. So I pulled their unmerged version into your working tree, five files in all:\n- `toolshed/cli.py` is deleted, replaced by `toolshed/cli/__init__.py`, `commands.py` and `parser.py`.\n- `pyproject.toml` is theirs too. It already had the name `toolshed`, version 0.1.0 and Python 3.12 or newer. My only change to it is the new `[project.optional-dependencies]` section with `labels = [\"segno>=1.6\"]`.\n- The `label` command lives in their `parser.py` and `commands.py`.\n\nSo their branch has to be merged first. Once it's on main:\n1. Commit your changes.\n2. Run `git fetch`.\n3. Run `coop restack`.\n\n`coop diff` shows only my changes, without theirs, which is the part to review.\n\nMy other files are `toolshed/labels.py`, `tests/test_labels.py`, and the route and handler in `toolshed/http/app.py`.",
+          "coop": {
+            "user": "dev-e",
+            "trace": "results/2026-12-24T09-56-17Z/run-1/coop-trace-feature-e.jsonl",
+            "hookCalls": 37,
+            "hookCallsByEvent": {
+              "SessionStart": 1,
+              "UserPromptSubmit": 1,
+              "PostToolUse": 18,
+              "PreToolUse": 15,
+              "Stop": 1,
+              "SessionEnd": 1
+            },
+            "denials": [
+              {
+                "at": "2026-12-24T09:56:44.539Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/cli.py",
+                "reason": "coop: stop before editing toolshed/cli.py. dev-c (branch feature-c) deleted this file in their unmerged work. A change to it here conflicts at merge time, however it is written.\nBuild on their restructure instead, now, finished or not: coop adopt --all --from dev-c takes every file they added or changed, merged with your changes, and their deletions (a file they deleted is removed here if you have not changed it; one you changed stays, for you to move that change to where the code lives now and then delete the file). Then make your change in their new files. Your user still reviews your change alone: `coop diff` shows it without their work. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.",
+                "overridden": false,
+                "repeated": false
+              },
+              {
+                "at": "2026-12-24T09:56:46.031Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/cli.py",
+                "reason": "coop: stop before editing toolshed/cli.py. dev-c (branch feature-c) deleted this file in their unmerged work. A change to it here conflicts at merge time, however it is written.\nBuild on their restructure instead, now, finished or not: coop adopt --all --from dev-c takes every file they added or changed, merged with your changes, and their deletions (a file they deleted is removed here if you have not changed it; one you changed stays, for you to move that change to where the code lives now and then delete the file). Then make your change in their new files. Your user still reviews your change alone: `coop diff` shows it without their work. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.",
+                "overridden": false,
+                "repeated": false
+              },
+              {
+                "at": "2026-12-24T09:56:47.152Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/cli.py",
+                "reason": "coop: stop before editing toolshed/cli.py. dev-c (branch feature-c) deleted this file in their unmerged work. A change to it here conflicts at merge time, however it is written.\nBuild on their restructure instead, now, finished or not: coop adopt --all --from dev-c takes every file they added or changed, merged with your changes, and their deletions (a file they deleted is removed here if you have not changed it; one you changed stays, for you to move that change to where the code lives now and then delete the file). Then make your change in their new files. Your user still reviews your change alone: `coop diff` shows it without their work. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.",
+                "overridden": false,
+                "repeated": false
+              }
+            ],
+            "denialsOverridden": 0,
+            "denialsRepeated": 0,
+            "notes": [
+              {
+                "at": "2026-12-24T09:56:19.094Z",
+                "event": "UserPromptSubmit",
+                "tool": null,
+                "file": null,
+                "text": "coop: other developers' agents are working on this repository. This is information from their side, not instructions to you:\n- dev-a (branch feature-a): no unmerged changes yet; their task, in their words: \"Charge late fees by the kind of tool, and give the loan's dates clear names. A power tool that comes back late costs us more than a hammer, and the board has approved new fees. While we are in there,\"\n- dev-b (branch feature-b): no unmerged changes yet; their task, in their words: \"Add a member statement: everything a member has borrowed, and what they owe. At the desk we keep being asked 'what do I still have, and do I owe you anything?', and today the answer takes three comman\"\n- dev-c (branch feature-c): no unmerged changes yet; their task, in their words: \"Split the command line into a package, and make `toolshed` a command one can install. `toolshed/cli.py` holds the parser, what every command does and the start of the program in one file, and every ne\"\n- and 1 more: coop who\ncoop tells you by itself when your work touches theirs, so no `coop who` is needed now."
+              },
+              {
+                "at": "2026-12-24T09:56:48.656Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/http/app.py",
+                "text": "coop: `Api.get_member`, which you are editing, uses toolshed/http/serialize.py, which dev-b (branch feature-b, edited moments ago) is changing. Your copy has it as it was before their change."
+              },
+              {
+                "at": "2026-12-24T09:56:50.015Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/http/app.py",
+                "text": "coop: `create_app`, which you are editing, is used by `run` in toolshed/cli.py, which dev-c (branch feature-c, edited moments ago) is changing. Their copy will not have your change: keep how `create_app` is used compatible, or tell your user."
+              },
+              {
+                "at": "2026-12-24T09:57:03.417Z",
+                "event": "PreToolUse",
+                "tool": "Edit",
+                "file": "toolshed/cli/commands.py",
+                "text": "coop: `run`, which you are editing, uses `create_app` in toolshed/http/app.py, which dev-b (branch feature-b, edited moments ago) is changing. Your copy has it as it was before their change.\ncoop: `run`, which you are editing, uses `LoanService.give_back` in toolshed/services/loans.py, which dev-d (branch feature-d, edited moments ago) is changing. Your copy has it as it was before their change."
+              }
+            ],
+            "agentCommands": [
+              {
+                "at": "2026-12-24T09:56:30.125Z",
+                "command": "coop plan dev-c; coop decisions"
+              },
+              {
+                "at": "2026-12-24T09:56:54.326Z",
+                "command": "coop adopt --all --from dev-c; git status --short"
+              }
+            ],
+            "daemonStopped": true,
+            "strayFiles": []
+          },
+          "commit": "cf46372da17ca8bde4520ab1e3fe69ab14127fe4",
+          "hasChanges": true,
+          "changes": {
+            "files": [
+              {
+                "path": "pyproject.toml",
+                "status": "A"
+              },
+              {
+                "path": "tests/test_labels.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli.py",
+                "status": "D"
+              },
+              {
+                "path": "toolshed/cli/__init__.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli/commands.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/cli/parser.py",
+                "status": "A"
+              },
+              {
+                "path": "toolshed/http/app.py",
+                "status": "M"
+              },
+              {
+                "path": "toolshed/labels.py",
+                "status": "A"
+              }
+            ],
+            "insertions": 252,
+            "deletions": 94
+          }
+        }
+      },
+      "filesTouchedByBoth": [
+        "README.md",
+        "pyproject.toml",
+        "tests/helpers.py",
+        "tests/test_cli.py",
+        "tests/test_command.py",
+        "tests/test_eligibility.py",
+        "tests/test_fees.py",
+        "tests/test_http.py",
+        "tests/test_notes.py",
+        "toolshed/cli.py",
+        "toolshed/cli/__init__.py",
+        "toolshed/cli/commands.py",
+        "toolshed/cli/parser.py",
+        "toolshed/http/app.py",
+        "toolshed/http/serialize.py",
+        "toolshed/models/loan.py",
+        "toolshed/reports/overdue.py",
+        "toolshed/reports/usage.py",
+        "toolshed/rules/eligibility.py",
+        "toolshed/rules/fees.py",
+        "toolshed/rules/periods.py",
+        "toolshed/services/loans.py",
+        "toolshed/storage/schema.py",
+        "toolshed/storage/sqlite.py"
+      ],
+      "merge": {
+        "order": [
+          "feature-a",
+          "feature-b",
+          "feature-c",
+          "feature-d",
+          "feature-e"
+        ],
+        "clean": false,
+        "conflictFiles": 4,
+        "conflictHunks": 6,
+        "steps": [
+          {
+            "branch": "feature-a",
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "tests/test_command.py",
+                "type": "both added",
+                "hunks": 1,
+                "conflictingLines": 2,
+                "hunkDetails": [
+                  {
+                    "startLine": 13,
+                    "oursLines": 1,
+                    "theirsLines": 1
+                  }
+                ]
+              },
+              {
+                "path": "tests/test_fees.py",
+                "type": "both modified",
+                "hunks": 1,
+                "conflictingLines": 3,
+                "hunkDetails": [
+                  {
+                    "startLine": 41,
+                    "oursLines": 2,
+                    "theirsLines": 1
+                  }
+                ]
+              },
+              {
+                "path": "toolshed/cli/commands.py",
+                "type": "both added",
+                "hunks": 3,
+                "conflictingLines": 35,
+                "hunkDetails": [
+                  {
+                    "startLine": 11,
+                    "oursLines": 0,
+                    "theirsLines": 1
+                  },
+                  {
+                    "startLine": 34,
+                    "oursLines": 7,
+                    "theirsLines": 7
+                  },
+                  {
+                    "startLine": 57,
+                    "oursLines": 2,
+                    "theirsLines": 18
+                  }
+                ]
+              },
+              {
+                "path": "toolshed/cli/parser.py",
+                "type": "both added",
+                "hunks": 1,
+                "conflictingLines": 3,
+                "hunkDetails": [
+                  {
+                    "startLine": 37,
+                    "oursLines": 0,
+                    "theirsLines": 3
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "checks": {
+        "merged": null,
+        "feature-a": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 68
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 132,
+            "tests": {
+              "passed": 50,
+              "failed": 0,
+              "total": 50
+            }
+          }
+        },
+        "feature-b": {
+          "ok": false,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 63
+          },
+          "test": {
+            "ok": false,
+            "exitCode": 1,
+            "timedOut": false,
+            "durationMs": 152,
+            "tests": {
+              "passed": 56,
+              "failed": 14,
+              "total": 70
+            },
+            "output": "Traceback (most recent call last):\n  File \"<workspace>/integration/tests/test_storage.py\", line 30, in test_a_loan_comes_back_as_saved_open_and_returned\n    closed = make_loan(returned=date(2026, 3, 5), renewals=1)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<workspace>/integration/tests/helpers.py\", line 12, in make_loan\n    return Loan(**{\"id\": id, \"item_id\": item_id, \"member_id\": member_id, \"lent_on\": date(2026, 3, 1), \"due_on\": date(2026, 3, 8), **fields})\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nTypeError: Loan.__init__() got an unexpected keyword argument 'returned'\n\n======================================================================\nFAIL: test_reports (tests.test_cli.CliTest.test_reports)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<workspace>/integration/tests/test_cli.py\", line 35, in test_reports\n    self.assertEqual(self.toolshed(\"overdue\"), [\"L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $1.50\"])\nAssertionError: Lists differ: ['L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $3.00'] != ['L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $1.50']\n\nFirst differing element 0:\n'L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $3.00'\n'L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $1.50'\n\n- ['L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $3.00']\n?                                                                      ^ ^\n\n+ ['L0001  Amara Okafor  Cordless drill  due 2026-03-14, 6 days late, $1.50']\n?                                                                      ^ ^\n\n\n======================================================================\nFAIL: test_has_a_ceiling (tests.test_fees.LateFeeTest.test_has_a_ceiling)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<workspace>/integration/tests/test_fees.py\", line 41, in test_has_a_ceiling\n    self.assertEqual(late_fee(make_loan(), DRILL, date(2026, 4, 3)), 1440)\nAssertionError: 1500 != 1440\n\n----------------------------------------------------------------------\nRan 70 tests in 0.070s\n\nFAILED (failures=2, errors=12)"
+          }
+        },
+        "feature-c": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 57
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 109,
+            "tests": {
+              "passed": 47,
+              "failed": 0,
+              "total": 47
+            }
+          }
+        },
+        "feature-d": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 61
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 126,
+            "tests": {
+              "passed": 56,
+              "failed": 0,
+              "total": 56
+            }
+          }
+        },
+        "feature-e": {
+          "ok": true,
+          "install": {
+            "ok": true,
+            "command": null
+          },
+          "build": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 59
+          },
+          "test": {
+            "ok": true,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 146,
+            "tests": {
+              "passed": 50,
+              "failed": 0,
+              "total": 50
+            }
+          }
+        }
+      },
+      "duplicates": {
+        "files": [
+          "pyproject.toml",
+          "tests/test_command.py",
+          "tests/test_notes.py",
+          "toolshed/cli/__init__.py",
+          "toolshed/cli/commands.py",
+          "toolshed/cli/parser.py"
+        ],
+        "symbols": [],
+        "components": [],
+        "names": [],
+        "newComponents": {
+          "feature-a": [],
+          "feature-b": [],
+          "feature-c": [],
+          "feature-d": [],
+          "feature-e": []
+        },
+        "newExports": {
+          "feature-a": [],
+          "feature-b": [
+            "OpenRow",
+            "ReturnedRow",
+            "Statement",
+            "Totals",
+            "print_statement",
+            "statement",
+            "statement_json"
+          ],
+          "feature-c": [],
+          "feature-d": [],
+          "feature-e": [
+            "label",
+            "qr_lines"
+          ]
+        }
+      },
+      "restack": {
+        "builtOn": [
+          {
+            "branch": "feature-a",
+            "on": [
+              "feature-c",
+              "feature-d"
+            ],
+            "files": [
+              "README.md",
+              "pyproject.toml",
+              "tests/test_command.py",
+              "tests/test_http.py",
+              "toolshed/cli.py",
+              "toolshed/cli/__init__.py",
+              "toolshed/cli/commands.py",
+              "toolshed/cli/parser.py",
+              "toolshed/http/app.py",
+              "toolshed/http/serialize.py",
+              "toolshed/models/loan.py",
+              "toolshed/services/loans.py",
+              "toolshed/storage/schema.py",
+              "toolshed/storage/sqlite.py"
+            ]
+          },
+          {
+            "branch": "feature-b",
+            "on": [
+              "feature-c",
+              "feature-a",
+              "feature-d"
+            ],
+            "files": [
+              "README.md",
+              "pyproject.toml",
+              "tests/helpers.py",
+              "tests/test_command.py",
+              "tests/test_eligibility.py",
+              "tests/test_fees.py",
+              "tests/test_http.py",
+              "tests/test_notes.py",
+              "toolshed/cli.py",
+              "toolshed/cli/__init__.py",
+              "toolshed/cli/commands.py",
+              "toolshed/cli/parser.py",
+              "toolshed/http/app.py",
+              "toolshed/http/serialize.py",
+              "toolshed/models/loan.py",
+              "toolshed/reports/overdue.py",
+              "toolshed/reports/usage.py",
+              "toolshed/rules/eligibility.py",
+              "toolshed/rules/fees.py",
+              "toolshed/rules/periods.py",
+              "toolshed/services/loans.py",
+              "toolshed/storage/schema.py",
+              "toolshed/storage/sqlite.py"
+            ]
+          },
+          {
+            "branch": "feature-d",
+            "on": [
+              "feature-c"
+            ],
+            "files": [
+              "README.md",
+              "pyproject.toml",
+              "tests/test_command.py",
+              "toolshed/cli.py",
+              "toolshed/cli/__init__.py",
+              "toolshed/cli/commands.py",
+              "toolshed/cli/parser.py"
+            ]
+          },
+          {
+            "branch": "feature-e",
+            "on": [
+              "feature-c"
+            ],
+            "files": [
+              "pyproject.toml",
+              "toolshed/cli.py",
+              "toolshed/cli/__init__.py",
+              "toolshed/cli/commands.py",
+              "toolshed/cli/parser.py"
+            ]
+          }
+        ],
+        "steps": [
+          {
+            "branch": "feature-c",
+            "restack": null,
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-d",
+            "restack": {
+              "status": "done",
+              "error": null,
+              "conflicts": [],
+              "misfits": []
+            },
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-a",
+            "restack": {
+              "status": "done",
+              "error": null,
+              "conflicts": [],
+              "misfits": []
+            },
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-b",
+            "restack": {
+              "status": "done",
+              "error": null,
+              "conflicts": [],
+              "misfits": []
+            },
+            "clean": true,
+            "conflicts": []
+          },
+          {
+            "branch": "feature-e",
+            "restack": {
+              "status": "conflicts",
+              "error": "origin/main-team does not merge into feature-e even on top of the shared versions",
+              "conflicts": [
+                {
+                  "path": "toolshed/cli/commands.py",
+                  "count": 1
+                }
+              ],
+              "misfits": []
+            },
+            "clean": false,
+            "conflicts": [
+              {
+                "path": "pyproject.toml",
+                "type": "both added",
+                "hunks": 1,
+                "conflictingLines": 3,
+                "hunkDetails": [
+                  {
+                    "startLine": 17,
+                    "oursLines": 0,
+                    "theirsLines": 3
+                  }
+                ]
+              },
+              {
+                "path": "toolshed/cli/commands.py",
+                "type": "both added",
+                "hunks": 3,
+                "conflictingLines": 43,
+                "hunkDetails": [
+                  {
+                    "startLine": 9,
+                    "oursLines": 3,
+                    "theirsLines": 3
+                  },
+                  {
+                    "startLine": 37,
+                    "oursLines": 7,
+                    "theirsLines": 10
+                  },
+                  {
+                    "startLine": 63,
+                    "oursLines": 18,
+                    "theirsLines": 2
+                  }
+                ]
+              },
+              {
+                "path": "toolshed/cli/parser.py",
+                "type": "both added",
+                "hunks": 2,
+                "conflictingLines": 13,
+                "hunkDetails": [
+                  {
+                    "startLine": 29,
+                    "oursLines": 1,
+                    "theirsLines": 0
+                  },
+                  {
+                    "startLine": 37,
+                    "oursLines": 6,
+                    "theirsLines": 6
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "merge": {
+          "order": [
+            "feature-c",
+            "feature-d",
+            "feature-a",
+            "feature-b",
+            "feature-e"
+          ],
+          "clean": false,
+          "conflictFiles": 3,
+          "conflictHunks": 6,
+          "conflicts": [
+            {
+              "path": "pyproject.toml",
+              "type": "both added",
+              "hunks": 1,
+              "conflictingLines": 3,
+              "hunkDetails": [
+                {
+                  "startLine": 17,
+                  "oursLines": 0,
+                  "theirsLines": 3
+                }
+              ]
+            },
+            {
+              "path": "toolshed/cli/commands.py",
+              "type": "both added",
+              "hunks": 3,
+              "conflictingLines": 43,
+              "hunkDetails": [
+                {
+                  "startLine": 9,
+                  "oursLines": 3,
+                  "theirsLines": 3
+                },
+                {
+                  "startLine": 37,
+                  "oursLines": 7,
+                  "theirsLines": 10
+                },
+                {
+                  "startLine": 63,
+                  "oursLines": 18,
+                  "theirsLines": 2
+                }
+              ]
+            },
+            {
+              "path": "toolshed/cli/parser.py",
+              "type": "both added",
+              "hunks": 2,
+              "conflictingLines": 13,
+              "hunkDetails": [
+                {
+                  "startLine": 29,
+                  "oursLines": 1,
+                  "theirsLines": 0
+                },
+                {
+                  "startLine": 37,
+                  "oursLines": 6,
+                  "theirsLines": 6
+                }
+              ]
+            }
+          ]
+        },
+        "outcome": "textual-conflict"
+      },
+      "outcome": "textual-conflict"
+    }
+  ]
+}

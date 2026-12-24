@@ -1,0 +1,105 @@
+diff --cc src/components/Toolbar.test.tsx
+index 2a3d3f1,6791993..0000000
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@@ -162,38 -162,4 +162,41 @@@ describe('Toolbar filters', () => 
+      await userEvent.click(screen.getByText('Outside'));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+++<<<<<<< HEAD
+ +});
+ +
+ +describe('Toolbar export', () => {
+ +  const exportButton = () => screen.getByRole('button', { name: /^Export/ });
+ +
+ +  it('puts Export next to New document', () => {
+ +    renderStatefulToolbar({ onExport: () => {} });
+ +    // The button sits in the menu's wrapper, which is placed right before New document.
+ +    expect(exportButton().parentElement?.nextElementSibling).toBe(screen.getByRole('button', { name: 'New document' }));
+ +    expect(exportButton()).toHaveAttribute('aria-haspopup', 'menu');
+ +  });
+ +
+ +  it('has no Export button without an export handler', () => {
+ +    renderStatefulToolbar();
+ +    expect(screen.queryByRole('button', { name: /^Export/ })).not.toBeInTheDocument();
+ +  });
+ +
+ +  it('exports in the chosen format, offering the default first', async () => {
+ +    const onExport = vi.fn();
+ +    renderStatefulToolbar({ onExport, defaultExportFormat: 'markdown' });
+ +    await userEvent.click(exportButton());
+ +    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+ +      'Markdown (default)',
+ +      'CSV',
+ +      'JSON',
+ +    ]);
+ +    await userEvent.click(screen.getByRole('menuitem', { name: 'JSON' }));
+ +    expect(onExport).toHaveBeenCalledWith('json');
+ +  });
+ +
+ +  it('disables Export when the list is empty', () => {
+ +    renderStatefulToolbar({ count: 0, onExport: () => {} });
+ +    expect(exportButton()).toBeDisabled();
+ +  });
+++=======
+++>>>>>>> origin/feature-b
+  });
+diff --cc src/components/Toolbar.tsx
+index ace0960,b5561b6..0000000
+--- a/src/components/Toolbar.tsx
++++ b/src/components/Toolbar.tsx
+@@@ -1,9 -1,8 +1,14 @@@
+  import { useRef } from 'react';
+  import { pluralize } from '../lib/format';
+  import { SORT_KEYS, SORT_LABELS, defaultDirection } from '../lib/sort';
+++<<<<<<< HEAD
+ +import type { DocumentFilters, ExportFormat, SortKey, SortOrder } from '../types';
+ +import { Button } from './Button';
+ +import { ExportMenu } from './ExportMenu';
+++=======
++ import type { DocumentFilters, SortKey, SortOrder } from '../types';
++ import { Button } from './Button';
+++>>>>>>> origin/feature-b
+  import { FilterMenu } from './FilterMenu';
+  
+  export interface ToolbarProps {
+@@@ -35,8 -30,6 +40,11 @@@ export function Toolbar(
+    sort,
+    onSortChange,
+    onNewDocument,
+++<<<<<<< HEAD
+ +  defaultExportFormat = 'csv',
+ +  onExport,
+++=======
+++>>>>>>> origin/feature-b
+  }: ToolbarProps) {
+    const ascending = sort.direction === 'asc';
+    const searchRef = useRef<HTMLInputElement>(null);
+@@@ -105,9 -98,6 +113,12 @@@
+          >
+            {ascending ? '↑' : '↓'}
+          </Button>
+++<<<<<<< HEAD
+ +        {onExport ? (
+ +          <ExportMenu defaultFormat={defaultExportFormat} disabled={count === 0} onExport={onExport} />
+ +        ) : null}
+++=======
+++>>>>>>> origin/feature-b
+          <Button variant="primary" onClick={onNewDocument}>
+            New document
+          </Button>
+diff --cc src/pages/DocumentsPage.tsx
+index 443eef5,b61445c..0000000
+--- a/src/pages/DocumentsPage.tsx
++++ b/src/pages/DocumentsPage.tsx
+@@@ -6,7 -6,6 +6,10 @@@ import { Toolbar } from '../components/
+  import { SEED_DOCUMENTS } from '../data/documents';
+  import { useSettings } from '../hooks/useSettings';
+  import { createDocument, removeDocument, toggleStar } from '../lib/documents';
+++<<<<<<< HEAD
+ +import { downloadFile, exportDocuments } from '../lib/export';
+++=======
+++>>>>>>> origin/feature-b
+  import { EMPTY_FILTERS, clearSavedFilters, filterDocuments, isFiltering, loadFilters, saveFilters } from '../lib/filter';
+  import { defaultDirection, sortDocuments } from '../lib/sort';
+  import type { DocumentFilters, DocumentItem, SortOrder } from '../types';

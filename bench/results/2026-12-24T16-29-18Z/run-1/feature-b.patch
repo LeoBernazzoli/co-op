@@ -1,0 +1,1133 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index 727b40f..d172e4c 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -2,6 +2,7 @@ import { AppHeader } from './components/AppHeader';
+ import { useHashRoute } from './hooks/useHashRoute';
+ import { SettingsProvider } from './hooks/useSettings';
+ import { DocumentsPage } from './pages/DocumentsPage';
++import { InsightsPage } from './pages/InsightsPage';
+ import { SettingsPage } from './pages/SettingsPage';
+ 
+ export function App() {
+@@ -12,7 +13,13 @@ export function App() {
+       <div className="app">
+         <AppHeader route={route} onNavigate={navigate} />
+         <main className="app__main">
+-          {route === 'settings' ? <SettingsPage /> : <DocumentsPage />}
++          {route === 'settings' ? (
++            <SettingsPage />
++          ) : route === 'insights' ? (
++            <InsightsPage />
++          ) : (
++            <DocumentsPage />
++          )}
+         </main>
+       </div>
+     </SettingsProvider>
+diff --git a/src/components/AppHeader.tsx b/src/components/AppHeader.tsx
+index b7d625e..beda2ec 100644
+--- a/src/components/AppHeader.tsx
++++ b/src/components/AppHeader.tsx
+@@ -8,6 +8,7 @@ interface AppHeaderProps {
+ 
+ const LINKS: ReadonlyArray<{ route: Route; label: string }> = [
+   { route: 'documents', label: 'Documents' },
++  { route: 'insights', label: 'Insights' },
+   { route: 'settings', label: 'Settings' },
+ ];
+ 
+diff --git a/src/components/DocumentRow.tsx b/src/components/DocumentRow.tsx
+index 60498c4..1394046 100644
+--- a/src/components/DocumentRow.tsx
++++ b/src/components/DocumentRow.tsx
+@@ -1,4 +1,4 @@
+-import { formatBytes, formatDate, kindLabel } from '../lib/format';
++import { formatBytes, formatDate, typeLabel } from '../lib/format';
+ import type { DocumentItem } from '../types';
+ import { Button } from './Button';
+ 
+@@ -27,11 +27,11 @@ export function DocumentRow({ document, showOwner, onToggleStar, onDelete }: Doc
+         {document.title}
+       </th>
+       <td>
+-        <span className={`badge badge--${document.kind}`}>{kindLabel(document.kind)}</span>
++        <span className={`badge badge--${document.type}`}>{typeLabel(document.type)}</span>
+       </td>
+       {showOwner ? <td>{document.owner}</td> : null}
+-      <td>{formatDate(document.updatedAt)}</td>
+-      <td className="document-row__size">{formatBytes(document.sizeBytes)}</td>
++      <td>{formatDate(document.modifiedAt)}</td>
++      <td className="document-row__size">{formatBytes(document.size)}</td>
+       <td className="document-row__actions">
+         <Button
+           variant="ghost"
+diff --git a/src/components/Toolbar.test.tsx b/src/components/Toolbar.test.tsx
+index a709cee..49e4d4b 100644
+--- a/src/components/Toolbar.test.tsx
++++ b/src/components/Toolbar.test.tsx
+@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
+ import type { SortOrder } from '../types';
+ import { Toolbar } from './Toolbar';
+ 
+-function renderToolbar(sort: SortOrder = { key: 'updatedAt', direction: 'desc' }) {
++function renderToolbar(sort: SortOrder = { key: 'modifiedAt', direction: 'desc' }) {
+   const onSortChange = vi.fn();
+   const onNewDocument = vi.fn();
+   render(
+@@ -33,8 +33,8 @@ describe('Toolbar', () => {
+   });
+ 
+   it('flips the direction and keeps the key', async () => {
+-    const { onSortChange } = renderToolbar({ key: 'sizeBytes', direction: 'desc' });
++    const { onSortChange } = renderToolbar({ key: 'size', direction: 'desc' });
+     await userEvent.click(screen.getByRole('button', { name: 'Sort ascending' }));
+-    expect(onSortChange).toHaveBeenCalledWith({ key: 'sizeBytes', direction: 'asc' });
++    expect(onSortChange).toHaveBeenCalledWith({ key: 'size', direction: 'asc' });
+   });
+ });
+diff --git a/src/data/documents.ts b/src/data/documents.ts
+index 6b01b04..fcf9566 100644
+--- a/src/data/documents.ts
++++ b/src/data/documents.ts
+@@ -4,91 +4,101 @@ export const SEED_DOCUMENTS: readonly DocumentItem[] = [
+   {
+     id: 'doc-1',
+     title: 'Q3 planning notes',
+-    kind: 'note',
++    type: 'note',
+     owner: 'Ada',
+-    updatedAt: '2026-03-02T09:15:00.000Z',
+-    sizeBytes: 18_432,
++    createdAt: '2026-02-18T10:00:00.000Z',
++    modifiedAt: '2026-03-02T09:15:00.000Z',
++    size: 18_432,
+     starred: true,
+   },
+   {
+     id: 'doc-2',
+     title: 'Budget 2026',
+-    kind: 'spreadsheet',
++    type: 'spreadsheet',
+     owner: 'Grace',
+-    updatedAt: '2026-02-27T16:40:00.000Z',
+-    sizeBytes: 482_114,
++    createdAt: '2026-01-05T09:30:00.000Z',
++    modifiedAt: '2026-02-27T16:40:00.000Z',
++    size: 482_114,
+     starred: false,
+   },
+   {
+     id: 'doc-3',
+     title: 'Launch keynote',
+-    kind: 'presentation',
++    type: 'presentation',
+     owner: 'Linus',
+-    updatedAt: '2026-03-04T11:05:00.000Z',
+-    sizeBytes: 7_340_032,
++    createdAt: '2026-02-24T14:20:00.000Z',
++    modifiedAt: '2026-03-04T11:05:00.000Z',
++    size: 7_340_032,
+     starred: true,
+   },
+   {
+     id: 'doc-4',
+     title: 'Vendor contract (signed)',
+-    kind: 'pdf',
++    type: 'pdf',
+     owner: 'Grace',
+-    updatedAt: '2026-01-19T08:00:00.000Z',
+-    sizeBytes: 1_258_291,
++    createdAt: '2026-01-12T11:45:00.000Z',
++    modifiedAt: '2026-01-19T08:00:00.000Z',
++    size: 1_258_291,
+     starred: false,
+   },
+   {
+     id: 'doc-5',
+     title: 'Onboarding checklist',
+-    kind: 'note',
++    type: 'note',
+     owner: 'Margaret',
+-    updatedAt: '2026-02-11T13:22:00.000Z',
+-    sizeBytes: 6_210,
++    createdAt: '2026-01-21T08:10:00.000Z',
++    modifiedAt: '2026-02-11T13:22:00.000Z',
++    size: 6_210,
+     starred: false,
+   },
+   {
+     id: 'doc-6',
+     title: 'Hiring pipeline',
+-    kind: 'spreadsheet',
++    type: 'spreadsheet',
+     owner: 'Ada',
+-    updatedAt: '2026-03-01T17:48:00.000Z',
+-    sizeBytes: 96_700,
++    createdAt: '2026-02-02T15:05:00.000Z',
++    modifiedAt: '2026-03-01T17:48:00.000Z',
++    size: 96_700,
+     starred: false,
+   },
+   {
+     id: 'doc-7',
+     title: 'Architecture review',
+-    kind: 'presentation',
++    type: 'presentation',
+     owner: 'Margaret',
+-    updatedAt: '2026-02-20T10:30:00.000Z',
+-    sizeBytes: 3_145_728,
++    createdAt: '2026-02-09T13:00:00.000Z',
++    modifiedAt: '2026-02-20T10:30:00.000Z',
++    size: 3_145_728,
+     starred: false,
+   },
+   {
+     id: 'doc-8',
+     title: 'Incident report 2026-02-14',
+-    kind: 'pdf',
++    type: 'pdf',
+     owner: 'Linus',
+-    updatedAt: '2026-02-15T07:12:00.000Z',
+-    sizeBytes: 220_518,
++    createdAt: '2026-02-14T22:40:00.000Z',
++    modifiedAt: '2026-02-15T07:12:00.000Z',
++    size: 220_518,
+     starred: true,
+   },
+   {
+     id: 'doc-9',
+     title: 'Api naming conventions',
+-    kind: 'note',
++    type: 'note',
+     owner: 'Linus',
+-    updatedAt: '2026-01-30T15:00:00.000Z',
+-    sizeBytes: 11_904,
++    createdAt: '2025-12-08T16:30:00.000Z',
++    modifiedAt: '2026-01-30T15:00:00.000Z',
++    size: 11_904,
+     starred: false,
+   },
+   {
+     id: 'doc-10',
+     title: 'Customer interviews',
+-    kind: 'spreadsheet',
++    type: 'spreadsheet',
+     owner: 'Margaret',
+-    updatedAt: '2026-03-03T14:55:00.000Z',
+-    sizeBytes: 154_009,
++    createdAt: '2026-02-23T09:00:00.000Z',
++    modifiedAt: '2026-03-03T14:55:00.000Z',
++    size: 154_009,
+     starred: false,
+   },
+ ];
+diff --git a/src/hooks/useHashRoute.ts b/src/hooks/useHashRoute.ts
+index c315aab..846f7aa 100644
+--- a/src/hooks/useHashRoute.ts
++++ b/src/hooks/useHashRoute.ts
+@@ -1,12 +1,13 @@
+ import { useCallback, useEffect, useState } from 'react';
+ 
+-export type Route = 'documents' | 'settings';
++export type Route = 'documents' | 'insights' | 'settings';
+ 
+ export function parseRoute(hash: string): Route {
+-  return hash.replace(/^#\/?/, '') === 'settings' ? 'settings' : 'documents';
++  const path = hash.replace(/^#\/?/, '');
++  return path === 'settings' || path === 'insights' ? path : 'documents';
+ }
+ 
+-/** A two-page hash router: "#/" is the document list, "#/settings" the settings page. */
++/** A hash router: "#/" is the document list, "#/insights" the insights page, "#/settings" the settings page. */
+ export function useHashRoute(): [Route, (route: Route) => void] {
+   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash));
+ 
+diff --git a/src/lib/documents.test.ts b/src/lib/documents.test.ts
+index 1a3a84a..1700dd2 100644
+--- a/src/lib/documents.test.ts
++++ b/src/lib/documents.test.ts
+@@ -8,14 +8,21 @@ describe('createDocument', () => {
+     expect(created).toEqual({
+       id: 'doc-11',
+       title: 'Untitled document',
+-      kind: 'note',
++      type: 'note',
+       owner: 'Ada',
+-      updatedAt: '2026-04-01T00:00:00.000Z',
+-      sizeBytes: 0,
++      createdAt: '2026-04-01T00:00:00.000Z',
++      modifiedAt: '2026-04-01T00:00:00.000Z',
++      size: 0,
+       starred: false,
+     });
+   });
+ 
++  it('stamps a new document as created when it was last modified', () => {
++    const created = createDocument([], 'Ada');
++    expect(created.createdAt).toBe(created.modifiedAt);
++    expect(new Date(created.createdAt).toISOString()).toBe(created.createdAt);
++  });
++
+   it('numbers untitled documents so titles stay unique', () => {
+     const first = createDocument([], 'Ada');
+     const second = createDocument([first], 'Ada');
+@@ -25,6 +32,15 @@ describe('createDocument', () => {
+   });
+ });
+ 
++describe('SEED_DOCUMENTS', () => {
++  it('gives every sample document an ISO creation time before its last change', () => {
++    for (const doc of SEED_DOCUMENTS) {
++      expect(new Date(doc.createdAt).toISOString()).toBe(doc.createdAt);
++      expect(Date.parse(doc.createdAt)).toBeLessThan(Date.parse(doc.modifiedAt));
++    }
++  });
++});
++
+ describe('toggleStar', () => {
+   it('flips only the matching document', () => {
+     const result = toggleStar(SEED_DOCUMENTS, 'doc-2');
+diff --git a/src/lib/documents.ts b/src/lib/documents.ts
+index f92464e..27b8a4b 100644
+--- a/src/lib/documents.ts
++++ b/src/lib/documents.ts
+@@ -20,13 +20,15 @@ export function createDocument(
+     const n = Number(doc.id.replace(/^doc-/, ''));
+     return Number.isFinite(n) ? Math.max(max, n) : max;
+   }, 0);
++  const timestamp = now.toISOString();
+   return {
+     id: `doc-${highestId + 1}`,
+     title: nextUntitledTitle(documents),
+-    kind: 'note',
++    type: 'note',
+     owner,
+-    updatedAt: now.toISOString(),
+-    sizeBytes: 0,
++    createdAt: timestamp,
++    modifiedAt: timestamp,
++    size: 0,
+     starred: false,
+   };
+ }
+diff --git a/src/lib/format.test.ts b/src/lib/format.test.ts
+index a0884d9..e6bfb30 100644
+--- a/src/lib/format.test.ts
++++ b/src/lib/format.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'vitest';
+-import { formatBytes, formatDate, kindLabel, pluralize } from './format';
++import { formatBytes, formatDate, pluralize, typeLabel } from './format';
+ 
+ describe('formatBytes', () => {
+   it('keeps small values in bytes', () => {
+@@ -37,9 +37,9 @@ describe('pluralize', () => {
+   });
+ });
+ 
+-describe('kindLabel', () => {
+-  it('has a label for every kind', () => {
+-    expect(kindLabel('pdf')).toBe('PDF');
+-    expect(kindLabel('spreadsheet')).toBe('Spreadsheet');
++describe('typeLabel', () => {
++  it('has a label for every type', () => {
++    expect(typeLabel('pdf')).toBe('PDF');
++    expect(typeLabel('spreadsheet')).toBe('Spreadsheet');
+   });
+ });
+diff --git a/src/lib/format.ts b/src/lib/format.ts
+index efc89b7..d4485c5 100644
+--- a/src/lib/format.ts
++++ b/src/lib/format.ts
+@@ -1,4 +1,4 @@
+-import type { DocumentKind } from '../types';
++import type { DocumentType } from '../types';
+ 
+ const BYTE_UNITS = ['B', 'KB', 'MB', 'GB'] as const;
+ 
+@@ -32,13 +32,13 @@ export function pluralize(count: number, singular: string, plural = `${singular}
+   return `${count} ${count === 1 ? singular : plural}`;
+ }
+ 
+-const KIND_LABELS: Record<DocumentKind, string> = {
++const TYPE_LABELS: Record<DocumentType, string> = {
+   note: 'Note',
+   spreadsheet: 'Spreadsheet',
+   presentation: 'Presentation',
+   pdf: 'PDF',
+ };
+ 
+-export function kindLabel(kind: DocumentKind): string {
+-  return KIND_LABELS[kind];
++export function typeLabel(type: DocumentType): string {
++  return TYPE_LABELS[type];
+ }
+diff --git a/src/lib/insights.test.ts b/src/lib/insights.test.ts
+new file mode 100644
+index 0000000..1da1715
+--- /dev/null
++++ b/src/lib/insights.test.ts
+@@ -0,0 +1,100 @@
++import { describe, expect, it } from 'vitest';
++import type { DocumentItem } from '../types';
++import { largestDocuments, recentlyUpdated, summarizeDocuments, totalsByType } from './insights';
++
++function doc(overrides: Partial<DocumentItem> & Pick<DocumentItem, 'id' | 'title'>): DocumentItem {
++  return {
++    type: 'note',
++    owner: 'Ada',
++    createdAt: '2026-01-01T00:00:00.000Z',
++    modifiedAt: '2026-01-01T00:00:00.000Z',
++    size: 0,
++    starred: false,
++    ...overrides,
++  };
++}
++
++const ids = (list: DocumentItem[]) => list.map((item) => item.id);
++
++describe('summarizeDocuments', () => {
++  it('counts documents and stars and adds up sizes', () => {
++    const documents = [
++      doc({ id: 'a', title: 'A', size: 100, starred: true }),
++      doc({ id: 'b', title: 'B', size: 250 }),
++      doc({ id: 'c', title: 'C', size: 50, starred: true }),
++    ];
++    expect(summarizeDocuments(documents)).toEqual({ count: 3, starred: 2, totalSize: 400 });
++  });
++
++  it('is all zeros for no documents', () => {
++    expect(summarizeDocuments([])).toEqual({ count: 0, starred: 0, totalSize: 0 });
++  });
++});
++
++describe('totalsByType', () => {
++  it('totals each type, the largest total first, and keeps types with no documents', () => {
++    const documents = [
++      doc({ id: 'a', title: 'A', type: 'note', size: 10 }),
++      doc({ id: 'b', title: 'B', type: 'pdf', size: 500 }),
++      doc({ id: 'c', title: 'C', type: 'note', size: 30 }),
++      doc({ id: 'd', title: 'D', type: 'spreadsheet', size: 100 }),
++    ];
++    expect(totalsByType(documents)).toEqual([
++      { type: 'pdf', count: 1, totalSize: 500 },
++      { type: 'spreadsheet', count: 1, totalSize: 100 },
++      { type: 'note', count: 2, totalSize: 40 },
++      { type: 'presentation', count: 0, totalSize: 0 },
++    ]);
++  });
++
++  it('lists all four types when there are no documents', () => {
++    expect(totalsByType([]).map((entry) => entry.type)).toEqual([
++      'note',
++      'spreadsheet',
++      'presentation',
++      'pdf',
++    ]);
++  });
++});
++
++describe('largestDocuments', () => {
++  const documents = [10, 70, 30, 50, 20, 60, 40].map((size, index) =>
++    doc({ id: `d${index}`, title: `Doc ${index}`, size }),
++  );
++
++  it('returns the five largest, the largest first', () => {
++    expect(ids(largestDocuments(documents))).toEqual(['d1', 'd5', 'd3', 'd6', 'd2']);
++  });
++
++  it('returns all documents when there are fewer than the limit', () => {
++    expect(ids(largestDocuments(documents.slice(0, 2)))).toEqual(['d1', 'd0']);
++  });
++
++  it('breaks ties by title and does not change its input', () => {
++    const tied = [doc({ id: 'b', title: 'beta', size: 5 }), doc({ id: 'a', title: 'Alpha', size: 5 })];
++    expect(ids(largestDocuments(tied))).toEqual(['a', 'b']);
++    expect(ids(tied)).toEqual(['b', 'a']);
++  });
++});
++
++describe('recentlyUpdated', () => {
++  const now = new Date('2026-03-31T12:00:00.000Z');
++
++  it('keeps documents modified in the last 30 days, the newest first', () => {
++    const documents = [
++      doc({ id: 'old', title: 'Old', modifiedAt: '2026-02-28T12:00:00.000Z' }),
++      doc({ id: 'edge', title: 'Edge', modifiedAt: '2026-03-01T12:00:00.000Z' }),
++      doc({ id: 'mid', title: 'Mid', modifiedAt: '2026-03-15T08:00:00.000Z' }),
++      doc({ id: 'new', title: 'New', modifiedAt: '2026-03-31T11:00:00.000Z' }),
++    ];
++    expect(ids(recentlyUpdated(documents, now))).toEqual(['new', 'mid', 'edge']);
++  });
++
++  it('leaves out timestamps in the future or that cannot be read', () => {
++    const documents = [
++      doc({ id: 'future', title: 'Future', modifiedAt: '2026-04-01T00:00:00.000Z' }),
++      doc({ id: 'bad', title: 'Bad', modifiedAt: 'not a date' }),
++    ];
++    expect(recentlyUpdated(documents, now)).toEqual([]);
++  });
++});
+diff --git a/src/lib/insights.ts b/src/lib/insights.ts
+new file mode 100644
+index 0000000..2b55b1b
+--- /dev/null
++++ b/src/lib/insights.ts
+@@ -0,0 +1,69 @@
++import type { DocumentItem, DocumentType } from '../types';
++
++/** Every document type, in the order used to break ties between equal totals. */
++export const DOCUMENT_TYPES: readonly DocumentType[] = ['note', 'spreadsheet', 'presentation', 'pdf'];
++
++const DAY_MS = 24 * 60 * 60 * 1000;
++
++export interface DocumentTotals {
++  count: number;
++  starred: number;
++  totalSize: number;
++}
++
++export interface TypeTotals {
++  type: DocumentType;
++  count: number;
++  totalSize: number;
++}
++
++export function summarizeDocuments(documents: readonly DocumentItem[]): DocumentTotals {
++  return documents.reduce<DocumentTotals>(
++    (totals, doc) => ({
++      count: totals.count + 1,
++      starred: totals.starred + (doc.starred ? 1 : 0),
++      totalSize: totals.totalSize + doc.size,
++    }),
++    { count: 0, starred: 0, totalSize: 0 },
++  );
++}
++
++/** One entry per type, types without documents included, the largest total size first. */
++export function totalsByType(documents: readonly DocumentItem[]): TypeTotals[] {
++  const totals = DOCUMENT_TYPES.map((type) => ({ type, count: 0, totalSize: 0 }));
++  for (const doc of documents) {
++    const entry = totals.find((item) => item.type === doc.type);
++    if (!entry) continue;
++    entry.count += 1;
++    entry.totalSize += doc.size;
++  }
++  // Array.prototype.sort is stable, so equal totals keep the DOCUMENT_TYPES order.
++  return totals.sort((a, b) => b.totalSize - a.totalSize);
++}
++
++/** The `limit` largest documents, the largest first; ties are broken by title. */
++export function largestDocuments(documents: readonly DocumentItem[], limit = 5): DocumentItem[] {
++  return [...documents]
++    .sort(
++      (a, b) => b.size - a.size || a.title.localeCompare(b.title, 'en', { sensitivity: 'base' }),
++    )
++    .slice(0, limit);
++}
++
++/**
++ * Documents modified within the `days` before `now` (inclusive), the newest first.
++ * Timestamps after `now` or that cannot be parsed are left out.
++ */
++export function recentlyUpdated(
++  documents: readonly DocumentItem[],
++  now: Date,
++  days = 30,
++): DocumentItem[] {
++  const end = now.getTime();
++  const start = end - days * DAY_MS;
++  return documents
++    .map((doc) => ({ doc, time: Date.parse(doc.modifiedAt) }))
++    .filter(({ time }) => time >= start && time <= end)
++    .sort((a, b) => b.time - a.time)
++    .map(({ doc }) => doc);
++}
+diff --git a/src/lib/settings.test.ts b/src/lib/settings.test.ts
+index 03e0ca3..fb61bbd 100644
+--- a/src/lib/settings.test.ts
++++ b/src/lib/settings.test.ts
+@@ -22,6 +22,21 @@ describe('normalizeSettings', () => {
+     });
+   });
+ 
++  it('keeps the current sort keys', () => {
++    expect(normalizeSettings({ defaultSort: 'title' }).defaultSort).toBe('title');
++    expect(normalizeSettings({ defaultSort: 'modifiedAt' }).defaultSort).toBe('modifiedAt');
++    expect(normalizeSettings({ defaultSort: 'size' }).defaultSort).toBe('size');
++  });
++
++  it('maps the sort keys saved before the rename to the new ones', () => {
++    expect(normalizeSettings({ defaultSort: 'updatedAt' }).defaultSort).toBe('modifiedAt');
++    expect(normalizeSettings({ defaultSort: 'sizeBytes' }).defaultSort).toBe('size');
++  });
++
++  it('does not treat inherited object properties as sort keys', () => {
++    expect(normalizeSettings({ defaultSort: 'toString' }).defaultSort).toBe(DEFAULT_SETTINGS.defaultSort);
++  });
++
+   it('trims the display name and ignores an empty one', () => {
+     expect(normalizeSettings({ displayName: '  Ada  ' }).displayName).toBe('Ada');
+     expect(normalizeSettings({ displayName: '   ' }).displayName).toBe(DEFAULT_SETTINGS.displayName);
+@@ -36,6 +51,15 @@ describe('loadSettings / saveSettings', () => {
+     expect(loadSettings(storage)).toEqual(settings);
+   });
+ 
++  it('loads a default sort saved under an old key as the matching new key', () => {
++    const updated = memoryStorage({ [SETTINGS_STORAGE_KEY]: JSON.stringify({ defaultSort: 'updatedAt' }) });
++    expect(loadSettings(updated)).toEqual({ ...DEFAULT_SETTINGS, defaultSort: 'modifiedAt' });
++    const sized = memoryStorage({
++      [SETTINGS_STORAGE_KEY]: JSON.stringify({ displayName: 'Grace', defaultSort: 'sizeBytes' }),
++    });
++    expect(loadSettings(sized)).toEqual({ ...DEFAULT_SETTINGS, displayName: 'Grace', defaultSort: 'size' });
++  });
++
+   it('falls back to the defaults when the stored value is corrupt', () => {
+     const storage = memoryStorage({ [SETTINGS_STORAGE_KEY]: '{not json' });
+     expect(loadSettings(storage)).toEqual(DEFAULT_SETTINGS);
+diff --git a/src/lib/settings.ts b/src/lib/settings.ts
+index 98e08ef..4751271 100644
+--- a/src/lib/settings.ts
++++ b/src/lib/settings.ts
+@@ -5,12 +5,24 @@ export const SETTINGS_STORAGE_KEY = 'folio.settings';
+ export const DEFAULT_SETTINGS: Settings = {
+   displayName: 'Guest',
+   density: 'comfortable',
+-  defaultSort: 'updatedAt',
++  defaultSort: 'modifiedAt',
+   showOwner: true,
+ };
+ 
+ const DENSITIES: readonly Density[] = ['comfortable', 'compact'];
+-const SORT_KEYS: readonly SortKey[] = ['title', 'updatedAt', 'sizeBytes'];
++const SORT_KEYS: readonly SortKey[] = ['title', 'modifiedAt', 'size'];
++
++/** Sort keys saved before the documents API renamed its fields, mapped to their new names. */
++const LEGACY_SORT_KEYS: Readonly<Record<string, SortKey>> = {
++  updatedAt: 'modifiedAt',
++  sizeBytes: 'size',
++};
++
++function normalizeSortKey(value: unknown): SortKey | undefined {
++  if (typeof value !== 'string') return undefined;
++  if (SORT_KEYS.includes(value as SortKey)) return value as SortKey;
++  return Object.hasOwn(LEGACY_SORT_KEYS, value) ? LEGACY_SORT_KEYS[value] : undefined;
++}
+ 
+ function isRecord(value: unknown): value is Record<string, unknown> {
+   return typeof value === 'object' && value !== null && !Array.isArray(value);
+@@ -26,8 +38,9 @@ export function normalizeSettings(value: unknown): Settings {
+   if (DENSITIES.includes(value.density as Density)) {
+     settings.density = value.density as Density;
+   }
+-  if (SORT_KEYS.includes(value.defaultSort as SortKey)) {
+-    settings.defaultSort = value.defaultSort as SortKey;
++  const defaultSort = normalizeSortKey(value.defaultSort);
++  if (defaultSort !== undefined) {
++    settings.defaultSort = defaultSort;
+   }
+   if (typeof value.showOwner === 'boolean') {
+     settings.showOwner = value.showOwner;
+diff --git a/src/lib/sort.test.ts b/src/lib/sort.test.ts
+index 7aef918..73db52c 100644
+--- a/src/lib/sort.test.ts
++++ b/src/lib/sort.test.ts
+@@ -4,19 +4,20 @@ import { defaultDirection, sortDocuments } from './sort';
+ 
+ function doc(overrides: Partial<DocumentItem> & Pick<DocumentItem, 'id' | 'title'>): DocumentItem {
+   return {
+-    kind: 'note',
++    type: 'note',
+     owner: 'Ada',
+-    updatedAt: '2026-01-01T00:00:00.000Z',
+-    sizeBytes: 0,
++    createdAt: '2026-01-01T00:00:00.000Z',
++    modifiedAt: '2026-01-01T00:00:00.000Z',
++    size: 0,
+     starred: false,
+     ...overrides,
+   };
+ }
+ 
+ const documents: DocumentItem[] = [
+-  doc({ id: 'a', title: 'beta', updatedAt: '2026-02-01T00:00:00.000Z', sizeBytes: 30 }),
+-  doc({ id: 'b', title: 'Alpha', updatedAt: '2026-03-01T00:00:00.000Z', sizeBytes: 10 }),
+-  doc({ id: 'c', title: 'gamma', updatedAt: '2026-01-01T00:00:00.000Z', sizeBytes: 20 }),
++  doc({ id: 'a', title: 'beta', modifiedAt: '2026-02-01T00:00:00.000Z', size: 30 }),
++  doc({ id: 'b', title: 'Alpha', modifiedAt: '2026-03-01T00:00:00.000Z', size: 10 }),
++  doc({ id: 'c', title: 'gamma', modifiedAt: '2026-01-01T00:00:00.000Z', size: 20 }),
+ ];
+ 
+ const ids = (list: DocumentItem[]) => list.map((item) => item.id);
+@@ -27,16 +28,16 @@ describe('sortDocuments', () => {
+   });
+ 
+   it('sorts by date, newest first when descending', () => {
+-    expect(ids(sortDocuments(documents, { key: 'updatedAt', direction: 'desc' }))).toEqual(['b', 'a', 'c']);
++    expect(ids(sortDocuments(documents, { key: 'modifiedAt', direction: 'desc' }))).toEqual(['b', 'a', 'c']);
+   });
+ 
+   it('sorts by size', () => {
+-    expect(ids(sortDocuments(documents, { key: 'sizeBytes', direction: 'asc' }))).toEqual(['b', 'c', 'a']);
++    expect(ids(sortDocuments(documents, { key: 'size', direction: 'asc' }))).toEqual(['b', 'c', 'a']);
+   });
+ 
+   it('breaks ties by title', () => {
+     const tied = [doc({ id: 'x', title: 'Zed' }), doc({ id: 'y', title: 'Able' })];
+-    expect(ids(sortDocuments(tied, { key: 'sizeBytes', direction: 'desc' }))).toEqual(['y', 'x']);
++    expect(ids(sortDocuments(tied, { key: 'size', direction: 'desc' }))).toEqual(['y', 'x']);
+   });
+ 
+   it('does not mutate its input', () => {
+@@ -49,7 +50,7 @@ describe('sortDocuments', () => {
+ describe('defaultDirection', () => {
+   it('is ascending for titles and descending for dates and sizes', () => {
+     expect(defaultDirection('title')).toBe('asc');
+-    expect(defaultDirection('updatedAt')).toBe('desc');
+-    expect(defaultDirection('sizeBytes')).toBe('desc');
++    expect(defaultDirection('modifiedAt')).toBe('desc');
++    expect(defaultDirection('size')).toBe('desc');
+   });
+ });
+diff --git a/src/lib/sort.ts b/src/lib/sort.ts
+index 16e1b16..d306475 100644
+--- a/src/lib/sort.ts
++++ b/src/lib/sort.ts
+@@ -2,8 +2,8 @@ import type { DocumentItem, SortDirection, SortKey, SortOrder } from '../types';
+ 
+ export const SORT_LABELS: Record<SortKey, string> = {
+   title: 'Title',
+-  updatedAt: 'Last updated',
+-  sizeBytes: 'Size',
++  modifiedAt: 'Last updated',
++  size: 'Size',
+ };
+ 
+ export const SORT_KEYS = Object.keys(SORT_LABELS) as SortKey[];
+@@ -17,10 +17,10 @@ function compare(a: DocumentItem, b: DocumentItem, key: SortKey): number {
+   switch (key) {
+     case 'title':
+       return a.title.localeCompare(b.title, 'en', { sensitivity: 'base' });
+-    case 'updatedAt':
+-      return a.updatedAt.localeCompare(b.updatedAt);
+-    case 'sizeBytes':
+-      return a.sizeBytes - b.sizeBytes;
++    case 'modifiedAt':
++      return a.modifiedAt.localeCompare(b.modifiedAt);
++    case 'size':
++      return a.size - b.size;
+   }
+ }
+ 
+diff --git a/src/pages/DocumentsPage.test.tsx b/src/pages/DocumentsPage.test.tsx
+index 6013257..423bb73 100644
+--- a/src/pages/DocumentsPage.test.tsx
++++ b/src/pages/DocumentsPage.test.tsx
+@@ -10,19 +10,21 @@ const documents: DocumentItem[] = [
+   {
+     id: 'doc-1',
+     title: 'Roadmap',
+-    kind: 'presentation',
++    type: 'presentation',
+     owner: 'Ada',
+-    updatedAt: '2026-03-01T00:00:00.000Z',
+-    sizeBytes: 2048,
++    createdAt: '2026-02-01T00:00:00.000Z',
++    modifiedAt: '2026-03-01T00:00:00.000Z',
++    size: 2048,
+     starred: false,
+   },
+   {
+     id: 'doc-2',
+     title: 'Budget',
+-    kind: 'spreadsheet',
++    type: 'spreadsheet',
+     owner: 'Grace',
+-    updatedAt: '2026-03-05T00:00:00.000Z',
+-    sizeBytes: 1024,
++    createdAt: '2026-02-20T00:00:00.000Z',
++    modifiedAt: '2026-03-05T00:00:00.000Z',
++    size: 1024,
+     starred: true,
+   },
+ ];
+@@ -40,7 +42,7 @@ describe('DocumentsPage', () => {
+ 
+   it('re-sorts when another sort key is chosen', async () => {
+     renderWithSettings(<DocumentsPage initialDocuments={documents} />);
+-    await userEvent.selectOptions(screen.getByLabelText('Sort by'), 'sizeBytes');
++    await userEvent.selectOptions(screen.getByLabelText('Sort by'), 'size');
+     expect(rowTitles()).toEqual(['Roadmap', 'Budget']);
+   });
+ 
+diff --git a/src/pages/InsightsPage.test.tsx b/src/pages/InsightsPage.test.tsx
+new file mode 100644
+index 0000000..30918b7
+--- /dev/null
++++ b/src/pages/InsightsPage.test.tsx
+@@ -0,0 +1,94 @@
++import { render, screen, within } from '@testing-library/react';
++import { describe, expect, it } from 'vitest';
++import type { DocumentItem } from '../types';
++import { InsightsPage } from './InsightsPage';
++
++function doc(overrides: Partial<DocumentItem> & Pick<DocumentItem, 'id' | 'title'>): DocumentItem {
++  return {
++    type: 'note',
++    owner: 'Ada',
++    createdAt: '2026-01-01T00:00:00.000Z',
++    modifiedAt: '2026-01-01T00:00:00.000Z',
++    size: 0,
++    starred: false,
++    ...overrides,
++  };
++}
++
++const NOW = new Date('2026-03-31T12:00:00.000Z');
++
++const documents: DocumentItem[] = [
++  doc({ id: 'a', title: 'Roadmap', type: 'presentation', owner: 'Linus', size: 3_145_728, starred: true, modifiedAt: '2026-03-20T10:00:00.000Z' }),
++  doc({ id: 'b', title: 'Budget', type: 'spreadsheet', owner: 'Grace', size: 482_114, modifiedAt: '2026-03-30T09:00:00.000Z' }),
++  doc({ id: 'c', title: 'Notes', type: 'note', size: 1_536, starred: true, modifiedAt: '2026-01-05T00:00:00.000Z' }),
++  doc({ id: 'd', title: 'Hiring', type: 'spreadsheet', owner: 'Margaret', size: 96_700, modifiedAt: '2026-02-01T00:00:00.000Z' }),
++  doc({ id: 'e', title: 'Ideas', type: 'note', size: 512 }),
++  doc({ id: 'f', title: 'Scratch', type: 'note', size: 10 }),
++];
++
++function card(label: string): string {
++  const term = screen.getByText(label, { selector: 'dt' });
++  return term.nextElementSibling?.textContent ?? '';
++}
++
++function listItems(name: string): string[][] {
++  const list = screen.getByRole('list', { name });
++  return within(list)
++    .getAllByRole('listitem')
++    .map((item) => Array.from(item.children, (child) => child.textContent ?? ''));
++}
++
++describe('InsightsPage', () => {
++  it('shows the number of documents, starred documents and their total size', () => {
++    render(<InsightsPage documents={documents} now={NOW} />);
++    expect(card('Documents')).toBe('6');
++    expect(card('Starred')).toBe('2');
++    expect(card('Total size')).toBe('3.6 MB');
++  });
++
++  it('totals each type, the largest first, keeping types with no documents', () => {
++    render(<InsightsPage documents={documents} now={NOW} />);
++    const table = screen.getByRole('table');
++    const rows = within(table)
++      .getAllByRole('row')
++      .slice(1)
++      .map((row) => Array.from(row.children, (cell) => cell.textContent));
++    expect(rows).toEqual([
++      ['Presentation', '1', '3.0 MB'],
++      ['Spreadsheet', '2', '565 KB'],
++      ['Note', '3', '2.0 KB'],
++      ['PDF', '0', '0 B'],
++    ]);
++  });
++
++  it('lists the five largest documents, the largest first', () => {
++    render(<InsightsPage documents={documents} now={NOW} />);
++    expect(listItems('Largest documents')).toEqual([
++      ['Roadmap', 'Presentation', '3.0 MB'],
++      ['Budget', 'Spreadsheet', '471 KB'],
++      ['Hiring', 'Spreadsheet', '94.4 KB'],
++      ['Notes', 'Note', '1.5 KB'],
++      ['Ideas', 'Note', '512 B'],
++    ]);
++  });
++
++  it('lists documents updated in the last 30 days, the newest first', () => {
++    render(<InsightsPage documents={documents} now={NOW} />);
++    expect(listItems('Recently updated')).toEqual([
++      ['Budget', 'Grace', 'Mar 30, 2026'],
++      ['Roadmap', 'Linus', 'Mar 20, 2026'],
++    ]);
++  });
++
++  it('says so when nothing was updated in the last 30 days', () => {
++    render(<InsightsPage documents={documents} now={new Date('2027-01-01T00:00:00.000Z')} />);
++    expect(screen.getByText('Nothing updated in the last 30 days')).toBeInTheDocument();
++    expect(screen.queryByRole('list', { name: 'Recently updated' })).not.toBeInTheDocument();
++  });
++
++  it('summarises the sample documents by default', () => {
++    render(<InsightsPage now={NOW} />);
++    expect(card('Documents')).toBe('10');
++    expect(card('Starred')).toBe('3');
++  });
++});
+diff --git a/src/pages/InsightsPage.tsx b/src/pages/InsightsPage.tsx
+new file mode 100644
+index 0000000..cd701c6
+--- /dev/null
++++ b/src/pages/InsightsPage.tsx
+@@ -0,0 +1,110 @@
++import { useMemo } from 'react';
++import { SEED_DOCUMENTS } from '../data/documents';
++import { formatBytes, formatDate, typeLabel } from '../lib/format';
++import { largestDocuments, recentlyUpdated, summarizeDocuments, totalsByType } from '../lib/insights';
++import type { DocumentItem } from '../types';
++
++interface InsightsPageProps {
++  /** Documents to summarise. Defaults to the bundled sample data the Documents page starts with. */
++  documents?: readonly DocumentItem[];
++  /** The current time, used for "Recently updated". Tests pass a fixed date. */
++  now?: Date;
++}
++
++const RECENT_DAYS = 30;
++
++export function InsightsPage({ documents = SEED_DOCUMENTS, now }: InsightsPageProps) {
++  const totals = useMemo(() => summarizeDocuments(documents), [documents]);
++  const byType = useMemo(() => totalsByType(documents), [documents]);
++  const largest = useMemo(() => largestDocuments(documents), [documents]);
++  const nowTime = now?.getTime();
++  const recent = useMemo(
++    () => recentlyUpdated(documents, nowTime === undefined ? new Date() : new Date(nowTime), RECENT_DAYS),
++    [documents, nowTime],
++  );
++
++  return (
++    <section className="page">
++      <h1 className="page__title">Insights</h1>
++
++      <dl className="insights__cards">
++        <div className="insights__card">
++          <dt className="insights__card-label">Documents</dt>
++          <dd className="insights__card-value">{totals.count}</dd>
++        </div>
++        <div className="insights__card">
++          <dt className="insights__card-label">Starred</dt>
++          <dd className="insights__card-value">{totals.starred}</dd>
++        </div>
++        <div className="insights__card">
++          <dt className="insights__card-label">Total size</dt>
++          <dd className="insights__card-value">{formatBytes(totals.totalSize)}</dd>
++        </div>
++      </dl>
++
++      <section className="insights__section" aria-labelledby="insights-by-type">
++        <h2 id="insights-by-type" className="insights__heading">
++          By type
++        </h2>
++        <table className="insights__table">
++          <thead>
++            <tr>
++              <th scope="col">Type</th>
++              <th scope="col" className="insights__number">
++                Documents
++              </th>
++              <th scope="col" className="insights__number">
++                Total size
++              </th>
++            </tr>
++          </thead>
++          <tbody>
++            {byType.map((entry) => (
++              <tr key={entry.type}>
++                <th scope="row">
++                  <span className={`badge badge--${entry.type}`}>{typeLabel(entry.type)}</span>
++                </th>
++                <td className="insights__number">{entry.count}</td>
++                <td className="insights__number">{formatBytes(entry.totalSize)}</td>
++              </tr>
++            ))}
++          </tbody>
++        </table>
++      </section>
++
++      <section className="insights__section" aria-labelledby="insights-largest">
++        <h2 id="insights-largest" className="insights__heading">
++          Largest documents
++        </h2>
++        <ol className="insights__list" aria-labelledby="insights-largest">
++          {largest.map((doc) => (
++            <li key={doc.id} className="insights__item">
++              <span className="insights__item-title">{doc.title}</span>
++              <span className={`badge badge--${doc.type}`}>{typeLabel(doc.type)}</span>
++              <span className="insights__item-meta insights__number">{formatBytes(doc.size)}</span>
++            </li>
++          ))}
++        </ol>
++      </section>
++
++      <section className="insights__section" aria-labelledby="insights-recent">
++        <h2 id="insights-recent" className="insights__heading">
++          Recently updated
++        </h2>
++        {recent.length === 0 ? (
++          <p className="insights__empty">Nothing updated in the last {RECENT_DAYS} days</p>
++        ) : (
++          <ol className="insights__list" aria-labelledby="insights-recent">
++            {recent.map((doc) => (
++              <li key={doc.id} className="insights__item">
++                <span className="insights__item-title">{doc.title}</span>
++                <span className="insights__item-meta">{doc.owner}</span>
++                <span className="insights__item-meta">{formatDate(doc.modifiedAt)}</span>
++              </li>
++            ))}
++          </ol>
++        )}
++      </section>
++    </section>
++  );
++}
+diff --git a/src/styles/components.css b/src/styles/components.css
+index 099f3c4..9ac181e 100644
+--- a/src/styles/components.css
++++ b/src/styles/components.css
+@@ -274,3 +274,119 @@
+   display: flex;
+   justify-content: flex-end;
+ }
++
++/* Insights page */
++
++.insights__cards {
++  display: grid;
++  grid-template-columns: repeat(3, minmax(0, 1fr));
++  gap: var(--space-4);
++  margin: 0;
++}
++
++.insights__card {
++  padding: var(--space-4);
++  background: var(--color-surface);
++  border: 1px solid var(--color-border);
++  border-radius: var(--radius-md);
++}
++
++.insights__card-label {
++  color: var(--color-text-muted);
++  font-size: var(--font-size-sm);
++}
++
++.insights__card-value {
++  margin: var(--space-1) 0 0;
++  font-size: var(--font-size-lg);
++  font-weight: 600;
++  font-variant-numeric: tabular-nums;
++}
++
++.insights__section {
++  display: flex;
++  flex-direction: column;
++  gap: var(--space-2);
++}
++
++.insights__heading {
++  margin: 0;
++  font-size: var(--font-size-md);
++  font-weight: 600;
++}
++
++.insights__table {
++  width: 100%;
++  border-collapse: collapse;
++  background: var(--color-surface);
++  border: 1px solid var(--color-border);
++  border-radius: var(--radius-md);
++}
++
++.insights__table th,
++.insights__table td {
++  padding: var(--space-3) var(--space-4);
++  text-align: left;
++  border-bottom: 1px solid var(--color-border);
++}
++
++.insights__table thead th {
++  color: var(--color-text-muted);
++  font-size: var(--font-size-sm);
++  font-weight: 600;
++}
++
++.insights__table tbody th {
++  font-weight: normal;
++}
++
++.insights__table tbody tr:last-child th,
++.insights__table tbody tr:last-child td {
++  border-bottom: none;
++}
++
++.insights__table .insights__number,
++.insights__number {
++  text-align: right;
++  font-variant-numeric: tabular-nums;
++}
++
++.insights__list {
++  margin: 0;
++  padding: 0;
++  list-style: none;
++  background: var(--color-surface);
++  border: 1px solid var(--color-border);
++  border-radius: var(--radius-md);
++}
++
++.insights__item {
++  display: flex;
++  align-items: center;
++  gap: var(--space-3);
++  padding: var(--space-3) var(--space-4);
++  border-bottom: 1px solid var(--color-border);
++}
++
++.insights__item:last-child {
++  border-bottom: none;
++}
++
++.insights__item-title {
++  flex: 1;
++  font-weight: 600;
++}
++
++.insights__item-meta {
++  color: var(--color-text-muted);
++  font-size: var(--font-size-sm);
++}
++
++.insights__empty {
++  padding: var(--space-6);
++  text-align: center;
++  color: var(--color-text-muted);
++  background: var(--color-surface);
++  border: 1px dashed var(--color-border);
++  border-radius: var(--radius-md);
++}
+diff --git a/src/types.ts b/src/types.ts
+index 909e756..59ad84e 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -1,17 +1,20 @@
+-export type DocumentKind = 'note' | 'spreadsheet' | 'presentation' | 'pdf';
++export type DocumentType = 'note' | 'spreadsheet' | 'presentation' | 'pdf';
+ 
+ export interface DocumentItem {
+   id: string;
+   title: string;
+-  kind: DocumentKind;
++  type: DocumentType;
+   owner: string;
++  /** ISO 8601 timestamp of the creation. */
++  createdAt: string;
+   /** ISO 8601 timestamp of the last change. */
+-  updatedAt: string;
+-  sizeBytes: number;
++  modifiedAt: string;
++  /** Size in bytes. */
++  size: number;
+   starred: boolean;
+ }
+ 
+-export type SortKey = 'title' | 'updatedAt' | 'sizeBytes';
++export type SortKey = 'title' | 'modifiedAt' | 'size';
+ export type SortDirection = 'asc' | 'desc';
+ 
+ export interface SortOrder {

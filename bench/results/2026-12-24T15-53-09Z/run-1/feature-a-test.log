@@ -1,0 +1,46 @@
+.......................................E...................................EFF.............
+======================================================================
+ERROR: test_declares_segno_as_the_labels_extra (tests.test_labels.PyprojectTest.test_declares_segno_as_the_labels_extra)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_labels.py", line 101, in test_declares_segno_as_the_labels_extra
+    self.assertEqual(project["optional-dependencies"], {"labels": ["segno>=1.6"]})
+                     ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+KeyError: 'optional-dependencies'
+
+======================================================================
+ERROR: test_a_member_without_loans (tests.test_statement.StatementHttpTest.test_a_member_without_loans)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_statement.py", line 143, in test_a_member_without_loans
+    self.assertEqual((status, body["open"], body["returned"], body["totals"]), (200, [], [], {"open": 0, "late": 0, "fees": 0}))
+                              ~~~~^^^^^^^^
+KeyError: 'open'
+
+======================================================================
+FAIL: test_an_unknown_member_is_404 (tests.test_statement.StatementHttpTest.test_an_unknown_member_is_404)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_statement.py", line 146, in test_an_unknown_member_is_404
+    self.assertEqual(self.get("/members/M9999/statement"), (404, {"error": "no member with id 'M9999'"}))
+AssertionError: Tuples differ: (404, {'error': 'no such endpoint'}) != (404, {'error': "no member with id 'M9999'"})
+
+First differing element 1:
+{'error': 'no such endpoint'}
+{'error': "no member with id 'M9999'"}
+
+- (404, {'error': 'no such endpoint'})
++ (404, {'error': "no member with id 'M9999'"})
+
+======================================================================
+FAIL: test_returns_the_statement_as_json (tests.test_statement.StatementHttpTest.test_returns_the_statement_as_json)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_statement.py", line 126, in test_returns_the_statement_as_json
+    self.assertEqual(status, 200)
+AssertionError: 404 != 200
+
+----------------------------------------------------------------------
+Ran 91 tests in 0.112s
+
+FAILED (failures=2, errors=2)

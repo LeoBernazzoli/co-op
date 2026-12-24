@@ -1,0 +1,115 @@
+diff --cc tests/test_statement.py
+index 966b42d,aee6b2a..0000000
+--- a/tests/test_statement.py
++++ b/tests/test_statement.py
+@@@ -17,15 -17,11 +17,23 @@@ from toolshed.rules.fees import late_fe
+  
+  def fill(storage: Any) -> None:
+      """For Amara: two open loans (one late), two returned (one late). Jonas has one open loan."""
+++<<<<<<< HEAD
+ +    storage.save_loan(make_loan("L0001", "T0001", "M0001", lent_on=date(2026, 2, 20), due_on=date(2026, 3, 6)))
+ +    storage.save_loan(make_loan("L0002", "T0003", "M0001", lent_on=date(2026, 3, 1), due_on=date(2026, 3, 8), returned_on=date(2026, 3, 11)))
+ +    storage.save_loan(make_loan("L0003", "T0002", "M0001", lent_on=date(2026, 2, 1), due_on=date(2026, 2, 15), returned_on=date(2026, 2, 10)))
+ +    storage.save_loan(make_loan("L0004", "T0002", "M0001", lent_on=date(2026, 3, 15), due_on=date(2026, 3, 29)))
+ +    storage.save_loan(make_loan("L0005", "T0003", "M0002", lent_on=date(2026, 3, 12), due_on=date(2026, 3, 19)))
+ +
+ +
+ +def fee(storage: Any, loan: Any) -> int:
+ +    return late_fee(loan, storage.get_item(loan.item_id), TODAY)
+++=======
++     storage.save_loan(make_loan("L0001", "T0001", "M0001", taken=date(2026, 2, 20), due=date(2026, 3, 6)))
++     storage.save_loan(make_loan("L0002", "T0003", "M0001", taken=date(2026, 3, 1), due=date(2026, 3, 8), returned=date(2026, 3, 11)))
++     storage.save_loan(make_loan("L0003", "T0002", "M0001", taken=date(2026, 2, 1), due=date(2026, 2, 15), returned=date(2026, 2, 10)))
++     storage.save_loan(make_loan("L0004", "T0002", "M0001", taken=date(2026, 3, 15), due=date(2026, 3, 29)))
++     storage.save_loan(make_loan("L0005", "T0003", "M0002", taken=date(2026, 3, 12), due=date(2026, 3, 19)))
+++>>>>>>> origin/feature-b
+  
+  
+  class StatementReportTest(unittest.TestCase):
+@@@ -49,11 -45,11 +57,19 @@@
+          report = statement(self.storage, "M0001", TODAY)
+          loans = {loan.id: loan for loan in self.storage.list_loans(member_id="M0001")}
+          for line in [*report.open, *report.returned]:
+++<<<<<<< HEAD
+ +            self.assertEqual(line.fee, fee(self.storage, loans[line.loan_id]))
+ +        self.assertEqual([line.fee > 0 for line in report.open], [True, False])
+ +        self.assertEqual([line.fee > 0 for line in report.returned], [True, False])
+ +        self.assertEqual((report.totals.open, report.totals.late), (2, 1))
+ +        self.assertEqual(report.totals.fees, sum(fee(self.storage, loan) for loan in loans.values()))
+++=======
++             self.assertEqual(line.fee, late_fee(loans[line.loan_id], TODAY))
++         self.assertEqual([line.fee > 0 for line in report.open], [True, False])
++         self.assertEqual([line.fee > 0 for line in report.returned], [True, False])
++         self.assertEqual((report.totals.open, report.totals.late), (2, 1))
++         self.assertEqual(report.totals.fees, sum(late_fee(loan, TODAY) for loan in loans.values()))
+++>>>>>>> origin/feature-b
+  
+      def test_only_the_members_own_loans(self) -> None:
+          report = statement(self.storage, "M0002", TODAY)
+@@@ -127,15 -123,15 +143,26 @@@ class StatementHttpTest(unittest.TestCa
+          self.assertEqual(body["member"], {"id": "M0001", "name": "Amara Okafor", "level": "supporter", "blocked": False})
+          self.assertEqual(
+              body["open"][0],
+++<<<<<<< HEAD
+ +            {"loan": "L0001", "item": "Cordless drill", "taken": "2026-02-20", "due": "2026-03-06", "days_left": -14, "fee": fee(self.storage, loans["L0001"])},
+++=======
++             {"loan": "L0001", "item": "Cordless drill", "taken": "2026-02-20", "due": "2026-03-06", "days_left": -14, "fee": late_fee(loans["L0001"], TODAY)},
+++>>>>>>> origin/feature-b
+          )
+          self.assertEqual([line["loan"] for line in body["open"]], ["L0001", "L0004"])
+          self.assertEqual(
+              body["returned"][0],
+++<<<<<<< HEAD
+ +            {"loan": "L0002", "item": "Hedge trimmer", "taken": "2026-03-01", "returned": "2026-03-11", "days_late": 3, "fee": fee(self.storage, loans["L0002"])},
+ +        )
+ +        self.assertEqual([line["loan"] for line in body["returned"]], ["L0002", "L0003"])
+ +        fees = sum(fee(self.storage, loans[id]) for id in ("L0001", "L0002", "L0003", "L0004"))
+++=======
++             {"loan": "L0002", "item": "Hedge trimmer", "taken": "2026-03-01", "returned": "2026-03-11", "days_late": 3, "fee": late_fee(loans["L0002"], TODAY)},
++         )
++         self.assertEqual([line["loan"] for line in body["returned"]], ["L0002", "L0003"])
++         fees = sum(late_fee(loans[id], TODAY) for id in ("L0001", "L0002", "L0003", "L0004"))
+++>>>>>>> origin/feature-b
+          self.assertEqual(body["totals"], {"open": 2, "late": 1, "fees": fees})
+  
+      def test_a_member_without_loans(self) -> None:
+diff --cc toolshed/reports/statement.py
+index 2abcd2c,7a1a59c..0000000
+--- a/toolshed/reports/statement.py
++++ b/toolshed/reports/statement.py
+@@@ -46,19 -46,18 +46,34 @@@ def statement(storage: Storage, member_
+      """A member's loans: the open ones due first at the top, then the returned ones latest first.
+      Fees come from the fee rules; the total sums the fees of every loan, open and returned."""
+      member = MemberService(storage).get(member_id)
+++<<<<<<< HEAD
+ +    items = {item.id: item for item in storage.list_items()}
+ +    names = {item_id: item.name for item_id, item in items.items()}
+ +    loans = storage.list_loans(member_id=member.id)
+ +    fees = {loan.id: late_fee(loan, items[loan.item_id], today) for loan in loans}
+ +    open_lines = [
+ +        OpenLine(loan.id, names[loan.item_id], loan.lent_on, loan.due_on, (loan.due_on - today).days, fees[loan.id])
+ +        for loan in loans
+ +        if loan.returned_on is None
+ +    ]
+ +    returned_lines = [
+ +        ReturnedLine(loan.id, names[loan.item_id], loan.lent_on, loan.returned_on, days_late(loan, today), fees[loan.id])
+ +        for loan in loans
+ +        if loan.returned_on is not None
+++=======
++     names = {item.id: item.name for item in storage.list_items()}
++     loans = storage.list_loans(member_id=member.id)
++     fees = {loan.id: late_fee(loan, today) for loan in loans}
++     open_lines = [
++         OpenLine(loan.id, names[loan.item_id], loan.taken, loan.due, (loan.due - today).days, fees[loan.id])
++         for loan in loans
++         if loan.returned is None
++     ]
++     returned_lines = [
++         ReturnedLine(loan.id, names[loan.item_id], loan.taken, loan.returned, days_late(loan, today), fees[loan.id])
++         for loan in loans
++         if loan.returned is not None
+++>>>>>>> origin/feature-b
+      ]
+      open_lines.sort(key=lambda line: (line.due, line.loan_id))
+      returned_lines.sort(key=lambda line: (-line.returned.toordinal(), line.loan_id))
+* Unmerged path toolshed/cli.py

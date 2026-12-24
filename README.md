@@ -4,7 +4,7 @@
 
 Two people's agents on one repository work blind: git shows the clash only when you merge. co-op is a Claude Code plugin that tries that merge first. Before your agent edits a file a teammate is changing, co-op tries the edit against their unfinished version, if they share it. If the two would clash, your agent sees their lines and puts its change where it fits, or builds on theirs.
 
-In the batch that 1.0 was released on, 15 of 15 merges were clean after `coop restack` (4 of 15 before it), against 0 of 27 without co-op: two Claude Code agents at a time, one building on the other in every run, three pairs of features made to clash, one small app, code sharing on ([details](#does-it-help)).
+In our last measurement, 15 of 15 merges were clean after `coop restack` (5 of 15 before it), against 0 of 27 without co-op: two Claude Code agents at a time, one building on the other in every run, three pairs of features made to clash, one small app, code sharing on ([details](#does-it-help)).
 
 **Were you given an invite?** Go straight to [Join](#2-join-everyone-in-your-repository): one prompt and one line to paste. **On your own?** [Try it alone](#try-it-alone).
 
@@ -69,7 +69,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 
 We measure it. A small React app gets three pairs of feature requests that clash on purpose, each pair in its own way. Each pair goes to two Claude Code agents at the same time, each in its own copy of the repository, and then git merges their two branches. Without co-op, the merge conflicts, and someone still has to fix it before the team has both features: a third agent does that, and its cost counts.
 
-Five runs of each pair with co-op and code sharing, December 21, 2026, and nine without co-op:
+Five runs of each pair with co-op and code sharing, December 24, 2026, and nine without co-op, December 20 and 21:
 
 | Pair | How the two features clash | Without co-op | With co-op |
 | --- | --- | --- | --- |
@@ -79,9 +79,9 @@ Five runs of each pair with co-op and code sharing, December 21, 2026, and nine 
 
 With co-op, one agent usually builds on the other's work. The merge counted is then the one after its owner runs `coop restack`: without that command, most of them would still conflict.
 
-Getting to a merge that builds and passes its tests costs about the same with co-op: from 5% less to 7% more, depending on the pair, than two agents without it plus the one that fixes their merge. It takes about as long too: from 27 seconds less to 25 seconds more. These are three pairs we made up, on one small app: your repository will differ.
+Getting to a merge that builds and passes its tests costs about the same with co-op: from 16% less to 6% more, depending on the pair, than two agents without it plus the one that fixes their merge. It takes about as long too: from 57 seconds less to 25 seconds more. These are three pairs we made up, on one small app: your repository will differ.
 
-The table is the batch that 1.0 was released on. The two batches before it that day had 14 clean merges out of 15 each, and each failure led to a fix. Later builds, up to 1.1, had single runs of these pairs, 11 of 12 clean. Since then tests check them, without agents.
+The batch that 1.0 was released on had 15 clean merges out of 15 too. The two batches before that one had 14 each, and each failure led to a fix. Single runs of later builds, up to 1.1, were clean 11 times out of 12.
 
 How it is measured, every number and every raw report: [bench/README.md](bench/README.md).
 
@@ -240,7 +240,7 @@ If the relay or co-op is down, every tool call goes through as if co-op were not
 
 ## Status
 
-This is co-op 1.4, tested end to end. Beyond the pairs above, it was [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and a TypeScript repository of over a thousand files. In one run with five agents, four of five branches merged without a conflict; the result was not built. Known limits are in the [open issues](https://github.com/LeoBernazzoli/co-op/issues) and **[the full guide](docs/guide.md)**, with everything else. Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
+This is co-op 1.4, tested end to end. Beyond the pairs above, it was [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and a TypeScript repository of over a thousand files. With five agents at once we made three runs: four of five branches merged without a conflict in the first two, and all five in the third, after corrections. Known limits are in the [open issues](https://github.com/LeoBernazzoli/co-op/issues) and **[the full guide](docs/guide.md)**, with everything else. Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

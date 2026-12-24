@@ -1,0 +1,14 @@
+.................................E....................................
+======================================================================
+ERROR: test_declares_segno_as_the_labels_extra (tests.test_labels.PyprojectTest.test_declares_segno_as_the_labels_extra)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<workspace>/integration/tests/test_labels.py", line 101, in test_declares_segno_as_the_labels_extra
+    self.assertEqual(project["optional-dependencies"], {"labels": ["segno>=1.6"]})
+                     ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+KeyError: 'optional-dependencies'
+
+----------------------------------------------------------------------
+Ran 70 tests in 0.082s
+
+FAILED (errors=1)
