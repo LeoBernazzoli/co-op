@@ -1,0 +1,91 @@
+diff --cc toolshed/cli/commands.py
+index 03948ab,0c50155..0000000
+--- a/toolshed/cli/commands.py
++++ b/toolshed/cli/commands.py
+@@@ -9,6 -9,7 +9,10 @@@ from wsgiref.simple_server import make_
+  from toolshed.http import create_app
+  from toolshed.money import format_cents
+  from toolshed.reports.overdue import overdue
+++<<<<<<< HEAD
+++=======
++ from toolshed.reports.statement import statement
+++>>>>>>> origin/feature-b
+  from toolshed.reports.usage import usage
+  from toolshed.seed import seed
+  from toolshed.services import CatalogService, LoanService, MemberService
+@@@ -38,7 -39,7 +42,11 @@@ def lend_command(args: argparse.Namespa
+  
+  
+  def return_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
+++<<<<<<< HEAD
+ +    loan, fee = LoanService(storage).give_back(args.loan, today, args.note)
+++=======
++     loan, fee = LoanService(storage).give_back(args.loan, today)
+++>>>>>>> origin/feature-b
+      print(f"{loan.id}  returned {loan.returned_on}, fee {format_cents(fee)}", file=out)
+  
+  
+@@@ -57,6 -58,21 +65,24 @@@ def usage_command(args: argparse.Namesp
+          print(f"{row.item}  {row.loans} loans, {row.days_out} days out", file=out)
+  
+  
+++<<<<<<< HEAD
+++=======
++ def statement_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
++     report = statement(storage, args.member, today)
++     print(f"{report.member.id}  {report.member.name}", file=out)
++     if not report.open and not report.returned:
++         print("No loans", file=out)
++         return
++     for line in report.open:
++         when = f"{-line.days_left} days late" if line.days_left < 0 else f"{line.days_left} days left"
++         print(f"{line.loan_id}  {line.item}  taken {line.lent_on}, due {line.due_on}, {when}, {format_cents(line.fee)}", file=out)
++     for line in report.returned:
++         print(f"{line.loan_id}  {line.item}  taken {line.lent_on}, returned {line.returned_on}, {line.days_late} days late, {format_cents(line.fee)}", file=out)
++     totals = report.totals
++     print(f"{totals.open} open, {totals.late} late, {format_cents(totals.fees)} in fees", file=out)
++ 
++ 
+++>>>>>>> origin/feature-b
+  def serve_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
+      make_server("127.0.0.1", args.port, create_app(storage)).serve_forever()
+  
+@@@ -70,6 -86,7 +96,10 @@@ COMMANDS: dict[str, Command] = 
+      "renew": renew_command,
+      "overdue": overdue_command,
+      "usage": usage_command,
+++<<<<<<< HEAD
+++=======
++     "statement": statement_command,
+++>>>>>>> origin/feature-b
+      "serve": serve_command,
+  }
+  
+diff --cc toolshed/cli/parser.py
+index 9db0807,a98fa09..0000000
+--- a/toolshed/cli/parser.py
++++ b/toolshed/cli/parser.py
+@@@ -26,7 -26,6 +26,10 @@@ def build_parser() -> argparse.Argument
+  
+      give_back = commands.add_parser("return", help="take an item back")
+      give_back.add_argument("loan")
+++<<<<<<< HEAD
+ +    give_back.add_argument("--note", default="", help='what to write down about the return, e.g. "no charger"')
+++=======
+++>>>>>>> origin/feature-b
+  
+      renew = commands.add_parser("renew", help="extend a loan")
+      renew.add_argument("loan")
+@@@ -34,6 -33,9 +37,12 @@@
+      commands.add_parser("overdue", help="list the loans past their due date")
+      commands.add_parser("usage", help="list how much each item is used")
+  
+++<<<<<<< HEAD
+++=======
++     member_statement = commands.add_parser("statement", help="list what a member has borrowed and what they owe")
++     member_statement.add_argument("member")
++ 
+++>>>>>>> origin/feature-b
+      serve = commands.add_parser("serve", help="run the JSON API")
+      serve.add_argument("--port", type=int, default=8000)
+      return parser

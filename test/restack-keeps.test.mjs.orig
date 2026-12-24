@@ -1,0 +1,108 @@
+// What `coop restack` keeps of each side when versions of a file were taken one after the other, undone by git, or taken
+// back on purpose (#200, #212). Where it cannot know, it names the file: nothing goes without a word.
+// In four files, so that CI can run them on different machines: a new test goes into the shortest.
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { git } from './helpers.mjs';
+import { A, ADDS, all, BOB, LATER, MAIN, named, R, REWRITES, swap, V1, world } from './restack-keeps.mjs';
+
+for (const between of ['nothing', 'a stash, a merge of main and its pop', 'an unstage, a commit and a merge of main']) {
+  for (const first of ['bob', 'alice']) {
+    test(`a line changed back in an edit of its own is named, whatever git did around it: ${between}, ${first} lands first`, async (t) => {
+      const w = await world(t);
+      const { alice, bob } = w;
+      for (const file of [A, R]) await w.change(alice, file, V1);
+      await w.adopt(bob, '--all', '--from', 'alice');
+      for (const file of [A, R]) await w.change(bob, file, BOB);
+      await w.commit(bob);
+      await w.change(alice, A, ADDS);
+      await w.change(alice, R, REWRITES);
+      await w.adopt(bob, '--all', '--from', 'alice');
+      const main = async () => {
+        for (const file of [A, R]) writeFileSync(join(w.seed, file), swap('m23()', 'z23()')(w.read({ clone: w.seed }, file)));
+        await git(w.seed, 'commit', '-qam', 'main');
+        await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+        await git(bob.clone, 'fetch', '-q');
+      };
+      const takesOut = async () => {
+        await w.change(bob, A, swap('a10new()\n', ''));
+        await w.change(bob, R, swap('a10w()', 'm10()'));
+        await bob.who();
+        for (const file of [A, R]) await w.change(bob, file, LATER);
+      };
+      if (between === 'nothing') await takesOut();
+      else {
+        await main();
+        if (between.startsWith('an')) {
+          await takesOut();
+          await git(bob.clone, 'add', '-A');
+          await git(bob.clone, 'reset', '-q');
+          await w.commit(bob);
+        } else await git(bob.clone, 'stash', '-q');
+        await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+        if (between.startsWith('a stash')) {
+          await git(bob.clone, 'stash', 'pop', '-q');
+          await takesOut();
+        }
+      }
+      for (const dev of [alice, bob]) await dev.who();
+      const [one, other] = first === 'bob' ? [bob, alice] : [alice, bob];
+      await w.lands(one, other);
+      const result = await w.restack(other);
+      assert.equal(result.status, 'done', JSON.stringify(result));
+      assert.deepEqual([...new Set(result.undone.map((file) => file.path))].sort(), [A, R], JSON.stringify(result));
+    });
+  }
+}
+
+test('a line of a teammate rewritten after a stash, a merge of main and its pop: it merges, and is named', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.change(alice, A, V1);
+  await w.adopt(bob, A, '--from', 'alice');
+  await w.commit(bob);
+  await w.change(alice, A, ADDS);
+  await w.adopt(bob, A, '--from', 'alice');
+  writeFileSync(join(w.seed, A), swap('m23()', 'z23()')(MAIN));
+  await git(w.seed, 'commit', '-qam', 'main');
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+  await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'stash', '-q');
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  await git(bob.clone, 'stash', 'pop', '-q');
+  await w.change(bob, A, swap('a10new()', 'b10new()'));
+  await w.lands(alice, bob);
+  const result = await w.restack(bob);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(bob, A), all(V1, ADDS, swap('a10new()', 'b10new()'), swap('m23()', 'z23()'))(MAIN));
+  assert.deepEqual(named(result, false), [A]);
+});
+
+test('a teammate took out the only line he had taken and merged: his author is told how to keep it out, and that does', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  for (const file of [A, R]) await w.change(alice, file, REWRITES);
+  await w.commit(alice);
+  await w.adopt(bob, '--all', '--from', 'alice');
+  for (const file of [A, R]) await w.change(bob, file, all(swap('a10w()', 'm10()'), BOB));
+  await w.lands(bob, alice);
+  const { stderr } = await alice.coop('restack');
+  assert.match(stderr, /src\/adds\.ts: origin\/main has changed it since .* coop restack --landed bob\./);
+  assert.equal((await alice.coop('restack', '--landed', 'bob')).code, 0);
+  for (const file of [A, R]) assert.equal(w.read(alice, file), BOB(MAIN));
+});
+
+test('a file of two is merged by a teammate without the line he had taken: it is named', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.change(alice, A, V1);
+  await w.change(alice, R, REWRITES);
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.change(bob, R, all(swap('a10w()', 'm10()'), BOB));
+  await w.lands(bob, alice);
+  const result = await w.restack(alice);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.deepEqual(result.undone, [{ path: R, user: 'bob', kept: true, yours: true }]);
+});

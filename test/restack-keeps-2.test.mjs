@@ -1,0 +1,147 @@
+// What `coop restack` keeps of each side when versions of a file were taken one after the other, undone by git, or taken
+// back on purpose (#200, #212). Where it cannot know, it names the file: nothing goes without a word.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { lostInMerge, tookOut } from '../packages/daemon/src/stack.ts';
+import { git } from './helpers.mjs';
+import { A, ADDS, all, BOB, LATER, MAIN, N, R, REWRITES, squash, swap, text, V1, world } from './restack-keeps.mjs';
+import { FLOW } from './three.mjs';
+
+test('an earlier pull request of the same branch is on main: the commits after it are not taken out, on either side', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.change(alice, A, V1);
+  await w.commit(alice);
+  await w.land(alice);
+  await w.change(alice, A, swap('m20()\n', 'm20()\na20()\n'));
+  await w.write(alice, N, text(['n1()', 'n2()']));
+  await w.commit(alice);
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.change(bob, FLOW, (file) => `// bob\n${file}`);
+  await w.commit(bob);
+  for (const dev of [alice, bob]) {
+    const result = await w.restack(dev);
+    assert.equal(result.status, 'done', `${dev.name}: ${JSON.stringify(result)}`);
+    assert.match(w.read(dev, A), /a3\(\)[^]*a20\(\)/, dev.name);
+    assert.equal(w.read(dev, N), text(['n1()', 'n2()']), dev.name);
+  }
+  assert.deepEqual(await w.own(bob), ['+// bob']);
+});
+
+test('built on the second of two commits, one line of it rewritten, and merged first: the rewritten line stays', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.change(alice, A, V1);
+  await w.commit(alice);
+  await w.change(alice, A, REWRITES);
+  await w.commit(alice);
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.change(bob, A, swap('a10w()', 'b10()'));
+  await w.lands(bob, alice);
+  const result = await w.restack(alice);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(alice, A), all(V1, REWRITES, swap('a10w()', 'b10()'))(MAIN));
+  assert.deepEqual(result.undone, [], 'an ordinary restack names nothing');
+});
+
+test('a merge that drops lines says so only when nothing shows that they were rewritten or built on', async () => {
+  const fork = text(['one()', 'two()', 'three()', 'four()']);
+  const first = text(['ONE()', 'two()', 'three()', 'four()']);
+  const second = text(['ONE()', 'two()', 'three()', 'added()', 'four()']);
+  const lost = (other, hunks) => lostInMerge(fork, first, second, second, other, other, async () => `--- a\n+++ b\n${hunks.map((hunk) => `@@ -1 +1 @@\n${hunk}\n`).join('')}`);
+  assert.deepEqual(await lost(first, ['-added()']), ['added()']);
+  assert.deepEqual(await lost(first.replace('four()', 'FOUR()'), ['-added()\n-four()\n+FOUR()']), ['added()'], 'the line next to it was rewritten, not this one');
+  assert.deepEqual(await lost(second.replace('added()', 'added(more)'), ['-added()\n+added(more)']), []);
+  assert.deepEqual(await lost(second, []), []);
+});
+
+test('a conflict in a file that may be on main in another shape names the command for it first', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.change(alice, A, swap('m10()', 'limit(1000)'));
+  await w.change(alice, R, V1);
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.change(bob, A, LATER);
+  await w.change(alice, A, swap('limit(1000)', 'limit(2500)'));
+  await w.lands(alice, bob);
+  const refused = await bob.coop('restack');
+  assert.equal(refused.code, 1, refused.stdout);
+  assert.match(refused.stderr, /src\/adds\.ts: 1 conflict\nNothing was changed\.\nIf all of alice's branch is on origin\/main, in another shape, first try coop restack --landed alice\.\nThese are places/);
+  assert.equal((await w.restack(bob, '--landed', 'alice')).status, 'done');
+  assert.equal(w.read(bob, A), all(swap('m10()', 'limit(2500)'), LATER)(MAIN));
+});
+
+test('who rewrites all that a teammate added is built on it, also after a new branch or a reset', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.write(alice, N, 'n1()\n');
+  await w.adopt(bob, N, '--from', 'alice');
+  await git(bob.clone, 'checkout', '-q', '-b', 'feat/other');
+  await w.write(bob, N, 'n1(more)\n');
+  assert.deepEqual(await w.stack(bob), { alice: [N] });
+  await w.change(alice, A, ADDS);
+  await w.adopt(bob, A, '--from', 'alice');
+  await git(bob.clone, 'checkout', '-q', '-b', 'feat/third');
+  await w.change(bob, A, swap('a10new()', 'b10new()'));
+  assert.deepEqual(Object.values(await w.stack(bob)).flat().sort(), [A, N]);
+  await git(bob.clone, 'reset', '-q');
+  await w.write(bob, N, 'n1(evenMore)\n');
+  assert.deepEqual(await w.stack(bob), { alice: [A, N] });
+});
+
+test('a branch made again from main has nothing of what was committed on the old one: it comes with main', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.change(alice, A, ADDS);
+  await w.write(alice, N, 'n1()\n');
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.commit(bob);
+  await git(bob.clone, 'checkout', '-q', '--detach');
+  await git(bob.clone, 'branch', '-qD', 'feat/bob');
+  await git(bob.clone, 'checkout', '-q', '-b', 'feat/bob', 'origin/main');
+  await w.change(bob, A, LATER);
+  await w.lands(alice, bob);
+  assert.equal((await w.restack(bob)).status, 'done');
+  assert.equal(w.read(bob, A), all(ADDS, LATER)(MAIN));
+  assert.equal(w.read(bob, N), 'n1()\n');
+});
+
+test('who took a version out: git, a reset that may have, or a commit without it', () => {
+  const by = (...moves) => tookOut([{ what: '', text: 'old' }, ...moves.map(([what, text]) => ({ what, text }))], (text) => /new/.test(text))?.by ?? null;
+  assert.equal(by(['commit: b', 'new'], ['commit (amend): b', 'old, later']), 'hand');
+  assert.equal(by(['commit: b', 'new'], ['commit: c', 'old, later'], ['reset: moving to main', 'old']), 'hand', 'squashed');
+  assert.equal(by(['commit: b', 'new'], ['checkout: moving from x to y', 'old'], ['checkout: moving from y to x', 'new']), null);
+  assert.equal(by(['commit: b', 'new'], ['branch: Reset to origin/main', 'old'], ['checkout: moving from x to x', 'old']), 'git');
+  assert.equal(by(['checkout: moving from x to y', 'older']), null, 'taken along');
+  assert.equal(by(['reset: moving to HEAD', 'old'], ['commit: b', 'old, later']), 'reset');
+  assert.equal(by(['commit: b', 'new'], ['reset: moving to HEAD~1', 'old'], ['cherry-pick: c', 'old, later']), 'reset', 'the stash may have come back in between');
+  assert.equal(by(['commit: b', 'old, later'], ['reset: moving to HEAD', 'old, later']), null, 'rewritten before it was committed');
+  assert.equal(by(['commit: other files', 'old'], ['reset: moving to HEAD', 'old']), 'reset');
+});
+for (const how of ['amended', 'squashed', 'uncommitted']) {
+  for (const first of ['bob', 'alice']) {
+    test(`a line changed back on purpose, ${how}, never comes back without a word: ${first} lands first`, async (t) => {
+      const w = await world(t);
+      const { alice, bob } = w;
+      for (const file of [A, R]) await w.change(alice, file, V1);
+      await w.adopt(bob, '--all', '--from', 'alice');
+      for (const file of [A, R]) await w.change(bob, file, BOB);
+      await w.commit(bob);
+      await w.change(alice, A, ADDS);
+      await w.change(alice, R, REWRITES);
+      await w.adopt(bob, '--all', '--from', 'alice');
+      if (how !== 'uncommitted') await w.commit(bob);
+      await w.change(bob, A, all(swap('a10new()\n', ''), LATER));
+      await w.change(bob, R, all(swap('a10w()', 'm10()'), LATER));
+      await squash(bob, how);
+      for (const dev of [alice, bob]) await dev.who();
+      const [one, other] = first === 'bob' ? [bob, alice] : [alice, bob];
+      await w.lands(one, other);
+      const result = await w.restack(other);
+      assert.equal(result.status, 'done', JSON.stringify(result));
+      assert.deepEqual([...new Set(result.undone.map((file) => file.path))].sort(), [A, R], JSON.stringify(result));
+      assert.doesNotMatch(w.read(other, A), /a10new/);
+      if (first === 'bob') assert.equal(w.read(other, R), all(V1, BOB, LATER)(MAIN));
+    });
+  }
+}

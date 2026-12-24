@@ -158,3 +158,16 @@ test('failure to save the snapshot aligned to main restores both previous versio
   assert.equal(restarted.snapshot(before[0].hash), first.snapshot);
   assert.equal(restarted.snapshot(before[0].baseHash), first.onFork);
 });
+
+test('a snapshot cut short on disk is no version at all, and is written again when it is taken again', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-stack-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const stack = new Stack({ root, gitDir: join(root, '.git') }, () => {});
+  const take = () => stack.adopt('main', 'client-bob', 'bob', '', [{ path: 'flow.ts', text: flow, snapshot: flow, onFork: flow, added: true }]);
+  take();
+  const hash = snapshotHash(flow);
+  writeFileSync(stack.snapshotPath(hash), flow.slice(0, -5));
+  assert.equal(stack.snapshot(hash), null);
+  take();
+  assert.equal(stack.snapshot(hash), flow);
+});

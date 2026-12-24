@@ -76,6 +76,8 @@ With co-op, one agent usually builds on the other's work. The merge counted is t
 
 Getting to a merge that builds and passes its tests costs about the same with co-op: from 5% less to 7% more, depending on the pair, than two agents without it plus the one that fixes their merge. It takes about as long too: from 27 seconds less to 25 seconds more. These are three pairs we made up, on one small app: your repository will differ.
 
+The table is the batch that 1.0 was released on. The two batches before it that day had 14 clean merges out of 15 each, and each failure led to a fix. Later builds, up to 1.1, had single runs of these pairs, 11 of 12 clean. Since then tests check them, without agents.
+
 How it is measured, every number and every raw report: [bench/README.md](bench/README.md).
 
 ## Set it up
@@ -231,7 +233,7 @@ If the relay or co-op is down, every tool call goes through as if co-op were not
 
 ## Status
 
-This is co-op 1.4. It is tested end to end, and 1.0 was released once every benchmark run in a fresh batch, 15 out of 15, ended in a clean merge at no more than 15% extra cost. Since then it has also been [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and on a TypeScript repository of over a thousand files. Every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues). Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
+This is co-op 1.4. It is tested end to end, and 1.0 was released once all 15 benchmark runs of a fresh batch ended in a clean merge, at an average cost in each pair no more than 15% above working without it. Since then it has also been [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and on a TypeScript repository of over a thousand files. Known limits are in the [guide](docs/guide.md), next to what they concern, and in the [open issues](https://github.com/LeoBernazzoli/co-op/issues). Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Everything else, from every setting to the security model: **[the full guide](docs/guide.md)**.
 
