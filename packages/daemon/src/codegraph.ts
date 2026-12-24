@@ -636,6 +636,8 @@ export class LocalGraph {
             if (!one || one.broken || one.namedExports?.has('*') || one.symbols.some((symbol) => symbol.name === name)) return true;
             return one.imports.some((item) => item.local === name && (item.imported === '*' || depth > 5 || stands(found, item.from, item.imported, depth + 1)));
           }
+          // Only a crate's root, by this checkout's Cargo.toml, leads to a file that is gone: the crate may have moved.
+          if (found) return true;
           // A path that never led anywhere here is of another crate, or of a module that a macro declares.
           if (!this.graph.resolve(at, from, before)) return true;
           const cut = from.lastIndexOf('::');
@@ -686,6 +688,8 @@ export class LocalGraph {
     const [type, last] = [rootSymbol(name), name.slice(name.lastIndexOf('.') + 1)];
     const has = (one: FileInfo, name: string) => one.symbols.some((symbol) => symbol.name === name);
     if (type === name) return uses.some((item) => item.imported === name && !stands(item));
+    // `type Level = Stock<u32>`: its members are those of the other.
+    if (versions.some(({ one }) => one.symbols.some((symbol) => symbol.name === type && symbol.kind === 'type'))) return false;
     if (TRAIT_NAMES.has(last) || !versions.some(({ file, one }) => file === source && has(one, type))) return false;
     if (versions.some(({ one }) => has(one, name) || has(one, `${type}.deref`) || one.open?.includes(type) || one.symbols.some((owner) => owner.kind === 'interface' && has(one, `${owner.name}.${last}`)))) return false;
     // A trait gives more functions than an `impl` of it writes: those of one of this repository are known by name, of another (`Iterator`) not.

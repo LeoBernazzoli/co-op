@@ -68,6 +68,12 @@ export function extractTypes(root: Node, language: 'java' | 'c_sharp', check?: '
     for (const node of named(body)) {
       if (TYPES[node.type]) declare(node, owner, space);
       else if (AROUND.has(node.type)) members(node, owner, space);
+      else if (node.type === 'extension_declaration') {
+        // `extension(Level l) { ... }`, from C# 14.
+        const inner = named(node).find((child) => child.type === 'extension_body') ?? null;
+        (info.extensions ??= []).push(...named(inner).flatMap((child) => child.childForFieldName('name')?.text ?? []));
+        members(inner, owner, space);
+      }
       const kind = MEMBERS[node.type];
       if (!kind) continue;
       if (!java && node.type === 'method_declaration' && /^\(\s*(\[[^\]]*\]\s*)?this\s/.test(node.childForFieldName('parameters')?.text ?? '')) (info.extensions ??= []).push(node.childForFieldName('name')?.text ?? '');
@@ -219,9 +225,12 @@ function formsOf(root: Node, java: boolean, needs: Map<string, string[] | null>)
       const own = child.childForFieldName('name')?.text ?? '';
       const list = child.childForFieldName('parameters') ?? named(child).find((part) => part.type === 'parameter_list');
       const type = TYPES[child.type] !== undefined;
+      const maker = `${owner}${own}.${own}`;
+      // `Result<T>` beside `Result` has the same name here.
+      const makers = found.get(maker)?.length;
       if (list && own && (type || child.type === 'method_declaration' || child.type === 'constructor_declaration') && child.type !== 'delegate_declaration') {
         // A record, or a class with its constructor in the first line.
-        const name = type ? `${owner}${own}.${own}` : `${owner}${own}`;
+        const name = type ? maker : `${owner}${own}`;
         const params: string[] = [];
         let min = 0;
         let max = 0;
@@ -243,8 +252,14 @@ function formsOf(root: Node, java: boolean, needs: Map<string, string[] | null>)
         const direct = membersOf(child, java).filter(({ node }) => node.parent?.type.startsWith('preproc_') !== true && isNeeded(node, child.type === 'interface_declaration', java));
         needs.set(`${owner}${own}`, needs.has(`${owner}${own}`) ? null : direct.map(({ label }) => label));
         visit(child.childForFieldName('body') ?? child, `${owner}${own}.`);
-        const maker = `${owner}${own}.${own}`;
-        if (/^(class|record|struct)_declaration$/.test(child.type) && (!found.has(maker) || child.type === 'struct_declaration')) add(maker, { params: [], min: 0, max: 0, made: true });
+        // A record gives `total()` for each of its parts.
+        if (java && child.type === 'record_declaration') {
+          for (const part of named(list)) {
+            const name = `${owner}${own}.${(part.childForFieldName('name') ?? named(part).at(-1)?.childForFieldName('name'))?.text}`;
+            if (!found.get(name)?.some((form) => form.max === 0)) add(name, { params: [], min: 0, max: 0 });
+          }
+        }
+        if (/^(class|record|struct)_declaration$/.test(child.type) && (found.get(maker)?.length === makers || child.type === 'struct_declaration')) add(maker, { params: [], min: 0, max: 0, made: true });
       } else if (AROUND.has(child.type) || child.type.endsWith('namespace_declaration')) visit(child, owner);
     }
   };
