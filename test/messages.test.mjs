@@ -154,7 +154,7 @@ test('a teammate who changes many files that were taken from them is one line, w
 
 test('the one whose work is taken file after file is told in full once, and again when the order of the merge changes', async (t) => {
   const { alice, bob, carol, sees } = await team(t, Object.fromEntries(['a', 'b', 'c', 'd'].map((name) => [`src/${name}.ts`, CART])), ['alice', 'bob', 'carol']);
-  const full = (path) => new RegExp(`alice now builds on your unmerged version of src/${path}\\.ts: their branch contains.*Your branch is the one to merge first`);
+  const full = (path) => new RegExp(`alice now builds on your unmerged version of src/${path}\\.ts: their branch contains.*Your branch is merged before alice's \\(then they run coop restack\\).*That is about alice only: a stop about another teammate's work still counts, and you can still build on another teammate`);
   await bob.said();
   const give = async (path) => {
     await bob.put({ [path]: CART.replace('sum = 0', 'sum = 1') });
@@ -171,7 +171,7 @@ test('the one whose work is taken file after file is told in full once, and agai
   await carol.put({ 'src/c.ts': CART.replace('sum = 0', 'sum = 3') });
   await sees(bob, 'src/c.ts', true, carol);
   await bob.adopt('src/c.ts', '--from', 'carol');
-  assert.match(await give('src/d.ts'), /unmerged version of src\/d\.ts: their branch contains.*merged before theirs, and after the one it is built on/);
+  assert.match(await give('src/d.ts'), /unmerged version of src\/d\.ts: their branch contains.*merged before alice's, and after the one it is built on/);
 });
 
 test('coop adopt, run again, names what is new and counts the rest', async (t) => {
