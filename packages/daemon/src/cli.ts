@@ -20,6 +20,7 @@ import {
   type GraphReport,
   type HookInput,
   type HookOutput,
+  type Link,
   type ListedDecision,
   type MergeCheckReport,
   type OwnDiff,
@@ -56,6 +57,7 @@ Build on a teammate's unmerged work (only from those who switched code sharing o
   coop merge-check [file] [--from <user>]
                                     A trial merge of your changed files with theirs: where the two
                                     would conflict today, with both sides of each conflict
+  --from <user>:<branch>            The same commands and coop adopt, when <user> has several checkouts
 
 When both changes rewrite the same lines (one signature, markup one re-indents), build yours on theirs:
   coop adopt <file>... --from <user> [--no-deps]
@@ -273,10 +275,10 @@ async function board(): Promise<BoardReport> {
 const agentHere = (): string =>
   process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? 'Codex' : process.env.CURSOR_AGENT ? 'Cursor' : process.env.COPILOT_CLI ? 'Copilot' : process.env.OPENCODE ? 'OpenCode' : process.env.ANTIGRAVITY_AGENT ? 'Antigravity' : 'Claude Code');
 
-const forkOf = (r: BoardReport): Promise<string | null> => forkNote(findRepo(process.cwd())?.root ?? '.', r.key);
+const forkOf = (r: Link): Promise<string | null> => forkNote(findRepo(process.cwd())?.root ?? '.', r.key);
 
 /** `fork`: the `fork:` line, when the caller shows it below this one. */
-async function connection(r: BoardReport, fork?: string | null): Promise<string> {
+async function connection(r: Link, fork?: string | null): Promise<string> {
   if (r.connected) return `connected to ${r.server}`;
   const agent = agentHere();
   const set = agent === 'Claude Code' ? 'it with /plugin configure coop@coop' : 'team_token in ~/.coop/config.json';
@@ -398,6 +400,7 @@ async function msg(args: string[]): Promise<void> {
   const [action, ...rest] = args;
   if (action === 'inbox') {
     const r = await board();
+    if (!r.connected) console.log(`coop: ${await connection(r)}`);
     if (r.notes.length === 0) {
       console.log('No notes.');
       return;
@@ -462,6 +465,7 @@ async function listDecisions(args: string[]): Promise<void> {
     console.log(JSON.stringify(r));
     return;
   }
+  if (!r.connected) console.log(`coop: ${await connection(r)}`);
   if (r.error) throw new Error(r.error);
   if (r.decisions.length === 0) {
     console.log(r.node ? `No decisions recorded about ${r.node}.` : 'No decisions recorded in this repository.');
@@ -556,12 +560,13 @@ async function graph(args: string[]): Promise<void> {
   const deadline = Date.now() + GRAPH_WAIT_MS;
   for (let r = await ask(); (r.loading || r.indexing) && Date.now() < deadline; r = await ask()) await new Promise((done) => setTimeout(done, 150));
   // Lights as they are now, named by declaration.
-  await request(daemon, 'POST', '/rescan', undefined, 20_000);
+  const now = await request<BoardReport>(daemon, 'POST', '/rescan', undefined, 20_000);
   const report = await ask();
   if (json) {
     console.log(JSON.stringify(report));
     return;
   }
+  if (!now.connected) console.log(`coop: ${await connection(now)}`);
   if (!report.available) {
     console.log(`coop: the code graph is ${report.loading ? 'still loading' : 'not available in this checkout (see the daemon log, or COOP_GRAPH)'}; lights work per file.`);
     return;
@@ -595,11 +600,13 @@ async function show(args: string[]): Promise<void> {
 async function mergeCheck(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from'], ['--json']);
   const json = flags.has('--json');
-  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: await nodeHere(rest[0] ?? ''), from: flags.get('--from') ?? '' }, 30_000);
+  const r = await request<MergeCheckReport>(await daemonHere(), 'POST', '/merge-check', { path: await nodeHere(rest[0] ?? ''), from: flags.get('--from') ?? '' }, 90_000);
   if (json) {
     console.log(JSON.stringify(r));
+    if (r.error) process.exitCode = 1;
     return;
   }
+  if (r.error) throw new Error(r.error);
   if (r.files.length === 0) {
     console.log(`coop: nothing to try: ${r.note ?? 'no file is changed on both sides'}.`);
     return;
@@ -625,7 +632,7 @@ async function mergeCheck(args: string[]): Promise<void> {
       });
     }
   }
-  if (r.left) lines.push('', `${r.left} more not tried: name a file (coop merge-check <file>), or a teammate (--from <user>).`);
+  if (r.left) lines.push(`and ${r.left} more merge cleanly`);
   if (conflicting) lines.push('', `${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   console.log(lines.join('\n'));
 }

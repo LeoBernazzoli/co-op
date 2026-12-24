@@ -1094,7 +1094,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+cdebf359ed" : "dev";
+var BUILD = true ? "1.4.1+fc32a10044" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2681,7 +2681,9 @@ function ago(ms) {
   const hours = Math.round(minutes / 60);
   return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`;
 }
-var shellName = (user) => /^[A-Za-z0-9_.@-]+$/.test(user) ? user : `'${user.replace(/'/g, "")}'`;
+var shellQuoted = (word, plain2) => plain2.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
+var shellName = (user) => shellQuoted(user, /^[A-Za-z0-9_.@:/-]+$/);
+var fromName = (peer) => peer.as ?? peer.user;
 function describe(hit, now, session, stop2 = false) {
   const { peer, light } = hit;
   const told = `task|${peer.clientId}|${peer.what}`;
@@ -2699,12 +2701,12 @@ function who(peer, light, now) {
   const when = light.touchedAt > 0 ? `, edited ${ago(now - light.touchedAt)} ago` : "";
   return `${peer.user} (branch ${peer.branch || "unknown"}${when}${peer.online ? "" : ", offline now"})`;
 }
-var shellPath = (path) => /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+#-]*$/.test(path) ? path : `'${path.replace(/'/g, `'\\''`)}'`;
+var shellPath = (path) => shellQuoted(path, /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+#-]*$/);
 function seeTheirs(path, targets, hit) {
   if (!hit.peer.code || !hit.peer.online || hit.light.kind !== "edit") return null;
   const theirs = hit.light.symbols ?? [];
   const symbol = targets?.find((target) => target !== TOP_LEVEL && theirs.some((name) => symbolsOverlap(target, name)));
-  return `coop show ${shellPath(symbol ? `${path}#${symbol}` : path)} --from ${shellName(hit.peer.user)}`;
+  return `coop show ${shellPath(symbol ? `${path}#${symbol}` : path)} --from ${shellName(fromName(hit.peer))}`;
 }
 var MAX_CODE_LINES = 14;
 function codeLines(lines, max = MAX_CODE_LINES) {
@@ -2756,18 +2758,18 @@ function gateEdit(session, path, hits, now, targets = null, {
       const place = forecast(gone)?.movedTo;
       return {
         deny: `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; their branch has ${safeName(place)}` : ""}. A change to it here conflicts at merge time, however it is written.
-` + (adoptable.has(peer.clientId) ? buildOnRestructure(peer.user) : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.`) + `
+` + (adoptable.has(peer.clientId) ? buildOnRestructure(fromName(peer)) : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.`) + `
 If this edit is still needed as it is, retry it: it will go through and they will be notified.`,
         overlapWith: []
       };
     }
     const kept = measured.find((hit) => forecast(hit)?.deletes);
     if (kept) {
-      const { user } = kept.peer;
+      const from = fromName(kept.peer);
       return {
         deny: `coop: stop before deleting or moving ${path}. It is changed in a teammate's unmerged work, which makes this a conflict at merge time:
 - ${describe(kept, now, session, true)}
-` + (adoptable.has(kept.peer.clientId) ? `To keep both, run \`${adoptAll(user)}\` first, then delete or move it and make what they changed (coop show ${shellPath(path)} --from ${shellName(user)} --diff) where that code lives now in your files. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.` : `Leave the file where it is, or tell your user about the overlap.`) + `
+` + (adoptable.has(kept.peer.clientId) ? `To keep both, run \`${adoptAll(from)}\` first, then delete or move it and make what they changed (coop show ${shellPath(path)} --from ${shellName(from)} --diff) where that code lives now in your files. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.` : `Leave the file where it is, or tell your user about the overlap.`) + `
 If it still has to go as it is, retry it: it will go through and they will be notified.`,
         overlapWith: []
       };
@@ -2792,7 +2794,7 @@ ${who3}
       const again = session.seen.has(told2);
       session.seen.add(told2);
       return {
-        deny: head + (again ? `Same lines again, and the same way out: ${adoptAll(onTop.peer.user)}, then write this edit inside their lines.` : buildOnTop(onTop.peer.user)) + `
+        deny: head + (again ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer))) + `
 Only if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.`,
         overlapWith: []
       };
@@ -2801,7 +2803,7 @@ Only if you cannot build on their version, retry this edit: it goes through, the
     if (hint) session.seen.add(`tight|${pair(hint)}`);
     return {
       deny: head + `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.` + (see2.length ? ` Their version: ${see2.join(" ; ")}` : "") + (hint ? `
-${buildOnTopHint(hint.peer.user)}` : "") + `
+${buildOnTopHint(fromName(hint.peer))}` : "") + `
 If this edit is still needed as it is, retry it: it will go through and they will be notified.`,
       overlapWith: []
     };
@@ -2851,7 +2853,7 @@ function noteClashes(session, clashes) {
     for (const name of fresh) session.seen.add(`twice|${peer.clientId}|${source}#${name}`);
     const [it, user] = [fresh.length === 1 ? "it" : "them", peer.user];
     lines.push(
-      `coop: ${path} adds ${nameList(fresh)}, and ${user}'s unmerged ${source === path ? "version of it adds" : `${source} adds`} ${it} too${source === path ? ", at another place" : ", in the same package"}. git will merge the two without a conflict, with ${it} declared twice, and the result will not build. See theirs: ${seeName(source, fresh[0], user)}. Give yours another name now` + (adoptable ? `, or, if theirs does what you need, leave yours out and build on theirs: \`${adoptAll(user)}\`.` : `, or settle with ${user} who leaves it out (coop msg send ${shellName(user)} "...").`) + (source === path ? " An import goes on the same line as theirs instead." : "")
+      `coop: ${path} adds ${nameList(fresh)}, and ${user}'s unmerged ${source === path ? "version of it adds" : `${source} adds`} ${it} too${source === path ? ", at another place" : ", in the same package"}. git will merge the two without a conflict, with ${it} declared twice, and the result will not build. See theirs: ${seeName(source, fresh[0], fromName(peer))}. Give yours another name now` + (adoptable ? `, or, if theirs does what you need, leave yours out and build on theirs: \`${adoptAll(fromName(peer))}\`.` : `, or settle with ${user} who leaves it out (coop msg send ${shellName(user)} "...").`) + (source === path ? " An import goes on the same line as theirs instead." : "")
     );
   }
   return lines.join("\n") || void 0;
@@ -2880,13 +2882,13 @@ function noteImports(session, hits) {
   const lines = [];
   for (const { peer, reasons, source, adoptable } of groups.values()) {
     const told = `import-how|${peer.clientId}`;
-    const take = `coop adopt --all --from ${shellName(peer.user)}`;
+    const take = `coop adopt --all --from ${shellName(fromName(peer))}`;
     let how;
     if (session.seen.has(told)) how = adoptable ? `Same way out: their names, then \`${take}\`.` : `Same as before: settle it with ${peer.user}.`;
     else if (adoptable) {
-      how = `git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff). When the rest of your change is done, run \`${take}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Their branch is then merged before yours; the command says what to tell your user.`;
+      how = `git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff). When the rest of your change is done, run \`${take}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Their branch is then merged before yours; the command says what to tell your user.`;
     } else {
-      how = `git will merge the two branches without a conflict, and the result will not build. Their names: coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff. Tell your user which branch has to follow the other's names, and settle it with ${peer.user} (coop msg send ${shellName(peer.user)} "...").`;
+      how = `git will merge the two branches without a conflict, and the result will not build. Their names: coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff. Tell your user which branch has to follow the other's names, and settle it with ${peer.user} (coop msg send ${shellName(peer.user)} "...").`;
     }
     session.seen.add(told);
     lines.push(`coop: ${reasons.join(" ")} ${how}`);
@@ -2908,7 +2910,7 @@ function holdImports(session, hits) {
     session.seen.add(`import-stop|${peer.clientId}`);
     session.seen.add(`import-how|${peer.clientId}`);
     lines.push(
-      `coop: you are about to finish, and ${reasons.join(" ")} git will merge the two branches without a conflict, and the result will not build. Do not stop to ask or leave this to your user: finish your user's task in a way that merges. Write your code against their names (coop show ${shellPath(source)} --from ${shellName(peer.user)} --diff), then run \`coop adopt --all --from ${shellName(peer.user)}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`
+      `coop: you are about to finish, and ${reasons.join(" ")} git will merge the two branches without a conflict, and the result will not build. Do not stop to ask or leave this to your user: finish your user's task in a way that merges. Write your code against their names (coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff), then run \`coop adopt --all --from ${shellName(fromName(peer))}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`
     );
   }
   return lines.join("\n") || void 0;
@@ -2930,7 +2932,7 @@ function holdAbove(session, hits, unfit = []) {
   const lines = [];
   for (const { peer, names, unfit: files } of groups.values()) {
     session.seen.add(`above-stop|${peer.clientId}`);
-    const from = `--from ${shellName(peer.user)}`;
+    const from = `--from ${shellName(fromName(peer))}`;
     const paths = (whole) => files.filter((file) => file.whole === whole).map((file) => safeName(file.path)).sort();
     const [gone, theirs, clash] = [paths("deleted-here"), paths("deleted-there"), files.filter((file) => !file.whole)];
     const reasons = [
@@ -3105,10 +3107,10 @@ var manifestsOf = (path, theirs) => {
   const folder = path.slice(0, path.lastIndexOf("/") + 1);
   return theirs.filter((other) => other.startsWith(folder) && baseName(other) === LOCK_FILES.get(baseName(path))).sort();
 };
-function noteLock(path, user, manifests, adopt2) {
+function noteLock(path, user, from, manifests, adopt2) {
   const said = `coop: ${path} would not merge with ${user}'s unmerged version. Do not edit it by hand.`;
   if (!adopt2) return `${said} Say in your final answer that whoever merges second installs again to write it.`;
-  const take = `run \`coop adopt ${[...manifests, path].map(shellPath).join(" ")} --from ${shellName(user)}\``;
+  const take = `run \`coop adopt ${[...manifests, path].map(shellPath).join(" ")} --from ${shellName(from)}\``;
   const first = manifests.length ? ` If ${manifests.map(safeName).join(" or ")} does not merge either, undo your change to it first and make it again after.` : "";
   return baseName(path) === "go.sum" ? `${said} Now ${take}: it keeps the lines of both. Then build, without \`go mod tidy\`: it drops what only their code uses.${first}` : `${said} Now ${take} (theirs replaces yours), then your package manager's install or lock command, which adds your dependencies to it.${first}`;
 }
@@ -3135,7 +3137,7 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
   if (before !== void 0 && count2 <= before) return void 0;
   if (report.whole === "deleted-here") {
     const said = `coop: you deleted ${path}, which ${user} is changing`;
-    const from = `--from ${shellName(user)}`;
+    const from = `--from ${shellName(fromName(report))}`;
     if (adopt2 !== "no") {
       return `${said}: that is a conflict at merge time. To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) where that code lives now in your files. Your branch is then merged after theirs: say so in your final answer.`;
     }
@@ -3144,10 +3146,10 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
   }
   if (report.whole === "deleted-there") {
     const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (their branch has ${safeName(movedTo)})` : ""}: that is a conflict at merge time.`;
-    if (adopt2 === "again") return `${said} Same way out: coop adopt --all --from ${shellName(user)}.`;
-    return `${said} ${adopt2 === "first" ? `${buildOnRestructure(user)} Otherwise tell` : "Tell"} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
+    if (adopt2 === "again") return `${said} Same way out: ${adoptAll(fromName(report))}.`;
+    return `${said} ${adopt2 === "first" ? `${buildOnRestructure(fromName(report))} Otherwise tell` : "Tell"} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
-  if (isLockFile(path)) return noteLock(path, user, manifests, adopt2 !== "no");
+  if (isLockFile(path)) return noteLock(path, user, fromName(report), manifests, adopt2 !== "no");
   const where = report.conflicts.slice(0, 4).map((conflict) => {
     const lines = conflict.lines ? conflict.lines[0] === conflict.lines[1] ? `line ${conflict.lines[0]}` : `lines ${conflict.lines[0]}-${conflict.lines[1]}` : "";
     const names = conflict.symbols.length ? nameList(conflict.symbols.slice(0, 3)) : "";
@@ -3155,7 +3157,7 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
   });
   const more2 = report.conflicts.length > where.length ? `, and ${report.conflicts.length - where.length} more` : "";
   return `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. ${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. Both sides of each conflict: coop merge-check ${shellPath(path)}` + (adopt2 === "first" ? `
-${buildOnTopHint(user)}` : "");
+${buildOnTopHint(fromName(report))}` : "");
 }
 
 // packages/daemon/src/stack.ts
@@ -4218,6 +4220,36 @@ ${state2}`;
   };
   const asSent = (name) => namesSent.get(name.trim().toLowerCase()) ?? name;
   const named = (on) => ({ ...on, user: person(on.user), ...on.also ? { also: on.also.map(named) } : {} });
+  const nameApart = (user) => {
+    const same = [...peers.values()].filter((peer) => peer.user.toLowerCase() === user.toLowerCase());
+    for (const peer of same) {
+      if (same.some((other) => other !== peer && other.online)) peer.as = `${peer.user}:${peer.branch}`;
+      else delete peer.as;
+    }
+  };
+  const whose = (raw) => text(raw, LIMITS.maxUserLength + 1 + LIMITS.maxBranchLength);
+  const nobodyCalled = (from) => `nobody called ${from} is on the board (coop who lists who is)`;
+  const called = (from) => {
+    const of = (user) => [...peers.values()].filter((peer) => peer.user.toLowerCase() === personName(sanitizeUser(user)).toLowerCase());
+    const colon = from.lastIndexOf(":");
+    const exact = colon < LIMITS.maxUserLength ? of(from) : [];
+    if (exact.length || colon < 0) return exact;
+    const branch = branchName(text(from.slice(colon + 1), LIMITS.maxBranchLength));
+    return of(from.slice(0, colon)).filter((peer) => peer.branch === branch);
+  };
+  const checkoutFrom = (from, path) => {
+    const changed = (peer) => peer.lights.some((light) => light.kind === "edit" && (!path || light.path === path));
+    const named2 = from ? called(from) : [...peers.values()].filter(changed);
+    if (named2.length === 0) return from ? nobodyCalled(from) : `no teammate has unmerged changes to ${path}`;
+    const forms = (those) => [...new Set(those.map((peer) => shellName(fromName(peer))))].sort();
+    if (new Set(named2.map((peer) => peer.user.toLowerCase())).size > 1) return `several teammates are changing ${path}; say whose version: --from ${forms(named2).join(" | ")}`;
+    const ready = named2.filter((peer) => peer.online && changed(peer));
+    if (ready.length > 1) {
+      const have = `${ready[0]?.user} has ${ready.length} checkouts with unmerged changes${path ? ` to ${path}` : ""}`;
+      return forms(ready).length > 1 ? `${have}; say which: --from ${forms(ready).join(" | ")}` : `${have} on a branch called ${ready[0]?.branch}, and coop cannot tell them apart: ask them to rename the branch of one`;
+    }
+    return [...named2].sort((a, b) => Number(changed(b)) - Number(changed(a)) || Number(b.online) - Number(a.online))[0];
+  };
   const acceptPeer = (raw) => {
     if (!raw || raw.clientId === clientId) return;
     const update = sanitizePresenceUpdate(raw);
@@ -4226,6 +4258,8 @@ ${state2}`;
     const peer = { ...update, branch: branchName(update.branch), ...update.builtOn ? { builtOn: named(update.builtOn) } : {}, clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0 };
     const previous = peers.get(peer.clientId);
     peers.set(peer.clientId, peer);
+    if (previous && previous.user !== user) nameApart(previous.user);
+    nameApart(user);
     const theirs = new Map(peer.lights.filter((l) => l.kind === "edit").map((l) => [l.path, l.touchedAt]));
     if (peer.online && peer.code) {
       for (const light of own.lights) {
@@ -4383,11 +4417,14 @@ ${state2}`;
           acceptPeer({ ...message.peer, lights: [...lights.values()] });
         } else acceptPeer(message.peer);
         break;
-      case "gone":
+      case "gone": {
+        const left = peers.get(message.clientId);
         peers.delete(message.clientId);
+        if (left) nameApart(left.user);
         plans.delete(message.clientId);
         missed.delete(message.clientId);
         break;
+      }
       case "plan":
         acceptPlan(message.sameText ? { ...message.plan, text: plans.get(message.plan?.clientId)?.text ?? "" } : message.plan);
         break;
@@ -4510,7 +4547,7 @@ ${state2}`;
     return hits;
   };
   const decisionsReport = async (query) => {
-    const report = { now: serverNow(), node: null, decisions: [] };
+    const report = { ...link(), now: serverNow(), node: null, decisions: [] };
     head = await headCommit(repo.root);
     let chosen = [...decisions.values()];
     if (query.trim()) {
@@ -4560,7 +4597,7 @@ ${state2}`;
     const lines = fresh.filter((n) => !counted.has(n) && (!n.id.startsWith("intent|") || !untold.has(n.id.split("|")[1]))).map((n) => n.text);
     for (const id of new Set([...counted].map((n) => n.id.split("|")[1] ?? ""))) {
       const theirs = [...counted].filter((n) => n.id.split("|")[1] === id);
-      lines.push(noteMoreFiles(peers.get(id)?.user ?? "a teammate", {
+      lines.push(noteMoreFiles(fromName(peers.get(id) ?? { user: "a teammate" }), {
         conflicts: theirs.filter((n) => n.id.startsWith("trial|") && n.hold).length,
         merged: theirs.filter((n) => n.id.startsWith("trial|") && !n.hold).length,
         untried: theirs.filter((n) => n.id.startsWith("untried|")).length,
@@ -5198,6 +5235,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const report = {
         path,
         user: peer.user,
+        ...peer.as ? { as: peer.as } : {},
         conflicts: located(path, trial.conflicts).map(({ lines, symbols }) => ({ lines, symbols })),
         ...trial.whole ? { whole: trial.whole } : {}
       };
@@ -5533,21 +5571,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const blank = { ok: false, user: from, branch: "", path, symbol, diff: false, status: "modified", text: "", lines: null, truncated: false };
     if (!path) return { ...blank, error: "say what to show: coop show <file> or <file#Declaration>" };
     if (!relay?.connected) return { ...blank, error: "not connected to the relay" };
-    const changing = [...peers.values()].filter((peer2) => peer2.lights.some((light) => light.kind === "edit" && light.path === path));
-    const named2 = from ? [...peers.values()].filter((peer2) => peer2.user.toLowerCase() === from.toLowerCase()) : changing;
-    if (named2.length === 0) {
-      return { ...blank, error: from ? `nobody called ${from} is on the board (coop who lists who is)` : `no teammate has unmerged changes to ${path}` };
-    }
-    const peer = [...named2].sort((a, b) => Number(changing.includes(b)) - Number(changing.includes(a)) || Number(b.online) - Number(a.online))[0];
-    if (!from && new Set(named2.map((p) => p.user)).size > 1) {
-      return { ...blank, error: `several teammates are changing ${path}; say whose version: --from ${[...new Set(named2.map((p) => shellName(p.user)))].join(" | ")}` };
-    }
+    const peer = checkoutFrom(from, path);
+    if (typeof peer === "string") return { ...blank, error: peer };
     const want = symbol ? "symbol" : diff2 ? "diff" : "text";
     const answer = await askCode(peer, path, symbol, want);
     return {
       ok: answer.ok,
       ...answer.ok ? {} : { error: answer.error },
-      user: peer.user,
+      user: fromName(peer),
       branch: peer.branch,
       path,
       symbol,
@@ -5559,29 +5590,28 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
   };
   const mergeCheck2 = async (only, from) => {
-    if (!relay?.connected) return { note: "not connected to the relay", files: [] };
+    if (!relay?.connected) return { error: "not connected to the relay", files: [] };
     await rescan();
+    const ids = new Set(called(from).map((peer) => peer.clientId));
+    if (from && !ids.size) return { error: nobodyCalled(from), files: [] };
     const wanted = only.trim().replace(/^\.\//, "");
     const paths = own.lights.filter((light) => light.kind === "edit" && (!wanted || light.path === wanted)).map((light) => light.path);
     const files = [];
-    let left = 0;
     for (const path of paths) {
       const start = startOf(path);
       const check = async ({ peer, light }) => {
         const mine = readOwn(path);
         const theirs = "error" in mine ? null : await theirVersion(peer, light);
         if ("error" in mine || !theirs?.ok) {
-          return { path, user: peer.user, error: "error" in mine ? `your ${path} is ${mine.error}` : theirs?.error ?? "no answer", conflicts: [] };
+          return { path, user: fromName(peer), error: "error" in mine ? `your ${path} is ${mine.error}` : theirs?.error ?? "no answer", conflicts: [] };
         }
         const trial = await tryMerge(path, mine.text, theirs, peer, start);
-        return { path, user: peer.user, ...trial.whole ? { whole: trial.whole } : {}, conflicts: located(path, trial.conflicts) };
+        return { path, user: fromName(peer), ...trial.whole ? { whole: trial.whole } : {}, conflicts: located(path, trial.conflicts) };
       };
-      const asked = sharingOn(path, Infinity).filter(({ peer }) => !from || peer.user.toLowerCase() === from.toLowerCase());
-      const now = asked.slice(0, MAX_GRAPH_LIST - files.length);
-      left += asked.length - now.length;
-      files.push(...await Promise.all(now.map(check)));
+      files.push(...await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check)));
     }
-    if (files.length > 0) return { files, ...left ? { left } : {} };
+    const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
+    if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...unlisted.size ? { left: unlisted.size } : {} };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : "you have no unmerged changes", files };
     const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === "edit" && paths.includes(light.path)));
     return {
@@ -5617,9 +5647,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (within(path).some((on) => on.clientId === peer.clientId)) return `is here inside ${here.user}'s version, which is built on theirs: take it from ${here.user}`;
     const theirs = buildsOn(peer).find((on) => on.clientId === here.from)?.files.find((file) => file.path === path);
     if (theirs?.hash === here.hash) return null;
-    return theirs ? `is here from ${here.user}, in another version than the one ${peer.user} built on: both of you take ${here.user}'s latest first (coop adopt ${shellPath(path)} --from ${shellName(here.user)})` : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on main and you ran coop restack, take it again`;
+    return theirs ? `is here from ${here.user}, in another version than the one ${peer.user} built on: both of you take ${here.user}'s latest first (coop adopt ${shellPath(path)} --from ${shellName(fromName(peers.get(here.from) ?? here))})` : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on main and you ran coop restack, take it again`;
   };
-  const canAdoptFrom = (peer, path) => config?.adopt === true && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path);
+  const canAdoptFrom = (peer, path) => config?.adopt === true && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !unsafeToWrite(path);
   const settleLanded = async (branch, fork) => {
     const back = [];
     const done = [];
@@ -5729,7 +5759,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (item.hash === GONE_HASH) return;
       return say(
         "deleted",
-        `coop: ${peer.user} deleted ${path}, which your branch is built on.${movedNote(peer, path)} To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(peer.user)} (your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`
+        `coop: ${peer.user} deleted ${path}, which your branch is built on.${movedNote(peer, path)} To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} (your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`
       );
     }
     const hash = snapshotHash(theirs.text);
@@ -5739,7 +5769,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const fits = trial === null ? "" : conflictCount(trial) === 0 ? " It still merges with yours." : ` It no longer merges with yours (coop merge-check ${shellPath(path)}).`;
     say(
       hash,
-      `coop: ${peer.user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(peer.user)}`
+      `coop: ${peer.user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))}`
     );
   };
   const adoptionFile = async (commit, path) => {
@@ -5756,19 +5786,15 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, "")).filter(Boolean))];
     const first = paths[0];
     if (all ? !from || first : !first) return fail("say which file: coop adopt <file> --from <user>, or all of theirs: coop adopt --all --from <user>");
+    if (paths.length > LIMITS.maxAdopted) return fail(`that is more than ${LIMITS.maxAdopted} files: name fewer`);
     await rescan();
     const branch = own.branch;
     if (own.rebasing) return fail(duringRebase(branch));
     if (merging(repo.root).length) return fail(duringMerge(branch));
     if (!branch || branch === "no-commits" || isDetached(branch)) return fail("check out a branch first: what a branch is built on is remembered per branch");
-    const changing = [...peers.values()].filter((peer2) => peer2.lights.some((light) => light.kind === "edit" && light.path === first));
-    const named2 = from ? [...peers.values()].filter((peer2) => peer2.user.toLowerCase() === from.toLowerCase()) : changing;
-    if (named2.length === 0) return fail(from ? `nobody called ${from} is on the board (coop who lists who is)` : `no teammate has unmerged changes to ${first}`);
-    if (!from && new Set(named2.map((p) => p.user)).size > 1) {
-      return fail(`several teammates are changing ${first}; say whose version: --from ${[...new Set(named2.map((p) => shellName(p.user)))].join(" | ")}`);
-    }
-    const peer = [...named2].sort((a, b) => Number(changing.includes(b)) - Number(changing.includes(a)) || Number(b.online) - Number(a.online))[0];
-    const who3 = { user: peer.user, branch: peer.branch };
+    const peer = checkoutFrom(from, first);
+    if (typeof peer === "string") return fail(peer);
+    const who3 = { user: fromName(peer), branch: peer.branch };
     if (!peer.code) return fail(`${peer.user} has not switched on code sharing for their checkout`, who3);
     if (!peer.online) return fail(`${peer.user}'s checkout is offline`, who3);
     const ring = () => {
@@ -5792,21 +5818,21 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const skipped = [];
       const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: "", named: !all }));
       for (let next = queue.shift(); next; next = queue.shift()) {
-        const { path, because, named: named3 } = next;
+        const { path, because, named: named2 } = next;
         if (got.has(path) || skipped.some((item) => item.path === path)) continue;
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who3);
         const ignored = await isIgnored(repo.root, path);
         const problem = unsafeToWrite(path) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? takenElsewhere(peer, path);
-        if (problem && named3) return fail(`${path} ${problem}`, who3);
+        if (problem && named2) return fail(`${path} ${problem}`, who3);
         if (problem) {
           skipped.push({ path, why: problem });
           continue;
         }
         if (got.size >= LIMITS.maxAdopted) {
-          return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: name the ones you need` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who3);
+          return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who3);
         }
         const reply2 = await askCode(peer, path, "", "adopt");
-        if (!reply2.ok && named3) return fail(`${path}: ${reply2.error}`, who3);
+        if (!reply2.ok && named2) return fail(`${path}: ${reply2.error}`, who3);
         if (!reply2.ok) {
           skipped.push({ path, why: reply2.error });
           continue;
@@ -5935,7 +5961,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         lacking: await lackingIn(peer, writes.map((write) => write.path), skipped.map((item) => item.path)),
         conflicts: [],
         related,
-        below: below.map((on) => ({ user: on.user, missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length }))
+        below: below.map((on) => ({ user: fromName(peers.get(on.clientId) ?? on), missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length }))
       };
     } finally {
       adopting = null;
@@ -6079,7 +6105,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return misfits;
   };
-  const restack2 = async (onto, force, whose) => {
+  const restack2 = async (onto, force, whose2) => {
     const blank = { ok: false, status: "refused", onto, files: [], conflicts: [], carried: [], moved: [], undone: [], misfits: [] };
     const refuse = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     await rescan();
@@ -6097,8 +6123,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       return refuse("this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge is all it needs", { status: "nothing" });
     }
     const users = [...new Set(known.map((item) => item.user))];
-    if (force && !whose && users.length > 1) return refuse(`say whose work landed in another shape: coop restack --landed ${users.map(shellName).join(" | ")}`);
-    if (whose && !users.some((user) => user.toLowerCase() === whose.toLowerCase())) return refuse(`this branch shares no unmerged work with ${whose}: ${users.join(", ")}`);
+    if (force && !whose2 && users.length > 1) return refuse(`say whose work landed in another shape: coop restack --landed ${users.map(shellName).join(" | ")}`);
+    if (whose2 && !users.some((user) => user.toLowerCase() === whose2.toLowerCase())) return refuse(`this branch shares no unmerged work with ${whose2}: ${users.join(", ")}`);
     if (onto.startsWith("-")) return refuse(`${onto} is not a ref`);
     const target = onto || await mainRef(repo.root) || "";
     const theirs = target ? await resolveCommit(repo.root, target) : null;
@@ -6145,7 +6171,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const stale = !await stillOn(item.fork, head2);
         while (versions.length && (stale || atHead === atFork || isUndone(versions.length > 1 ? asFile(versions.at(-2)) : start, versions.at(-1), atHead))) versions.pop();
         if (!versions.length) {
-          const there2 = force && (!whose || item.user.toLowerCase() === whose.toLowerCase()) || share2 >= LANDED;
+          const there2 = force && (!whose2 || item.user.toLowerCase() === whose2.toLowerCase()) || share2 >= LANDED;
           files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share2 * 100) / 100, landed: there2 });
           if (there2) landed.push(item);
           if (there2 && !stale && atTarget !== atFork) noteUndone(item.path, item.user, true);
@@ -6177,7 +6203,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         bases.set(item.path, madeOf(atFork, all, atTarget) ? atTarget : union);
       };
       const share = landedShare(atFork, versions, atTarget);
-      const there = force && (!whose || item.user.toLowerCase() === whose.toLowerCase()) && (atFork !== null || atTarget !== null || text2 === GONE) || share >= LANDED || item.role === "given" && atFork !== null && atTarget === null && text2 !== GONE && await cameFirst(item.from);
+      const there = force && (!whose2 || item.user.toLowerCase() === whose2.toLowerCase()) && (atFork !== null || atTarget !== null || text2 === GONE) || share >= LANDED || item.role === "given" && atFork !== null && atTarget === null && text2 !== GONE && await cameFirst(item.from);
       if (there && item.role === "given" && atTarget === null && text2 !== GONE) movedOn.add(item.path);
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
@@ -6249,15 +6275,13 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     });
     return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, fork, misfits });
   };
+  const link = () => ({ server: config?.server ?? null, connected: relay?.connected ?? false, key: key2, relayProblem: relayProblem() });
   const board2 = () => ({
     build: BUILD,
     clientId,
     user: config?.user ?? "",
     branch: own.branch,
-    server: config?.server ?? null,
-    connected: relay?.connected ?? false,
-    key: key2,
-    relayProblem: relayProblem(),
+    ...link(),
     now: serverNow(),
     own: own.lights,
     ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
@@ -6439,14 +6463,14 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
           reply(res, await forgetDecision(String(body.id ?? "")));
         } else if (route === "POST /show") {
           const body = JSON.parse(await readBody(req));
-          reply(res, await showCode(String(body.node ?? ""), person(body.from), body.diff === true));
+          reply(res, await showCode(String(body.node ?? ""), whose(body.from), body.diff === true));
         } else if (route === "POST /merge-check") {
           const body = JSON.parse(await readBody(req));
-          reply(res, await mergeCheck2(String(body.path ?? ""), person(body.from)));
+          reply(res, await mergeCheck2(String(body.path ?? ""), whose(body.from)));
         } else if (route === "POST /adopt") {
           const body = JSON.parse(await readBody(req));
-          const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path) => typeof path === "string").slice(0, LIMITS.maxAdopted);
-          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt2(paths, person(body.from), body.deps !== false, body.all === true));
+          const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path) => typeof path === "string");
+          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt2(paths, whose(body.from), body.deps !== false, body.all === true));
         } else if (route === "POST /restack") {
           const body = JSON.parse(await readBody(req));
           reply(res, await restack2(typeof body.onto === "string" ? body.onto.trim().slice(0, 200) : "", body.landed === true, person(body.whose)));
@@ -6846,6 +6870,7 @@ Build on a teammate's unmerged work (only from those who switched code sharing o
   coop merge-check [file] [--from <user>]
                                     A trial merge of your changed files with theirs: where the two
                                     would conflict today, with both sides of each conflict
+  --from <user>:<branch>            The same commands and coop adopt, when <user> has several checkouts
 
 When both changes rewrite the same lines (one signature, markup one re-indents), build yours on theirs:
   coop adopt <file>... --from <user> [--no-deps]
@@ -7116,6 +7141,7 @@ async function msg(args) {
   const [action, ...rest] = args;
   if (action === "inbox") {
     const r = await board();
+    if (!r.connected) console.log(`coop: ${await connection(r)}`);
     if (r.notes.length === 0) {
       console.log("No notes.");
       return;
@@ -7173,6 +7199,7 @@ async function listDecisions(args) {
     console.log(JSON.stringify(r));
     return;
   }
+  if (!r.connected) console.log(`coop: ${await connection(r)}`);
   if (r.error) throw new Error(r.error);
   if (r.decisions.length === 0) {
     console.log(r.node ? `No decisions recorded about ${r.node}.` : "No decisions recorded in this repository.");
@@ -7253,12 +7280,13 @@ async function graph(args) {
   const ask = () => request(daemon, "GET", `/graph?q=${encodeURIComponent(query)}`, void 0, 1e4);
   const deadline = Date.now() + GRAPH_WAIT_MS;
   for (let r = await ask(); (r.loading || r.indexing) && Date.now() < deadline; r = await ask()) await new Promise((done) => setTimeout(done, 150));
-  await request(daemon, "POST", "/rescan", void 0, 2e4);
+  const now = await request(daemon, "POST", "/rescan", void 0, 2e4);
   const report = await ask();
   if (json) {
     console.log(JSON.stringify(report));
     return;
   }
+  if (!now.connected) console.log(`coop: ${await connection(now)}`);
   if (!report.available) {
     console.log(`coop: the code graph is ${report.loading ? "still loading" : "not available in this checkout (see the daemon log, or COOP_GRAPH)"}; lights work per file.`);
     return;
@@ -7288,11 +7316,13 @@ async function show(args) {
 async function mergeCheck(args) {
   const { flags, rest } = parseArgs(args, ["--from"], ["--json"]);
   const json = flags.has("--json");
-  const r = await request(await daemonHere(), "POST", "/merge-check", { path: await nodeHere(rest[0] ?? ""), from: flags.get("--from") ?? "" }, 3e4);
+  const r = await request(await daemonHere(), "POST", "/merge-check", { path: await nodeHere(rest[0] ?? ""), from: flags.get("--from") ?? "" }, 9e4);
   if (json) {
     console.log(JSON.stringify(r));
+    if (r.error) process.exitCode = 1;
     return;
   }
+  if (r.error) throw new Error(r.error);
   if (r.files.length === 0) {
     console.log(`coop: nothing to try: ${r.note ?? "no file is changed on both sides"}.`);
     return;
@@ -7318,7 +7348,7 @@ async function mergeCheck(args) {
       });
     }
   }
-  if (r.left) lines.push("", `${r.left} more not tried: name a file (coop merge-check <file>), or a teammate (--from <user>).`);
+  if (r.left) lines.push(`and ${r.left} more merge cleanly`);
   if (conflicting) lines.push("", `${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   console.log(lines.join("\n"));
 }

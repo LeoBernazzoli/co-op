@@ -1,7 +1,7 @@
 // Unmerged code on request, end to end without Claude: a teammate's version can
 // be read, and every edit is tried against it before and after it is made.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
@@ -309,4 +309,16 @@ test('the relay passes code on and keeps none of it', () => {
   const stored = ['relay.db', 'relay.db-wal'].map((name) => (existsSync(join(world.dir, name)) ? readFileSync(join(world.dir, name)).toString('latin1') : '')).join('');
   assert.ok(stored.includes('src/Toolbar.tsx'), 'lights are stored');
   assert.ok(!stored.includes('label="Print"') && !stored.includes('label=\\"Print\\"'), 'source text is not');
+});
+
+test('a link a teammate made is not followed out of their repository', { skip: process.platform === 'win32' && 'a link needs rights there' }, async () => {
+  writeFileSync(join(world.dir, 'outside.txt'), 'kept at home\n');
+  symlinkSync(join(world.dir, 'outside.txt'), join(bob.clone, 'notes.txt'));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await waitFor(async () => (await peerOf(alice, 'bob'))?.lights.some((l) => l.path === 'notes.txt'), { what: "bob's link" });
+  const shown = await alice.coop('show', 'notes.txt', '--from', 'bob');
+  unlinkSync(join(bob.clone, 'notes.txt'));
+  assert.equal(shown.code, 1);
+  assert.match(shown.stderr, /notes\.txt is not a regular file/);
+  assert.doesNotMatch(shown.stdout + shown.stderr, /kept at home/);
 });

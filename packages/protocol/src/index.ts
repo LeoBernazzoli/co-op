@@ -120,6 +120,8 @@ export interface Presence extends PresenceUpdate {
   online: boolean;
   /** Server clock, epoch ms. */
   updatedAt: number;
+  /** `user:branch`, set by the checkout that shows it while another online checkout has the same user; never sent. */
+  as?: string;
 }
 
 export interface PlanTask {

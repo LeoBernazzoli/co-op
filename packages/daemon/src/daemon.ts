@@ -106,6 +106,7 @@ import {
   noteTeam,
   noteTrial,
   noteUntried,
+  fromName,
   personName,
   quoted,
   safeName,
@@ -257,6 +258,9 @@ export interface OwnPlan {
   nodes: string[];
 }
 
+/** The link to the board, as the CLI words it. */
+export type Link = Pick<BoardReport, 'server' | 'connected' | 'key' | 'relayProblem'>;
+
 /** Everything the CLI shows: this checkout's view of the shared board. */
 export interface BoardReport {
   build: string;
@@ -354,7 +358,7 @@ export interface ListedDecision extends Decision {
   gone: boolean;
 }
 
-export interface DecisionsReport {
+export interface DecisionsReport extends Link {
   now: number;
   /** The node the question was narrowed to, when one was given. */
   node: string | null;
@@ -406,8 +410,10 @@ export interface MergeCheckFile {
 export interface MergeCheckReport {
   /** Why nothing was tried, when nothing was. */
   note?: string;
+  /** Why nothing could be tried: there is no connection, or nobody of that name. */
+  error?: string;
   files: MergeCheckFile[];
-  /** Files not tried because there are too many. */
+  /** Files that merge cleanly and are not in `files`, because there are too many. */
   left?: number;
 }
 
@@ -1064,6 +1070,47 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const asSent = (name: string): string => namesSent.get(name.trim().toLowerCase()) ?? name;
   const named = (on: BuiltOn): BuiltOn => ({ ...on, user: person(on.user), ...(on.also ? { also: on.also.map(named) } : {}) });
 
+  /** Tells the checkouts of one user apart by branch, for as long as the name alone could mean another one that is online. */
+  const nameApart = (user: string): void => {
+    const same = [...peers.values()].filter((peer) => peer.user.toLowerCase() === user.toLowerCase());
+    for (const peer of same) {
+      if (same.some((other) => other !== peer && other.online)) peer.as = `${peer.user}:${peer.branch}`;
+      else delete peer.as;
+    }
+  };
+
+  /** `--from` as it was given: a user name, or `user:branch`. */
+  const whose = (raw: unknown): string => cleanText(raw, LIMITS.maxUserLength + 1 + LIMITS.maxBranchLength);
+  const nobodyCalled = (from: string): string => `nobody called ${from} is on the board (coop who lists who is)`;
+
+  /** The checkouts `--from` names: a user's, or with `user:branch` the one on that branch. A user name can hold a colon, a branch cannot. */
+  const called = (from: string): Presence[] => {
+    const of = (user: string) => [...peers.values()].filter((peer) => peer.user.toLowerCase() === personName(sanitizeUser(user)).toLowerCase());
+    const colon = from.lastIndexOf(':');
+    // Past this length a name is cut, and what is left could be the user's alone.
+    const exact = colon < LIMITS.maxUserLength ? of(from) : [];
+    if (exact.length || colon < 0) return exact;
+    const branch = branchName(cleanText(from.slice(colon + 1), LIMITS.maxBranchLength));
+    return of(from.slice(0, colon)).filter((peer) => peer.branch === branch);
+  };
+
+  /** The checkout to take code from: the one that is online and changed `path` (any file, without one). Or why there is none, or no telling which. */
+  const checkoutFrom = (from: string, path?: string): Presence | string => {
+    const changed = (peer: Presence) => peer.lights.some((light) => light.kind === 'edit' && (!path || light.path === path));
+    const named = from ? called(from) : [...peers.values()].filter(changed);
+    if (named.length === 0) return from ? nobodyCalled(from) : `no teammate has unmerged changes to ${path}`;
+    const forms = (those: Presence[]) => [...new Set(those.map((peer) => shellName(fromName(peer))))].sort();
+    if (new Set(named.map((peer) => peer.user.toLowerCase())).size > 1) return `several teammates are changing ${path}; say whose version: --from ${forms(named).join(' | ')}`;
+    const ready = named.filter((peer) => peer.online && changed(peer));
+    if (ready.length > 1) {
+      const have = `${ready[0]?.user} has ${ready.length} checkouts with unmerged changes${path ? ` to ${path}` : ''}`;
+      return forms(ready).length > 1
+        ? `${have}; say which: --from ${forms(ready).join(' | ')}`
+        : `${have} on a branch called ${ready[0]?.branch}, and coop cannot tell them apart: ask them to rename the branch of one`;
+    }
+    return [...named].sort((a, b) => Number(changed(b)) - Number(changed(a)) || Number(b.online) - Number(a.online))[0] as Presence;
+  };
+
   const acceptPeer = (raw: Presence): void => {
     if (!raw || raw.clientId === clientId) return;
     // Never trust what comes off the wire, even from our own server.
@@ -1073,6 +1120,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const peer: Presence = { ...update, branch: branchName(update.branch), ...(update.builtOn ? { builtOn: named(update.builtOn) } : {}), clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0 };
     const previous = peers.get(peer.clientId);
     peers.set(peer.clientId, peer);
+    if (previous && previous.user !== user) nameApart(previous.user);
+    nameApart(user);
 
     // Their copy of a file this checkout changed too has moved: try the merge again, in the background.
     const theirs = new Map(peer.lights.filter((l) => l.kind === 'edit').map((l) => [l.path, l.touchedAt]));
@@ -1262,11 +1311,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           acceptPeer({ ...message.peer, lights: [...lights.values()] });
         } else acceptPeer(message.peer);
         break;
-      case 'gone':
+      case 'gone': {
+        const left = peers.get(message.clientId);
         peers.delete(message.clientId);
+        if (left) nameApart(left.user);
         plans.delete(message.clientId);
         missed.delete(message.clientId);
         break;
+      }
       case 'plan':
         acceptPlan(message.sameText ? { ...message.plan, text: plans.get(message.plan?.clientId)?.text ?? '' } : message.plan);
         break;
@@ -1417,7 +1469,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const decisionsReport = async (query: string): Promise<DecisionsReport> => {
-    const report: DecisionsReport = { now: serverNow(), node: null, decisions: [] };
+    const report: DecisionsReport = { ...link(), now: serverNow(), node: null, decisions: [] };
     head = await headCommit(repo.root);
     let chosen = [...decisions.values()];
     if (query.trim()) {
@@ -1481,7 +1533,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const lines = fresh.filter((n) => !counted.has(n) && (!n.id.startsWith('intent|') || !untold.has(n.id.split('|')[1]))).map((n) => n.text);
     for (const id of new Set([...counted].map((n) => n.id.split('|')[1] ?? ''))) {
       const theirs = [...counted].filter((n) => n.id.split('|')[1] === id);
-      lines.push(noteMoreFiles(peers.get(id)?.user ?? 'a teammate', {
+      lines.push(noteMoreFiles(fromName(peers.get(id) ?? { user: 'a teammate' }), {
         conflicts: theirs.filter((n) => n.id.startsWith('trial|') && n.hold).length,
         merged: theirs.filter((n) => n.id.startsWith('trial|') && !n.hold).length,
         untried: theirs.filter((n) => n.id.startsWith('untried|')).length,
@@ -2304,6 +2356,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const report: TrialReport = {
         path,
         user: peer.user,
+        ...(peer.as ? { as: peer.as } : {}),
         conflicts: located(path, trial.conflicts).map(({ lines, symbols }) => ({ lines, symbols })),
         ...(trial.whole ? { whole: trial.whole } : {}),
       };
@@ -2718,22 +2771,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const blank: ShowResult = { ok: false, user: from, branch: '', path, symbol, diff: false, status: 'modified', text: '', lines: null, truncated: false };
     if (!path) return { ...blank, error: 'say what to show: coop show <file> or <file#Declaration>' };
     if (!relay?.connected) return { ...blank, error: 'not connected to the relay' };
-    const changing = [...peers.values()].filter((peer) => peer.lights.some((light) => light.kind === 'edit' && light.path === path));
-    const named = from ? [...peers.values()].filter((peer) => peer.user.toLowerCase() === from.toLowerCase()) : changing;
-    if (named.length === 0) {
-      return { ...blank, error: from ? `nobody called ${from} is on the board (coop who lists who is)` : `no teammate has unmerged changes to ${path}` };
-    }
-    // The same person may have several checkouts: the one that changed this file, and is there to answer.
-    const peer = [...named].sort((a, b) => Number(changing.includes(b)) - Number(changing.includes(a)) || Number(b.online) - Number(a.online))[0] as Presence;
-    if (!from && new Set(named.map((p) => p.user)).size > 1) {
-      return { ...blank, error: `several teammates are changing ${path}; say whose version: --from ${[...new Set(named.map((p) => shellName(p.user)))].join(' | ')}` };
-    }
+    const peer = checkoutFrom(from, path);
+    if (typeof peer === 'string') return { ...blank, error: peer };
     const want: CodeRequest['want'] = symbol ? 'symbol' : diff ? 'diff' : 'text';
     const answer = await askCode(peer, path, symbol, want);
     return {
       ok: answer.ok,
       ...(answer.ok ? {} : { error: answer.error }),
-      user: peer.user,
+      user: fromName(peer),
       branch: peer.branch,
       path,
       symbol,
@@ -2746,29 +2791,28 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const mergeCheck = async (only: string, from: string): Promise<MergeCheckReport> => {
-    if (!relay?.connected) return { note: 'not connected to the relay', files: [] };
+    if (!relay?.connected) return { error: 'not connected to the relay', files: [] };
     await rescan();
+    const ids = new Set(called(from).map((peer) => peer.clientId));
+    if (from && !ids.size) return { error: nobodyCalled(from), files: [] };
     const wanted = only.trim().replace(/^\.\//, '');
     const paths = own.lights.filter((light) => light.kind === 'edit' && (!wanted || light.path === wanted)).map((light) => light.path);
     const files: MergeCheckFile[] = [];
-    let left = 0;
     for (const path of paths) {
       const start = startOf(path);
       const check = async ({ peer, light }: { peer: Presence; light: Light }): Promise<MergeCheckFile> => {
         const mine = readOwn(path);
         const theirs = 'error' in mine ? null : await theirVersion(peer, light);
         if ('error' in mine || !theirs?.ok) {
-          return { path, user: peer.user, error: 'error' in mine ? `your ${path} is ${mine.error}` : (theirs?.error ?? 'no answer'), conflicts: [] };
+          return { path, user: fromName(peer), error: 'error' in mine ? `your ${path} is ${mine.error}` : (theirs?.error ?? 'no answer'), conflicts: [] };
         }
         const trial = await tryMerge(path, mine.text, theirs, peer, start);
-        return { path, user: peer.user, ...(trial.whole ? { whole: trial.whole } : {}), conflicts: located(path, trial.conflicts) };
+        return { path, user: fromName(peer), ...(trial.whole ? { whole: trial.whole } : {}), conflicts: located(path, trial.conflicts) };
       };
-      const asked = sharingOn(path, Infinity).filter(({ peer }) => !from || peer.user.toLowerCase() === from.toLowerCase());
-      const now = asked.slice(0, MAX_GRAPH_LIST - files.length);
-      left += asked.length - now.length;
-      files.push(...(await Promise.all(now.map(check))));
+      files.push(...(await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check))));
     }
-    if (files.length > 0) return { files, ...(left ? { left } : {}) };
+    const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
+    if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...(unlisted.size ? { left: unlisted.size } : {}) };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : 'you have no unmerged changes', files };
     const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === 'edit' && paths.includes(light.path)));
     return {
@@ -2823,7 +2867,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // Theirs is made from the very version that is here: it replaces it, and nothing is lost.
     if (theirs?.hash === here.hash) return null;
     return theirs
-      ? `is here from ${here.user}, in another version than the one ${peer.user} built on: both of you take ${here.user}'s latest first (coop adopt ${shellPath(path)} --from ${shellName(here.user)})`
+      ? `is here from ${here.user}, in another version than the one ${peer.user} built on: both of you take ${here.user}'s latest first (coop adopt ${shellPath(path)} --from ${shellName(fromName(peers.get(here.from) ?? here))})`
       : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on main and you ran coop restack, take it again`;
   };
 
@@ -2833,7 +2877,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     peer.online &&
     peer.code === true &&
     !pathTo(peer.clientId, clientId) &&
-    !takenElsewhere(peer, path);
+    !takenElsewhere(peer, path) &&
+    !unsafeToWrite(path);
 
   /**
    * Files this branch took that are part of main as this checkout now has it
@@ -2965,7 +3010,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (item.hash === GONE_HASH) return;
       return say(
         'deleted',
-        `coop: ${peer.user} deleted ${path}, which your branch is built on.${movedNote(peer, path)} To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(peer.user)} ` +
+        `coop: ${peer.user} deleted ${path}, which your branch is built on.${movedNote(peer, path)} To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} ` +
           `(your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`,
       );
     }
@@ -2976,7 +3021,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const fits = trial === null ? '' : conflictCount(trial) === 0 ? ' It still merges with yours.' : ` It no longer merges with yours (coop merge-check ${shellPath(path)}).`;
     say(
       hash,
-      `coop: ${peer.user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(peer.user)}`,
+      `coop: ${peer.user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))}`,
     );
   };
 
@@ -3003,6 +3048,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, '')).filter(Boolean))];
     const first = paths[0];
     if (all ? !from || first : !first) return fail('say which file: coop adopt <file> --from <user>, or all of theirs: coop adopt --all --from <user>');
+    if (paths.length > LIMITS.maxAdopted) return fail(`that is more than ${LIMITS.maxAdopted} files: name fewer`);
     await rescan();
     const branch = own.branch;
     if (own.rebasing) return fail(duringRebase(branch));
@@ -3010,14 +3056,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (merging(repo.root).length) return fail(duringMerge(branch));
     if (!branch || branch === 'no-commits' || isDetached(branch)) return fail('check out a branch first: what a branch is built on is remembered per branch');
 
-    const changing = [...peers.values()].filter((peer) => peer.lights.some((light) => light.kind === 'edit' && light.path === first));
-    const named = from ? [...peers.values()].filter((peer) => peer.user.toLowerCase() === from.toLowerCase()) : changing;
-    if (named.length === 0) return fail(from ? `nobody called ${from} is on the board (coop who lists who is)` : `no teammate has unmerged changes to ${first}`);
-    if (!from && new Set(named.map((p) => p.user)).size > 1) {
-      return fail(`several teammates are changing ${first}; say whose version: --from ${[...new Set(named.map((p) => shellName(p.user)))].join(' | ')}`);
-    }
-    const peer = [...named].sort((a, b) => Number(changing.includes(b)) - Number(changing.includes(a)) || Number(b.online) - Number(a.online))[0] as Presence;
-    const who = { user: peer.user, branch: peer.branch };
+    const peer = checkoutFrom(from, first);
+    if (typeof peer === 'string') return fail(peer);
+    const who = { user: fromName(peer), branch: peer.branch };
     if (!peer.code) return fail(`${peer.user} has not switched on code sharing for their checkout`, who);
     if (!peer.online) return fail(`${peer.user}'s checkout is offline`, who);
     // Never a ring: each branch in it would wait for the next.
@@ -3057,7 +3098,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           continue;
         }
         if (got.size >= LIMITS.maxAdopted) {
-          return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: name the ones you need` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
+          return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
         }
         const reply = await askCode(peer, path, '', 'adopt');
         if (!reply.ok && named) return fail(`${path}: ${reply.error}`, who);
@@ -3209,7 +3250,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         lacking: await lackingIn(peer, writes.map((write) => write.path), skipped.map((item) => item.path)),
         conflicts: [],
         related,
-        below: below.map((on) => ({ user: on.user, missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
+        below: below.map((on) => ({ user: fromName(peers.get(on.clientId) ?? on), missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
       };
     } finally {
       adopting = null;
@@ -3575,15 +3616,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- loopback API for the hook handlers and the CLI -----------------------------------------
 
+  const link = (): Link => ({ server: config?.server ?? null, connected: relay?.connected ?? false, key, relayProblem: relayProblem() });
+
   const board = (): BoardReport => ({
     build: BUILD,
     clientId,
     user: config?.user ?? '',
     branch: own.branch,
-    server: config?.server ?? null,
-    connected: relay?.connected ?? false,
-    key,
-    relayProblem: relayProblem(),
+    ...link(),
     now: serverNow(),
     own: own.lights,
     ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
@@ -3797,14 +3837,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         else if (route === 'POST /show') {
           const body = JSON.parse(await readBody(req)) as { node?: unknown; from?: unknown; diff?: unknown };
-          reply(res, await showCode(String(body.node ?? ''), person(body.from), body.diff === true));
+          reply(res, await showCode(String(body.node ?? ''), whose(body.from), body.diff === true));
         } else if (route === 'POST /merge-check') {
           const body = JSON.parse(await readBody(req)) as { path?: unknown; from?: unknown };
-          reply(res, await mergeCheck(String(body.path ?? ''), person(body.from)));
+          reply(res, await mergeCheck(String(body.path ?? ''), whose(body.from)));
         } else if (route === 'POST /adopt') {
           const body = JSON.parse(await readBody(req)) as { paths?: unknown; from?: unknown; deps?: unknown; drop?: unknown; all?: unknown };
-          const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path): path is string => typeof path === 'string').slice(0, LIMITS.maxAdopted);
-          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt(paths, person(body.from), body.deps !== false, body.all === true));
+          const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path): path is string => typeof path === 'string');
+          reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt(paths, whose(body.from), body.deps !== false, body.all === true));
         } else if (route === 'POST /restack') {
           const body = JSON.parse(await readBody(req)) as { onto?: unknown; landed?: unknown; whose?: unknown };
           reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true, person(body.whose)));

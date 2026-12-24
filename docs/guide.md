@@ -541,6 +541,7 @@ coop show <file|file#Symbol> [--from user] [--diff]   a teammate's unmerged vers
 coop merge-check [file] [--from user]  a trial merge of your changed files with theirs: each conflict, both sides
 coop adopt <file>... --from <user> build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust)
 coop adopt --all --from <user>     build on their unmerged version of every file they changed
+    --from <user>:<branch>         the same commands, when that person has several checkouts
 coop adopt --drop <file>... | --drop --all   stop treating a file as theirs
 coop diff [--stat]                 what this branch changes, without the teammate's work it is built on
 coop stack [--json]                what this branch is built on, and whose branch is built on it
@@ -625,7 +626,7 @@ Source code (`.ts`, `.py`, `.go`, `.html`, `.css`, `.tf` and so on) is held back
 
 What the other side does with it:
 
-- **Reads it.** `coop show src/Toolbar.tsx --from alice` prints her file; `coop show src/Toolbar.tsx#Toolbar` one declaration; `--diff` what she changed. The notes that tell an agent someone is on a file carry the command. The text is printed as her code, as data.
+- **Reads it.** `coop show src/Toolbar.tsx --from alice` prints her file; `coop show src/Toolbar.tsx#Toolbar` one declaration; `--diff` what she changed. The notes that tell an agent someone is on a file carry the command. The text is printed as her code, as data. When alice works in two checkouts at once, the notes name the one they mean, `--from alice:feat/export`, which `coop adopt` and `coop merge-check` take too; if both changed what is asked for, `--from alice` alone is refused with the forms to choose from.
 - **Tries the merge before an edit.** When an agent is about to edit a file a sharing teammate is changing, co-op works out the file as it would be after the edit and runs `git merge-file` on it against her version and the commit both started from. If the edit would add a conflict, it is stopped, with her lines at that place. Otherwise it goes through, even in the very declaration she is changing: the guess "someone was here in the last 15 minutes" is replaced by what git would say.
 - **Tries it again after every change**, on either side, made by any means. An agent is told when its file stops merging with hers and where, when it conflicts in more places, and when it merges again. When that is so of many files at once (two formatters run over the repository), a few are said one by one and the others are counted, by teammate. `coop merge-check` shows both sides of each conflict at any time.
 
