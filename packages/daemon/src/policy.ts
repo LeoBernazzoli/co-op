@@ -7,7 +7,7 @@
  * and never say the same thing twice to the same session.
  */
 import { TOP_LEVEL, splitNodeId, symbolsOverlap } from '@coop/graph/model';
-import { visible, type Decision, type Light, type Note, type Presence } from '@coop/protocol';
+import { LIMITS, visible, type Decision, type Light, type Note, type Presence } from '@coop/protocol';
 
 /** A teammate's words, in quotes that nothing in them closes. */
 export const quoted = (words: string): string => `"${words.replace(/["\u201c-\u201f\uff02]/g, "'")}"`;
@@ -98,10 +98,11 @@ export function nameList(symbols: string[]): string {
 
 /**
  * Whether an edit of `targets` lands where `light` is. Unknown on either side
- * (no code graph, an unsupported language, a whole-file write) means yes.
+ * (no code graph, an unsupported language, a whole-file write, a list
+ * cut at its limit) means yes.
  */
 export function sameSpot(targets: string[] | null | undefined, light: Light): boolean {
-  if (!targets?.length || !light.symbols?.length) return true;
+  if (!targets?.length || !light.symbols?.length || light.symbols.length >= LIMITS.maxSymbols) return true;
   return targets.some((mine) => light.symbols?.some((theirs) => symbolsOverlap(mine, theirs)));
 }
 

@@ -1,6 +1,6 @@
 import { execFile, type ExecFileException, type ExecFileOptions } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
@@ -54,6 +54,13 @@ function startGit(args: string[], options: ExecFileOptions, done: (error: ExecFi
     }
     done(error, stdout, stderr);
   });
+  // What a hook left running in the background holds git's output open: without a time limit nothing else ends the wait.
+  if (options.timeout === 0) {
+    child.once('exit', () => setTimeout(() => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }, 1000));
+  }
   // git may exit before it reads what is sent (a command that fails at once, or one that never reads
   // stdin): the write then fails with EPIPE. Its exit code already says what happened; unhandled, the
   // error would end the daemon. On Linux this happens even with nothing to send.
@@ -70,7 +77,7 @@ let monitor: Promise<string> | null = null;
 const settings = async (root: string): Promise<string[]> => {
   monitor ??= new Promise((resolve) => runGit(['-C', root, 'config', '--type=bool', '--get', 'core.fsmonitor'], { timeout: 15_000 }, (error, stdout) => resolve(!error && stdout.trim() === 'true' ? 'true' : 'false')));
   // `git diff` otherwise writes the index anew, whatever GIT_OPTIONAL_LOCKS says, and the developer's commit finds it locked.
-  return ['-C', root, '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', '-c', `core.fsmonitor=${await monitor}`];
+  return ['-C', root, '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', '-c', 'log.showSignature=false', '-c', `core.fsmonitor=${await monitor}`];
 };
 
 async function git(root: string, args: string[]): Promise<string> {
@@ -472,7 +479,10 @@ export const mainRef = async (root: string): Promise<string | null> => (await tr
  * `gone`: those of them that git has as deleted, even where a file it ignores is still on disk.
  */
 export async function changedFiles(root: string, base: string): Promise<{ files: string[]; gone: string[] } | null> {
-  const out = await tryGit(root, ['diff', '--raw', '--no-abbrev', '--numstat', '--no-renames', '-z', base, '--']);
+  const list = (...count: string[]) => tryGit(root, ['diff', '--raw', '--no-abbrev', ...count, '--no-renames', '-z', base, '--']);
+  const counts = await list('--numstat');
+  // One file that git cannot read (no permission, a filter that is not installed) fails the count of all: listed without it.
+  const out = counts ?? (await list());
   if (out === null) return null;
   const fields = splitNul(out);
   const raw = new Map<string, string>();
@@ -481,7 +491,7 @@ export async function changedFiles(root: string, base: string): Promise<{ files:
   // A file only written again as it was is in the first list too: the second leaves it out, unless it is binary.
   const counted = new Map(fields.slice(i).map((line) => [line.split('\t').slice(2).join('\t'), line[0]]));
   const before = (path: string) => /^:(100\d+) \1 (\w+) 0+ M$/.exec(raw.get(path) as string)?.[2];
-  const files = [...raw.keys()].filter((path) => counted.has(path) || !before(path)).sort();
+  const files = [...raw.keys()].filter((path) => counts === null || counted.has(path) || !before(path)).sort();
   const binary = files.filter((path) => counted.get(path) === '-' && before(path) && !path.includes('\n'));
   const now = binary.length ? (await gitResult(root, ['hash-object', '--stdin-paths'], { input: binary.map((path) => `${path}\n`).join('') })).stdout.split('\n') : [];
   const same = new Set(binary.filter((path, at) => now[at] === before(path)));
@@ -725,7 +735,8 @@ export function parseHunks(diff: string, maxAreas: number, maxLength: number): M
   return files;
 }
 
-const MAX_FILES_FOR_AREAS = 200;
+/** How many files one `git diff` is asked about: its output has a limit, and one that fails takes only these with it. */
+const MAX_FILES_PER_DIFF = 200;
 
 /** The text of a file as it is in a commit; null when it does not exist there or is too large to matter. */
 export async function fileAt(root: string, commit: string, path: string): Promise<string | null> {
@@ -797,7 +808,7 @@ export async function fileSteps(root: string, from: string, to: string, path: st
 /** The newest commits of `base..head`, the newest first, and which of them last changed each file, and when. Names cut to 12 digits, for the board. */
 export async function branchCommits(root: string, base: string, head: string): Promise<{ commits: string[]; last: Map<string, { commit: string; at: number }> }> {
   // -c: a merge counts for the files it made different from both sides.
-  const log = await tryGit(root, ['log', '--topo-order', '--no-show-signature', '-n', String(LIMITS.maxCommits), '-c', '--no-renames', '--name-only', '--format=%x00%H %ct', `${base}..${head}`]);
+  const log = await tryGit(root, ['log', '--topo-order', '-n', String(LIMITS.maxCommits), '-c', '--no-renames', '--name-only', '--format=%x00%H %ct', `${base}..${head}`]);
   const commits: string[] = [];
   const last = new Map<string, { commit: string; at: number }>();
   for (const entry of splitNul(log)) {
@@ -813,22 +824,28 @@ export async function headCommit(root: string): Promise<string | null> {
   return (await tryGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD']))?.trim() || null;
 }
 
-export async function fileHunks(root: string, base: string, files: string[]): Promise<Map<string, FileHunks> | null> {
-  if (files.length === 0) return new Map();
-  const diff = await tryGit(root, [
-    'diff',
-    '-U0',
-    '--no-color',
-    '--no-ext-diff',
-    '--no-textconv',
-    '--no-renames',
-    '--src-prefix=a/',
-    '--dst-prefix=b/',
-    base,
-    '--',
-    ...files.slice(0, MAX_FILES_FOR_AREAS),
-  ]);
-  return diff === null ? null : parseHunks(diff, LIMITS.maxAreas, LIMITS.maxAreaLength);
+/** Where each file differs from `base`; `complete` is false when git could not tell of some, which are then left out. */
+export async function fileHunks(root: string, base: string, files: string[]): Promise<{ hunks: Map<string, FileHunks>; complete: boolean }> {
+  const hunks = new Map<string, FileHunks>();
+  let complete = true;
+  for (let i = 0; i < files.length; i += MAX_FILES_PER_DIFF) {
+    const diff = await tryGit(root, [
+      'diff',
+      '-U0',
+      '--no-color',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--no-renames',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
+      base,
+      '--',
+      ...files.slice(i, i + MAX_FILES_PER_DIFF),
+    ]);
+    if (diff === null) complete = false;
+    else for (const [path, found] of parseHunks(diff, LIMITS.maxAreas, LIMITS.maxAreaLength)) hunks.set(path, found);
+  }
+  return { hunks, complete };
 }
 
 /** How many commits on this branch touched `path` after `commit`; null when that commit is not known here. */
@@ -864,8 +881,9 @@ export async function signsCommits(root: string): Promise<boolean> {
 
 /** True when nothing is staged or changed in tracked files: what a merge into the working tree needs. */
 export async function isClean(root: string): Promise<boolean> {
-  const status = await tryGit(root, ['status', '--porcelain', '--untracked-files=no']);
-  return status !== null && status.trim() === '';
+  // A submodule that is only behind is no work to commit, and a merge leaves it alone. A staged one is: status then hides that too, the second look does not.
+  const status = await tryGit(root, ['status', '--porcelain', '--untracked-files=no', '--ignore-submodules=all']);
+  return status !== null && status.trim() === '' && (await tryGit(root, ['diff', '--cached', '--quiet', '--ignore-submodules=none'])) !== null;
 }
 
 /** Commits made by coop itself (bases, never work) carry a fixed identity: they must not depend on the developer's git setup. */
@@ -882,6 +900,8 @@ const COOP_IDENTITY = {
  */
 export async function commitWithFiles(root: string, parent: string, files: ReadonlyMap<string, string | null>, message: string, indexFile: string): Promise<string | null> {
   const env = { GIT_INDEX_FILE: indexFile };
+  // Left by a git that was killed: this index is co-op's own, and nobody else would remove it.
+  rmSync(`${indexFile}.lock`, { force: true });
   if ((await gitResult(root, ['read-tree', parent], { env })).code !== 0) return null;
   for (const [path, text] of files) {
     if (text === null) {
@@ -895,7 +915,8 @@ export async function commitWithFiles(root: string, parent: string, files: Reado
     const mode = /^(\d{6}) blob /.exec((await tryGit(root, ['ls-tree', parent, '--', path])) ?? '')?.[1] ?? '100644';
     if ((await gitResult(root, ['update-index', '--add', '--cacheinfo', `${mode},${blob.stdout.trim()},${path}`], { env })).code !== 0) return null;
   }
-  const tree = await gitResult(root, ['write-tree'], { env });
+  // Without --missing-ok a partial clone downloads every file it left out.
+  const tree = await gitResult(root, ['write-tree', '--missing-ok'], { env });
   if (tree.code !== 0) return null;
   // Fixed dates: the same parent and files always give the same commit.
   const commit = await gitResult(root, ['commit-tree', tree.stdout.trim(), '-p', parent, '-m', message], {

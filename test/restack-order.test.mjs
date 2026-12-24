@@ -1,7 +1,7 @@
 // A change on main outside the adopted file must not settle the dependency,
 // whether we ask for a restack or merge main ourselves and let the daemon rescan.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
@@ -75,6 +75,18 @@ test('restack waits for the reorder and accepts it once it lands', async (t) => 
   assert.equal(JSON.parse(done.stdout).status, 'done');
   assert.equal(await git(alice, 'show', 'HEAD:flow.ts'), reordered);
   assert.equal(await stack(), null);
+});
+
+test('restack ends with git, not with what a hook leaves running in the background', { skip: process.platform === 'win32' }, async (t) => {
+  const { alice, recipient, land } = await setup(t, 'flow.ts', 'prepare()\nfinish()\n', 'validate()\nprepare()\nfinish()\n');
+  await land();
+  const pid = join(alice, '.git', 'left-running');
+  t.after(() => existsSync(pid) && process.kill(Number(readFileSync(pid, 'utf8'))));
+  writeFileSync(join(alice, '.git', 'hooks', 'post-merge'), `#!/bin/sh\nsleep 90 &\necho $! > '${pid}'\n`, { mode: 0o755 });
+  const done = await recipient.coop('restack', '--json');
+  assert.equal(done.code, 0, done.stderr || done.stdout);
+  assert.equal(JSON.parse(done.stdout).status, 'done');
+  process.kill(Number(readFileSync(pid, 'utf8')), 0); // Still running: throws when it is not.
 });
 
 test('a rescan after merging main keeps an indentation change until it lands', async (t) => {
