@@ -183,7 +183,7 @@ test("a turn Claude Code starts by itself does not replace the user's task", asy
 test("a note reaches the other agent at its next tool call, once, framed as a teammate's words", async () => {
   const sent = await bob.coop('msg', 'send', 'alice', 'Are you keeping the toolbar layout?', '--about', TOOLBAR);
   assert.equal(sent.code, 0, sent.stderr);
-  assert.match(sent.stdout, /delivered to 1 online checkout/);
+  assert.match(sent.stdout, /delivered to 1 online checkout\(s\)\. Their agent sees it at its next step, or when their next session starts if this one is over; do not wait/);
 
   const delivered = await waitFor(async () => context(await alice.hook('PostToolUse', { tool: 'Grep' })) || null, { what: 'the note to reach alice' });
   assert.match(delivered, /note from bob about src\/Toolbar\.tsx/);

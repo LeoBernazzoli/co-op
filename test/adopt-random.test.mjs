@@ -249,6 +249,7 @@ async function story(w, seed, round, rand, seen, name) {
     // Said once: after that the file is just not there.
     for (const path of result.carried) goneFor[p.who].add(path);
     seen(`restack ${result.status}`);
+    if (result.joined.length) seen('joined');
     const where = `${name}\n${trail.join('\n')}\n${JSON.stringify(result)}`;
     if (result.status !== 'done') {
       assert.ok(['waiting', 'nothing', 'conflicts'].includes(result.status) || /already contains/.test(result.error), where);

@@ -216,6 +216,79 @@ export function parseCollision(merged: string): Collision {
   return found;
 }
 
+/** What one side did to the base lines of a conflict: line `from` and those after it became `lines`, then `added` came in at `end`. */
+interface Change {
+  /** The base's lines as this side has them, one for one. */
+  lines: string[];
+  end: number;
+  added: string[];
+}
+
+/** Null for a change after which a line of the base is gone, stands elsewhere, or is indented otherwise: what it was next to matters. */
+function changeOf(base: string[], side: string[]): Change | null {
+  let from = 0;
+  while (from < base.length && from < side.length && base[from] === side[from]) from++;
+  let end = base.length;
+  while (end > from && side.length - (base.length - end) > from && base[end - 1] === side[side.length - (base.length - end) - 1]) end--;
+  const now = side.slice(from, side.length - (base.length - end));
+  const [lines, added] = [now.slice(0, end - from), now.slice(end - from)];
+  if (lines.length < end - from) return null;
+  const indent = (line: string): number => (line.trim() ? line.search(/\S/) : -1);
+  if (lines.some((line, i) => line !== base[from + i] && (base.includes(line) || indent(line) !== indent(base[from + i] as string)))) return null;
+  if (added.some((line) => base.includes(line))) return null;
+  return { lines: [...base.slice(0, from), ...lines, ...base.slice(end)], end, added };
+}
+
+/** The lines of a conflict with both changes in them, when these only touch; else null. */
+function joinBlock(mine: string[], base: string[], theirs: string[]): string[] | null {
+  const [a, b] = [changeOf(base, mine), changeOf(base, theirs)];
+  if (!a || !b) return null;
+  // One line, rewritten in two ways.
+  if (base.some((line, i) => a.lines[i] !== line && b.lines[i] !== line && a.lines[i] !== b.lines[i])) return null;
+  // The lengths too: nothing and one blank line join to the same text.
+  const same = a.end === b.end && a.added.length === b.added.length && a.added.join('\n') === b.added.join('\n');
+  // Two additions at one place, or one directly above a line the other side rewrote.
+  if (!same && a.added.length && b.added.length && a.end === b.end) return null;
+  const above = (one: Change, other: Change): boolean => one.added.length > 0 && one.end < base.length && other.lines[one.end] !== base[one.end];
+  if (above(a, b) || above(b, a)) return null;
+  const joined: string[] = [];
+  for (let i = 0; i <= base.length; i++) {
+    if (a.end === i) joined.push(...a.added);
+    if (b.end === i && !same) joined.push(...b.added);
+    if (i < base.length) joined.push((a.lines[i] !== base[i] ? a.lines[i] : b.lines[i]) as string);
+  }
+  return joined;
+}
+
+/**
+ * The merge of a file git finds conflicts in, when in each of them the two changes only touch: a line rewritten
+ * and lines added directly below it, neighbouring lines, a change both made and one more. `places`: the lines of
+ * the result each of them takes. Null when any of them is more than that.
+ */
+export async function joinTouching(mine: string, base: string, theirs: string): Promise<{ text: string; places: [number, number][] } | null> {
+  // Line ends changed on one side, or mixed: the lines cannot be compared. U+FFFD: not UTF-8, so not what the file has.
+  if (lineEnds(mine) !== lineEnds(theirs) || lineEnds(mine) === 'mixed' || [mine, base, theirs].some((text) => /\uFFFD|^(<{15}|={15}|>{15}|\|{15})/m.test(text))) return null;
+  const { merged } = await mergeFile(mine, base, theirs, ['--diff3']);
+  const end = lineEnds(mine) === 'crlf' ? '\r\n' : '\n';
+  const out: string[] = [];
+  const places: [number, number][] = [];
+  const block: string[][] = [];
+  for (const line of merged.replace(/\r?\n$/, '').split(end)) {
+    if (line.startsWith(OURS)) block.push([]);
+    else if (block.length && (line.startsWith('|'.repeat(MARKER)) || line === SPLIT)) block.push([]);
+    else if (block.length && line.startsWith(THEIRS)) {
+      const joined = joinBlock(...(block.splice(0) as [string[], string[], string[]]));
+      if (!joined) return null;
+      places.push([out.length + 1, out.length + joined.length]);
+      out.push(...joined);
+    } else (block.at(-1) ?? out).push(line);
+  }
+  if (!places.length) return null;
+  // Markers end every line: whether the last one does is merged on its own.
+  const closed = (text: string): boolean => text.endsWith('\n');
+  return { text: out.join(end) + ((closed(mine) === closed(base) ? closed(theirs) : closed(mine)) ? end : ''), places };
+}
+
 /** How `mine` and `theirs` collide, when they do not merge: see `Collision`. */
 export async function collision(mine: string, base: string, theirs: string): Promise<Collision> {
   const [a, b, c] = [mine, base, theirs].map((text) => text.replace(/\r\n/g, '\n')) as [string, string, string];

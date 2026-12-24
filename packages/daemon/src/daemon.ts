@@ -85,7 +85,7 @@ import {
   type FileHunks,
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
-import { collision, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
+import { collision, joinTouching, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
 import { GONE, GONE_HASH, LANDED, Stack, type Adopted, asFile, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, lacks, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
@@ -520,6 +520,8 @@ export interface RestackResult {
    * `yours`: lines of this branch that are not on main, where a teammate merged a file built on them; `kept` where the merge has them all the same.
    */
   undone: { path: string; user: string; kept: boolean; yours?: boolean }[];
+  /** Files git finds a conflict in where the two changes only touch (#235): both are in the merge. `places`: first and last line of each. */
+  joined: { path: string; places: [number, number][] }[];
   fork?: string;
   /**
    * What git cannot see in the merge it made (#87): a file one side brought uses names the other side's `source`
@@ -3776,7 +3778,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * whole merge is clean.
    */
   const restack = async (onto: string, force: boolean, whose: string, last: ReadonlySet<string> = new Set()): Promise<RestackResult> => {
-    const blank: RestackResult = { ok: false, status: 'refused', onto, files: [], conflicts: [], carried: [], moved: [], undone: [], misfits: [] };
+    const blank: RestackResult = { ok: false, status: 'refused', onto, files: [], conflicts: [], carried: [], moved: [], undone: [], joined: [], misfits: [] };
     const refuse = (error: string, more: Partial<RestackResult> = {}): RestackResult => ({ ...blank, ...more, ok: false, error });
     await rescan();
     const branch = own.branch;
@@ -3992,6 +3994,31 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       return conflicts;
     };
+    /** The tree of a merge with conflicts, without them, when in every file the two changes only touch: see `joinTouching`. */
+    const join3 = async (stdout: string, tree: string, base: string, ours: string, theirs: string): Promise<{ tree: string; joined: RestackResult['joined'] } | null> => {
+      const lines = stdout.split('\n').slice(1);
+      const sides = new Map<string, string[]>();
+      for (const line of lines.slice(0, lines.indexOf(''))) {
+        const [entry = '', path = ''] = line.split('\t');
+        sides.set(path, [...(sides.get(path) ?? []), entry.split(' ')[0] as string]);
+      }
+      await graphLoad;
+      const texts = new Map<string, string>();
+      const joined: RestackResult['joined'] = [];
+      for (const [path, modes] of sides) {
+        // Only code, which a build and tests read: in a lock file, JSON or YAML an entry is several lines, and one put together wrong shows nowhere.
+        if (modes.length !== 3 || new Set(modes).size > 1 || !code?.isSupported(path) || !/^(unspecified|text|set)?$/.test(await mergeAttribute(repo.root, path))) return null;
+        const [mine, under, main] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, base, path), await fileAt(repo.root, theirs, path)];
+        const file = mine === null || under === null || main === null ? null : await joinTouching(mine, under, main).catch(() => null);
+        if (!file) return null;
+        texts.set(path, file.text);
+        joined.push({ path, places: file.places });
+      }
+      const conflicted = await gitResult(repo.root, ['commit-tree', tree, '-p', ours, '-m', 'coop: a merge to join']);
+      const commit = conflicted.code === 0 && texts.size ? await commitWithFiles(repo.root, conflicted.stdout.trim(), texts, 'coop: joined', join(stateDir(repo), 'restack.index')) : null;
+      const whole = commit && (await gitResult(repo.root, ['rev-parse', `${commit}^{tree}`])).stdout.trim();
+      return whole ? { tree: whole, joined } : null;
+    };
     if (landed.length === 0 && !partly) {
       const others = [...new Set(known.map((item) => item.user))].join(', ');
       if (taken.length) return result({ status: 'waiting', files, error: `none of the work this branch shares with ${others} is on ${name} yet` });
@@ -4004,7 +4031,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const ours = mended.size ? await commitWithFiles(repo.root, head, mended, `coop: ${branch}, with what it had undone`, join(stateDir(repo), 'restack.index')) : head;
     if (!base || !ours) return refuse('could not write the merge base (see the daemon log)', { onto: name, files });
     const merged = await gitResult(repo.root, ['merge-tree', '--write-tree', `--merge-base=${base}`, ours, theirs], { timeoutMs: 60_000 });
-    const tree = merged.stdout.split('\n')[0]?.trim() ?? '';
+    let tree = merged.stdout.split('\n')[0]?.trim() ?? '';
+    let joined: RestackResult['joined'] = [];
     if (merged.code === 1 && /^[0-9a-f]{40,64}$/.test(tree)) {
       const conflicts = await conflictsIn(merged.stdout, tree);
       const conflicted = conflicts.map((conflict) => conflict.path);
@@ -4012,12 +4040,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const guesses = last.size ? [] : conflicted.filter((path) => stack.isGuess(branch, path) || (!stack.isProven(branch, path) && taken.some((item) => item.path === path && latest(item)?.baseHash !== item.baseHash)));
       const again = guesses.length ? await restack(onto, force, whose, new Set(guesses)) : null;
       if (again?.ok) return again;
-      return result({ status: 'conflicts', files, conflicts, fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
-    }
-    if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split('\n')[0] ?? 'no output'}`, { onto: name, files });
+      const whole = last.size ? null : await join3(merged.stdout, tree, base, ours, theirs);
+      if (!whole) return result({ status: 'conflicts', files, conflicts, fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
+      ({ tree, joined } = whole);
+    } else if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split('\n')[0] ?? 'no output'}`, { onto: name, files });
 
     // No side's lines go without a word: see `lostInMerge`.
-    for (const path of new Set([...bases.keys(), ...others.keys()])) {
+    for (const path of new Set([...bases.keys(), ...others.keys(), ...joined.map((file) => file.path)])) {
       const [mine, main, now, atFork] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, theirs, path), await fileAt(repo.root, tree, path), await fileAt(repo.root, fork, path)];
       const from = mergedFrom.get(path);
       // A deletion taken from a teammate whose other work is on the target, and the deletion is not.
@@ -4085,7 +4114,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       log(`could not check that the merged files fit together: ${String(error)}`);
       return [];
     });
-    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, fork, misfits });
+    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined, fork, misfits });
   };
 
   // ---- loopback API for the hook handlers and the CLI -----------------------------------------

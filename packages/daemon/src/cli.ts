@@ -449,7 +449,7 @@ async function msg(args: string[]): Promise<void> {
     if (!result.ok) throw new Error(`note not sent: ${result.error ?? 'unknown error'}`);
     console.log(
       result.online > 0
-        ? `coop: delivered to ${result.online} online checkout(s). Their agent sees it at its next step; do not wait for an answer.`
+        ? `coop: delivered to ${result.online} online checkout(s). Their agent sees it at its next step, or when their next session starts if this one is over; do not wait for an answer.`
         : `coop: nobody matching "${to}" is online. The note is kept and delivered when they connect; do not wait for an answer.`,
     );
     return;
@@ -826,6 +826,13 @@ async function restack(args: string[]): Promise<void> {
         ...shared,
         `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` +
           (waiting ? ` ${count(waiting, 'file')} still wait${waiting === 1 ? 's' : ''} for the other branch.` : ''),
+        ...(r.joined.length
+          ? [
+              'A plain git merge stops at these places, where the two changes touch without changing the same line. co-op put both in, and nobody has read them together:',
+              ...r.joined.map(({ path, places }) => `  ${safeName(path)}: ${places.map(([from, to]) => (to > from ? `lines ${from}-${to}` : `line ${from}`)).join(', ')}`),
+              'Look at each of them, and run the tests before you push.',
+            ]
+          : []),
         ...(r.carried.length
           ? [
               `${r.carried.join(', ')}: changed by ${[...new Set(r.files.filter((file) => r.carried.includes(file.path)).map((file) => file.user))].join(', ')}, deleted or moved on your branch. ` +

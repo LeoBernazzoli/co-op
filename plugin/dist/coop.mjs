@@ -1152,7 +1152,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+416e39cb45" : "dev";
+var BUILD = true ? "1.4.1+aa3e1f54ff" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1678,6 +1678,56 @@ function parseCollision(merged) {
     else if (side === "theirs") theirs.push(line);
   }
   return found;
+}
+function changeOf(base, side) {
+  let from = 0;
+  while (from < base.length && from < side.length && base[from] === side[from]) from++;
+  let end = base.length;
+  while (end > from && side.length - (base.length - end) > from && base[end - 1] === side[side.length - (base.length - end) - 1]) end--;
+  const now = side.slice(from, side.length - (base.length - end));
+  const [lines, added] = [now.slice(0, end - from), now.slice(end - from)];
+  if (lines.length < end - from) return null;
+  const indent = (line) => line.trim() ? line.search(/\S/) : -1;
+  if (lines.some((line, i) => line !== base[from + i] && (base.includes(line) || indent(line) !== indent(base[from + i])))) return null;
+  if (added.some((line) => base.includes(line))) return null;
+  return { lines: [...base.slice(0, from), ...lines, ...base.slice(end)], end, added };
+}
+function joinBlock(mine, base, theirs) {
+  const [a, b] = [changeOf(base, mine), changeOf(base, theirs)];
+  if (!a || !b) return null;
+  if (base.some((line, i) => a.lines[i] !== line && b.lines[i] !== line && a.lines[i] !== b.lines[i])) return null;
+  const same = a.end === b.end && a.added.length === b.added.length && a.added.join("\n") === b.added.join("\n");
+  if (!same && a.added.length && b.added.length && a.end === b.end) return null;
+  const above = (one, other) => one.added.length > 0 && one.end < base.length && other.lines[one.end] !== base[one.end];
+  if (above(a, b) || above(b, a)) return null;
+  const joined = [];
+  for (let i = 0; i <= base.length; i++) {
+    if (a.end === i) joined.push(...a.added);
+    if (b.end === i && !same) joined.push(...b.added);
+    if (i < base.length) joined.push(a.lines[i] !== base[i] ? a.lines[i] : b.lines[i]);
+  }
+  return joined;
+}
+async function joinTouching(mine, base, theirs) {
+  if (lineEnds(mine) !== lineEnds(theirs) || lineEnds(mine) === "mixed" || [mine, base, theirs].some((text2) => /\uFFFD|^(<{15}|={15}|>{15}|\|{15})/m.test(text2))) return null;
+  const { merged } = await mergeFile(mine, base, theirs, ["--diff3"]);
+  const end = lineEnds(mine) === "crlf" ? "\r\n" : "\n";
+  const out = [];
+  const places2 = [];
+  const block = [];
+  for (const line of merged.replace(/\r?\n$/, "").split(end)) {
+    if (line.startsWith(OURS)) block.push([]);
+    else if (block.length && (line.startsWith("|".repeat(MARKER)) || line === SPLIT)) block.push([]);
+    else if (block.length && line.startsWith(THEIRS)) {
+      const joined = joinBlock(...block.splice(0));
+      if (!joined) return null;
+      places2.push([out.length + 1, out.length + joined.length]);
+      out.push(...joined);
+    } else (block.at(-1) ?? out).push(line);
+  }
+  if (!places2.length) return null;
+  const closed = (text2) => text2.endsWith("\n");
+  return { text: out.join(end) + ((closed(mine) === closed(base) ? closed(theirs) : closed(mine)) ? end : ""), places: places2 };
 }
 async function collision(mine, base, theirs) {
   const [a, b, c] = [mine, base, theirs].map((text2) => text2.replace(/\r\n/g, "\n"));
@@ -2984,10 +3034,11 @@ ${who3}
         overlapWith: []
       };
     }
+    const stuck = measured.some(sameLines);
     const hint = onTop && forecast(onTop)?.rewrite !== "apart" ? onTop : void 0;
     if (hint) session.seen.add(`tight|${pair(hint)}`);
     return {
-      deny: head + `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.` + (see2.length ? ` Their version: ${see2.join(" ; ")}` : "") + (hint ? `
+      deny: head + (stuck ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version cannot be taken here. If your task needs it, go on with it, and name this place in your final answer.` : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) + (see2.length ? ` Their version: ${see2.join(" ; ")}` : "") + (hint ? `
 ${buildOnTopHint(fromName(hint.peer))}` : "") + `
 If this edit is still needed as it is, retry it: it will go through and they will be notified.` + also(measured),
       overlapWith: []
@@ -6752,7 +6803,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return misfits2;
   };
   const restack2 = async (onto, force, whose2, last = /* @__PURE__ */ new Set()) => {
-    const blank = { ok: false, status: "refused", onto, files: [], conflicts: [], carried: [], moved: [], undone: [], misfits: [] };
+    const blank = { ok: false, status: "refused", onto, files: [], conflicts: [], carried: [], moved: [], undone: [], joined: [], misfits: [] };
     const refuse = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     await rescan();
     const branch = own.branch;
@@ -6938,6 +6989,29 @@ If it changes what you are about to hand over, deal with it now or say so in you
       }
       return conflicts;
     };
+    const join32 = async (stdout, tree2, base2, ours2, theirs2) => {
+      const lines = stdout.split("\n").slice(1);
+      const sides = /* @__PURE__ */ new Map();
+      for (const line of lines.slice(0, lines.indexOf(""))) {
+        const [entry = "", path = ""] = line.split("	");
+        sides.set(path, [...sides.get(path) ?? [], entry.split(" ")[0]]);
+      }
+      await graphLoad;
+      const texts = /* @__PURE__ */ new Map();
+      const joined3 = [];
+      for (const [path, modes] of sides) {
+        if (modes.length !== 3 || new Set(modes).size > 1 || !code?.isSupported(path) || !/^(unspecified|text|set)?$/.test(await mergeAttribute(repo.root, path))) return null;
+        const [mine, under, main2] = [await fileAt(repo.root, ours2, path), await fileAt(repo.root, base2, path), await fileAt(repo.root, theirs2, path)];
+        const file = mine === null || under === null || main2 === null ? null : await joinTouching(mine, under, main2).catch(() => null);
+        if (!file) return null;
+        texts.set(path, file.text);
+        joined3.push({ path, places: file.places });
+      }
+      const conflicted = await gitResult(repo.root, ["commit-tree", tree2, "-p", ours2, "-m", "coop: a merge to join"]);
+      const commit2 = conflicted.code === 0 && texts.size ? await commitWithFiles(repo.root, conflicted.stdout.trim(), texts, "coop: joined", join9(stateDir(repo), "restack.index")) : null;
+      const whole = commit2 && (await gitResult(repo.root, ["rev-parse", `${commit2}^{tree}`])).stdout.trim();
+      return whole ? { tree: whole, joined: joined3 } : null;
+    };
     if (landed.length === 0 && !partly) {
       const others2 = [...new Set(known.map((item) => item.user))].join(", ");
       if (taken2.length) return result({ status: "waiting", files, error: `none of the work this branch shares with ${others2} is on ${name} yet` });
@@ -6949,17 +7023,19 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const ours = mended.size ? await commitWithFiles(repo.root, head2, mended, `coop: ${branch}, with what it had undone`, join9(stateDir(repo), "restack.index")) : head2;
     if (!base || !ours) return refuse("could not write the merge base (see the daemon log)", { onto: name, files });
     const merged = await gitResult(repo.root, ["merge-tree", "--write-tree", `--merge-base=${base}`, ours, theirs], { timeoutMs: 6e4 });
-    const tree = merged.stdout.split("\n")[0]?.trim() ?? "";
+    let tree = merged.stdout.split("\n")[0]?.trim() ?? "";
+    let joined2 = [];
     if (merged.code === 1 && /^[0-9a-f]{40,64}$/.test(tree)) {
       const conflicts = await conflictsIn(merged.stdout, tree);
       const conflicted = conflicts.map((conflict) => conflict.path);
       const guesses = last.size ? [] : conflicted.filter((path) => stack.isGuess(branch, path) || !stack.isProven(branch, path) && taken2.some((item) => item.path === path && latest(item)?.baseHash !== item.baseHash));
       const again = guesses.length ? await restack2(onto, force, whose2, new Set(guesses)) : null;
       if (again?.ok) return again;
-      return result({ status: "conflicts", files, conflicts, fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
-    }
-    if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split("\n")[0] ?? "no output"}`, { onto: name, files });
-    for (const path of /* @__PURE__ */ new Set([...bases.keys(), ...others.keys()])) {
+      const whole = last.size ? null : await join32(merged.stdout, tree, base, ours, theirs);
+      if (!whole) return result({ status: "conflicts", files, conflicts, fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
+      ({ tree, joined: joined2 } = whole);
+    } else if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split("\n")[0] ?? "no output"}`, { onto: name, files });
+    for (const path of /* @__PURE__ */ new Set([...bases.keys(), ...others.keys(), ...joined2.map((file) => file.path)])) {
       const [mine, main2, now, atFork] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, theirs, path), await fileAt(repo.root, tree, path), await fileAt(repo.root, fork, path)];
       const from = mergedFrom.get(path);
       if (from && now === null && mine === null && main2 !== null && !carried.has(path) && files.some((file) => file.landed && file.user === from.user)) noteUndone(path, from.user, false);
@@ -7013,7 +7089,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       log(`could not check that the merged files fit together: ${String(error)}`);
       return [];
     });
-    return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, fork, misfits: misfits2 });
+    return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined: joined2, fork, misfits: misfits2 });
   };
   const link = () => ({ server: config?.server ?? null, connected: relay?.connected ?? false, key: key2, relayProblem: relayProblem() });
   const board2 = () => ({
@@ -7982,7 +8058,7 @@ async function msg(args) {
     const result = await request(await daemonHere(), "POST", "/note", { to, text: text2.join(" "), about: await nodeHere(about) }, 8e3);
     if (!result.ok) throw new Error(`note not sent: ${result.error ?? "unknown error"}`);
     console.log(
-      result.online > 0 ? `coop: delivered to ${result.online} online checkout(s). Their agent sees it at its next step; do not wait for an answer.` : `coop: nobody matching "${to}" is online. The note is kept and delivered when they connect; do not wait for an answer.`
+      result.online > 0 ? `coop: delivered to ${result.online} online checkout(s). Their agent sees it at its next step, or when their next session starts if this one is over; do not wait for an answer.` : `coop: nobody matching "${to}" is online. The note is kept and delivered when they connect; do not wait for an answer.`
     );
     return;
   }
@@ -8322,6 +8398,11 @@ async function restack(args) {
         `coop: merged ${r.onto} into your branch (${(r.commit ?? "").slice(0, 10)}), on top of the versions that were shared:`,
         ...shared2,
         `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` + (waiting2 ? ` ${count(waiting2, "file")} still wait${waiting2 === 1 ? "s" : ""} for the other branch.` : ""),
+        ...r.joined.length ? [
+          "A plain git merge stops at these places, where the two changes touch without changing the same line. co-op put both in, and nobody has read them together:",
+          ...r.joined.map(({ path, places: places2 }) => `  ${safeName(path)}: ${places2.map(([from, to]) => to > from ? `lines ${from}-${to}` : `line ${from}`).join(", ")}`),
+          "Look at each of them, and run the tests before you push."
+        ] : [],
         ...r.carried.length ? [
           `${r.carried.join(", ")}: changed by ${[...new Set(r.files.filter((file) => r.carried.includes(file.path)).map((file) => file.user))].join(", ")}, deleted or moved on your branch. The merge keeps your deletion, so their changes there are in the result only if they were carried over by hand into your files. What they changed: git diff ${(r.fork ?? "").slice(0, 12)} ${r.onto} -- ${r.carried.map(shellPath).join(" ")}. Check that it is all in your files, and tell your user which files these are and where their changes went.`
         ] : [],
