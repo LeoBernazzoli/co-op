@@ -19,7 +19,7 @@ const logPath = () => join(folder(), 'relay.log');
 function servicePath(): string {
   if (process.platform === 'darwin') return join(homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
   if (process.platform === 'linux') return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'systemd', 'user', `${NAME}.service`);
-  throw new Error('install works on macOS and Linux. Here, start the relay with --host 0.0.0.0 --invited-only from a task of your own (on Windows, Task Scheduler)');
+  throw new Error('install works on macOS and Linux. Here, start the relay with --host 0.0.0.0 --invited-only from a task of your own (on Windows, Task Scheduler, without its limit of 3 days)');
 }
 
 /** What the service was last installed with; empty when there is none. The other commands use it too. */

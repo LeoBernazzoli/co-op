@@ -6,11 +6,13 @@ import { LIMITS, type ClientMessage, type ServerMessage } from '@coop/protocol';
  * How a dead link is told from a quiet one: after `pingAfterMs` without a word from the relay it is
  * asked, and has `pongWithinMs` to answer. A link being opened has `openWithinMs` to complete its
  * handshake: Node's WebSocket sets no limit, and over a network that swallows packets it waits forever.
+ * The relay then has `welcomeWithinMs` to let it in: longer, for a large board on a slow link.
  */
 export interface Liveness {
   pingAfterMs: number;
   pongWithinMs: number;
   openWithinMs: number;
+  welcomeWithinMs: number;
 }
 
 /**
@@ -19,7 +21,7 @@ export interface Liveness {
  * then the checkout believes it is connected while its edits reach nobody. So a quiet link is asked,
  * and one that does not answer is dropped and opened again: noticed within half a minute.
  */
-const LIVENESS: Liveness = { pingAfterMs: 20_000, pongWithinMs: 10_000, openWithinMs: 15_000 };
+const LIVENESS: Liveness = { pingAfterMs: 20_000, pongWithinMs: 10_000, openWithinMs: 15_000, welcomeWithinMs: 60_000 };
 
 export interface RelayHandlers {
   onMessage(message: ServerMessage): void;
@@ -186,7 +188,7 @@ export class Relay {
     let heard = Date.now();
     let answers = false;
     let asked: number | null = null;
-    const opening = setTimeout(() => {
+    let opening = setTimeout(() => {
       if (opened || this.socket !== socket) return;
       // Closing a socket that is still connecting fails it: 'error' and 'close' follow, and down() with them.
       try {
@@ -200,6 +202,8 @@ export class Relay {
     socket.addEventListener('open', () => {
       clearTimeout(opening);
       opened = true;
+      opening = setTimeout(() => this.socket === socket && this.dropSilent(), this.liveness.welcomeWithinMs);
+      opening.unref?.();
       socket.send(JSON.stringify(this.hello));
     });
 
@@ -217,6 +221,7 @@ export class Relay {
         return;
       }
       if (message.t === 'welcome') {
+        clearTimeout(opening);
         this.connected = true;
         this.problem = null;
         this.attempts = 0;

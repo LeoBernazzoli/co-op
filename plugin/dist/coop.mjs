@@ -872,7 +872,7 @@ async function diffBetween(root, before, after, path) {
 // packages/daemon/src/relay.ts
 import { isIP as isIP2 } from "node:net";
 import { connect } from "node:tls";
-var LIVENESS = { pingAfterMs: 2e4, pongWithinMs: 1e4, openWithinMs: 15e3 };
+var LIVENESS = { pingAfterMs: 2e4, pongWithinMs: 1e4, openWithinMs: 15e3, welcomeWithinMs: 6e4 };
 var REFUSALS = {
   auth: "wrong team token (it was started with one, and takes no invites)",
   unknown: "it does not know your invite",
@@ -997,7 +997,7 @@ var Relay = class {
     let heard = Date.now();
     let answers = false;
     let asked = null;
-    const opening = setTimeout(() => {
+    let opening = setTimeout(() => {
       if (opened || this.socket !== socket) return;
       try {
         socket.close();
@@ -1009,6 +1009,8 @@ var Relay = class {
     socket.addEventListener("open", () => {
       clearTimeout(opening);
       opened = true;
+      opening = setTimeout(() => this.socket === socket && this.dropSilent(), this.liveness.welcomeWithinMs);
+      opening.unref?.();
       socket.send(JSON.stringify(this.hello));
     });
     socket.addEventListener("message", (event) => {
@@ -1025,6 +1027,7 @@ var Relay = class {
         return;
       }
       if (message.t === "welcome") {
+        clearTimeout(opening);
         this.connected = true;
         this.problem = null;
         this.attempts = 0;
@@ -1129,7 +1132,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+7a9bcec98c" : "dev";
+var BUILD = true ? "1.4.1+1c4296e70d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
