@@ -783,7 +783,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const toldOnTop = new Set<string>();
   let version = 0;
   let lastPublished = '';
-  let ownPlan: (OwnPlan & { at: number; sessionId: string; symbols: Map<string, string[]> }) | null = null;
+  /** `begun`: the files it names that have been changed since it was written. Once merged they are not planned any more. */
+  let ownPlan: (OwnPlan & { at: number; sessionId: string; symbols: Map<string, string[]>; begun: Set<string> }) | null = null;
   /** The code graph of this checkout; null until loaded, and for good when it cannot be. */
   let code: LocalGraph | null = null;
   let graphLoading = true;
@@ -817,7 +818,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     try {
       const saved = {
         root: place,
-        plan: ownPlan ? { ...ownPlan, symbols: [...ownPlan.symbols] } : null,
+        plan: ownPlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
         sessions: [...sessions].filter(([, s]) => s.prompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
       };
       writeFileSync(memoryPath, JSON.stringify(saved), { mode: 0o600 });
@@ -841,7 +842,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         for (const pair of Array.isArray(saved.plan.symbols) ? saved.plan.symbols : []) {
           if (Array.isArray(pair) && typeof pair[0] === 'string' && Array.isArray(pair[1])) symbols.set(pair[0], pair[1].filter((name): name is string => typeof name === 'string'));
         }
-        ownPlan = { title: plan.title, text: plan.text, tasks: plan.tasks, nodes: plan.nodes, symbols, at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? '') };
+        ownPlan = { title: plan.title, text: plan.text, tasks: plan.tasks, nodes: plan.nodes, symbols, begun: new Set(Array.isArray(saved.plan.begun) ? saved.plan.begun : []), at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? '') };
       }
     } catch {
       // Nothing saved, or not readable: start empty.
@@ -916,15 +917,22 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let scanNext: Promise<void> | null = null;
   let scanTimer: NodeJS.Timeout | null = null;
 
-  /** Files the plan names and that are not changed yet. They stop glowing when the planning session is gone. */
+  /** Files the plan names and that nobody here has changed since. They stop glowing when the planning session is gone. */
   const intentLights = (edited: Set<string>): Light[] => {
-    if (!ownPlan || !config?.sharePlan) return [];
+    if (!ownPlan) return [];
+    const { begun, nodes } = ownPlan;
+    const at = Math.round(ownPlan.at + clockOffset);
+    // A file last changed before the plan was written holds the work before it, not the plan's.
+    // shortcut: a planned change that is undone, or a checkout or rebase that writes the file, also counts as begun; tie it to the branch if warnings are missed.
+    const begins = nodes.filter((node) => (ownTouched.get(node) ?? 0) >= at && !begun.has(node));
+    for (const node of begins) begun.add(node);
+    if (begins.length) remember();
+    if (!config?.sharePlan) return [];
     const author = sessions.get(ownPlan.sessionId);
     if (!author || Date.now() - author.lastSeen > INTENT_TTL_MS) return [];
-    const at = Math.round(ownPlan.at + clockOffset);
     const named = ownPlan.symbols;
-    return ownPlan.nodes
-      .filter((node) => !edited.has(node))
+    return nodes
+      .filter((node) => !edited.has(node) && !begun.has(node))
       .map((node) => ({ nodeId: node, path: node, kind: 'intent', areas: [], ...(named.has(node) ? { symbols: named.get(node) } : {}), touchedAt: at }));
   };
 
@@ -1150,14 +1158,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // Files the plan names, plus the files of the declarations it names in code spans.
     const symbols = code?.namedIn(clean) ?? new Map<string, string[]>();
     const nodes = [...new Set([...mentionedFiles(clean, await knownFiles(repo.root)), ...symbols.keys()])].sort().slice(0, LIMITS.maxPlanNodes);
-    ownPlan = { title: planTitle(clean), text: clean, tasks: ownPlan?.tasks ?? [], nodes, symbols, at: Date.now(), sessionId };
+    // A task list that is all done was the last plan's. One still open stays: a plan file is written again while the work goes on.
+    const open = (tasks: PlanTask[]) => tasks.some((task) => task.status !== 'completed');
+    const listed = sessions.get(sessionId)?.tasks;
+    if (listed && !open([...listed.values()])) listed.clear();
+    const tasks = ownPlan && open(ownPlan.tasks) ? ownPlan.tasks : [];
+    ownPlan = { title: planTitle(clean), text: clean, tasks, nodes, symbols, begun: new Set(), at: Date.now(), sessionId };
     remember();
     publishPlan();
     await rescan();
   };
 
   const setPlanTasks = (sessionId: string, tasks: PlanTask[]): void => {
-    ownPlan = ownPlan ? { ...ownPlan, tasks } : { title: '', text: '', tasks, nodes: [], symbols: new Map(), at: Date.now(), sessionId };
+    ownPlan = ownPlan ? { ...ownPlan, tasks } : { title: '', text: '', tasks, nodes: [], symbols: new Map(), begun: new Set(), at: Date.now(), sessionId };
     remember();
     publishPlan();
   };
@@ -4149,7 +4162,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       people,
       decisions: listedDecisions,
       notes: b.notes.slice(-30),
-      ...buildViewGraph({ now, people, decisions: listedDecisions.filter((d) => !d.gone), focus: known, graph: code?.code ?? null }),
+      ...buildViewGraph({ now, people, decisions: listedDecisions.filter((d) => !d.gone), focus: known, graph: code?.code ?? null, commits: ownCommits.commits }),
     };
   };
 

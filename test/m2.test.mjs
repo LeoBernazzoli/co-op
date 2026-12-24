@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'test-token';
 const TOOLBAR = 'src/Toolbar.tsx';
@@ -259,6 +259,64 @@ test('a plan and a task survive a restart of the daemon', async () => {
     assert.equal(again.peers[0].what, 'Rework a', 'the task is still what dana is working on');
     assert.match((await eli.coop('plan', 'dana')).stdout, /Rework a/, 'the plan was not replaced by "no plan"');
     assert.ok(again.peers[0].lights.some((l) => l.kind === 'intent' && l.path === 'src/a.ts'), 'and it still lights the file it names');
+  } finally {
+    for (const dev of [dana, eli]) await dev.stop();
+    await relay2.stop();
+    world2.cleanup();
+  }
+});
+
+test('a plan that was carried out and merged is not planned any more, and its finished tasks do not pass to the next plan', async () => {
+  const world2 = await makeWorld({ 'src/pay.ts': 'export const pay = 1;\n', 'src/cart.ts': 'export const cart = 1;\n' }, ['dana', 'eli']);
+  const relay2 = await startRelay(world2.dir, 'merged-token');
+  const dana = developer('dana', world2.clones.dana, relay2, 'merged-token');
+  const eli = developer('eli', world2.clones.eli, relay2, 'merged-token');
+  const present = (plan) => dana.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan } });
+  const task = (tool, toolInput, toolResponse) => dana.hook('PostToolUse', { tool, toolInput, toolResponse });
+  const lights = async () => {
+    await dana.who();
+    return (await eli.who()).peers.find((p) => p.user === 'dana')?.lights.map((l) => `${l.kind} ${l.path}`).sort().join(', ');
+  };
+  const sees = (expected) => waitFor(async () => (await lights()) === expected, { what: `eli to see "${expected}"` });
+  const planOf = async () => (await eli.coop('plan', 'dana')).stdout;
+  try {
+    for (const dev of [dana, eli]) await dev.hook('SessionStart');
+    await present('# Rework pay\n\nChange src/pay.ts, then src/cart.ts.\n');
+    await task('TaskCreate', { subject: 'rework pay' }, { task: { id: '1', subject: 'rework pay' } });
+    await sees('intent src/cart.ts, intent src/pay.ts');
+
+    writeFileSync(join(dana.clone, 'src/pay.ts'), 'export const pay = 2;\n');
+    await sees('edit src/pay.ts, intent src/cart.ts');
+    await git(dana.clone, 'commit', '--quiet', '-am', 'pay');
+    await git(dana.clone, 'push', '--quiet', 'origin', 'HEAD:main');
+    await git(dana.clone, 'checkout', '--quiet', '-b', 'next');
+    await sees('intent src/cart.ts');
+    await dana.stop();
+    await dana.hook('UserPromptSubmit', { prompt: 'go on' });
+    await sees('intent src/cart.ts');
+
+    // Written again with a task open: the list stays. With all done: the next plan starts without it.
+    await task('TaskCreate', { subject: 'rework pay' }, { task: { id: '1', subject: 'rework pay' } });
+    await present('# Rework pay, again\n\nChange src/cart.ts.\n');
+    await waitFor(async () => /again/.test(await planOf()), { what: 'the second plan' });
+    assert.match(await planOf(), /\[ \] rework pay/);
+    await task('TaskUpdate', { taskId: '1', status: 'completed' });
+    await present('# Rework cart\n\nChange src/cart.ts.\n');
+    await waitFor(async () => /Rework cart/.test(await planOf()), { what: 'the third plan' });
+    assert.doesNotMatch(await planOf(), /rework pay/);
+    await task('TaskCreate', { subject: 'new cart' }, { task: { id: '2', subject: 'new cart' } });
+    await waitFor(async () => /new cart/.test(await planOf()), { what: 'the new task' });
+    assert.doesNotMatch(await planOf(), /rework pay/);
+
+    // Planned while the file still holds the unmerged work before: that work does not count as the plan's.
+    writeFileSync(join(dana.clone, 'src/pay.ts'), 'export const pay = 3;\n');
+    await git(dana.clone, 'commit', '--quiet', '-am', 'pay again');
+    await sees('edit src/pay.ts, intent src/cart.ts');
+    await present('# Refunds\n\nChange src/pay.ts and src/cart.ts.\n');
+    await waitFor(async () => /Refunds/.test(await planOf()), { what: 'the fourth plan' });
+    await sees('edit src/pay.ts, intent src/cart.ts');
+    await git(dana.clone, 'checkout', '--quiet', '-b', 'refunds', 'origin/main');
+    await sees('intent src/cart.ts, intent src/pay.ts');
   } finally {
     for (const dev of [dana, eli]) await dev.stop();
     await relay2.stop();
