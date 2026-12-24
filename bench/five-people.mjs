@@ -252,7 +252,7 @@ class Agent {
         await this.adoptFiles(lock[1].split(' '), lock[2]);
         continue;
       }
-      const moved = /changed .* after you built on it\..* --from ([\w.-]+)/.exec(line)?.[1];
+      const moved = /changed .* after you built on (?:it|them)\..* --from ([\w.-]+)/.exec(line)?.[1];
       if (moved) this.pending.add(moved);
       else if (/When the rest of your change is done, run|Same way out: their names, then/.test(line)) this.pending.add(from);
       else if (from) await this.adopt(from);

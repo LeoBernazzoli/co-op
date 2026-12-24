@@ -180,6 +180,15 @@ test('someone active on another declaration of the file is a note, not a stop', 
   assert.deepEqual(gateEdit(s, 'a.ts', hits(peer(['exportAll'])), NOW, ['exportAll']).overlapWith, ['client-alice']);
 });
 
+test('an edit moved to another declaration after a stop is not reported as going on anyway (#218)', () => {
+  const s = newSessionState();
+  const edit = (target) => gateEdit(s, 'a.ts', hits(peer(['exportAll'])), NOW, [target]);
+  assert.match(edit('exportAll').deny, /changing the same code right now/);
+  assert.deepEqual(edit('Toolbar').overlapWith, []);
+  assert.deepEqual(edit('exportAll').overlapWith, ['client-alice'], 'back on their code, it is');
+  assert.deepEqual(edit('exportAll').overlapWith, [], 'once');
+});
+
 test('without symbols on either side the whole file is one spot', () => {
   assert.match(gateEdit(newSessionState(), 'a.ts', hits(peer(undefined)), NOW, ['Toolbar']).deny, /stop before editing a\.ts/);
   assert.match(gateEdit(newSessionState(), 'a.ts', hits(peer(['exportAll'])), NOW, null).deny, /changing this file right now/);
@@ -202,6 +211,24 @@ test('a related change is one line, once per changed declaration', () => {
   assert.equal(noteNear(newSessionState(), [], NOW), undefined);
 });
 
+test('many callers a teammate is changing are one line, once; of more than three files the rest is pointed to (#218)', () => {
+  const alice = peer(['x']);
+  const near = (path, theirs, relation = 'usedBy') => ({ peer: alice, light: { ...alice.lights[0], path }, mine: 'makeLoan', theirs, relation });
+  const s = newSessionState();
+  const callers = Array.from({ length: 15 }, (_, i) => near('tests/loans.ts', `test${i}`));
+  const note = noteNear(s, callers, NOW);
+  assert.equal(note.split('\n').length, 1);
+  assert.match(note, /is used by `test0`, `test1`, .*`test7` and 7 more in tests\/loans\.ts, which alice .* is changing\. Their copy will not have your change: keep how `makeLoan` is used compatible/);
+  assert.equal(noteNear(s, callers, NOW), undefined, 'and nothing at the next edits');
+  assert.match(noteNear(s, [near('src/a.ts', 'one', 'uses'), near('src/a.ts', 'two', 'uses')], NOW), /uses `one`, `two` in src\/a\.ts, .* Your copy has them as they were before their change\.$/);
+
+  const files = ['b', 'c', 'd', 'e', 'f'].map((name) => near(`src/${name}.ts`, 'run'));
+  const first = noteNear(s, files, NOW).split('\n');
+  assert.equal(first.length, 4);
+  assert.equal(first[3], 'coop: more related changes exist; see them with: coop graph src/e.ts');
+  assert.match(noteNear(s, files, NOW), /src\/e\.ts.*\n.*src\/f\.ts/, 'what was left out comes at the next edit');
+});
+
 test('symbols survive the wire, clamped like every other text from a peer', () => {
   const clean = sanitizePresenceUpdate({
     branch: 'b',
@@ -216,7 +243,7 @@ test('symbols survive the wire, clamped like every other text from a peer', () =
   assert.equal('symbols' in clean.lights[1], false, 'no symbols stays "unknown", not "none"');
 });
 
-test('decisions are told once each, a few at a time, with one framing line', () => {
+test('decisions are told once each, a few at a time, with one framing line in the session', () => {
   const decision = (id, node, text) => ({ id, node, text, author: 'alice', authorClientId: 'c', commit: '', at: NOW - 3 * 24 * 3_600_000 });
   const hits = [
     { decision: decision('d1', 'src/a.ts#run', 'Runs are idempotent.'), relation: 'same', mine: '', changes: 0 },
@@ -235,7 +262,7 @@ test('decisions are told once each, a few at a time, with one framing line', () 
 
   const second = noteDecisions(s, hits, NOW).split('\n');
   assert.equal(second[0], 'coop: decision about `main` in src/c.ts, which uses `run` (by alice, 3 days ago, 1 commit to that file since): "Calls run once."');
-  assert.equal(second.length, 2);
+  assert.equal(second.length, 1, 'the framing came with the first');
   assert.equal(noteDecisions(s, hits, NOW), undefined);
 });
 

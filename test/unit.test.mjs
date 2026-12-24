@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
 import { applyTaskCall } from '../packages/daemon/src/plan.ts';
-import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, newSessionState, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
+import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -269,7 +269,7 @@ test('a plan overlap is told once, whether the plan is being written or presente
   const writer = newSessionState();
   const written = notePlan(writer, overlaps(), NOW);
   assert.match(written.note, /a\.ts: alice has unmerged changes \(edited 1 min ago\)/);
-  assert.match(written.note, /coop plan alice/);
+  assert.match(written.note, /\nAdjust the plan, or say in it/);
   assert.equal(written.deny, undefined);
   assert.deepEqual(gatePlan(writer, overlaps(), NOW), { overlapWith: [] }, 'presenting the plan afterwards is not stopped');
 
@@ -281,6 +281,47 @@ test('a plan overlap is told once, whether the plan is being written or presente
   const reader = newSessionState();
   assert.ok(noteRead(reader, 'a.ts', hitsOn('a.ts', [peer()], NOW), NOW).note);
   assert.equal(notePlan(reader, overlaps(), NOW).note, undefined);
+});
+
+test('a crossed plan names `coop plan` only of those who have a plan (#218)', () => {
+  const [alice, bob] = [peer(), { ...peer(), clientId: 'client-bob', user: 'bob', lights: [{ nodeId: 'a.ts', path: 'a.ts', kind: 'intent', areas: [], touchedAt: NOW }] }];
+  const said = (rule, people) => Object.values(rule(newSessionState(), [{ path: 'a.ts', hits: hitsOn('a.ts', people, NOW) }], NOW))[0];
+  for (const rule of [notePlan, gatePlan]) {
+    assert.doesNotMatch(said(rule, [alice]), /coop plan|Read what|Then adjust/);
+    assert.match(said(rule, [alice]), /\nAdjust the plan, or say in it/);
+    assert.match(said(rule, [alice, bob]), /\nRead what they intend with: coop plan bob\. (Then a|A)djust the plan, or say in it/);
+  }
+});
+
+test('files that lack the same names are listed in one sentence, and the owner is named once (#218)', () => {
+  const alice = peer({ code: true });
+  const hits = ['src/b.ts', 'src/c.ts', 'src/a.ts'].map((consumer) => ({ consumer, source: 'src/types.ts', peer: alice, missing: ['Loan.due'], adoptable: true }));
+  hits.push({ ...hits[0], consumer: 'src/d.ts', of: 'fee', missing: ['rate'] });
+  assert.match(noteImports(newSessionState(), hits), /^coop: src\/b\.ts uses `Loan\.due`, which alice's unmerged src\/types\.ts no longer has\. src\/d\.ts uses `fee` without/, 'each name once');
+  assert.match(holdImports(newSessionState(), hits), /src\/a\.ts, src\/b\.ts, src\/c\.ts use `Loan\.due`, which alice's unmerged src\/types\.ts no longer has\. src\/d\.ts uses `fee` without `rate`, which alice's unmerged src\/types\.ts now requires\. git will merge/);
+  assert.match(
+    holdAbove(newSessionState(), hits),
+    /finish, and alice's unmerged src\/a\.ts, src\/b\.ts, src\/c\.ts use `Loan\.due`, which your src\/types\.ts no longer has\. alice's unmerged src\/d\.ts uses `fee` without `rate`, which your src\/types\.ts now requires\. git will merge/,
+  );
+  // Further teammates get the whole way out too.
+  const both = holdAbove(newSessionState(), [...hits, { ...hits[0], peer: { ...alice, clientId: 'client-bob', user: 'bob' } }]).split('\n');
+  assert.equal(both.length, 2);
+  for (const text of both) assert.match(text, /Do not stop to ask.*Run `coop adopt --all --from (alice|bob)`.*Then change their files.*build and test.*Say in your final answer/);
+});
+
+test('several files that moved after they were taken: one command, of those that still merge (#218)', () => {
+  const file = (path, merges = true) => ({ path, merges });
+  assert.equal(noteMoved('bob', 'bob:x', [file('b.ts'), file('a (1).ts')]), "coop: bob changed 2 files after you built on them. They still merge with yours. To build on their latest version, merged with what you changed since: coop adopt 'a (1).ts' b.ts --from bob:x");
+  assert.equal(
+    noteMoved('bob', 'bob', [file('b.ts'), file('a.ts', false), file('c.ts')]),
+    'coop: bob changed 3 files after you built on them. 2 still merge with yours. To build on their latest version, merged with what you changed since: coop adopt b.ts c.ts --from bob. ' +
+      'No longer merging with yours: a.ts. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from bob',
+  );
+  assert.equal(
+    noteMoved('bob', 'bob', [file('b.ts', false), file('a.ts', false)]),
+    'coop: bob changed 2 files after you built on them. No longer merging with yours: a.ts, b.ts. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from bob',
+  );
+  assert.match(noteMoved('bob', 'bob', Array.from({ length: 25 }, (_, i) => file(`f${10 + i}.ts`))), /changed 25 files.* f29\.ts --from bob \(and 5 more: coop stack\)$/);
 });
 
 test('a task list is rebuilt from calls that change one task at a time', () => {

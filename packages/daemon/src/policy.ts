@@ -294,6 +294,9 @@ export function gateEdit(
       session.seen.add(key('note', path, hit));
       if (forecast(hit)) session.stops.set(pair(hit), (session.stops.get(pair(hit)) ?? 0) + 1);
     }
+    /** The stop speaks of `named`; the others it counts as told are on the file too. */
+    const also = (named: Hit[]): string =>
+      shown.filter((hit) => !named.includes(hit)).map((hit) => `\nAlso changing this file: ${describe(hit, now, session, true)}.`).join('') + (more ? `\nAlso changing this file: ${more} more teammates.` : '');
     const gone = measured.find((hit) => forecast(hit)?.gone);
     if (gone) {
       const { peer } = gone;
@@ -305,7 +308,8 @@ export function gateEdit(
           (adoptable.has(peer.clientId)
             ? buildOnRestructure(fromName(peer))
             : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.`) +
-          `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.`,
+          `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.` +
+          also([gone]),
         overlapWith: [],
       };
     }
@@ -319,7 +323,8 @@ export function gateEdit(
             ? `To keep both, run \`${adoptAll(from)}\` first, then delete or move it and make what they changed (coop show ${shellPath(path)} --from ${shellName(from)} --diff) where that code lives now in your files. ` +
               `Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.`
             : `Leave the file where it is, or tell your user about the overlap.`) +
-          `\nIf it still has to go as it is, retry it: it will go through and they will be notified.`,
+          `\nIf it still has to go as it is, retry it: it will go through and they will be notified.` +
+          also([kept]),
         overlapWith: [],
       };
     }
@@ -345,7 +350,8 @@ export function gateEdit(
         deny:
           head +
           (again ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer))) +
-          `\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.`,
+          `\nOnly if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.` +
+          also(measured),
         overlapWith: [],
       };
     }
@@ -358,7 +364,8 @@ export function gateEdit(
         `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.` +
         (see.length ? ` Their version: ${see.join(' ; ')}` : '') +
         (hint ? `\n${buildOnTopHint(fromName(hint.peer))}` : '') +
-        `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.`,
+        `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.` +
+        also(measured),
       overlapWith: [],
     };
   }
@@ -383,6 +390,8 @@ export function gateEdit(
 
   const overlapWith: string[] = [];
   for (const hit of hits) {
+    // Moved off their code, as advised: that is not going on anyway. An edit back on it is.
+    if (!forecasts.get(hit.peer.clientId) && !sameSpot(targets, hit.light)) continue;
     if (!session.pendingAck.delete(pair(hit))) continue;
     // Stopped before, and now going through: they are told, unless the edit was rewritten into one that merges.
     const measuredNow = forecasts.get(hit.peer.clientId);
@@ -466,11 +475,19 @@ export interface BrokenImport {
   of?: string;
   /** Set when their code does not fit this checkout's and neither branch is built on the other. */
   apart?: true;
+  /** Set when their branch is built on this one: it is merged second, and theirs to bring up to date. */
+  follows?: true;
 }
 
-/** What `consumer`, on one side, uses of `source`, on the other, that is not there or not as it was. */
-const misfit = ({ consumer, of, source }: BrokenImport, names: string[], user: string): string =>
-  of ? `${consumer} uses ${asCode(of)} without ${nameList(names)}, which ${user}'s unmerged ${source} now requires.` : `${consumer} uses ${nameList(names)}, which ${user}'s unmerged ${source} no longer has.`;
+/** What files on one side use of a source on the other that is not there or not as it was: the files are listed once for each set of names. `whose` and `where`: the owner of the files and of the source. */
+const misfits = (hits: BrokenImport[], whose: string, where: string): string[] => {
+  const files = new Map<string, Set<string>>();
+  for (const { consumer, of, source, missing } of hits) {
+    const what = of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
+    files.set(what, (files.get(what) ?? new Set()).add(safeName(consumer)));
+  }
+  return [...files].map(([what, those]) => `${whose}${[...those].sort().join(', ')} ${those.size === 1 ? 'uses' : 'use'} ${what}`);
+};
 
 /**
  * Code here that needs a name a teammate's unmerged version no longer has: git
@@ -479,9 +496,9 @@ const misfit = ({ consumer, of, source }: BrokenImport, names: string[], user: s
  * shows up file after file.
  */
 export function noteImports(session: SessionState, hits: BrokenImport[]): string | undefined {
-  const groups = new Map<string, { peer: Presence; reasons: string[]; source: string; adoptable: boolean }>();
+  const groups = new Map<string, { peer: Presence; hits: BrokenImport[]; source: string; adoptable: boolean; follows?: true }>();
   for (const hit of hits) {
-    const { source, peer, missing, adoptable, of } = hit;
+    const { source, peer, missing, adoptable, of, follows } = hit;
     const fresh = missing.filter((name) => {
       const key = `import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`;
       if (session.seen.has(key)) return false;
@@ -492,13 +509,18 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
     if (!fresh.length) continue;
     let group = groups.get(peer.clientId);
     if (!group) {
-      group = { peer, reasons: [], source, adoptable };
+      group = { peer, hits: [], source, adoptable, follows };
       groups.set(peer.clientId, group);
     }
-    group.reasons.push(misfit(hit, fresh, peer.user));
+    group.hits.push({ ...hit, missing: fresh });
   }
   const lines: string[] = [];
-  for (const { peer, reasons, source, adoptable } of groups.values()) {
+  for (const { peer, hits: those, source, adoptable, follows } of groups.values()) {
+    const reasons = misfits(those, '', `${peer.user}'s unmerged`);
+    if (follows) {
+      lines.push(`coop: ${reasons.join(' ')} Their branch is built on yours, so this is theirs to bring up to date: keep your names, and go on as you were.`);
+      continue;
+    }
     const told = `import-how|${peer.clientId}`;
     const take = `coop adopt --all --from ${shellName(fromName(peer))}`;
     let how: string;
@@ -526,21 +548,21 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
  * this to its user leaves a merge that does not build (#69): held once per teammate.
  */
 export function holdImports(session: SessionState, hits: BrokenImport[]): string | undefined {
-  const groups = new Map<string, { peer: Presence; reasons: string[]; source: string }>();
+  const groups = new Map<string, { peer: Presence; hits: BrokenImport[]; source: string }>();
   for (const hit of hits) {
     const { source, peer, missing, adoptable, of } = hit;
     if (!adoptable || session.seen.has(`import-stop|${peer.clientId}`)) continue;
     for (const name of missing) session.seen.add(`import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`);
     let group = groups.get(peer.clientId);
-    if (!group) groups.set(peer.clientId, (group = { peer, reasons: [], source }));
-    group.reasons.push(misfit(hit, missing, peer.user));
+    if (!group) groups.set(peer.clientId, (group = { peer, hits: [], source }));
+    group.hits.push(hit);
   }
   const lines: string[] = [];
-  for (const { peer, reasons, source } of groups.values()) {
+  for (const { peer, hits: those, source } of groups.values()) {
     session.seen.add(`import-stop|${peer.clientId}`);
     session.seen.add(`import-how|${peer.clientId}`);
     lines.push(
-      `coop: you are about to finish, and ${reasons.join(' ')} git will merge the two branches without a conflict, and the result will not build. ` +
+      `coop: you are about to finish, and ${misfits(those, '', `${peer.user}'s unmerged`).join(' ')} git will merge the two branches without a conflict, and the result will not build. ` +
         `Do not stop to ask or leave this to your user: finish your user's task in a way that merges. ` +
         `Write your code against their names (coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff), then run \`coop adopt --all --from ${shellName(fromName(peer))}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. ` +
         `If the build fails inside their files, they are still mid-change: run it again a little later. Say in your final answer what you did; the command says what to tell your user.`,
@@ -563,18 +585,13 @@ export interface Unfit {
  * (`unfit` files, names it removed that their files use, props and parameters it now requires that they do not give) only this agent can still fix: held once per teammate.
  */
 export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Unfit[] = []): string | undefined {
-  const groups = new Map<string, { peer: Presence; names: string[]; unfit: Unfit[] }>();
+  const groups = new Map<string, { peer: Presence; names: BrokenImport[]; unfit: Unfit[] }>();
   const group = (peer: Presence) => {
     let entry = groups.get(peer.clientId);
     if (!entry) groups.set(peer.clientId, (entry = { peer, names: [], unfit: [] }));
     return entry;
   };
-  for (const { consumer, source, peer, missing, of } of hits) {
-    if (session.seen.has(`above-stop|${peer.clientId}`)) continue;
-    group(peer).names.push(
-      of ? `${peer.user}'s unmerged ${safeName(consumer)} uses ${asCode(of)} without ${nameList(missing)}, which your ${source} now requires.` : `${peer.user}'s unmerged ${safeName(consumer)} uses ${nameList(missing)}, which your ${source} no longer has.`,
-    );
-  }
+  for (const hit of hits) if (!session.seen.has(`above-stop|${hit.peer.clientId}`)) group(hit.peer).names.push(hit);
   for (const item of unfit) if (!session.seen.has(`above-stop|${item.peer.clientId}`)) group(item.peer).unfit.push(item);
   const lines: string[] = [];
   for (const { peer, names, unfit: files } of groups.values()) {
@@ -586,7 +603,7 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
       gone.length ? `you deleted or moved ${gone.join(', ')}, which ${peer.user} changed.` : '',
       theirs.length ? `${peer.user} deleted or moved ${theirs.join(', ')}, which you changed.` : '',
       ...clash.map((file) => `your ${safeName(file.path)} does not merge with ${peer.user}'s unmerged version (${file.count} conflict${file.count === 1 ? '' : 's'}).`),
-      ...names,
+      ...misfits(names, `${peer.user}'s unmerged `, 'your'),
     ].filter(Boolean);
     lines.push(
       `coop: you are about to finish, and ${reasons.join(' ')} ` +
@@ -613,26 +630,35 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
 /**
  * Changes one step away in the code graph: not the same code, so never a stop,
  * but the place where two branches that merge cleanly still break each other.
- * One line each, once per changed declaration and session.
+ * One line for all of a teammate's declarations in a file that stand in the same relation to
+ * the one being edited; each declaration once per session.
  */
 export function noteNear(session: SessionState, hits: NearHit[], now: number): string | undefined {
-  const lines: string[] = [];
+  const groups = new Map<string, NearHit[]>();
+  let cut: NearHit | undefined;
   for (const hit of hits) {
     const seen = `near|${hit.light.path}#${hit.theirs}|${hit.peer.clientId}`;
     if (session.seen.has(seen)) continue;
-    if (lines.length >= MAX_NEAR_LINES) {
-      lines.push(`coop: more related changes exist; see them with: coop graph ${shellPath(hit.light.path)}`);
-      break;
+    const key = `${hit.mine}|${hit.relation}|${hit.light.path}|${hit.peer.clientId}`;
+    const group = groups.get(key);
+    if (!group && groups.size >= MAX_NEAR_LINES) {
+      cut ??= hit;
+      continue;
     }
     session.seen.add(seen);
-    const their = hit.theirs ? `${asCode(hit.theirs)} in ${safeName(hit.light.path)}` : safeName(hit.light.path);
-    const by = who(hit.peer, hit.light, now);
-    lines.push(
-      hit.relation === 'uses'
-        ? `coop: \`${hit.mine}\`, which you are editing, uses ${their}, which ${by} is changing. Your copy has it as it was before their change.`
-        : `coop: \`${hit.mine}\`, which you are editing, is used by ${their}, which ${by} is changing. Their copy will not have your change: keep how \`${hit.mine}\` is used compatible, or tell your user.`,
-    );
+    if (group) group.push(hit);
+    else groups.set(key, [hit]);
   }
+  const lines = [...groups.values()].map((group) => {
+    const { mine, relation, peer, light } = group[0] as NearHit;
+    const names = group.map((hit) => hit.theirs).filter(Boolean);
+    const their = names.length ? `${nameList(names)} in ${safeName(light.path)}` : safeName(light.path);
+    const by = who(peer, light, now);
+    return relation === 'uses'
+      ? `coop: \`${mine}\`, which you are editing, uses ${their}, which ${by} is changing. Your copy has ${names.length > 1 ? 'them as they were' : 'it as it was'} before their change.`
+      : `coop: \`${mine}\`, which you are editing, is used by ${their}, which ${by} is changing. Their copy will not have your change: keep how \`${mine}\` is used compatible, or tell your user.`;
+  });
+  if (cut) lines.push(`coop: more related changes exist; see them with: coop graph ${shellPath(cut.light.path)}`);
   return lines.length ? lines.join('\n') : undefined;
 }
 
@@ -671,7 +697,7 @@ export interface PlanOverlap {
  * An overlap the agent was already told about (while reading or editing that
  * file, or at an earlier version of the plan) is not repeated.
  */
-function planOverlapText(session: SessionState, overlaps: PlanOverlap[], now: number): { files: string; context: string } | null {
+function planOverlapText(session: SessionState, overlaps: PlanOverlap[], now: number): { files: string; context: string; read: string } | null {
   const told = (path: string, hit: Hit) => (['plan', 'gate', 'note', 'read'] as const).some((kind) => session.seen.has(key(kind, path, hit)));
   const fresh = overlaps.map((o) => ({ path: o.path, hits: o.hits.filter((hit) => !told(o.path, hit)) })).filter((o) => o.hits.length > 0);
   if (fresh.length === 0) return null;
@@ -691,11 +717,13 @@ function planOverlapText(session: SessionState, overlaps: PlanOverlap[], now: nu
   if (fresh.length > shown.length) shown.push(`- and ${fresh.length - shown.length} more files`);
 
   const tasks = [...people.values()].filter((p) => p.what).map((p) => `${p.user}'s task, in their words: ${quoted(p.what)}`);
-  const commands = [...new Set([...people.values()].map((p) => `coop plan ${shellName(p.user)}`))];
+  const commands = [...new Set([...people.values()].filter((p) => p.lights.some((light) => light.kind === 'intent')).map((p) => `coop plan ${shellName(p.user)}`))];
 
   return {
     files: shown.join('\n'),
-    context: (tasks.length ? `${tasks.join('. ')}.\n` : '') + `Read what they intend with: ${commands.join(' ; ')}.`,
+    context: tasks.length ? `${tasks.join('. ')}.\n` : '',
+    // Only of those who have a plan: the command fails for the others.
+    read: commands.length ? `Read what they intend with: ${commands.join(' ; ')}.` : '',
   };
 }
 
@@ -710,7 +738,7 @@ export function gatePlan(session: SessionState, overlaps: PlanOverlap[], now: nu
   return {
     deny:
       `coop: before presenting this plan, know that it touches files other developers are working on:\n${fresh.files}\n` +
-      `${fresh.context} Then adjust the plan, or say in it how each overlap will be handled, and present it again: it will go through.`,
+      `${fresh.context}${fresh.read ? `${fresh.read} Then adjust` : 'Adjust'} the plan, or say in it how each overlap will be handled, and present it again: it will go through.`,
     overlapWith: [],
   };
 }
@@ -727,7 +755,7 @@ export function notePlan(session: SessionState, overlaps: PlanOverlap[], now: nu
   return {
     note:
       `coop: the plan you just wrote touches files other developers are working on:\n${fresh.files}\n` +
-      `${fresh.context} Adjust the plan, or say in it how each overlap will be handled, before presenting it.`,
+      `${fresh.context}${fresh.read && `${fresh.read} `}Adjust the plan, or say in it how each overlap will be handled, before presenting it.`,
     overlapWith: [],
   };
 }
@@ -798,7 +826,7 @@ const MAX_DECISION_LINES = 3;
 
 /**
  * The team's memory, delivered where it applies: each decision once per
- * session, attributed and dated, with how much the code moved since.
+ * session, attributed and dated, with how much the code moved since. What to do with one is said with the first.
  */
 export function noteDecisions(session: SessionState, hits: DecisionHit[], now: number): string | undefined {
   const lines: string[] = [];
@@ -817,6 +845,8 @@ export function noteDecisions(session: SessionState, hits: DecisionHit[], now: n
     lines.push(`coop: decision about ${where}${link} (by ${hit.decision.author}, ${ago(now - hit.decision.at)} ago${since}): ${quoted(hit.decision.text)}`);
   }
   if (lines.length === 0) return undefined;
+  if (session.seen.has('decision-rule')) return lines.join('\n');
+  session.seen.add('decision-rule');
   lines.push(`A decision records a choice a teammate or their agent already made. If your change goes against one, do not stop to ask: finish your user's task in a way that merges, and say so in your final answer.`);
   return lines.join('\n');
 }
@@ -902,6 +932,24 @@ export function noteMoreFiles(user: string, { conflicts, merged, untried, taken 
   return `coop: about ${user}: ${parts.join('; ')}.${conflicts || untried ? ` See: coop merge-check --from ${shellName(user)}` : ''}`;
 }
 
+const MAX_MOVED_NAMED = 20;
+
+/** Said of several files a teammate changed after they were taken: one command for those that still merge, as `coop adopt` takes nothing when one does not. */
+export function noteMoved(user: string, from: string, files: { path: string; merges: boolean }[]): string {
+  const [fit, clash] = [files.filter((file) => file.merges), files.filter((file) => !file.merges)].map((some) => some.map((file) => file.path).sort());
+  const names = (paths: string[], as: (path: string) => string, between: string) => paths.slice(0, MAX_MOVED_NAMED).map(as).join(between);
+  const more = (paths: string[]) => (paths.length > MAX_MOVED_NAMED ? ` (and ${paths.length - MAX_MOVED_NAMED} more: coop stack)` : '');
+  return (
+    `coop: ${user} changed ${files.length} files after you built on them.` +
+    (fit?.length
+      ? ` ${clash?.length ? `${fit.length} still merge${fit.length === 1 ? 's' : ''}` : 'They still merge'} with yours. To build on their latest version, merged with what you changed since: coop adopt ${names(fit, shellPath, ' ')} --from ${shellName(from)}${more(fit)}`
+      : '') +
+    (clash?.length
+      ? `${fit?.length ? '. ' : ' '}No longer merging with yours: ${names(clash, safeName, ', ')}${more(clash)}. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from ${shellName(from)}`
+      : '')
+  );
+}
+
 /**
  * Said when a file starts to conflict with someone's version, when it conflicts
  * in more places than before, and when it stops: `before` is the count the
@@ -950,6 +998,9 @@ export function noteTrial(
     `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
     `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. ` +
     `Both sides of each conflict: coop merge-check ${shellPath(path)}` +
-    (adopt === 'first' ? `\n${buildOnTopHint(fromName(report))}` : '')
+    // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
+    (adopt === 'first'
+      ? `\nIf no placement can merge (they rewrote or re-indented the lines yours goes into), build on their version: undo your change to those lines, run \`${adoptAll(fromName(report))}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.`
+      : '')
   );
 }

@@ -673,7 +673,7 @@ async function adopt(args: string[]): Promise<void> {
     if (!r.ok) process.exitCode = 1;
     return;
   }
-  const left = r.skipped.map((skipped) => `  not taken: ${safeName(skipped.path)} (${skipped.why})`);
+  const left = [...new Set(r.skipped.map(({ why }) => why))].map((why) => `  not taken: ${r.skipped.filter((one) => one.why === why).map((one) => safeName(one.path)).join(', ')} (${why})`);
   if (!r.ok) {
     const lines = [`${r.error ?? 'no answer'}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`];
     lines.push(...left);
@@ -690,10 +690,12 @@ async function adopt(args: string[]): Promise<void> {
   }
   const width = Math.min(48, Math.max(0, ...r.files.map((file) => file.path.length)));
   const lines = [`coop: your branch now builds on ${r.user}'s unmerged version of ${count(r.files.length, 'file')} (their branch ${r.branch || 'unknown'}):`];
-  for (const file of r.files) {
+  const news = r.files.filter((file) => file.state !== 'same' && file.state !== 'kept');
+  for (const file of news.length ? news : r.files) {
     const why = [file.added ? 'a new file of theirs' : '', file.because ? `imported by ${safeName(file.because)}` : ''].filter(Boolean).join(', ');
     lines.push(`  ${safeName(file.path).padEnd(width)}  ${ADOPT_STATE[file.state]}${why ? ` (${why})` : ''}`);
   }
+  if (news.length && news.length < r.files.length) lines.push(`  nothing newer in the other ${count(r.files.length - news.length, 'file')}`);
   lines.push(...left);
   if (r.lacking.length) {
     lines.push(
