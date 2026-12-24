@@ -18,10 +18,12 @@ Usage: coop-server [options]                            start the relay
        coop-server invite <name> --repo <url> [--repo <url> ...] [--address <ws(s)://host:port>]
                                                         let a person in, on those repositories only: prints one
                                                         line, a secret to hand to them
+       coop-server allow <name> --repo <url> [--repo <url> ...]
+                                                        open more repositories to a person: their secret stays
        coop-server people                               who has an access
        coop-server remove <name>                        take it back: they are disconnected within seconds
 
-invite, people and remove work on the relay's database (--db), while it runs or not. --address is where teammates reach
+invite, allow, people and remove work on the relay's database (--db), while it runs or not. --address is where teammates reach
 the relay (env: COOP_ADDRESS); after install it is known. A relay started with a team token does not use these accesses.
 
   --port <n>               Port to listen on (default ${DEFAULT_PORT}, 0 = any free port). Env: COOP_PORT
@@ -67,9 +69,9 @@ function relayAddress(raw: string): string {
 
 const time = (at: number): string => (at ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'never');
 
-/** invite, people and remove. What is not the answer itself goes to stderr. */
+/** invite, allow, people and remove. What is not the answer itself goes to stderr. */
 function manage(command: string, names: string[], dbPath: string, repos: string[], address: string): void {
-  if (!['invite', 'people', 'remove'].includes(command)) throw new Error(`unknown command ${command}: see --help`);
+  if (!['invite', 'allow', 'people', 'remove'].includes(command)) throw new Error(`unknown command ${command}: see --help`);
   if (names.length !== (command === 'people' ? 0 : 1)) {
     throw new Error(command === 'people' ? 'people takes no name' : `${command} takes one name, in quotes when it has spaces`);
   }
@@ -88,6 +90,10 @@ function manage(command: string, names: string[], dbPath: string, repos: string[
           `In any other agent: the whole line as team_token in ~/.coop/config.json.\n`,
       );
       console.log(`${address}#${made.secret}`);
+    } else if (command === 'allow') {
+      const now = people.allow(name, repos);
+      if (!now) throw new Error(`nobody called ${name} has an access in ${dbPath}: see coop-server people`);
+      console.log(`${now.name} can now use the relay, with the same secret, on:\n${now.repos.map((repo) => `  ${repo}`).join('\n')}`);
     } else if (command === 'people') {
       const list = people.list();
       if (list.length === 0) console.error(`nobody has an access in ${dbPath}`);
@@ -129,7 +135,7 @@ async function main(): Promise<void> {
   const dbPath = values.db ?? (process.env.COOP_DB || kept.db || join(homedir(), '.coop', 'server.db'));
   const address = values.address ?? (process.env.COOP_ADDRESS || undefined);
   const installing = command === 'install';
-  if (values.repo && command !== 'invite') throw new Error('--repo goes with invite: see --help');
+  if (values.repo && command !== 'invite' && command !== 'allow') throw new Error('--repo goes with invite and allow: see --help');
   if (values.address && command !== 'invite' && !installing) throw new Error('--address goes with invite and install: see --help');
   if ((installing || command === 'uninstall') && names.length > 0) throw new Error(`${command} takes options only: see --help`);
   if (command === 'uninstall') return uninstall(dbPath);

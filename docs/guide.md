@@ -76,13 +76,14 @@ The first command starts the relay and prints the address your teammates reach i
 
 It listens on port 7667 (`--port`), which a firewall on that machine must let teammates reach (Fedora Server's, for one, refuses it by default), and keeps the board in one SQLite file (`~/.coop/server.db`, or `--db`). One file serves one relay: a second one started on it, at another address, marks as offline everyone who is connected to the first. Without a certificate it speaks plain WebSocket: see [TLS](#tls).
 
-Three commands say who may use the relay. Below, `coop-server` is short for `node ~/.coop/coop-server.cjs`, or for the path of your copy when you did not run `install`: there is no command of that name, except in the container. They work on its database, on its machine and as the user it runs as, whether it runs or not (with the same `--db`, if you gave one):
+Four commands say who may use the relay. Below, `coop-server` is short for `node ~/.coop/coop-server.cjs`, or for the path of your copy when you did not run `install`: there is no command of that name, except in the container. They work on its database, on its machine and as the user it runs as, whether it runs or not (with the same `--db`, if you gave one):
 
 - `coop-server invite <name> --repo <url>` makes a person's access and prints one line, `ws://<relay-host>:7667#<secret>`. **The line is a secret**: whoever has it is that person. Hand it over privately, never in a prompt or a repository; it cannot be shown again. Repeat `--repo` for each repository, written as in `git remote get-url origin`: the command says which boards that opens, and they must be what `coop status` shows after `board:` (for people who work from [forks](#working-from-forks), the project's address and not the fork's; an ssh alias that only a developer's machine knows does not work here; for a repository without an `origin`, give `root:` and the full hash of its first commit). `--address ws://<relay-host>:7667` is where teammates reach the relay, or set `COOP_ADDRESS`; for a relay made a service with `install` it is known.
+- `coop-server allow <name> --repo <url>` opens one more repository to a person who has an access. Their secret stays the same: nothing to hand over, and a checkout that was refused gets in by itself within half a minute.
 - `coop-server people` lists the names, what each opens, and when each was last seen. Never a secret.
 - `coop-server remove <name>` takes an access back. A running relay disconnects the person within seconds. What they left stays as for anyone who disconnects: their lights and plan for 12 hours (`--offline-ttl-hours`), their notes for 7 days, their decisions for 180. A checkout that connects for the first time, or after more than 7 days off the board, gets the notes to everyone of the last day only; notes to its user wait the whole 7 days.
 
-For a lost secret, or other repositories, `remove` and `invite` again under the same name: the person's checkouts and the notes waiting for them stay theirs. Give another person another name. Upper and lower case do not tell two names apart.
+For a lost secret, or to take a repository away, `remove` and `invite` again under the same name: the person's checkouts and the notes waiting for them stay theirs. Give another person another name. Upper and lower case do not tell two names apart.
 
 **One team token instead.** Started with `COOP_TOKEN=<team-secret>`, the relay lets in whoever has that token, on every repository and under any name they choose, and says in its log that names are not checked. (`--token` does the same, but shows in the process list.) It is one or the other: with a team token, the accesses made with `invite` are not used, because someone with the token could take the name of a person who was invited. To move a team over, invite everyone, then start the relay again without the token; each person then sets their own line. A relay on a network interface starts only with a team token, someone invited, or `--invited-only`, which starts it with nobody invited and lets nobody in until someone is. On loopback, with neither, anyone on the machine gets in, until the first `invite`.
 
@@ -124,9 +125,9 @@ Ask your agent for `coop status` and look at the `relay:` and `board:` lines. Af
 | `an invite is set but it is not whole` | Paste the entire line again: the address, a `#` and the secret. |
 | `~/.coop/config.json is not valid JSON` | Compare the file with the example in the same line. |
 | `your team token is not sent there` | The address comes only from the repository's `.coop.json`. If it is your team's relay, put it in **Relay address** (`server_url`, or `COOP_SERVER`) yourself. |
-| `cannot reach it` | Is the relay's machine on and awake, and are you on its network or VPN? `nc -vz <host> 7667` from your machine tells whether the port answers: if not, open it in the firewall there. If the relay's address has changed, run its `install` again with `--address`, then `remove` and `invite` each person again: an invite holds the address it was made with. |
+| `cannot reach it` | Is the relay's machine on and awake, and are you on its network or VPN? `nc -vz <host> 7667` from your machine tells whether the port answers: if not, open it in the firewall there. If the relay's address has changed, run its `install` again with `--address`, for the invites to come. The secrets stay good: each person replaces the address in their invite, the part before the `#`, and pastes the line again. A host name, or an IP address reserved for that machine in the router, does not change. |
 | `it does not know your invite` | Paste the whole line again. If it is whole, it is for another relay, or was replaced by a newer one: ask for a new invite. |
-| `your invite does not open this repository` | If it says to see the `fork:` line, do what that says. Otherwise ask for an invite made with what `board:` shows. |
+| `your invite does not open this repository` | If it says to see the `fork:` line, do what that says. Otherwise ask whoever runs the relay to add what `board:` shows (`coop-server allow`). |
 | `connected`, but you do not see a teammate | Compare the `relay:` and `board:` lines: you two must be on the same relay and the same board. A teammate shows up once they have started a session in that clone. |
 | `coop: command not found` | In your own terminal that is normal: see [Commands](#commands). In your agent, the plugin is not installed, or the session is older than it. |
 | nothing at all, ever | The hooks need `node` on the `PATH` your agent starts with: check `node --version` there. |
@@ -159,7 +160,7 @@ The next session of that checkout is on the project's board. The remote has to b
 `coop-server install` works on Linux (a systemd user service) and macOS (a launchd agent), without administrator rights. It listens on every network interface of the machine unless you say otherwise with `--host`, takes the relay's other options too, and lets in only people who were invited: it refuses a team token. It prints each file it writes:
 
 - a copy of the program, `~/.coop/coop-server.cjs`, so that the clone or the download can go;
-- the options, `~/.coop/service.json`, which `invite`, `people` and `remove` use too: no need to repeat `--db` or `--address`;
+- the options, `~/.coop/service.json`, which `invite`, `allow`, `people` and `remove` use too: no need to repeat `--db` or `--address`;
 - the service: `~/.config/systemd/user/coop-server.service`, or `~/Library/LaunchAgents/io.github.leobernazzoli.coop-server.plist`.
 
 The address it prints is this machine's on its network. If teammates use another one (a host name, a VPN's address), give it with `--address`; with a certificate you must, since it names a host.
@@ -168,7 +169,7 @@ The address it prints is this machine's on its network. If teammates use another
 
 - **Linux.** The log is `journalctl --user -u coop-server`. A user's services stop at logout unless they linger: `install` switches that on (`loginctl enable-linger`), or tells you the command when the system wants an administrator for it; `uninstall` leaves it on. After a certificate renewal, `systemctl --user kill -s HUP coop-server`.
 - **macOS.** The log is `~/.coop/relay.log`. The relay starts when you log in, not before, and does not answer while the Mac sleeps. After a certificate renewal, `launchctl kill HUP gui/$(id -u)/io.github.leobernazzoli.coop-server`.
-- **Windows** has no `install`: start `node coop-server.cjs --host 0.0.0.0 --invited-only` from a task of your own in Task Scheduler.
+- **Windows** has no `install`: start `node coop-server.cjs --host 0.0.0.0 --invited-only` from a task of your own in Task Scheduler, triggered at startup or at log on. In the task's settings, clear "Stop the task if it runs longer than", or Windows stops the relay after three days, and let it restart if it fails; under Conditions, clear "Start the task only if the computer is on AC power".
 
 ### The relay in a container
 

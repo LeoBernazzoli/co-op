@@ -502,7 +502,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       if (!user) return fail('user', 'missing user name');
       if (full({ room: msg.room, clientId: msg.clientId, user })) return;
       if (person && !people.claim(msg.clientId, person.key)) return fail('client', "this checkout's id was first used with another person's access");
-      if (access) people.seen(access);
+      if (access) people.seen([access]);
       clearTimeout(helloTimer);
 
       member = { room: msg.room, clientId: msg.clientId, user, access };
@@ -725,8 +725,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       alive.delete(ws);
       ws.ping();
     }
-    const connected = new Set([...rooms.values()].flatMap((peers) => [...peers.values()].map((peer) => peer.access)));
-    for (const access of connected) if (access) people.seen(access);
+    people.seen([...rooms.values()].flatMap((peers) => [...peers.values()].flatMap((peer) => peer.access || [])));
   }), LIVENESS_MS);
 
   // Kept until a check ends well: one that failed is made again, or a removed person would stay connected.

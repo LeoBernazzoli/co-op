@@ -13,7 +13,7 @@ import { PROTOCOL_VERSION } from '../packages/protocol/src/index.ts';
 import { startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'liveness-token';
-const QUICK = { pingAfterMs: 300, pongWithinMs: 1500, openWithinMs: 2000 };
+const QUICK = { pingAfterMs: 300, pongWithinMs: 1500, openWithinMs: 2000, welcomeWithinMs: 1000 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A TCP proxy that can go silent: nothing forwarded and nothing closed, as on a dead network. */
@@ -111,6 +111,27 @@ test('a link being opened over a network that swallows everything gives up, and 
   } finally {
     link.stop();
     await proxy.close();
+  }
+});
+
+test('a relay that says nothing after the handshake is given up, and tried again', async () => {
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise((resolve) => wss.once('listening', resolve));
+  let connections = 0;
+  wss.on('connection', (ws) => {
+    if (++connections > 1) ws.on('message', () => ws.send(JSON.stringify({ t: 'welcome', peers: [], plans: [], notes: [], decisions: [], now: Date.now() })));
+  });
+  const link = new Relay(`ws://127.0.0.1:${wss.address().port}`, hello, { onMessage() {}, onDown() {}, log() {} }, QUICK);
+  link.start();
+  try {
+    await waitFor(() => link.problem?.startsWith('it stopped answering'), { what: 'the silent relay to be given up' });
+    await waitFor(() => link.connected, { what: 'the next attempt to get in' });
+    await sleep(1500);
+    assert.deepEqual([link.connected, connections], [true, 2], 'the limit ends with the welcome');
+  } finally {
+    link.stop();
+    for (const ws of wss.clients) ws.terminate();
+    await new Promise((resolve) => wss.close(resolve));
   }
 });
 
