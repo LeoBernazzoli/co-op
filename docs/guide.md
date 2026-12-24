@@ -50,7 +50,7 @@ What an agent is told, and when:
 
 On a file that more than four teammates are changing, a message names four of them, those an agent can act on first, and says how many more there are. Edits there are tried against four teammates' versions at a time, and every minute it is the turn of the four who waited longest, for as long as someone's changes are untried; `coop merge-check` tries them all at once. When more than four teammates plan to change files an agent has unmerged changes in, it is told of the latest four and how many more there are. A checkout may ask for teammates' versions 3,000 times an hour, more than a team of five needs; if the limit is reached, the agent is told that its edits are not all being tried.
 
-co-op never approves a tool call on your behalf, and if the relay or the daemon is unreachable every call goes through as if co-op were not installed. The edit, or the `coop adopt`, that starts the daemon waits for the relay's first answer for half a second at most.
+co-op never approves a tool call on your behalf, and if the relay or the daemon is unreachable every call goes through as if co-op were not installed. The edit, or the `coop adopt`, that starts the daemon waits for the relay's first answer for half a second at most; any other `coop` command that starts it, for three seconds at most, and not at all when there is no relay or it cannot be reached. A daemon that does not answer has five seconds before another takes its place.
 
 ## Install
 
@@ -601,7 +601,7 @@ Read with tree-sitter from `.ts`, `.tsx`, `.js`, `.jsx` (and their `m`/`c` varia
 - In C# it is the same with namespaces: those a file is in and those around them, its `using`s with their aliases, and the `global using`s of the files in the folders above it. Each part of a partial class counts. What is in an `#else` is not read.
 - In Rust a file is a module, and a path leads to it from `crate`, `self`, `super`, a module of the file or the name of a crate of the repository (`Cargo.toml`), through `pub use`, `use a::*` and `as`. The functions of an `impl` are `Type.function`, wherever it is. What is written inside the call of a macro (`cfg_rt! { ... }`), a module with a `#[path]`, and one written inside another file, seen from outside, are not followed.
 - It is syntax only. A use is "this name appears here": a local variable that shadows an import still counts (not in Go), and a call such as `x.save()` cannot be tied to one class, so a method answers for its class.
-- Up to 8,000 source files of at most 512 KB each are read, in the background, when the daemon starts. `coop status` says how many are left out past that number.
+- Up to 8,000 source files of at most 512 KB each are read, in the background, when the daemon first reaches the relay, or at the first `coop` command or look at the live view where there is none. `coop status` says how many are left out past that number.
 
 ## Unmerged code on request
 

@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export interface Repo {
@@ -36,7 +36,11 @@ export function findRepo(start: string): Repo | null {
       if (stat.isFile()) {
         // Worktrees and submodules: `.git` is a file pointing at the real git directory.
         const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'));
-        if (match?.[1]) return { root: dir, gitDir: resolve(dir, match[1]) };
+        if (match?.[1]) {
+          const gitDir = resolve(dir, match[1]);
+          // The main clone was moved or removed: co-op's files would make its folder again.
+          return existsSync(gitDir) ? { root: dir, gitDir } : null;
+        }
       }
     } catch {
       // Not here: keep climbing.

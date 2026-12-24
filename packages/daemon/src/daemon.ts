@@ -44,6 +44,7 @@ import {
   baseCommit,
   branchCommits,
   wasReset,
+  branchNow,
   changedFiles,
   checkedOutAt,
   commitWithFiles,
@@ -165,6 +166,10 @@ const CODE_TIMEOUT_MS = Number(process.env.COOP_CODE_TIMEOUT_MS) || 5_000;
 export const TRIAL_WAIT_MS = Number(process.env.COOP_TRIAL_WAIT_MS) || 1_200;
 /** How long after it came up the daemon lets an edit or `coop adopt` wait for the relay's first word. */
 const FIRST_BOARD_MS = 500;
+/** The same for a command: it has the time, and a wrong "nobody is here" is all it would say. */
+const COMMAND_BOARD_MS = 3_000;
+/** How long a daemon that is there and does not answer has before another takes its place. */
+const STALLED_MS = 5_000;
 /** A checkout that did not answer is not asked again for this long, unless it is heard from. */
 const QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
 /** How often a version that was not given is asked for again while their file stays as it is: after REFUSAL_MS, then twice as long each time. */
@@ -215,6 +220,8 @@ const MAX_STEPS_BYTES = 24 * 1024 * 1024;
 /** That the relay's limit on code requests is reached is said this often. */
 const LIMIT_SAID_MS = 60 * 60_000;
 
+/** Tools that write no file: nothing to look for after them. */
+const NO_WRITE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'ToolSearch']);
 export const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
 /** What Claude Code sends a hook on stdin (only the fields used here). */
@@ -618,10 +625,24 @@ function readBody(req: IncomingMessage): Promise<string> {
  */
 const isSystemPrompt = (prompt: string): boolean => /^\s*<[a-z]+(-[a-z]+)+>/.test(prompt);
 
+function isAlive(pid: number | undefined): boolean {
+  try {
+    return pid !== undefined && process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   makeStateDir(repo);
   // A healthy daemon already serves this checkout (its lock is old, so the lock alone cannot tell).
-  if (await ping(repo, 500)) return;
+  const deadline = Date.now() + STALLED_MS;
+  for (;;) {
+    const asked = Date.now();
+    if (await ping(repo, 500)) return;
+    // One that is alive and silent may only be slow. Refused at once: its process id is another program's by now.
+    if (Date.now() - asked < 450 || Date.now() > deadline || !isAlive(readState(repo)?.pid)) break;
+  }
   if (!acquireLock(repo)) return;
   // One that fails before it serves leaves no lock behind: the next would take it for a daemon that is starting.
   const unlock = (): void => rmSync(lockPath(repo), { force: true });
@@ -647,6 +668,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const viewKey = randomBytes(18).toString('hex');
   const place = placeOf(repo);
   const clientId = loadClientId(repo, place);
+  const idFile = (): string | null => {
+    try {
+      return readFileSync(clientIdPath(repo), 'utf8');
+    } catch {
+      return null;
+    }
+  };
+  const idAtStart = idFile();
   const sessions = new Map<string, LocalSession>();
   const peers = new Map<string, Presence>();
   const plans = new Map<string, PeerPlan>();
@@ -737,6 +766,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let code: LocalGraph | null = null;
   let graphLoading = true;
   let graphLoad: Promise<void> | null = null;
+  /** Reads the whole code, so only once a board or a command needs it. Until it is there, and if it cannot load, lights are per file. */
+  const loadGraph = (): void => {
+    graphLoad ??= LocalGraph.load(repo, log).then((loaded) => {
+      code = loaded;
+      graphLoading = false;
+      if (loaded) void rescan();
+    });
+  };
   let graphHead: string | null = null;
   let graphSyncedAt = 0;
   let planVersion = 0;
@@ -909,8 +946,23 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       .then(([fork, at]) => readCommits(fork, at).then(() => fork))
       .finally(() => (readingCommits = null)));
 
+  /** Whether this process still is the daemon of the checkout it was started in. */
+  const isOurs = (): boolean => readState(repo)?.pid === process.pid;
+  /** Another daemon has this checkout, or it is gone. */
+  const leave = (): void => {
+    // Removed (`git worktree remove`) or moved, maybe with another in its place: there is no work of this one any more. A disk that is not mounted takes the folder around it too.
+    if (existsSync(dirname(repo.root)) && (!existsSync(repo.root) || (existsSync(repo.gitDir) && idFile() !== idAtStart))) {
+      own = { ...own, lights: [] };
+      ownPlan = null;
+      publish();
+      publishPlan();
+    }
+    shutdown(true);
+  };
+
   const scanOnce = async (): Promise<void> => {
     try {
+      if (!isOurs()) return leave();
       const asked = treeStatus(repo.root);
       const [{ branch, rebasing, head: at, untracked, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head))]);
       const fork = trunk?.base ?? null;
@@ -1030,14 +1082,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       publish();
     } catch (error) {
       log(`rescan failed: ${String(error)}`);
-      // Removed (`git worktree remove`) or moved: there is no work here any more. A disk that is not mounted takes the folder around it too.
-      if (!existsSync(repo.root) && existsSync(dirname(repo.root))) {
-        own = { ...own, lights: [] };
-        ownPlan = null;
-        publish();
-        publishPlan();
-        shutdown(true);
-      }
+      if (!isOurs()) leave();
     }
   };
 
@@ -1317,6 +1362,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         lastPlanPublished = '';
         publishPlan();
         void rescan();
+        loadGraph();
         break;
       case 'presence':
         if (message.without) {
@@ -1597,9 +1643,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * The call that started this daemon comes before the relay's board, and would find nobody on it (#201). It waits
    * while the link is opening, until a moment after the daemon came up: a later call finds that over and never waits.
    */
-  const firstBoard = async (): Promise<void> => {
+  const firstBoard = async (forMs = FIRST_BOARD_MS): Promise<void> => {
     const opening = () => !config || (config.server && !relay?.connected && !relayProblem());
-    while (Date.now() < upAt + FIRST_BOARD_MS && opening()) await sleep(10);
+    while (Date.now() < upAt + forMs && opening()) await sleep(10);
   };
 
   /** Adds, once per session, a line that Claude Code shows to the person and not to the agent: without it, co-op not connected looks like co-op with nothing to say. */
@@ -1851,7 +1897,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (applyTaskCall(s.tasks, tool, input.tool_input ?? {}, input.tool_response)) setPlanTasks(sessionId, [...s.tasks.values()]);
         }
         for (const edit of edits) written.add(edit.path);
-        scheduleRescan();
+        if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
         // The file just changed here: does it still merge with the teammates' versions of it?
         const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
         if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, true))), sleep(TRIAL_WAIT_MS)]);
@@ -1933,6 +1979,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (answer.ok) log(`code: sent ${request.path}${request.symbol ? `#${request.symbol}` : ''} (${request.want}) to ${user}`);
     };
     const me = config?.user ?? 'that developer';
+    // Its files are gone, or another branch's: they would pass for changes of this one.
+    if (!isOurs()) return send({ error: `${me}'s checkout is no longer where it was` });
     if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
     if (!own.lights.some((light) => light.kind === 'edit' && light.path === request.path)) return send({ error: `${me} has no unmerged change to ${request.path}` });
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
@@ -3909,6 +3957,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** What the page may ask for with its own key: reads only. */
   const VIEW_ROUTES = new Set(['GET /view/state', 'GET /graph', 'GET /decisions']);
+  /** What asks for nothing of the board or the code, or, a hook, waits by itself. */
+  const OWN_ROUTES = new Set(['GET /ping', 'POST /hook', 'POST /stop', 'GET /view/key']);
 
   const reply = (res: ServerResponse, body: unknown) => {
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
@@ -3923,15 +3973,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const joinBoard = (): Promise<void> => {
     if (key || !config) return joining ?? Promise.resolve();
     joining ??= (async () => {
-      key = await repoKey(repo.root);
+      // The branch goes with the first word: the board shows this checkout before its first scan ends.
+      const [name, branch] = await Promise.all([repoKey(repo.root), branchNow(repo.root)]);
+      key = name;
       joined = true;
       if (!config.server || config.serverProblem || !key) return;
       relay = new Relay(
         config.server,
-        { t: 'hello', v: PROTOCOL_VERSION, room: roomFor(key), token: config.token, clientId, user: config.user, changes: true },
+        { t: 'hello', v: PROTOCOL_VERSION, room: roomFor(key), token: config.token, clientId, user: config.user, changes: true, branch },
         {
           onMessage: onRelayMessage,
           onDown: () => {
+            // The relay takes one link per checkout: a daemon that took this one over has it now.
+            if (!isOurs()) return leave();
             // Without the relay we know nothing current about anyone: stay silent rather than act on stale lights.
             peers.clear();
             plans.clear();
@@ -3985,6 +4039,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (key === secret) idleMinutes = 0;
     void (async () => {
       try {
+        if (!OWN_ROUTES.has(route)) {
+          if (key === secret) await firstBoard(COMMAND_BOARD_MS);
+          loadGraph();
+        }
         if (route === 'GET /ping') reply(res, { ok: true, build: BUILD, settings, origin });
         else if (route === 'POST /hook') reply(res, { output: await answerHook(JSON.parse(await readBody(req)) as HookInput) });
         else if (route === 'GET /board') reply(res, board());
@@ -4083,12 +4141,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     void rescan();
     void joinBoard();
   }, RESCAN_MS);
-  // The code graph loads after everything else is serving: until then, and if it cannot load, lights are per file.
-  graphLoad = LocalGraph.load(repo, log).then((loaded) => {
-    code = loaded;
-    graphLoading = false;
-    if (loaded) void rescan();
-  });
   setInterval(() => {
     const owner = readState(repo);
     // Taken over by another daemon, or no longer to be found: the checkout was moved or deleted.

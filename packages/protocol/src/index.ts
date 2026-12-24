@@ -230,8 +230,8 @@ export interface CodeReply {
 }
 
 export type ClientMessage =
-  /** `changes`: this checkout takes a teammate's presence or plan as what changed in it. */
-  | { t: 'hello'; v: number; room: string; token: string; clientId: string; user: string; changes?: boolean }
+  /** `changes`: this checkout takes a teammate's presence or plan as what changed in it. `branch`: shown until its first presence. */
+  | { t: 'hello'; v: number; room: string; token: string; clientId: string; user: string; changes?: boolean; branch?: string }
   | ({ t: 'presence' } & PresenceUpdate)
   /** "I was told `peerClientId` is working on `path` and I am editing it anyway." */
   | { t: 'overlap'; path: string; peerClientId: string }
