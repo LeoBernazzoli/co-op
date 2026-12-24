@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gateEdit, hitsOn, newSessionState } from '../packages/daemon/src/policy.ts';
-import { LANDED, goNeeds, importSpecifiers, landedScore, rustNeeds, siblingsOf, snapshotHash, typeNeeds } from '../packages/daemon/src/stack.ts';
+import { LANDED, goNeeds, importSpecifiers, landedScore, putTwice, rustNeeds, siblingsOf, snapshotHash, typeNeeds } from '../packages/daemon/src/stack.ts';
 import { resolveAmong } from '../packages/graph/src/resolve.ts';
 import { LIMITS, sanitizeCodeRequest, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -274,4 +274,16 @@ test('what a Java, a C# or a Rust file needs of what someone changed (#140)', ()
   assert.deepEqual(needs('src/store.rs', 'mod item;\nfn f() -> crate::Loan { super::kit::Kit::open::<u32>() }\n'), ['src/kit.rs', 'src/lib.rs', 'src/store/item.rs']);
   assert.deepEqual(needs('src/store/new.rs', 'pub struct New;\n'), []);
   assert.deepEqual(needs('src/store/new.rs', 'pub struct New;\n', true), ['src/store.rs'], 'a new file is part of the crate by the module that names it');
+});
+
+test('what a merge puts in twice: half of a block is here already, and the line that opens it can be anybody\'s (#263)', () => {
+  const twice = (here, adds) => putTwice('main()\n', here, adds + here, `@@ -0,0 +1 @@\n${adds.replace(/^/gm, '+')}`);
+  const first = text('function first() {', '  open()', '  read()', '  close()', '}', '');
+  assert.equal(twice(first, first), true);
+  assert.equal(twice(first.replace('read()', 'readAll()'), first), true, 'a line rewritten since');
+  assert.equal(twice(first + text('check()', ''), text('check()', '')), false, 'a line alone');
+  // Two people add different code that opens alike.
+  assert.equal(twice(text('beforeEach(() => {', '  seed()', '  login()', '  open()', '})', ''), text('beforeEach(() => {', '  freeze()', '  empty()', '  stop()', '})', '')), false);
+  assert.equal(twice(text('@Test', '@Tag("slow")', 'void opens() {', '  open();', '  check();', '}', ''), text('@Test', '@Tag("slow")', 'void closes() {', '  close();', '  count();', '}', '')), false);
+  assert.equal(twice(text('.toolbar {', '  display: flex;', '  gap: 4px;', '  height: 40px;', '}', ''), text('.sidebar {', '  display: flex;', '  width: 200px;', '  order: 2;', '}', '')), false);
 });

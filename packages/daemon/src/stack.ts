@@ -605,6 +605,25 @@ export function landedShare(fork: string | null, versions: readonly string[], ta
   return Math.min(landedScore(fork, top, target), below === undefined ? 1 : landedScore(asFile(below), top, target));
 }
 
+/** Whether `result` has a line of `version` again that `text` had taken out: `main` moved it, or, which looks the same, both took it out and `main` added an equal one. */
+export function cameBack(version: string, text: string, main: string, result: string): boolean {
+  const [out, added] = [more(lineCounts(text), lineCounts(version)), more(lineCounts(version), lineCounts(main))];
+  return [...more(lineCounts(text), lineCounts(result))].some(([line, count]) => out.has(line) && count > (added.get(line) ?? 0));
+}
+
+/** Whether a merge added a block that `text` had: half or more of the lines in it that `fork` lacks. One of a line or two can be anybody's, and counts right beside the same only. `diff`: git's from `text` to `result`, without context. */
+export function putTwice(fork: string | null, text: string, result: string, diff: string): boolean {
+  const [before, here] = [lineCounts(fork), lineCounts(text)];
+  return diff.split(/^@@[^\n]*\n/m).slice(1).some((hunk) => {
+    const block = hunk.replace(/^-.*\n?|^\+/gm, '');
+    const fresh = [...lineCounts(block).keys()].filter((line) => !before.has(line));
+    if (!fresh.length || fresh.filter((line) => here.has(line)).length * 2 < fresh.length) return false;
+    // A line that is also taken out there is one that somebody put a check around.
+    if ([...hunk.matchAll(/^-\s*(\S.+)/gm)].some(([, line = '']) => block.includes(line.trim()))) return false;
+    return lineCounts(block).size > 2 || result.includes(block + block);
+  });
+}
+
 /** Whether every line that `target` added to `fork`, or removed from it, is one that some of `versions` added or removed. */
 export function madeOf(fork: string | null, versions: readonly string[], target: string | null): boolean {
   if (target === null) return false;
