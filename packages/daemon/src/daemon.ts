@@ -179,8 +179,8 @@ const MAX_ASKED_AGAIN = 5;
 const TRIAL_DEBOUNCE_MS = 400;
 /** What a stop said about an edit counts as said for the edit that follows it within this long. */
 const FOREWARNED_MS = 2 * 60_000;
-/** How long the end of a turn may wait for trial merges against teammates' versions as they are then. */
-const STOP_WAIT_MS = 3_500;
+/** How long the end of a turn may wait for a look at the working tree and trial merges against teammates' versions as they are then: less than the hook does (STOP_REQUEST_MS), or what it takes from the mail is lost. */
+const STOP_WAIT_MS = 4_500;
 const MAX_STOP_TRIALS = 12;
 /** How far two machines' clocks, both set by the relay's, can be apart for a file still to count as older than the moment it was taken. */
 const CLOCK_MARGIN_MS = 5_000;
@@ -188,7 +188,7 @@ const CLOCK_MARGIN_MS = 5_000;
 const DONE_AFTER_MS = 60_000;
 /** How many files of each side `coop restack` reads to see whether the merged result fits together. */
 const MAX_MERGED_READ = 300;
-/** A session is kept from finishing at most this many times: an agent can always end its turn. */
+/** A session is kept from finishing at most this many times for each prompt: an agent can always end its turn. */
 const MAX_STOP_HOLDS = 3;
 /** Everyone else in a team of five. On a file more people share, they take turns of TURN_MS. */
 const MAX_TRIAL_PEERS = 4;
@@ -239,6 +239,8 @@ export interface HookInput {
   calls?: ToolCall[];
   /** Set by the hook: which agent called, when what it can be told differs from Claude Code. */
   agent?: 'cursor' | 'copilot';
+  /** Claude Code, on a subagent's call: which one. Its `session_id` is that of the session that started it. */
+  agent_id?: unknown;
   /** Set by the hook when the same call may come twice: what tells it from the others. */
   call_id?: string;
   /** On Stop: the agent is already going on because a Stop hook held it. */
@@ -531,7 +533,7 @@ interface LocalSession extends SessionState {
   lastSeen: number;
   /** The session's task list, by task id, when it is built one call at a time. */
   tasks: Map<string, PlanTask>;
-  /** How many times this session was kept from finishing to hear something. */
+  /** How many times this session was kept from finishing to hear something, since the last prompt. */
   holds: number;
   /** Cursor and Copilot: what the agent could not be told yet, and what held the last turn. */
   later?: string[];
@@ -540,6 +542,9 @@ interface LocalSession extends SessionState {
   filesTold?: number[];
   /** See `Notice.again`: the state each topic was last told in. */
   toldLast?: Map<string, string>;
+  /** Its subagents, by `agent_id`. Each has a context of its own, so what one was told no other knows. */
+  subagents?: Map<string, LocalSession>;
+  isSubagent?: true;
 }
 
 interface Notice {
@@ -720,8 +725,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const missed = new Map<string, Map<string, { touchedAt: number; again: number }>>();
   const askAgainTimers = new Map<string, NodeJS.Timeout>();
   const askingAgain = new Set<string>();
-  /** How many conflicts the agents here were last told about, by `clientId|path`. */
-  const toldTrial = new Map<string, { count: number; branch: string }>();
+  /** How many conflicts the agents here were last told about, by `clientId|path`. `between`: they were told that these are not theirs. */
+  const toldTrial = new Map<string, { count: number; branch: string; between?: boolean }>();
   /** What a stop said an edit would lead to, by `clientId|path`: not repeated when that edit lands. `from` and `to`: the file here before and after it. */
   const forewarned = new Map<string, { count: number; at: number; from: string; to: string }>();
   /** Both sides' state at the last trial, by `clientId|path`: the same state is not tried twice. */
@@ -848,6 +853,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!s) sessions.set(id, (s = { ...newSessionState(), prompt: '', promptAt: 0, lastSeen: 0, tasks: new Map(), holds: 0 }));
     s.lastSeen = Date.now();
     return s;
+  };
+
+  /** What a subagent was told, apart from its session: old news and who is on the team are the session's to know. */
+  const subagent = (s: LocalSession, id: string): LocalSession => {
+    let one = s.subagents?.get(id);
+    if (!one) {
+      const seen = new Set(['team', ...[...s.seen].filter((key) => key.startsWith('notice|'))]);
+      one = { ...s, ...newSessionState(), seen, filesTold: undefined, toldLast: undefined, subagents: undefined, isSubagent: true };
+      (s.subagents ??= new Map()).set(id, one);
+    }
+    return one;
   };
 
   /** The most recent prompt of a session still in use: "what this checkout is working on". */
@@ -1099,7 +1115,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (ownTouched.get(light.path) !== light.touchedAt) queueTrial(light.path);
         ownTouched.set(light.path, light.touchedAt);
       }
-      for (const path of ownTouched.keys()) if (!files.includes(path)) ownTouched.delete(path);
+      for (const path of ownTouched.keys()) {
+        if (files.includes(path)) continue;
+        ownTouched.delete(path);
+        // Nothing of this checkout is left there to go over. A rebase takes a file off the board for a moment only.
+        if (!rebasing) notices = notices.filter((n) => !n.id.startsWith(`overlap|${path}|`));
+      }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
       lights.push(...intentLights(new Set(files)));
       const switched = branch !== own.branch;
@@ -1388,10 +1409,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (answer && (!waiting || waiting.late)) heardFrom(message.from);
         break;
       }
-      case 'welcome':
+      case 'welcome': {
         decisions.clear();
         for (const decision of message.decisions ?? []) acceptDecision(decision);
-        clockOffset = (Number(message.now) || Date.now()) - Date.now();
+        // It includes the message's own delay: a shift of that size would make every shared file look changed to teammates.
+        const offset = (Number(message.now) || Date.now()) - Date.now();
+        if (Math.abs(offset - clockOffset) > 1_000) clockOffset = offset;
         peers.clear();
         plans.clear();
         for (const peer of message.peers ?? []) acceptPeer(peer);
@@ -1403,6 +1426,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         void rescan();
         loadGraph();
         break;
+      }
       case 'presence':
         if (message.without) {
           const known = peers.get(message.peer?.clientId);
@@ -1433,8 +1457,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       case 'overlap': {
         const user = person(message.user) || 'another developer';
         const path = cleanText(message.path, LIMITS.maxPathLength);
+        // Several edits of one file are one piece of news, until it was dropped with the change it was about.
+        const about = `overlap|${path}|${message.clientId}|`;
+        if (notices.some((n) => n.id.startsWith(about) && isCurrent(n))) break;
         addNotice(
-          `overlap|${message.clientId}|${path}`,
+          `${about}${++trialSeq}`,
           `coop: ${user}'s agent was told you are changing ${safeName(path)} and is editing it anyway. ` +
             `Expect a merge conflict there; tell your user if it matters.`,
           true,
@@ -1502,7 +1529,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const failed = await askRelay(id, { t: 'decide', id, node, text: body, commit: (await headCommit(repo.root)) ?? '' });
     if (failed) return { ok: false, error: failed };
     // Whoever is working here took part in it: it is news only to later sessions and to others.
-    for (const s of sessions.values()) s.seen.add(`decision|${id}`);
+    for (const s of sessions.values()) for (const one of [s, ...(s.subagents?.values() ?? [])]) one.seen.add(`decision|${id}`);
     return { ok: true, node, id };
   };
 
@@ -1634,7 +1661,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (isCurrent(n)) return true;
       if (key === null || !toldTrial.has(key)) return false;
       // One that was told waits for later sessions, should the file be changed on both sides again (a rebase takes it off the board for a moment).
-      if ([...sessions.values()].some((one) => one.seen.has(`notice|${n.id}`))) return true;
+      if ([...sessions.values()].some((s) => [s, ...(s.subagents?.values() ?? [])].some((one) => one.seen.has(`notice|${n.id}`)))) return true;
       // Nobody heard of this one: the same conflict, when it comes back, is news.
       toldTrial.delete(key);
       triedAt.delete(key);
@@ -1679,7 +1706,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
     if (untold.size) lines.push(`coop: ${untold.size} more teammate${untold.size === 1 ? ' plans' : 's plan'} to change files where you have unmerged changes: coop who`);
 
-    if (inbox.length > 0) {
+    // Teammates' notes are given once: to the session, which outlives its subagents and answers to the user.
+    if (inbox.length > 0 && !s.isSubagent) {
       const now = serverNow();
       lines.push(describeNotes(inbox, now));
       // The relay takes 200 at a time.
@@ -1851,7 +1879,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    */
   const handleHook = async (input: HookInput): Promise<object | null> => {
     const sessionId = typeof input.session_id === 'string' ? input.session_id : 'unknown';
-    const s = session(sessionId);
+    const s = typeof input.agent_id === 'string' ? subagent(session(sessionId), input.agent_id) : session(sessionId);
     const tool = input.tool_name ?? '';
     const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
     const path = typeof file === 'string' ? pathOf(file) : null;
@@ -1867,6 +1895,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           // An invite pasted into a prompt does not go on to the team.
           s.prompt = input.prompt.replace(/#[\w-]{43}(?![\w-])/g, '#…').replace(/\s+/g, ' ').trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
+          // The limit is there for a turn to end. In some agents a hold comes back as a prompt: that one is still the same turn.
+          if (!input.prompt.trimStart().startsWith('coop:')) s.holds = 0;
           remember();
           publish();
         }
@@ -1878,9 +1908,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // At the prompt the link may still have been opening.
         if (!relay?.connected) return tellPerson(s, null);
         if (s.holds >= MAX_STOP_HOLDS) return null;
-        await rescan();
-        const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const deadline = sleep(STOP_WAIT_MS);
+        await Promise.race([rescan(), deadline]);
+        const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const [, broken, above, clashes] = await Promise.all([
           Promise.race([Promise.all(shared.map((light) => trialsFor(light.path))), deadline]),
           checkImports(deadline),
@@ -1896,10 +1926,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const onTop = holdAbove(s, above.hits, above.unfit);
         // What the hold says in full is not said again as "tell your user".
         if (onTop) notices = notices.filter((n) => !above.unfit.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
-        // Names a teammate removed and this checkout can build on: held for, new or not (#69). The rest: only when new.
+        // Names a teammate removed and this checkout can build on: held for, new or not (#69), once per teammate. The rest, and what they removed since: only when new.
         const stale = [holdImports(s, broken), onTop].filter(Boolean).join('\n');
         // Of a branch built on this one, nothing: its agent is held for it.
-        const warning = [noteImports(s, broken.filter((hit) => !hit.adoptable && !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join('\n');
+        const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join('\n');
         const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && !s.seen.has(`notice|${n.id}`));
         // Anything lesser waits for the next tool call or the next prompt, as it always did.
         if (!news && !warning && !stale) return null;
@@ -2520,7 +2550,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const told = toldTrial.get(key);
       // What they do on another branch is other work.
       const same = told !== undefined && (told.branch === peer.branch || isDetached(told.branch) || isDetached(peer.branch));
-      let before = same ? told.count : undefined;
+      // Built on another teammate's version, which has the very same conflicts with this one without what was changed here. Their number is not enough: git joins changes on neighbouring lines into one.
+      const item = stack.adopted(own.branch).find((entry) => entry.path === path && entry.from !== peer.clientId);
+      const below = item && count > 0 && !report.whole && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
+      const sides = ({ ours, theirs }: TrialConflict): string => JSON.stringify([ours, theirs]);
+      const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(sides));
+      const between = without.size > 0 && trial.conflicts.every((one) => without.has(sides(one))) ? item?.user : undefined;
+      // Told that it was not theirs, and now it is: news, though no conflict was added.
+      let before = same ? (told.between && !between && count > 0 ? 0 : told.count) : undefined;
       const warned = forewarned.get(key);
       // While the file is as it was at the stop, the edit is still to come.
       if (warned && warned.from !== text) {
@@ -2533,10 +2570,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // So is the way out of two rewrites of the same lines, for the side whose lines are already written.
       const onTop = report.whole !== 'deleted-there' && count > 0 && canAdoptFrom(peer, path);
       const said = restructure ? toldRestructure : toldOnTop;
-      const note = noteTrial(report, before, { movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', after: report.whole === 'deleted-here' && pathTo(peer.clientId, clientId) !== null, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
+      const note = noteTrial(report, before, { between, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', after: report.whole === 'deleted-here' && pathTo(peer.clientId, clientId) !== null, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
       if (note && (restructure || (onTop && !report.whole && !isLockFile(path)))) said.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
-      else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch });
+      else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, between: between !== undefined && (note !== undefined || told?.between === true) });
       if (note) {
         // Only the latest word about a file and a teammate is worth an agent's attention.
         const prefix = `trial|${key}|`;
@@ -2738,17 +2775,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const before = new Map<string, Promise<string | null>>();
     const checks: Promise<void>[] = [];
     const isApart = (peer: Presence) => !taken.some((item) => item.from === peer.clientId);
-    /** A file that may use what changed here: one this checkout does not have, or one that uses it here too. */
-    const mayUse = (path: string): boolean => {
-      return !graph?.code.file(path) || graph.code.reaches(path, mine);
-    };
+    /** A file changed here too, or one that uses here what changed here. */
+    const matters = (path: string): boolean => mine.has(path) || graph?.code.reaches(path, mine) === true;
+    /** One that may use it: this checkout does not have it. */
+    const mayUse = (path: string): boolean => graph?.isSupported(path) === true && !graph.code.file(path);
     /** Nothing to compare: it is here as they have it, not touched since it was taken, or here from another teammate, and whether the two fit is between those branches. */
     const settled = (peer: Presence, light: Light): boolean => {
       const items = taken.filter((item) => item.path === light.path);
       const item = items.find(({ from }) => from === peer.clientId);
       return item ? light.touchedAt + CLOCK_MARGIN_MS < item.at + clockOffset : items.length > 0;
     };
-    // Only so many files are read: those of the branch this one is built on first, then those that may matter, whoever's they are.
+    // Only so many files are read: those of the branch this one is built on first, and of each side those that matter, then those that may.
     const files: { peer: Presence; light: Light; apart: boolean; rank: number }[] = [];
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
@@ -2756,7 +2793,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (apart && (!mine.size || peer.lights.some((light) => light.kind === 'edit' && light.touchedAt > serverNow() - DONE_AFTER_MS))) continue;
       for (const light of peer.lights) {
         if (light.kind !== 'edit' || (apart && !graph?.isSupported(light.path)) || settled(peer, light)) continue;
-        files.push({ peer, light, apart, rank: !apart ? 0 : mayUse(light.path) ? 1 : 2 });
+        files.push({ peer, light, apart, rank: (apart ? 3 : 0) + (matters(light.path) ? 0 : mayUse(light.path) ? 1 : 2) });
       }
     }
     for (const { peer, light, apart } of files.sort((a, b) => a.rank - b.rank)) {
@@ -3279,7 +3316,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (own.rebasing) return fail(duringRebase(branch));
     // What is taken is put on the main this branch is on, and that merge can still be aborted.
     if (merging(repo.root).length) return fail(duringMerge(branch));
-    if (!branch || branch === 'no-commits' || isDetached(branch)) return fail('check out a branch first: what a branch is built on is remembered per branch');
+    if (!branch || branch === 'no-commits' || isDetached(branch)) return fail('check out a branch first (git switch -c <name> keeps your changes), then run this again: what a branch is built on is remembered per branch');
 
     const peer = checkoutFrom(from, first);
     if (typeof peer === 'string') return fail(peer);
