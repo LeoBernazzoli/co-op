@@ -303,7 +303,8 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
     if (typeof item !== 'object' || item === null) continue;
     const l = item as Record<string, unknown>;
     const path = text(l.path, LIMITS.maxPathLength);
-    if (!path) continue;
+    // Not a path inside the repository: nobody's checkout has such a file.
+    if (path.split('/').some((part) => part === '' || part === '.' || part === '..')) continue;
     const symbols = (Array.isArray(l.symbols) ? l.symbols : [])
       .slice(0, LIMITS.maxSymbols)
       .map((s) => text(s, LIMITS.maxSymbolLength))

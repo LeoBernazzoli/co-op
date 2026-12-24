@@ -91,7 +91,7 @@ async function story(w, seed, round, rand, seen, name) {
         rmSync(join(p.clone, path));
         continue;
       }
-      for (let n = 1 + Math.floor(rand() * 2); n > 0; n--) {
+      for (let n = 1 + Math.floor(rand() * 2); n > 0 && lines.length; n--) {
         const at = Math.floor(rand() * lines.length);
         const how = pick(['rewrite', 'rewrite', 'add', 'remove']);
         if (how !== 'add') meant[p.who].get(path).add(lines[at]);
@@ -225,12 +225,15 @@ async function story(w, seed, round, rand, seen, name) {
     seen(how);
     const commits = (await git(seed, 'rev-list', '--reverse', `HEAD..origin/${p.branch}`)).trim().split('\n').filter(Boolean);
     if (!commits.length) return true;
+    const onMain = all.map((path) => has(seed, path) ?? []);
     const args = { merge: ['merge', '-q', '--no-ff', '--no-edit', `origin/${p.branch}`], squash: ['merge', '-q', '--squash', `origin/${p.branch}`], rebase: ['cherry-pick', '--allow-empty', '--keep-redundant-commits', ...commits] }[how];
     if ((await run('git', args, { cwd: seed })).code !== 0) {
       await git(seed, 'reset', '-q', '--hard');
       return false;
     }
     if (how === 'squash') await run('git', ['commit', '-qm', `${p.who} (squashed)`], { cwd: seed });
+    // Commit by commit, one that adopts and one that undoes it take lines out of a main that had them already: git's doing, whoever restacks next.
+    if (how === 'rebase') for (const [i, path] of all.entries()) for (const one of onMain[i]) if (!(has(seed, path) ?? []).includes(one)) takenBack.add(one);
     await git(seed, 'push', '-q', 'origin', 'HEAD:main');
     return true;
   };

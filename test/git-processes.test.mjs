@@ -123,14 +123,15 @@ test('a scan leaves the index alone, and files only written again as they were a
   assert.deepEqual(index(), before, 'the index was not written');
 
   // What git lists in other ways: a mode, a rename, a file only announced to git, an empty one.
-  await git(alice, 'mv', 'same.txt', 'moved\tto.txt');
+  const moved = process.platform === 'win32' ? 'moved to.txt' : 'moved\tto.txt'; // Windows has no tab in a name.
+  await git(alice, 'mv', 'same.txt', moved);
   await git(alice, 'update-index', '--chmod=+x', 'mode');
   if (process.platform !== 'win32') chmodSync(join(alice, 'mode'), 0o755);
   for (const [name, text] of [['announced', 'new\n'], ['empty', '']]) {
     writeFileSync(join(alice, name), text);
     await git(alice, 'add', '-N', name);
   }
-  assert.deepEqual(await changedFiles(alice, base), { files: ['a.txt', 'announced', 'bin2', 'empty', 'gone', 'mode', 'moved\tto.txt', 'same.txt'], gone: ['gone', 'same.txt'] });
+  assert.deepEqual(await changedFiles(alice, base), { files: ['a.txt', 'announced', 'bin2', 'empty', 'gone', 'mode', moved, 'same.txt'], gone: ['gone', 'same.txt'] });
 });
 
 test('the git behind Apple’s launcher is used directly, and when it is gone the launcher is back', { skip: process.platform !== 'darwin' }, async (t) => {

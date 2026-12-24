@@ -15,7 +15,7 @@
  * language (`*.java`), and `declarers` tells whose it is.
  */
 import { nodeId, rootSymbol, splitNodeId, type FileInfo, type ImportInfo, type SymbolInfo } from './model.ts';
-import { packageFolder, resolveAmong, type Aliases } from './resolve.ts';
+import { besideScript, packageFolder, resolveAmong, type Aliases } from './resolve.ts';
 
 const MAX_REEXPORT_DEPTH = 5;
 
@@ -254,7 +254,7 @@ export class CodeGraph {
       }
       // Python: `from pkg import mod` names a module when there is one.
       const module = /\.(py|rs)$/.test(path) && item.imported !== '*' ? this.resolve(path, `${item.from}${path.endsWith('.py') ? '/' : '::'}${item.imported}`) : null;
-      const file = module ?? this.resolve(path, item.from);
+      const file = module ?? this.resolveImport(path, item);
       if (!file || file === path) continue;
       if (item.local === '*' && path.endsWith('.rs')) everything.push(file);
       const target = { file, name: module || item.imported === '*' ? '' : item.imported };
@@ -297,7 +297,7 @@ export class CodeGraph {
       entry.out.set(symbol.name, targets);
     }
 
-    entry.reexportFrom = info.reexports.map((item) => this.resolve(path, item.from));
+    entry.reexportFrom = info.reexports.map((item) => this.resolveImport(path, item));
     for (const file of entry.reexportFrom) {
       if (!file) continue;
       let set = this.reexporters.get(file);
@@ -321,6 +321,11 @@ export class CodeGraph {
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from: string, specifier: string, among: ReadonlySet<string> = this.universe): string | null {
     return resolveAmong(from, specifier, among, this.aliases, this.universe);
+  }
+
+  /** The same for an import of which the name is known too. */
+  resolveImport(from: string, item: { from: string; imported: string }): string | null {
+    return this.resolve(from, item.from) ?? besideScript(from, `${item.from}/${item.imported}`, (path) => this.universe.has(path), (path, name) => this.entries.get(path)?.top.has(name) === true);
   }
 
   /** C#: what the `global using`s of its project add to a file. shortcut: those of the files in the folders above it, read the project file when that misses some. */
@@ -383,7 +388,7 @@ export class CodeGraph {
       // One that is gone, or cannot be read, may have been in any.
       return [...sources].some((source) => languageOf(source) === languageOf(path) && (this.file(source)?.symbols.some((symbol) => spaces.has(symbol.namespace ?? '')) ?? true));
     }
-    const targets = new Set(info.imports.map((item) => this.resolve(path, item.from)));
+    const targets = new Set(info.imports.map((item) => this.resolveImport(path, item)));
     if (info.package) targets.add(packageFolder(path));
     return [...sources].some((source) => targets.has(source) || (source.endsWith('.go') && targets.has(packageFolder(source))));
   }

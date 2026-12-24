@@ -91,7 +91,8 @@ This checkout:
   coop stop                         Stop the background daemon
   coop version
 
-A file is named from the root of the repository or, in a subfolder, from there when it has that file.
+A file is named from the root of the repository, as co-op prints it. In a subfolder ./file and ../file are from there,
+and so is a name the root does not have.
 --help after any command prints this, and does nothing else.
 
 Used by the plugin (not by hand):
@@ -141,10 +142,12 @@ function parseArgs(args: string[], valued: string[], plain: string[] = []): { fl
 }
 
 /**
- * What was typed (a path, `path#Symbol` or a declaration's name) as the board has it, from the root of the checkout: an absolute
- * path, and in a subfolder one of a file that is there, here or in a change on the board. Anything else stays as typed.
+ * What was typed (a path, `path#Symbol` or a declaration's name) as the board has it, from the root of the checkout. co-op prints
+ * paths from the root, so in a subfolder too that is what one means when the root has that file, on disk or in a change on the
+ * board; else it is of the subfolder, if that has it. `./` and `../` always say "from here", but for the `./-x` of `shellPath`.
  */
 async function nodeHere(typed: string): Promise<string> {
+  typed = typed.replace(/^\.\/(?=-)/, '');
   const hash = typed.indexOf('#');
   const [path, symbol] = hash < 0 ? [typed, ''] : [typed.slice(0, hash), typed.slice(hash)];
   const repo = findRepo(process.cwd());
@@ -157,9 +160,11 @@ async function nodeHere(typed: string): Promise<string> {
   if (!/[/.]/.test(path) || realPath('.') === repo.root) return typed;
   const inside = repoRelative(repo, path);
   if (!inside) return typed;
-  if (existsSync(path)) return inside + symbol;
+  if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
+  if (existsSync(join(repo.root, path))) return typed;
   const { own, peers } = await board();
-  return [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === inside) ? inside + symbol : typed;
+  const changed = (file: string) => [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === file);
+  return !changed(path) && (existsSync(path) || changed(inside)) ? inside + symbol : typed;
 }
 
 /**
@@ -810,17 +815,19 @@ async function restack(args: string[]): Promise<void> {
         ...[true, false].flatMap((kept) => {
           const those = r.undone.filter((file) => file.kept === kept && !file.yours);
           if (!those.length) return [];
-          const [names, whose] = [those.map((file) => safeName(file.path)).join(', '), [...new Set(those.map((file) => file.user))].join(', ')];
+          const [names, whose] = [those.map((file) => safeName(file.path)).join(', '), [...new Set(those.map((file) => file.user))].filter(Boolean).join(', ')];
           return kept
             ? [`${names}: your branch had undone, in whole or in part, what it shared there with ${whose}. The merge has that work as it is on ${r.onto}. If you had taken it out on purpose, take it out again and commit.`]
             : [
-                `${names}: lines of ${whose} that are on ${r.onto} are not in your branch, and co-op cannot tell whether you meant that. See git diff ${r.onto} -- ${those.map((file) => shellPath(file.path)).join(' ')}, ` +
+                `${names}: lines${whose ? ` of ${whose}` : ''} that are on ${r.onto} are not in your branch, and co-op cannot tell whether you meant that. See git diff ${r.onto} -- ${those.map((file) => shellPath(file.path)).join(' ')}, ` +
                   `and put back what you did not take out on purpose before you push.`,
               ];
         }),
         ...r.undone
           .filter((file) => file.yours)
-          .map(({ path, user }) => `${safeName(path)}: lines of yours are not in the merge, because ${personName(user)}'s branch, built on yours, was merged without them. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
+          .map(({ path, user, kept }) => kept
+            ? `${safeName(path)}: ${personName(user)} built on lines of yours and merged without them. The merge has them, because co-op cannot tell whether that was meant or git did it (a reset, a checkout). They are yours: keep them, or ask ${personName(user)}. git diff ${r.onto} -- ${shellPath(path)} shows them.`
+            : `${safeName(path)}: lines of yours are not in the merge, because ${personName(user)}'s branch, built on yours, was merged without them. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
         ...(r.moved.length
           ? [
               `${r.moved.join(', ')}: changed by you, deleted or moved on ${r.onto} by a branch built on yours. The merge keeps that deletion. ` +

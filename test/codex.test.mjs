@@ -177,6 +177,7 @@ test("a patch is applied as Codex applies it: loose spaces, the end of the file,
   };
   assert.deepEqual(after('a  \r\nb\r\nc', '@@', ' a', '-b', '+B', '+B2').content, 'a  \r\nB\r\nB2\r\nc\r\n');
   assert.deepEqual(after('x\nif\nx\n', '@@ if', '-x', '+y'), { file_path: join(dir, 'f.txt'), content: 'x\nif\ny\n', lines: [[3, 3]] });
+  assert.deepEqual(after('x\ny\n', '@@', ' x', '+z', ' y').lines, [[2, 1]], 'an insertion ends before it starts');
   assert.equal(after('x\ny\nx\n', '@@', '-x', '+z', '*** End of File').content, 'x\ny\nz\n');
   assert.equal(after('a\n', '@@', '+b').content, 'a\nb\n');
   assert.equal(after('say “hi”\n', '-say "hi"', '+bye').content, 'bye\n');

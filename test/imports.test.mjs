@@ -199,6 +199,8 @@ test('imports are followed in the layouts of real repositories: a backend/ folde
     'backend/shop/models.py': 'def total(x):\n    return x\n',
     'backend/shop/typing.py': 'from typing import Any\nfrom typing import cast\n\nAnyDict = dict[str, Any]\n',
     'backend/orders/__init__.py': '',
+    'libs/graph/typing.py': 'from typing_extensions import TypeVar\n',
+    'app/queue.py': 'def queue_name(x):\n    return x\n',
     'shop/models.py': 'def total(x):\n    return x\n\ndef tax(x):\n    return x\n',
     'package.json': '{ "private": true, "workspaces": ["packages/*", "apps/*"] }',
     'packages/ui/package.json': '{ "name": "@acme/ui", "exports": { ".": "./src/index.ts" } }',
@@ -212,6 +214,11 @@ test('imports are followed in the layouts of real repositories: a backend/ folde
     'backend/shop/models.py': files['backend/shop/models.py'].replace('total', 'grand_total'),
     'backend/shop/typing.py': files['backend/shop/typing.py'].replace('from typing import cast\n', ''),
     'backend/shop/extra.py': 'more = 1\n',
+    'libs/graph/typing.py': 'import typing_extensions as te\n',
+    'app/queue.py': 'def queue_label(x):\n    return x\n',
+    'app/calendar.py': 'class Day:\n    pass\n',
+    'app/work.py': 'from calendar import Day\nfrom typing import cast\n\nday = cast(Day, Day())\n',
+    'app/typing.py': 'from typing_extensions import cast\n',
     'backend/orders/new.py': 'from shop.extra import more\n',
     'shop/models.py': files['shop/models.py'].replace('tax', 'vat'),
     'packages/ui/src/index.ts': files['packages/ui/src/index.ts'].replace('badge', 'chip'),
@@ -221,6 +228,10 @@ test('imports are followed in the layouts of real repositories: a backend/ folde
   await sees(alice, his);
   await waitFor(async () => { const { graph } = await alice.who(); return graph.indexed === graph.total; });
   assert.equal(await propose('backend/shop/lang.py', 'from typing import cast\n\nx = cast(int, 1)\n'), '', 'the module of the language, not the file beside it');
+  const typed = 'from typing import TypeVar\n\nT = TypeVar("T")\n';
+  for (const file of ['libs/graph/same.py', 'libs/graph/inner/future.py']) assert.equal(await propose(file, typed), '', 'nor one in a folder without __init__.py');
+  assert.match(await propose('libs/graph/own.py', typed.replace('typing', '.typing')), /`TypeVar`, which bob's unmerged libs\/graph\/typing\.py no longer has/);
+  assert.match(await propose('app/run.py', 'from queue import queue_name\n\nprint(queue_name(1))\n'), /`queue_name`, which bob's unmerged app\/queue\.py no longer has/, 'the file next to a script');
   assert.equal(await propose('backend/orders/tax.py', 'from shop.models import tax\n\nprint(tax(1))\n'), '', 'of backend/shop, not of shop/ at the root');
   assert.equal(await propose('apps/web/src/dot.ts', "import { dot } from '@acme/ui';\nexport const a = dot(1);\n"), '');
   const views = 'from shop.models import total\n\nprint(total(1))\n';
@@ -229,6 +240,8 @@ test('imports are followed in the layouts of real repositories: a backend/ folde
   assert.match(await propose('apps/web/src/b.ts', "import { euros } from '@/money';\nexport const b = euros(1);\n"), /`euros`, which bob's unmerged apps\/web\/src\/money\.ts no longer has/);
   const taken = JSON.parse((await alice.coop('adopt', 'backend/orders/new.py', '--from', 'bob', '--json')).stdout);
   assert.deepEqual(taken.files.map((file) => file.path).sort(), ['backend/orders/new.py', 'backend/shop/extra.py']);
+  const work = JSON.parse((await alice.coop('adopt', 'app/work.py', '--from', 'bob', '--json')).stdout);
+  assert.deepEqual(work.files.map((file) => file.path).sort(), ['app/calendar.py', 'app/work.py'], 'not typing.py, which has the name from elsewhere');
 });
 
 test('Python: whoever finishes last is held while a renamed field or a new parameter does not fit the other side (#107)', async (t) => {

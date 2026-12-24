@@ -1,7 +1,7 @@
 // A checkout with CRLF line ends, as git on Windows makes by default (core.autocrlf),
 // working next to one with LF: trial merges compare the code, not the line ends.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
@@ -102,4 +102,27 @@ test('coop adopt from her CRLF checkout writes LF here, in a file git has and in
   assert.equal(adopted.code, 0, adopted.stderr);
   assert.equal(readFileSync(join(bob.clone, TOOLBAR), 'utf8'), FILES[TOOLBAR].replace('label="New"', 'label="Create"'));
   assert.equal(readFileSync(join(bob.clone, added), 'utf8'), 'export const refund = 1;\nexport const voucher = 2;\n');
+});
+
+test('a file that a teammate deleted goes from a CRLF checkout too, where nobody changed it', async (t) => {
+  const w = await makeWorld({ 'src/old.ts': 'export const old = 1;\nexport const older = 2;\n', 'src/kept.ts': 'export const kept = 1;\n' }, ['carol', 'dave']);
+  await git(w.clones.carol, 'config', 'core.autocrlf', 'true');
+  await git(w.clones.carol, 'rm', '-q', '-r', '--cached', '.');
+  await git(w.clones.carol, 'reset', '-q', '--hard');
+  assert.match(readFileSync(join(w.clones.carol, 'src/old.ts'), 'utf8'), /\r\n/);
+  const other = await startRelay(w.dir, TOKEN);
+  const [carol, dave] = ['carol', 'dave'].map((name) => developer(name, w.clones[name], other, TOKEN, { COOP_SHARE_CODE: 'true' }));
+  t.after(async () => {
+    for (const dev of [carol, dave]) await dev.stop();
+    await other.stop();
+    w.cleanup();
+  });
+  for (const dev of [carol, dave]) await dev.hook('SessionStart');
+  await git(dave.clone, 'rm', '-q', 'src/old.ts');
+  await dave.who();
+  await waitFor(async () => (await carol.who()).peers[0]?.lights.length === 1, { what: "dave's deletion" });
+  const adopted = await carol.coop('adopt', '--all', '--from', 'dave');
+  assert.equal(adopted.code, 0, adopted.stderr);
+  assert.doesNotMatch(adopted.stdout, /yours has changes/);
+  assert.equal(existsSync(join(carol.clone, 'src/old.ts')), false);
 });

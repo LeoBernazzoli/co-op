@@ -62,7 +62,7 @@ function sanitizePresenceUpdate(raw) {
     if (typeof item !== "object" || item === null) continue;
     const l = item;
     const path = text(l.path, LIMITS.maxPathLength);
-    if (!path) continue;
+    if (path.split("/").some((part) => part === "" || part === "." || part === "..")) continue;
     const symbols = (Array.isArray(l.symbols) ? l.symbols : []).slice(0, LIMITS.maxSymbols).map((s) => text(s, LIMITS.maxSymbolLength)).filter(Boolean);
     lights.push({
       nodeId: text(l.nodeId, LIMITS.maxPathLength) || path,
@@ -357,9 +357,16 @@ async function cameFrom(root, branch) {
   }
   return names;
 }
-async function wasReset(root, at) {
-  const moves = (await tryGit(root, ["log", "-g", "-n", "500", "--date=unix", "--format=%H%x09%gd%x09%gs", "HEAD", "--"]) ?? "").split("\n").map((line) => line.split("	"));
-  return moves.some(([commit, when = "", what = ""], i) => (/^reset:/.test(what) || /^checkout:/.test(what) && moves[i + 1]?.[0] !== commit) && Number(/@\{(\d+)\}/.exec(when)?.[1]) >= Math.floor(at / 1e3));
+var headLog = async (root, most) => (await tryGit(root, ["log", "-g", "-n", String(most), "--date=unix", "--format=%H%x09%gd%x09%gs", "HEAD", "--"]) ?? "").split("\n").filter(Boolean);
+var headMark = async (root) => (await headLog(root, 1))[0] ?? "";
+async function headMoves(root, path, mark, at) {
+  const log = await headLog(root, 500);
+  const time = (line) => Number(/@\{(\d+)\}/.exec(line)?.[1]);
+  const known = mark ? log.lastIndexOf(mark) : -1;
+  const before = mark === "" ? -1 : known >= 0 ? known : log.findIndex((line) => time(line) < Math.floor(at / 1e3));
+  const since = (before < 0 ? log : log.slice(0, before + 1)).reverse().map((line) => line.split("	"));
+  const texts = await filesAt(root, since.map(([commit]) => `${commit}:${path}`));
+  return texts ? since.map(([, , what = ""], i) => ({ what: before >= 0 && i === 0 ? "" : what, text: texts[i] })) : [];
 }
 var branchNow = async (root) => (await tryGit(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]))?.trim() ?? "";
 async function treeStatus(root) {
@@ -699,11 +706,12 @@ function parseHunks(diff2, maxAreas, maxLength) {
       const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/.exec(line);
       if (!file || !header) continue;
       let hunks = files.get(file);
-      if (!hunks) files.set(file, hunks = { areas: [], oldRanges: [], newRanges: [] });
+      if (!hunks) files.set(file, hunks = { areas: [], oldRanges: [], newRanges: [], added: [] });
       const [oldStart, oldCount, newStart, newCount] = [Number(header[1]), Number(header[2] ?? 1), Number(header[3]), Number(header[4] ?? 1)];
       if (oldCount > 0) hunks.oldRanges.push([oldStart, oldStart + oldCount - 1]);
       if (newCount > 0) hunks.newRanges.push([newStart, newStart + newCount - 1]);
-      else hunks.newRanges.push([Math.max(1, newStart), Math.max(1, newStart)]);
+      if (oldCount === 0) hunks.added.push([newStart, newStart + newCount - 1]);
+      if (newCount === 0) hunks.newRanges.push([Math.max(1, newStart), Math.max(1, newStart)]);
       const area = areaLabel(file, header[5] ?? "")?.slice(0, maxLength);
       if (area && hunks.areas.length < maxAreas && !hunks.areas.includes(area)) hunks.areas.push(area);
     }
@@ -735,24 +743,28 @@ async function mergeAttribute(root, path) {
   if (known?.state !== state) mergeAttributes.set(key2, known = { state, value: tryGit(root, ["check-attr", "-z", "merge", "--", path]).then((out) => out?.split("\0")[2] ?? "") });
   return known.value;
 }
-async function fileSteps(root, from, to, path, most = 50) {
-  const log = await tryGit(root, ["--literal-pathspecs", "log", "--first-parent", "--reverse", "-n", String(most), "--format=%H", `${from}..${to}`, "--", path]);
-  const commits = (log ?? "").split("\n").filter(Boolean);
-  if (!commits.length) return [];
-  const names = [`${commits[0]}^`, ...commits].map((commit) => `${commit}:${path}
-`);
-  const batch = await gitResult(root, ["cat-file", "--batch"], { input: names.join("") });
+async function filesAt(root, names) {
+  if (!names.length) return [];
+  const batch = await gitResult(root, ["cat-file", "--batch"], { input: names.map((name) => `${name}
+`).join("") });
   const out = Buffer.from(batch.stdout);
   const texts = [];
   for (let at = 0; batch.code === 0 && at < out.length; ) {
     const end = out.indexOf("\n", at);
     const header = out.toString("utf8", at, end);
     const size2 = / blob (\d+)$/.exec(header)?.[1];
-    if (size2 === void 0 && !header.endsWith(" missing")) return [];
+    if (size2 === void 0 && !header.endsWith(" missing")) return null;
     texts.push(size2 === void 0 ? null : out.toString("utf8", end + 1, end + 1 + Number(size2)));
     at = end + 1 + (size2 === void 0 ? 0 : Number(size2) + 1);
   }
-  if (texts.length !== names.length) return [];
+  return texts.length === names.length ? texts : null;
+}
+async function fileSteps(root, from, to, path, most = 50) {
+  const log = await tryGit(root, ["--literal-pathspecs", "log", "--first-parent", "--reverse", "-n", String(most), "--format=%H", `${from}..${to}`, "--", path]);
+  const commits = (log ?? "").split("\n").filter(Boolean);
+  if (!commits.length) return [];
+  const texts = await filesAt(root, [`${commits[0]}^`, ...commits].map((commit) => `${commit}:${path}`));
+  if (!texts) return [];
   return commits.map((commit, i) => ({ commit, before: texts[i], after: texts[i + 1] }));
 }
 async function branchCommits(root, base, head) {
@@ -842,7 +854,7 @@ async function setRef(root, ref, commit) {
 async function hunksBetween(root, before, after) {
   const diff2 = await gitResult(root, ["diff", "--no-index", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--", before, after]);
   if (diff2.code !== 0 && diff2.code !== 1) return void 0;
-  return [...parseHunks(diff2.stdout, LIMITS.maxAreas, LIMITS.maxAreaLength).values()][0] ?? { areas: [], oldRanges: [], newRanges: [] };
+  return [...parseHunks(diff2.stdout, LIMITS.maxAreas, LIMITS.maxAreaLength).values()][0] ?? { areas: [], oldRanges: [], newRanges: [], added: [] };
 }
 async function treeDiff(root, commit, without, stat) {
   const diff2 = await gitResult(root, ["diff", "--no-color", "--no-ext-diff", ...stat ? ["--stat"] : [], commit, "--", ".", ...without.map((path) => `:(exclude,literal)${path}`)]);
@@ -1117,7 +1129,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+4c79992ec8" : "dev";
+var BUILD = true ? "1.4.1+7a9bcec98c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1196,12 +1208,20 @@ function readState(repo) {
     return null;
   }
 }
+var MAX_ANSWER_BYTES = 64 * 1024 * 1024;
 function request(state, method, path, body, timeoutMs) {
   return new Promise((resolve5, reject) => {
     const payload = body === void 0 ? "" : JSON.stringify(body);
-    const socket = connect2({ host: "127.0.0.1", port: state.port, timeout: timeoutMs });
+    const socket = connect2({ host: "127.0.0.1", port: state.port });
+    const timer = setTimeout(() => socket.destroy(new Error("daemon timed out")), timeoutMs);
+    socket.on("close", () => clearTimeout(timer));
     const chunks = [];
-    socket.on("data", (chunk) => chunks.push(chunk));
+    let size2 = 0;
+    socket.on("data", (chunk) => {
+      size2 += chunk.length;
+      if (size2 > MAX_ANSWER_BYTES) socket.destroy(new Error("daemon answer too long"));
+      else chunks.push(chunk);
+    });
     socket.on("end", () => {
       const answer = Buffer.concat(chunks).toString("utf8");
       const status3 = /^HTTP\/1\.\d (\d+)/.exec(answer)?.[1];
@@ -1212,7 +1232,6 @@ function request(state, method, path, body, timeoutMs) {
         reject(error);
       }
     });
-    socket.on("timeout", () => socket.destroy(new Error("daemon timed out")));
     socket.on("error", reject);
     socket.write(
       `${method} ${path} HTTP/1.0\r
@@ -1329,6 +1348,10 @@ function symbolsAt(info, ranges, limit = 24) {
   if (found.has(TOP_LEVEL)) names.push(TOP_LEVEL);
   return names.slice(0, limit);
 }
+function betweenDeclarations(info, before, after) {
+  const [above = "", below = ""] = [before, after].map((line) => rootSymbol(symbolsAt(info, [[line, line]])[0] ?? ""));
+  return above !== below;
+}
 
 // packages/daemon/src/daemon.ts
 import { isUtf8 } from "node:buffer";
@@ -1384,9 +1407,22 @@ function rustModule(from, specifier, candidates, crates2 = []) {
 }
 var EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"];
 var COMPILED_FROM = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+var PYTHON_PACKAGES = new Set(
+  "asyncio collections concurrent ctypes curses dbm email encodings ensurepip html http importlib json logging multiprocessing os pathlib pydoc_data re sqlite3 string sysconfig tkinter tomllib turtledemo unittest urllib venv wsgiref xml xmlrpc zipfile zoneinfo".split(" ")
+);
+var PYTHON_MODULES = new Set(
+  "__future__ abc annotationlib antigravity argparse array ast atexit base64 bdb binascii bisect builtins bz2 cProfile calendar cmath cmd code codecs codeop colorsys compileall configparser contextlib contextvars copy copyreg csv dataclasses datetime decimal difflib dis doctest enum errno faulthandler fcntl filecmp fileinput fnmatch fractions ftplib functools gc genericpath getopt getpass gettext glob graphlib grp gzip hashlib heapq hmac imaplib inspect io ipaddress itertools keyword linecache locale lzma mailbox marshal math mimetypes mmap modulefinder msvcrt netrc nt ntpath nturl2path numbers opcode operator optparse pdb pickle pickletools pkgutil platform plistlib poplib posix posixpath pprint profile pstats pty pwd py_compile pyclbr pydoc pyexpat queue quopri random readline reprlib resource rlcompleter runpy sched secrets select selectors shelve shlex shutil signal site smtplib socket socketserver sre_compile sre_constants sre_parse ssl stat statistics stringprep struct subprocess symtable sys syslog tabnanny tarfile tempfile termios textwrap this threading time timeit token tokenize trace traceback tracemalloc tty turtle types typing unicodedata uuid warnings wave weakref webbrowser winreg winsound zipapp zipimport zlib".split(" ")
+);
 function pythonModule(name) {
   const [, dots = "", rest = ""] = /^(\.*)(.*)$/.exec(name.replace(/[\s\\]/g, "")) ?? [];
   return (dots.length > 1 ? "../".repeat(dots.length - 1) : dots && "./") + rest.replaceAll(".", "/");
+}
+function besideScript(from, specifier, has, declares) {
+  const cut = specifier.lastIndexOf("/");
+  const module = specifier.slice(0, Math.max(0, cut));
+  if (!from.endsWith(".py") || !(PYTHON_MODULES.has(module) || PYTHON_PACKAGES.has(module))) return null;
+  const [file, init] = [`${module}.py`, "__init__.py"].map((name) => posix.join(posix.dirname(from), name));
+  return file !== from && declares(file, specifier.slice(cut + 1)) && !has(init) ? file : null;
 }
 function resolveAmong(from, specifier, candidates, aliases, known = candidates) {
   if (from.endsWith(".go")) return goPackage(from, specifier, aliases.modules);
@@ -1397,6 +1433,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates) 
   if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
     bases.push(posix.join(posix.dirname(from), specifier));
   } else if (python) {
+    if (PYTHON_MODULES.has(specifier) || PYTHON_PACKAGES.has(specifier.split("/", 1)[0])) return null;
     const own = posix.dirname(from);
     const dirs = ["."];
     for (let dir = own; dir !== "."; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
@@ -1845,7 +1882,7 @@ var LocalGraph = class _LocalGraph {
     for (const item of this.inspect(path, text2, "imports")?.imports ?? []) {
       if (item.imported === "default" || item.imported === "*") continue;
       if (path.endsWith(".py") && this.graph.resolve(path, `${item.from}/${item.imported}`)) continue;
-      const source = this.graph.resolve(path, item.from);
+      const source = this.graph.resolveImport(path, item);
       if (!source || source === path) continue;
       add(source, item);
       const origin = this.graph.origin(source, item.imported);
@@ -2430,6 +2467,7 @@ var LocalGraph = class _LocalGraph {
       if (names.size === 0) names.add(TOP_LEVEL);
     } else {
       if (current) for (const name of symbolsAt(current, hunks.newRanges, LIMITS.maxSymbols)) names.add(name);
+      if (current && hunks.added.some(([first, last]) => betweenDeclarations(current, first - 1, last + 1))) names.add(TOP_LEVEL);
       if (base && hunks.oldRanges.length > 0) {
         const before = await this.baseVersion(base, path);
         if (before) for (const name of symbolsAt(before, hunks.oldRanges, LIMITS.maxSymbols)) names.add(name);
@@ -2448,7 +2486,7 @@ var LocalGraph = class _LocalGraph {
    */
   editTargets(tool, input, path) {
     if (!this.supported(path)) return null;
-    const edits = tool === "Edit" ? [{ old: input.old_string, all: input.replace_all }] : tool === "MultiEdit" && Array.isArray(input.edits) ? input.edits.map((edit) => ({ old: edit?.old_string, all: edit?.replace_all })) : [];
+    const edits = tool === "Edit" ? [{ old: input.old_string, now: input.new_string, all: input.replace_all }] : tool === "MultiEdit" && Array.isArray(input.edits) ? input.edits.map((edit) => ({ old: edit?.old_string, now: edit?.new_string, all: edit?.replace_all })) : [];
     const known = Array.isArray(input.lines) ? input.lines : [];
     const content = tool === "Write" && known.length === 0 ? input.content : void 0;
     if (edits.length === 0 && known.length === 0 && typeof content !== "string") return null;
@@ -2468,6 +2506,8 @@ var LocalGraph = class _LocalGraph {
     };
     const crlf = lineEnds(text2) === "crlf";
     if (crlf) text2 = text2.replace(/\r\n/g, "\n");
+    const lines = text2.split("\n");
+    let top = false;
     const ranges = [...known];
     for (const edit of edits) {
       const all = edit.all;
@@ -2477,8 +2517,16 @@ var LocalGraph = class _LocalGraph {
       const body = old.trim().length;
       let at = text2.indexOf(old);
       if (at < 0) return null;
+      const was = old.split("\n");
+      const now = String(edit.now ?? "").replace(/\r\n/g, "\n").split("\n");
+      let kept = 0;
+      while (kept < was.length && was[kept] === now[kept]) kept++;
+      const inserts = now.length > was.length && was.slice(kept).every((line, i) => line === now[now.length - was.length + kept + i]);
       while (at >= 0) {
         ranges.push([lineOf(at + lead), lineOf(at + lead + body - 1)]);
+        const after = lineOf(at) + kept - 1;
+        const tight = after >= lines.length - 1 || ![lines[after - 1], lines[after]].some((line) => line?.trim() === "");
+        if (inserts && tight && betweenDeclarations(info, after, after + 1)) top = true;
         if (all !== true) break;
         at = text2.indexOf(old, at + old.length);
       }
@@ -2492,10 +2540,12 @@ var LocalGraph = class _LocalGraph {
       let end = 0;
       while (end < most - start && old.at(-1 - end) === next.at(-1 - end)) end++;
       if (start + end === 0 || start === old.length && start === next.length) return null;
-      const last = old.length - end;
-      ranges.push(last > start ? [start + 1, last] : [Math.max(start, 1), Math.max(start, 1)]);
+      ranges.push([start + 1, old.length - end]);
     }
-    return symbolsAt(info, ranges, Infinity);
+    if (ranges.some(([first, last]) => last - first > MAX_LINES_PER_RANGE)) return null;
+    const names = symbolsAt(info, ranges.map(([first, last]) => last < first ? [last, first] : [first, last]), Infinity);
+    if (!names.includes(TOP_LEVEL) && (top || ranges.some(([first, last]) => last < first && betweenDeclarations(info, last, first)))) names.push(TOP_LEVEL);
+    return names;
   }
   /** What the symbols being edited use and are used by. With no known targets: every top-level declaration of the file. */
   relations(path, targets) {
@@ -2664,7 +2714,7 @@ var asCode = (name) => `\`${name.replace(/`/g, "'")}\``;
 var WORD = String.raw`[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\u200d_.@+'’-]*[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f_@+'’-]`;
 var CAPITALISED = String.raw`(?:\p{Lu}\p{L}?\.|[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}\p{N}'’-]*)`;
 var PERSON = new RegExp(`^(?:${WORD}(?: ${WORD})?|${CAPITALISED}(?: ${CAPITALISED}){1,3})?$`, "u");
-var personName = (name) => PERSON.test(name) ? name : name.replace(/[^\p{L}\p{M}\p{N}_.@+'’-]+/gu, "_");
+var personName = (name) => (PERSON.test(name) ? name : name.replace(/[^\p{L}\p{M}\p{N}_.@+'’-]+/gu, "_")).replace(/^-+/, "_");
 var branchName = (branch) => branch.replace(/[\s~^:?*[\\"`<>()\u201c-\u201f\uff02]+/g, "-");
 var ACTIVE_WINDOW_MS = 15 * 6e4;
 var newSessionState = () => ({ seen: /* @__PURE__ */ new Set(), pendingAck: /* @__PURE__ */ new Set(), stops: /* @__PURE__ */ new Map() });
@@ -2724,7 +2774,7 @@ function who(peer, light, now) {
   const when = light.touchedAt > 0 ? `, edited ${ago(now - light.touchedAt)} ago` : "";
   return `${peer.user} (branch ${peer.branch || "unknown"}${when}${peer.online ? "" : ", offline now"})`;
 }
-var shellPath = (path) => shellQuoted(path, /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+#-]*$/);
+var shellPath = (path) => shellQuoted(path.replace(/^-/, "./-"), /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+#-]*$/);
 function seeTheirs(path, targets, hit) {
   if (!hit.peer.code || !hit.peer.online || hit.light.kind !== "edit") return null;
   const theirs = hit.light.symbols ?? [];
@@ -3223,6 +3273,7 @@ var asFile = (snapshot) => snapshot === GONE ? null : snapshot;
 var MAX_SERVED_VERSIONS = 16;
 var MAX_REPLACED = 16;
 var MAX_SERVED = 400;
+var MAX_PAST = 8;
 var SERVED_TTL_MS = 60 * 24 * 36e5;
 var refPart = (branch) => branch.replace(/[^A-Za-z0-9._/-]+/g, "-").replace(/\.{2,}/g, ".").replace(/^[-/.]+|[-/.]+$/g, "") || "branch";
 var Stack = class {
@@ -3233,6 +3284,10 @@ var Stack = class {
   undone = /* @__PURE__ */ new Map();
   /** By branch, the entries whose file is at a version taken earlier, with that one. */
   back = /* @__PURE__ */ new Map();
+  /** By branch, the files of which nothing but their text says that they went back. */
+  guessed = /* @__PURE__ */ new Map();
+  /** By branch, the files that a commit in HEAD's reflog shows git to have put back. */
+  proven = /* @__PURE__ */ new Map();
   /** The base commit last written for each branch, and what it was made of. */
   bases = /* @__PURE__ */ new Map();
   cleared = /* @__PURE__ */ new Set();
@@ -3273,16 +3328,19 @@ var Stack = class {
             under: hashes(r.under),
             branch: typeof r.branch === "string" ? r.branch : "",
             before: read(r.before),
-            was: isSnapshotHash(r.was) ? r.was : ""
+            was: isSnapshotHash(r.was) ? r.was : "",
+            mark: typeof r.mark === "string" ? r.mark : null,
+            seen: isSnapshotHash(r.seen) ? r.seen : ""
           };
         });
-        const adopted = read(raw.adopted);
-        const served = [];
-        for (const item of Array.isArray(raw.served) ? raw.served : []) {
+        const readServed = (value) => (Array.isArray(value) ? value : []).flatMap((item) => {
           const r = entry(item);
-          if (r && typeof r.to === "string") served.push({ path: r.path, hash: r.hash, to: r.to, user: personName(r.user), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, under: hashes(r.under), fork: typeof r.fork === "string" ? r.fork : "" });
-        }
-        if (adopted.length || served.length) this.branches.set(branch, { adopted, served });
+          return r && typeof r.to === "string" ? [{ path: r.path, hash: r.hash, to: r.to, user: personName(r.user), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, branch: typeof r.branch === "string" ? r.branch : "", under: hashes(r.under), fork: typeof r.fork === "string" ? r.fork : "" }] : [];
+        });
+        const adopted = read(raw.adopted);
+        const served = readServed(raw.served);
+        const past = (Array.isArray(raw.past) ? raw.past : []).flatMap((item) => typeof item?.main === "string" ? [{ main: item.main, at: Number(item.at) || 0, adopted: read(item.adopted), served: readServed(item.served) }] : []);
+        if (adopted.length || served.length || past.length) this.branches.set(branch, { adopted, served, past });
       }
     } catch {
     }
@@ -3298,7 +3356,8 @@ var Stack = class {
     const cutoff = Date.now() - SERVED_TTL_MS;
     for (const [branch, entry] of branches) {
       const served = entry.served.filter((item) => item.at >= cutoff).slice(-MAX_SERVED);
-      if (entry.adopted.length || served.length) branches.set(branch, { ...entry, served });
+      const past = entry.past.filter((item) => item.at >= cutoff);
+      if (entry.adopted.length || served.length || past.length) branches.set(branch, { ...entry, served, past });
       else branches.delete(branch);
     }
     changes.push({ file: this.file, text: JSON.stringify({ v: 1, on: this.on, branches: Object.fromEntries(branches) }), mode: 384 });
@@ -3307,9 +3366,9 @@ var Stack = class {
     try {
       const used = /* @__PURE__ */ new Set();
       for (const entry of this.branches.values()) {
-        const adopted = entry.adopted.flatMap((item) => [item, ...item.before]);
+        const adopted = [entry, ...entry.past].flatMap((part) => part.adopted).flatMap((item) => [item, ...item.before]);
         for (const item of adopted) used.add(item.baseHash);
-        for (const item of [...adopted, ...entry.served]) for (const hash of [item.hash, ...item.under]) used.add(hash);
+        for (const item of [...adopted, ...[entry, ...entry.past].flatMap((part) => part.served)]) for (const hash of [item.hash, ...item.under]) used.add(hash);
       }
       for (const name of this.listSnapshots()) if (!used.has(name)) unlinkSync2(join8(this.snapshots, name));
     } catch (error) {
@@ -3325,7 +3384,7 @@ var Stack = class {
   }
   branch(name) {
     let entry = this.branches.get(name);
-    if (!entry) this.branches.set(name, entry = { adopted: [], served: [] });
+    if (!entry) this.branches.set(name, entry = { adopted: [], served: [], past: [] });
     return entry;
   }
   /**
@@ -3336,7 +3395,8 @@ var Stack = class {
     if (branch === this.on) return;
     const before = this.on;
     this.on = branch;
-    if (before && !this.branches.has(branch)) {
+    const here = this.branches.get(branch);
+    if (before && !here?.adopted.length && !here?.served.length) {
       for (const from of await cameFrom(this.repo.root, branch)) {
         const record = this.branches.get(from);
         if (record) {
@@ -3404,17 +3464,35 @@ var Stack = class {
    * a version taken earlier. For as long as they are, this branch is not built on them, or on that one. The record
    * stays, because `git stash pop` brings them back.
    */
-  setUndone(branch, paths, back) {
+  setUndone(branch, paths, back, guessed, proven) {
     this.undone.set(branch, paths);
     this.back.set(branch, back);
+    this.guessed.set(branch, guessed);
+    this.proven.set(branch, proven);
+  }
+  isProven(branch, path) {
+    return this.proven.get(branch)?.has(path) ?? false;
+  }
+  isGuess(branch, path) {
+    return this.guessed.get(branch)?.has(path) ?? false;
+  }
+  /** What teammates are told: a version that may only look as if it was undone counts as built on, so that they are told which lines of theirs are missing. */
+  told(branch) {
+    return this.adopted(branch).map((item) => this.isGuess(branch, item.path) && this.recorded(branch).find((entry) => entry.path === item.path && entry.from === item.from) || item);
+  }
+  /** What a scan saw: the file exactly as at a version taken earlier (its `baseHash`), or, with '', no more so. */
+  saw(item, version) {
+    if (item.seen === version) return;
+    item.seen = version;
+    this.save();
   }
   /**
    * Install the merged files and their snapshots together. Publish the new stack only after all writes succeed.
    * `text` null leaves the file as it is; `remove` deletes it (their version has no such file: `snapshot` is GONE).
    * `beside`: of a file deleted here, what was taken from others stays: a deletion can be built on several.
    */
-  adopt(branch, from, user, fork, files, theirBranch = "") {
-    const entry = this.branches.get(branch) ?? { adopted: [], served: [] };
+  adopt(branch, from, user, fork, files, theirBranch = "", mark = null) {
+    const entry = this.branches.get(branch) ?? { adopted: [], served: [], past: [] };
     const changes = [];
     for (const { path, text: text2, remove } of files) {
       if (remove) changes.push({ file: join8(this.repo.root, path), text: null });
@@ -3427,21 +3505,25 @@ var Stack = class {
     const taken = files.map(({ path, text: text2, remove, snapshot, onFork, under = [], added, original }) => {
       const hash = this.keep(snapshot, changes);
       const baseHash = onFork === snapshot ? hash : this.keep(onFork, changes);
-      const was = original == null || original === text2 || text2 === null && !remove ? "" : textHash(original);
+      const written = remove || text2 !== null && (original == null || textHash(original) !== textHash(text2));
+      const was = original == null || !written ? "" : textHash(original);
       const old = entry.adopted.filter((item) => item.path === path && !stays(item)).flatMap((item) => [...item.before, { ...item, before: [] }, ...back?.has(item) ? [back.get(item)] : []]);
+      const since = old.findLast((item) => item.from === from);
       const before = old.filter((item, i) => item.baseHash !== baseHash && old.findLastIndex((other) => other.baseHash === item.baseHash) === i);
-      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => i || before.length <= MAX_REPLACED ? item : { ...item, was: "" }), was };
+      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => i || before.length <= MAX_REPLACED ? item : { ...item, was: "" }), was, mark: written ? mark : since?.mark ?? mark, seen: "" };
     });
     const adopted = [...taken, ...entry.adopted.filter(stays)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
   }
   /** What still waits for main, as it is on a newer `fork`: what came to main meanwhile is nobody's change here. */
   refork(branch, fork, files) {
+    this.remember(branch, fork);
     const back = this.back.get(branch);
     for (const { path, from, hash, text: text2, under, before } of files) {
       const is = (item2) => item2?.path === path && item2.from === from && item2.hash === hash;
       const item = this.branches.get(branch)?.adopted.find((entry) => is(entry) || is(back?.get(entry)));
-      if (item) Object.assign(item, is(item) ? {} : back?.get(item), { before: item.before.map((old, i) => before[i] == null ? old : { ...old, fork, baseHash: this.keep(before[i]) }), fork, baseHash: this.keep(text2), under: under.map((version) => this.keep(version)) });
+      const seen = item?.before.findIndex((old) => old.baseHash === item.seen) ?? -1;
+      if (item) Object.assign(item, is(item) ? {} : back?.get(item), { ...before[seen] == null ? {} : { seen: this.keep(before[seen]) }, before: item.before.map((old, i) => before[i] == null ? old : { ...old, fork, baseHash: this.keep(before[i]) }), fork, baseHash: this.keep(text2), under: under.map((version) => this.keep(version)) });
     }
     this.save();
   }
@@ -3451,7 +3533,7 @@ var Stack = class {
     if (!entry) return [];
     const gone = entry.adopted.filter((item) => paths === "all" || paths.includes(item.path)).map((item) => item.path);
     if (gone.length === 0) return [];
-    entry.adopted = entry.adopted.filter((item) => !gone.includes(item.path));
+    for (const part of [entry, ...entry.past]) part.adopted = part.adopted.filter((item) => !gone.includes(item.path));
     this.save();
     return gone;
   }
@@ -3465,7 +3547,7 @@ var Stack = class {
     const hash = this.keep(text2);
     const same = entry.served.find((item) => item.to === to && item.path === path && item.hash === hash);
     if (same) Object.assign(same, { at: Date.now(), under, fork });
-    else entry.served.push({ path, hash, to, user, at: Date.now(), confirmedAt: 0, under, fork });
+    else entry.served.push({ path, hash, to, user, at: Date.now(), confirmedAt: 0, branch: "", under, fork });
     const versions = entry.served.filter((item) => item.to === to && item.path === path).sort((a, b) => b.at - a.at);
     for (const old of versions.slice(MAX_SERVED_VERSIONS)) entry.served.splice(entry.served.indexOf(old), 1);
     this.save();
@@ -3475,19 +3557,21 @@ var Stack = class {
    * Their board says their branch is built on these versions. Returns the files
    * for which that is news; a version this checkout never gave is ignored.
    */
-  confirm(branch, to, files) {
+  confirm(branch, to, files, theirBranch) {
     const entry = this.branches.get(branch);
     if (!entry) return [];
     const news = [];
+    let changed = false;
     for (const file of files) {
       const given = entry.served.find((item) => item.to === to && item.path === file.path && item.hash === file.hash);
       if (!given) continue;
       const latest = entry.served.filter((item) => item.to === to && item.path === file.path).sort((a, b) => b.confirmedAt - a.confirmedAt)[0];
-      if (latest === given && given.confirmedAt > 0) continue;
-      given.confirmedAt = Date.now();
-      news.push(file.path);
+      if (latest === given && given.confirmedAt > 0 && given.branch === theirBranch) continue;
+      if (latest !== given || given.confirmedAt === 0) news.push(file.path);
+      Object.assign(given, { confirmedAt: Date.now(), branch: theirBranch });
+      changed = true;
     }
-    if (news.length) this.save();
+    if (changed) this.save();
     return news;
   }
   /** For each file a teammate's branch is known to be built on: the version it was built on. */
@@ -3500,18 +3584,48 @@ var Stack = class {
     }
     return [...latest.values()];
   }
-  /** Forget versions that are part of main now, on either side. */
-  settle(branch, done) {
+  /** What this branch had before `main` came in, to be found again if that is given up: see `giveUp`. */
+  remember(branch, main2, served = []) {
     const entry = this.branches.get(branch);
     if (!entry) return;
+    const last = entry.past.at(-1);
+    if (last?.main === main2) last.served.push(...served);
+    else entry.past = [...entry.past, { main: main2, at: Date.now(), adopted: structuredClone(entry.adopted), served }].slice(-MAX_PAST);
+  }
+  /** The commits of main whose coming in changed what is kept of this branch, the oldest first. */
+  cameIn(branch) {
+    return this.branches.get(branch)?.past.map((item) => item.main) ?? [];
+  }
+  /** The last of `cameIn` was given up (`git reset`): what was taken and given is as it was before, with what was taken since. */
+  giveUp(branch) {
+    const entry = this.branches.get(branch);
+    const past = entry?.past.pop();
+    if (!entry || !past) return;
+    const same = (a, b) => a.path === b.path && a.from === b.from && a.hash === b.hash;
+    const since = entry.adopted.filter((item) => !past.adopted.some((old) => same(old, item)));
+    const replaced = (old) => since.find((item) => item.path === old.path && item.at > past.at);
+    for (const old of past.adopted) {
+      const item = replaced(old);
+      if (item) item.before = [...old.before, { ...old, before: [] }, ...item.before.filter((one) => one.hash !== old.hash && !old.before.some((other) => other.hash === one.hash))].slice(-MAX_REPLACED);
+    }
+    entry.adopted = [...past.adopted.filter((old) => !replaced(old)), ...since].sort((a, b) => a.path.localeCompare(b.path));
+    entry.served.push(...past.served.filter((old) => !entry.served.some((item) => item.to === old.to && item.path === old.path && item.hash === old.hash)));
+    this.save();
+  }
+  /** Forget versions that are part of `main` now, which has just come in, on either side. */
+  settle(branch, main2, done) {
+    const entry = this.branches.get(branch);
+    if (!entry || !done.length) return;
     const is = (item) => done.some((file) => file.path === item.path && file.hash === item.hash);
     const back = this.back.get(branch);
     const [kept, gone] = [[], []];
     for (const item of entry.adopted) (is(item) || is(back?.get(item) ?? item) ? gone : kept).push(item);
     const below = new Set(gone.map((item) => item.path));
-    entry.adopted = kept;
     const paths = new Set(done.map((file) => file.path));
-    entry.served = entry.served.filter((item) => !paths.has(item.path) || below.has(item.path) && !is(item));
+    const stays = (item) => !paths.has(item.path) || below.has(item.path) && !is(item);
+    this.remember(branch, main2, entry.served.filter((item) => !stays(item)));
+    entry.adopted = kept;
+    entry.served = entry.served.filter(stays);
     this.save();
   }
   // ---- the base this branch's own changes are measured against ------------------------------------
@@ -3605,10 +3719,24 @@ function holds(before, taken, text2) {
   const { replaced, back, kept } = remains(before ?? "", taken, text2);
   return kept > 0 || back < replaced && size(more(lineCounts(before), lineCounts(taken))) === 0;
 }
+function tookOut(moves, has) {
+  let at = "disk";
+  let out = null;
+  for (const [i, { what, text: text2 }] of moves.entries()) {
+    if (has(text2)) [at, out] = ["commit", null];
+    else if (!i || at === "gone" || out) continue;
+    else if (/^reset:/.test(what)) out = { by: "reset", text: text2 };
+    else if (/^(checkout:|branch: Reset to )/.test(what)) out = at === "commit" ? { by: "git", text: text2 } : null;
+    else if (at === "commit") [at, out] = ["gone", { by: "hand", text: text2 }];
+    else if (/^commit/.test(what) && text2 !== moves[i - 1]?.text) at = "gone";
+  }
+  return out;
+}
 var lostLines = (fork, side, result) => {
   const [added, missing] = [more(lineCounts(fork), lineCounts(side)), more(lineCounts(result), lineCounts(side))];
   return new Map([...added].flatMap(([line, count2]) => missing.has(line) ? [[line, Math.min(count2, missing.get(line))]] : []));
 };
+var lacks2 = (fork, side, result) => size(lostLines(fork, side, result)) > 0;
 async function lostInMerge(fork, previous, version, side, other, result, diff2) {
   const lost = lostLines(fork, side, result);
   const fresh = [...more(lineCounts(previous), lineCounts(version))].filter(([line]) => more(lineCounts(fork), lineCounts(version)).has(line));
@@ -3622,6 +3750,15 @@ async function lostInMerge(fork, previous, version, side, other, result, diff2) 
     const rewritten = of("+").filter((line) => !before.has(line)).length - (removed.length - dropped.length);
     return rewritten > 0 ? [] : dropped;
   });
+}
+async function droppedByBase(fork, mine, main2, result, commits) {
+  const lost = lostLines(fork, main2, result);
+  if (!size(lost)) return false;
+  const plain2 = await mergeFile(mine, fork ?? "", main2, ["--ours"]);
+  const dropped = [...more(lineCounts(result), lineCounts(plain2.merged))].filter(([line]) => lost.has(line));
+  if (!dropped.length) return false;
+  const had = (await commits()).map((text2) => more(lineCounts(fork), lineCounts(text2)));
+  return dropped.some(([line]) => !had.some((lines) => lines.has(line)));
 }
 var remains = (fork, taken, text2) => {
   const [before, theirs, now] = [lineCounts(fork), lineCounts(taken), lineCounts(text2)];
@@ -4119,6 +4256,7 @@ async function runDaemon(repo, origin) {
   const seenIn = /* @__PURE__ */ new Set();
   const landedOn = /* @__PURE__ */ new WeakMap();
   const notLanded = /* @__PURE__ */ new Map();
+  let settledAt = "";
   const undoneAt = /* @__PURE__ */ new Map();
   let adopting = null;
   let lostLink = false;
@@ -4195,7 +4333,7 @@ async function runDaemon(repo, origin) {
   };
   const publish = () => {
     if (!relay?.connected) return;
-    const taken = stack.adopted(own.branch);
+    const taken = stack.told(own.branch);
     const [first, ...also] = [...new Set(taken.map((item) => item.from))].map((from) => {
       const files = taken.filter((item) => item.from === from);
       return { clientId: from, user: asSent(files[0]?.user ?? ""), files: files.map(({ path, hash }) => ({ path, hash })) };
@@ -4527,7 +4665,7 @@ ${state2}`;
   const noteBuilder = (peer) => {
     const mine = buildsOn(peer).find((on) => on.clientId === clientId);
     if (!mine || !own.branch) return;
-    const news = stack.confirm(own.branch, peer.clientId, mine.files);
+    const news = stack.confirm(own.branch, peer.clientId, mine.files, peer.branch);
     if (news.length === 0) return;
     const shown = news.slice(0, 4).map(safeName).join(", ") + (news.length > 4 ? ` and ${news.length - 4} more` : "");
     const order = stack.adopted(own.branch).length ? "merged before theirs, and after the one it is built on" : "the one to merge first";
@@ -4859,10 +4997,11 @@ ${state2}`;
     if (config.serverProblem) return config.serverProblem;
     return relay ? relay.problem : joined && !key2 ? "this repository has no origin and no commit yet" : null;
   };
-  let upAt = 0;
-  const firstBoard = async (forMs = FIRST_BOARD_MS) => {
-    const opening = () => !config || config.server && !relay?.connected && !relayProblem();
-    while (Date.now() < upAt + forMs && opening()) await sleep2(10);
+  let joinedAt = 0;
+  const firstBoard = async (forMs, mostMs = Number.POSITIVE_INFINITY) => {
+    const until = Date.now() + mostMs;
+    const opening = () => !joinedAt || Date.now() < joinedAt + forMs && config?.server && !relay?.connected && !relayProblem();
+    while (Date.now() < until && opening()) await sleep2(10);
   };
   const tellPerson = (s, output) => {
     const problem = relayProblem();
@@ -5017,7 +5156,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const decision = gatePlan(s, planOverlaps(now2), now2);
           return decision.deny ? deny(decision.deny) : null;
         }
-        if (edits.length) await firstBoard();
+        if (edits.length) await firstBoard(FIRST_BOARD_MS, TRIAL_WAIT_MS);
         if (!relay?.connected) return null;
         const now = serverNow();
         if (tool === "Read" && path) {
@@ -5889,6 +6028,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const canAdoptFrom = (peer, path) => config?.adopt === true && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !unsafeToWrite(path);
   const settleLanded = async (branch, fork) => {
+    const at = `${branch}|${head}`;
+    for (const main2 of settledAt === at ? [] : stack.cameIn(branch).reverse()) {
+      if (main2 === fork || await stillOn(main2, "HEAD") || !await resolveCommit(repo.root, main2)) break;
+      stack.giveUp(branch);
+      log(`stack: ${branch} is not on ${main2.slice(0, 10)} any more: what it was built on is as before that came in`);
+    }
+    settledAt = at;
     const back = [];
     const done = [];
     for (const item of stack.recorded(branch)) {
@@ -5917,7 +6063,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     if (back.length) stack.refork(branch, fork, back);
     if (done.length === 0) return;
-    stack.settle(branch, done);
+    stack.settle(branch, fork, done);
     log(`stack: ${done.length} file(s) ${branch} was built on are on main now`);
   };
   const stillOn = async (fork, head2) => !fork || (await gitResult(repo.root, ["merge-base", "--is-ancestor", fork, head2])).code === 0;
@@ -5949,6 +6095,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const undoneFiles = async (branch, fork) => {
     const undone = /* @__PURE__ */ new Set();
+    const [guessed, proven] = [/* @__PURE__ */ new Set(), /* @__PURE__ */ new Set()];
     const back = /* @__PURE__ */ new Map();
     const [gone, stands] = [[], /* @__PURE__ */ new Set()];
     for (const item of stack.recorded(branch)) {
@@ -5963,22 +6110,34 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const is = text2 === null ? "" : textHash(text2);
         let steps;
         let asked = null;
-        const wentBack = async (before, taken2, since) => {
+        let guess = false;
+        let proof;
+        const wentBack = async (before, taken2, since, version2 = "") => {
           const exact = is !== "" && since.was === is;
           if (!exact && !isUndone(before, taken2, text2, true)) return false;
           asked = head;
-          if (!exact && !isUndone(before, taken2, text2) && !await wasReset(repo.root, item.at)) return false;
-          return !(await (steps ??= fileSteps(repo.root, fork, "HEAD", item.path))).some(({ after }) => holds(before, taken2, after));
+          const has = (text3) => holds(before, taken2, text3);
+          if ((await (steps ??= fileSteps(repo.root, fork, "HEAD", item.path))).some(({ after }) => has(after))) return false;
+          const out = tookOut(await headMoves(repo.root, item.path, at.mark, at.at), has);
+          if (out?.by === "hand") return false;
+          const sure = exact || version2 !== "" && item.seen === version2 || out?.by === "git" || out?.by === "reset" && out.text === text2;
+          if (!sure && !out && !isUndone(before, taken2, text2)) return false;
+          guess ||= !sure;
+          proof = proof !== false && out?.by === "git";
+          return true;
         };
         const chain = [...item.before, item];
         for (let i = chain.length - 2; i >= 0; i--) {
           const old = chain[i];
           const version2 = stack.snapshot(old.baseHash);
-          if (version2 !== null && await wentBack(asFile(version2), taken, chain[i + 1])) [taken, at] = [version2, old];
+          if (version2 !== null && await wentBack(asFile(version2), taken, chain[i + 1], old.baseHash)) [taken, at] = [version2, old];
         }
+        if (!guess) stack.saw(item, at === item ? "" : at.baseHash);
         const undone2 = asFile(taken) !== start && (isUndone(start, taken, text2) || await wentBack(start, taken, at));
-        undoneAt.set(of, known = { key: key3, is: undone2, at: at.baseHash, head: asked });
+        undoneAt.set(of, known = { key: key3, is: undone2, at: at.baseHash, head: asked, guess, proof: proof === true });
       }
+      if (known.guess) guessed.add(item.path);
+      if (known.proof) proven.add(item.path);
       const earlier = known.at !== item.baseHash && item.before.findLast((old) => old.baseHash === known.at);
       if (earlier) back.set(item, earlier);
       if (!known.is) stands.add(item.from);
@@ -5989,7 +6148,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const together = !stands.has(from) && stack.recorded(branch).some((item) => item.from === from && undone.has(item.path) && !gone.some((one) => one.path === item.path));
       if (together || await fileAt(repo.root, "refs/stash^3", path) !== null || await fileAt(repo.root, "refs/stash", path) !== null) undone.add(path);
     }
-    return [undone, back];
+    return [undone, back, guessed, proven];
   };
   const queueAdoptedCheck = (peerId, path) => {
     const key3 = `${peerId}|${path}`;
@@ -6057,7 +6216,6 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const blank = { ok: false, user: from, branch: "", files: [], skipped: [], lacking: [], conflicts: [], related: [], below: [] };
     const fail = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json)`);
-    await firstBoard();
     if (!relay?.connected) return fail("not connected to the relay");
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, "")).filter(Boolean))];
     const first = paths[0];
@@ -6098,7 +6256,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const at = (name) => statSync4(join9(repo.root, name), { throwIfNoEntry: false })?.ino;
         const other = spelled.get(path.toLowerCase())?.find((name) => name !== path && at(path) !== void 0 && at(name) === at(path));
         if (other) return other;
-        for (let folder = dirname3(path); folder !== "."; folder = dirname3(folder)) {
+        for (let folder = dirname3(path); folder !== dirname3(folder); folder = dirname3(folder)) {
           if (folders.has(folder)) return void 0;
           const same = [...folders].find((name) => name.toLowerCase() === folder.toLowerCase() && at(folder) !== void 0 && at(name) === at(folder));
           if (same) return same + path.slice(folder.length);
@@ -6114,8 +6272,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who3);
         const ignored = await isIgnored(repo.root, path);
         const away = !existsSync4(join9(repo.root, path)) && ((await hiddenFiles(repo.root, [path]))?.length || await outsideSparse(repo.root, path));
-        const other = sameFile(path);
-        const problem = (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ?? unsafeToWrite(path) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? (away ? "is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it" : null) ?? takenElsewhere(peer, path);
+        const unsafe = unsafeToWrite(path);
+        const other = unsafe ? void 0 : sameFile(path);
+        const problem = unsafe ?? (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? (away ? "is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it" : null) ?? takenElsewhere(peer, path);
         if (problem && named2) return fail(`${path} ${problem}`, who3);
         if (problem) {
           skipped.push({ path, why: problem });
@@ -6135,7 +6294,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const byName = path.endsWith(".go") ? goNeeds(path, reply2.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply2.text, peer.lights) : path.endsWith(".rs") ? rustNeeds(path, reply2.text, /* @__PURE__ */ new Set([...known, ...theirs]), aliases, !known.includes(path)).filter((needs) => theirs.has(needs)) : null;
         if (byName) queue.push(...byName.filter((needs) => !got.has(needs)).map((needs) => ({ path: needs, because: path, named: false })));
         else for (const specifier of importSpecifiers(reply2.text, path.endsWith(".py"))) {
-          const needs = resolveAmong(path, specifier, theirs, aliases);
+          const adds = (file, name) => theirs.has(file) && peer.lights.some((light) => light.path === file && light.symbols?.includes(name));
+          const needs = resolveAmong(path, specifier, theirs, aliases) ?? besideScript(path, specifier, (file) => theirs.has(file) || known.includes(file), adds);
           if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path, named: false });
         }
       }
@@ -6193,7 +6353,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           if (before && before.from !== peer.clientId && mine.text === null) continue;
           const gone = { path, original: mine.text, snapshot: GONE, onFork: GONE, under, added: false, because, text: null };
           if (mine.text === null) writes.push({ ...gone, state: "same" });
-          else if (mine.text === base) writes.push({ ...gone, remove: true, state: "deleted" });
+          else if (toLf(mine.text) === toLf(base)) writes.push({ ...gone, remove: true, state: "deleted" });
           else writes.push({ ...gone, state: "orphan" });
           continue;
         }
@@ -6228,6 +6388,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (conflicts.length > 0) {
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(", ")} does not merge with ${peer.user}'s`, { ...who3, conflicts, skipped });
       }
+      const mark = await headMark(repo.root);
       for (const { path, original } of writes) {
         const problem = unsafeToWrite(path);
         if (problem) return fail(`${path} ${problem}`, who3);
@@ -6245,7 +6406,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         return fail(`this would build on more than one branch, and ${peer.user}'s co-op or the relay is too old for that: update them, or wait until one branch is on main`, who3);
       }
       try {
-        stack.adopt(branch, peer.clientId, peer.user, fork, writes, isDetached(theirPresence.branch) ? "" : theirPresence.branch);
+        stack.adopt(branch, peer.clientId, peer.user, fork, writes, isDetached(theirPresence.branch) ? "" : theirPresence.branch, mark);
       } catch (error) {
         return fail(error.message, { ...who3, skipped });
       }
@@ -6407,7 +6568,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return misfits2;
   };
-  const restack2 = async (onto, force, whose2) => {
+  const restack2 = async (onto, force, whose2, last = /* @__PURE__ */ new Set()) => {
     const blank = { ok: false, status: "refused", onto, files: [], conflicts: [], carried: [], moved: [], undone: [], misfits: [] };
     const refuse = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     await rescan();
@@ -6417,7 +6578,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (own.rebasing) return refuse(duringRebase(branch));
     if (merging(repo.root).length) return refuse(duringMerge(branch));
     if (!branch || branch === "no-commits" || isDetached(branch)) return refuse("check out the branch to restack first");
-    const taken = stack.current(branch).map((item) => ({ ...item, role: "taken" }));
+    const latest = (item) => stack.recorded(branch).find((entry) => entry.path === item.path && entry.from === item.from);
+    const taken = stack.current(branch).map((item) => ({ ...last.has(item.path) && latest(item) || item, role: "taken" }));
     const given = stack.builders(branch).map((item) => ({ ...item, baseHash: item.hash, from: item.to, role: "given" }));
     const passedOn = (item) => taken.some((entry) => entry.path === item.path);
     const known = [...given.filter(passedOn), ...taken, ...given.filter((item) => !passedOn(item))];
@@ -6448,8 +6610,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const carriedFrom = /* @__PURE__ */ new Map();
     const lower = /* @__PURE__ */ new Map();
     const shareOf = (item, atFork, versions, atTarget) => {
-      const last = item.role === "taken" && stack.recorded(branch).find((entry) => entry.path === item.path && entry.hash !== item.hash && entry.before.some((old) => old.hash === item.hash && old.baseHash === item.baseHash));
-      const later = last ? stack.versions(last.under, last.baseHash) : null;
+      const last2 = item.role === "taken" && stack.recorded(branch).find((entry) => entry.path === item.path && entry.hash !== item.hash && entry.before.some((old) => old.hash === item.hash && old.baseHash === item.baseHash));
+      const later = last2 ? stack.versions(last2.under, last2.baseHash) : null;
       return Math.max(landedShare(atFork, versions, atTarget), later ? landedShare(atFork, later, atTarget) : 0);
     };
     const cameFirst = async (user) => {
@@ -6460,18 +6622,44 @@ If it changes what you are about to hand over, deal with it now or say so in you
       return false;
     };
     const mergedFrom = /* @__PURE__ */ new Map();
+    const others = /* @__PURE__ */ new Map();
     let partly = false;
     const movedOn = /* @__PURE__ */ new Set();
     const undone = [];
     const noteUndone = (path, user, kept, yours = false) => {
-      if (!undone.some((file) => file.path === path && file.kept === kept)) undone.push({ path, user, kept, ...yours ? { yours } : {} });
+      if (!undone.some((file) => file.path === path && file.kept === kept && Boolean(file.yours) === yours)) undone.push({ path, user, kept, ...yours ? { yours } : {} });
     };
     const mended = /* @__PURE__ */ new Map();
+    const wentBackIn = async (path, versions) => {
+      const now = taken.find((entry) => entry.path === path);
+      const then = now && latest(now);
+      const [older, newer, given2] = [now && stack.snapshot(now.baseHash), then && stack.snapshot(then.baseHash), versions.at(-1)];
+      if (older == null || newer == null || older === newer || [older, newer, given2].includes(GONE) || !holds(older, newer, given2)) return versions;
+      const without = await mergeFile(given2, newer, older);
+      return without.conflicts ? versions : [...versions.slice(0, -1).map((version3) => version3 === newer ? older : version3), without.merged];
+    };
+    const noteOther = async (item, atFork, atTarget) => {
+      let [text2, given2] = [stack.isProven(branch, item.path) ? null : stack.snapshot((item.role === "taken" && latest(item) || item).baseHash), false];
+      if (item.role === "given") {
+        const sent = stack.served(branch).filter((one) => one.to === item.from && one.path === item.path);
+        const now = sent.find((one) => one.hash === item.hash);
+        const newest = sent.filter((one) => one.confirmedAt > 0 && one.branch === now?.branch && one.at >= item.at).reduce((a, b) => b.at > a.at ? b : a, item);
+        const own2 = stack.snapshot(item.hash);
+        given2 = newest.hash !== item.hash && own2 !== null && !madeOf(atFork, [own2], atTarget);
+        if (given2) text2 = stack.snapshot(newest.hash);
+        else if (text2 !== null) text2 = own2;
+        const from = given2 ? newest.fork : item.fork;
+        if (text2 && from && from !== fork) text2 = (await onMain([text2], await fileAt(repo.root, from, item.path), atFork))?.[0] ?? null;
+      }
+      if (text2 !== null && text2 !== GONE) others.set(item.path, { user: item.user, given: given2, text: text2 });
+    };
     const elsewhere = (path) => () => addedElsewhere(path, ownBase ?? fork, untracked);
     for (const item of known) {
       const [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head2, item.path)];
       const kept = stack.versions(item.under, item.baseHash);
-      const versions = kept && item.role === "given" && item.fork && item.fork !== fork ? await onMain(kept, await fileAt(repo.root, item.fork, item.path), atFork) ?? kept : kept;
+      const movedHere = kept && item.role === "given" && item.fork && item.fork !== fork ? await onMain(kept, await fileAt(repo.root, item.fork, item.path), atFork) : null;
+      const onHere = movedHere ?? kept;
+      const versions = onHere && item.role === "given" ? await wentBackIn(item.path, onHere) : onHere;
       let text2 = versions?.at(-1);
       if (!versions || text2 === void 0) continue;
       let previous;
@@ -6479,13 +6667,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (asFile(text2) !== atFork && !deleted) {
         const start = item.role === "taken" && item.fork && item.fork !== fork ? await fileAt(repo.root, item.fork, item.path) : atFork;
         const share2 = shareOf(item, atFork, versions, atTarget);
-        const stale = !await stillOn(item.fork, head2);
-        const back = item.role === "taken" && atHead !== null && !stack.adopted(branch).some((entry) => entry.path === item.path);
+        const stale = !movedHere && !await stillOn(item.fork, head2);
+        const back = item.role === "taken" && atHead !== null && !last.has(item.path) && !stack.adopted(branch).some((entry) => entry.path === item.path);
         while (versions.length && (stale || back || atHead === atFork || isUndone(versions.length > 1 ? asFile(versions.at(-2)) : start, versions.at(-1), atHead))) versions.pop();
         if (!versions.length) {
           const there2 = force && (!whose2 || item.user.toLowerCase() === whose2.toLowerCase()) || share2 >= LANDED;
           files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share2 * 100) / 100, landed: there2 });
           if (there2) landed.push(item);
+          if (there2 && !stale) await noteOther(item, atFork, atTarget);
           if (there2 && !stale && atTarget !== atFork) noteUndone(item.path, item.user, true);
           continue;
         }
@@ -6528,6 +6717,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const merged2 = earlier.find((version3) => madeOf(atFork, [version3], atTarget));
         if (merged2 && !force && !passedOn(item)) {
           bases.set(item.path, merged2);
+          mergedFrom.set(item.path, { user: item.user, given: true, version: merged2, previous: atFork, atFork });
           files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: false });
           partly = true;
           continue;
@@ -6545,6 +6735,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
         await put(text2);
+        await noteOther(item, atFork, atTarget);
         landed.push(item);
       } else if (item.role === "taken") {
         let count2 = versions.length - 1;
@@ -6570,19 +6761,26 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const deleted = await fileAt(repo.root, head2, path) === null ? "here" : await fileAt(repo.root, theirs, path) === null ? "there" : void 0;
         conflicts.push({ path, count: Math.max(1, (text2.match(/^<<<<<<< /gm) ?? []).length), ...deleted ? { deleted } : {} });
       }
+      const guesses = last.size ? [] : conflicted.filter((path) => stack.isGuess(branch, path) || !stack.isProven(branch, path) && taken.some((item) => item.path === path && latest(item)?.baseHash !== item.baseHash));
+      const again = guesses.length ? await restack2(onto, force, whose2, new Set(guesses)) : null;
+      if (again?.ok) return again;
       return result({ status: "conflicts", files, conflicts, fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
     }
     if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split("\n")[0] ?? "no output"}`, { onto: name, files });
-    for (const [path, { user, given: given2, version: version3, previous, atFork }] of mergedFrom) {
-      const [mine, main2, now] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, theirs, path), await fileAt(repo.root, tree, path)];
-      if (now === null) {
-        if (mine === null && main2 !== null && !carried.has(path) && files.some((file) => file.landed && file.user === user)) noteUndone(path, user, false);
-        continue;
-      }
-      const [side, other] = given2 ? [mine, main2] : [main2, mine];
-      if (side === null || other === null) continue;
-      const lost = await lostInMerge(atFork, previous, version3, side, other, now, async () => (await gitResult(repo.root, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "-U0", base, tree, "--", path])).stdout);
-      if (lost.length) noteUndone(path, user, false, given2);
+    for (const path of /* @__PURE__ */ new Set([...bases.keys(), ...others.keys()])) {
+      const [mine, main2, now, atFork] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, theirs, path), await fileAt(repo.root, tree, path), await fileAt(repo.root, fork, path)];
+      const from = mergedFrom.get(path);
+      if (from && now === null && mine === null && main2 !== null && !carried.has(path) && files.some((file) => file.landed && file.user === from.user)) noteUndone(path, from.user, false);
+      if (now === null || mine === null || main2 === null) continue;
+      const lost = async (side, other2) => from !== void 0 && (await lostInMerge(atFork, from.previous, from.version, side, other2, now, async () => (await gitResult(repo.root, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "-U0", base, tree, "--", path])).stdout)).length > 0;
+      if (from?.given && await lost(mine, main2)) noteUndone(path, from.user, false, true);
+      const dropped = await lost(main2, mine) || await droppedByBase(atFork, mine, main2, now, async () => (await fileSteps(repo.root, fork, head2, path)).map((step) => step.after));
+      if (dropped && last.has(path)) return refuse(`${path} does not merge`);
+      if (dropped || last.has(path) && lacks2(atFork, main2, now)) noteUndone(path, from && !from.given ? from.user : "", false);
+      const [other, used] = [others.get(path), bases.has(path) ? bases.get(path) : atFork];
+      if (!other || other.text === used || undone.some((file) => file.path === path)) continue;
+      const [asIs, asRecorded] = [await mergeFile(mine, used ?? "", main2), await mergeFile(await fileAt(repo.root, head2, path) ?? "", other.text, main2)];
+      if (asIs.merged !== asRecorded.merged) noteUndone(path, other.user, true, other.given);
     }
     const theirNames = [...new Set(files.filter((file) => file.landed).map((file) => file.user))].join(", ");
     const message = `Merge ${name} into ${branch}
@@ -6613,7 +6811,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       if (moved2) waiting2.push({ path: item.path, from: item.from, hash: item.hash, text: moved2.pop(), under: moved2, before: recorded ? await earlierOn(recorded, now) : [] });
     }
     if (waiting2.length) stack.refork(branch, theirs, waiting2);
-    stack.settle(branch, landed);
+    stack.settle(branch, theirs, landed);
     log(`stack: ${branch} restacked on ${name} (${commit.stdout.trim().slice(0, 10)}), ${bases.size} shared file(s)`);
     lastPublished = "";
     await graphLoad;
@@ -6802,7 +7000,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     void (async () => {
       try {
         if (!OWN_ROUTES.has(route)) {
-          if (key3 === secret) await firstBoard(COMMAND_BOARD_MS);
+          await firstBoard(key3 === secret ? COMMAND_BOARD_MS : 0);
           loadGraph();
         }
         if (route === "GET /ping") reply(res, { ok: true, build: BUILD, settings: settings2, origin });
@@ -6878,7 +7076,6 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     http.once("error", reject);
     http.listen(0, "127.0.0.1", () => resolve5());
   });
-  upAt = Date.now();
   const state = { pid: process.pid, port: http.address().port, secret, build: BUILD, root: place };
   writeFileSync5(statePath(repo), JSON.stringify(state), { mode: 384 });
   process.off("exit", unlock);
@@ -6888,6 +7085,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   config = await resolveConfig(repo);
   settings2 = settingsDigest(config);
   await joinBoard();
+  joinedAt = Date.now();
   if (!relay) log(config.serverProblem ? `not connecting to ${config.server}: ${config.serverProblem}` : config.server ? "no origin remote and no commits: cannot join a room yet" : "no relay configured: running local only");
   void rescan();
   setInterval(() => {
@@ -6998,8 +7196,8 @@ function applyChunks(text2, chunks) {
   out.push(...full.slice(done));
   return {
     content: out.map((line) => /[\r\n]$/.test(line) ? line : line + end).join(""),
-    // An insertion counts as a change to the line it goes after.
-    lines: edits.map(({ at, removed }) => removed ? [at + 1, at + removed] : [Math.max(at, 1), Math.max(at, 1)])
+    // An insertion ends before it starts: see `editTargets`.
+    lines: edits.map(({ at, removed }) => [at + 1, at + removed])
   };
 }
 function translate(input, cwd) {
@@ -7257,7 +7455,8 @@ This checkout:
   coop stop                         Stop the background daemon
   coop version
 
-A file is named from the root of the repository or, in a subfolder, from there when it has that file.
+A file is named from the root of the repository, as co-op prints it. In a subfolder ./file and ../file are from there,
+and so is a name the root does not have.
 --help after any command prints this, and does nothing else.
 
 Used by the plugin (not by hand):
@@ -7299,6 +7498,7 @@ function parseArgs(args, valued, plain2 = []) {
   return { flags, rest };
 }
 async function nodeHere(typed) {
+  typed = typed.replace(/^\.\/(?=-)/, "");
   const hash = typed.indexOf("#");
   const [path, symbol] = hash < 0 ? [typed, ""] : [typed.slice(0, hash), typed.slice(hash)];
   const repo = findRepo(process.cwd());
@@ -7311,9 +7511,11 @@ async function nodeHere(typed) {
   if (!/[/.]/.test(path) || realPath(".") === repo.root) return typed;
   const inside = repoRelative(repo, path);
   if (!inside) return typed;
-  if (existsSync5(path)) return inside + symbol;
+  if (/^\.\.?[\\/]/.test(path)) return inside + symbol;
+  if (existsSync5(join10(repo.root, path))) return typed;
   const { own, peers } = await board();
-  return [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === inside) ? inside + symbol : typed;
+  const changed = (file) => [own, ...peers.map((peer) => peer.lights)].flat().some((light) => light.path === file);
+  return !changed(path) && (existsSync5(path) || changed(inside)) ? inside + symbol : typed;
 }
 function trace(input, output) {
   const file = process.env.COOP_TRACE;
@@ -7861,12 +8063,12 @@ async function restack(args) {
         ...[true, false].flatMap((kept) => {
           const those = r.undone.filter((file) => file.kept === kept && !file.yours);
           if (!those.length) return [];
-          const [names, whose] = [those.map((file) => safeName(file.path)).join(", "), [...new Set(those.map((file) => file.user))].join(", ")];
+          const [names, whose] = [those.map((file) => safeName(file.path)).join(", "), [...new Set(those.map((file) => file.user))].filter(Boolean).join(", ")];
           return kept ? [`${names}: your branch had undone, in whole or in part, what it shared there with ${whose}. The merge has that work as it is on ${r.onto}. If you had taken it out on purpose, take it out again and commit.`] : [
-            `${names}: lines of ${whose} that are on ${r.onto} are not in your branch, and co-op cannot tell whether you meant that. See git diff ${r.onto} -- ${those.map((file) => shellPath(file.path)).join(" ")}, and put back what you did not take out on purpose before you push.`
+            `${names}: lines${whose ? ` of ${whose}` : ""} that are on ${r.onto} are not in your branch, and co-op cannot tell whether you meant that. See git diff ${r.onto} -- ${those.map((file) => shellPath(file.path)).join(" ")}, and put back what you did not take out on purpose before you push.`
           ];
         }),
-        ...r.undone.filter((file) => file.yours).map(({ path, user }) => `${safeName(path)}: lines of yours are not in the merge, because ${personName(user)}'s branch, built on yours, was merged without them. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
+        ...r.undone.filter((file) => file.yours).map(({ path, user, kept }) => kept ? `${safeName(path)}: ${personName(user)} built on lines of yours and merged without them. The merge has them, because co-op cannot tell whether that was meant or git did it (a reset, a checkout). They are yours: keep them, or ask ${personName(user)}. git diff ${r.onto} -- ${shellPath(path)} shows them.` : `${safeName(path)}: lines of yours are not in the merge, because ${personName(user)}'s branch, built on yours, was merged without them. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
         ...r.moved.length ? [
           `${r.moved.join(", ")}: changed by you, deleted or moved on ${r.onto} by a branch built on yours. The merge keeps that deletion. What you changed: git diff ${(r.fork ?? "").slice(0, 12)} HEAD^ -- ${r.moved.map(shellPath).join(" ")}. Check that it is where that code lives now, and add what is missing.`
         ] : [],

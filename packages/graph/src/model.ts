@@ -180,7 +180,8 @@ export function outermost(info: FileInfo): string[] {
 /** Two symbol names denote overlapping code: the same one, or a class and one of its members. */
 export const symbolsOverlap = (a: string, b: string): boolean => a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
 
-const MAX_LINES_PER_RANGE = 5000;
+/** `symbolsAt` looks no further into a range. */
+export const MAX_LINES_PER_RANGE = 5000;
 
 /**
  * The innermost symbol on each line of the given ranges (1-based, inclusive).
@@ -202,4 +203,13 @@ export function symbolsAt(info: FileInfo, ranges: readonly (readonly [number, nu
   const names = [...found].filter((name) => name !== TOP_LEVEL);
   if (found.has(TOP_LEVEL)) names.push(TOP_LEVEL);
   return names.slice(0, limit);
+}
+
+/**
+ * Whether something added between these two lines is outside every declaration around it. It counts as top-level code then:
+ * what two people add at one place has two names, and git a conflict.
+ */
+export function betweenDeclarations(info: FileInfo, before: number, after: number): boolean {
+  const [above = '', below = ''] = [before, after].map((line) => rootSymbol(symbolsAt(info, [[line, line]])[0] ?? ''));
+  return above !== below;
 }

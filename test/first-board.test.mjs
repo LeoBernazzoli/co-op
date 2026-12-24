@@ -1,6 +1,6 @@
 // The call that starts the daemon comes before the relay's board (#201): an edit or `coop adopt` waits for it, for a moment and only then.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -31,12 +31,17 @@ async function proxy(t, port, delay) {
   return { url: `ws://127.0.0.1:${server.address().port}` };
 }
 
-async function start(t, port, delay) {
+async function start(t, port, delay, slow = 0) {
   const world = await makeWorld({ [FILE]: TEXT }, ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'tok');
   const env = { COOP_SHARE_CODE: 'true' };
   const bob = developer('bob', world.clones.bob, relay, 'tok', env);
-  const alice = developer('alice', world.clones.alice, await proxy(t, port ?? relay.port, delay), 'tok', env);
+  // As on a slow machine: each git takes that much longer.
+  const bin = join(world.dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\nsleep ${slow}\nPATH="\${PATH#*:}" exec git "$@"\n`);
+  chmodSync(join(bin, 'git'), 0o755);
+  const alice = developer('alice', world.clones.alice, await proxy(t, port ?? relay.port, delay), 'tok', { ...env, ...(slow ? { PATH: `${bin}:${process.env.PATH}` } : {}) });
   t.after(async () => {
     await alice.stop();
     await bob.stop();
@@ -73,4 +78,23 @@ test('a relay that never answers holds up the call that started the daemon, and 
   }
   assert.ok(Math.min(...took) < 200, `later calls took ${took} ms`);
   assert.match((await alice.coop('adopt', FILE, '--from', 'bob')).stderr, /not connected to the relay/);
+});
+
+test('what a daemon is asked before it has read its configuration waits for it: nothing is called switched off or not configured', { skip: process.platform === 'win32' }, async (t) => {
+  const { alice } = await start(t, undefined, 30, 0.2);
+  const { json } = await alice.hook('PreToolUse', EDIT);
+  assert.equal(json?.hookSpecificOutput?.permissionDecision, 'deny');
+  await alice.stop();
+  assert.equal((await alice.coop('decisions')).stdout, 'No decisions recorded in this repository.\n');
+  await alice.stop();
+  const adopted = await alice.coop('adopt', FILE, '--from', 'bob');
+  assert.equal(adopted.code, 0, adopted.stderr);
+});
+
+test('an edit does not wait for a configuration longer than its hook has', { skip: process.platform === 'win32' }, async (t) => {
+  // Two git calls in a row, at least, before the configuration is known.
+  const { alice } = await start(t, undefined, 0, 5);
+  const from = Date.now();
+  assert.equal((await alice.hook('PreToolUse', EDIT)).json, null);
+  assert.ok(Date.now() - from < 9_000, `${Date.now() - from} ms`);
 });

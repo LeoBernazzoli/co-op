@@ -162,10 +162,25 @@ export async function cameFrom(root: string, branch: string): Promise<string[]> 
   return names;
 }
 
-/** Whether git put this checkout's files back since `at` (milliseconds), by HEAD's reflog: a reset, a stash, or a checkout of another commit (on the same one, as `checkout -b` is, the files stay). */
-export async function wasReset(root: string, at: number): Promise<boolean> {
-  const moves = ((await tryGit(root, ['log', '-g', '-n', '500', '--date=unix', '--format=%H%x09%gd%x09%gs', 'HEAD', '--'])) ?? '').split('\n').map((line) => line.split('\t'));
-  return moves.some(([commit, when = '', what = ''], i) => (/^reset:/.test(what) || (/^checkout:/.test(what) && moves[i + 1]?.[0] !== commit)) && Number(/@\{(\d+)\}/.exec(when)?.[1]) >= Math.floor(at / 1000));
+/** The newest entries of HEAD's reflog, the newest first, each as one line: the commit, the time in seconds, what was done. */
+const headLog = async (root: string, most: number): Promise<string[]> => ((await tryGit(root, ['log', '-g', '-n', String(most), '--date=unix', '--format=%H%x09%gd%x09%gs', 'HEAD', '--'])) ?? '').split('\n').filter(Boolean);
+
+/** HEAD's newest reflog entry: what `headMoves` counts from. Empty without a reflog. */
+export const headMark = async (root: string): Promise<string> => (await headLog(root, 1))[0] ?? '';
+
+/**
+ * What HEAD's reflog lists since `mark` was its newest entry, the oldest first, each with the file as it is in the commit
+ * HEAD was then on; before them the commit it was on at `mark`. Without a mark (taken with an older co-op), since `at`.
+ */
+export async function headMoves(root: string, path: string, mark: string | null, at: number): Promise<{ what: string; text: string | null }[]> {
+  const log = await headLog(root, 500);
+  const time = (line: string) => Number(/@\{(\d+)\}/.exec(line)?.[1]);
+  // Of two alike the older: they are of the same second and the same commit.
+  const known = mark ? log.lastIndexOf(mark) : -1;
+  const before = mark === '' ? -1 : known >= 0 ? known : log.findIndex((line) => time(line) < Math.floor(at / 1000));
+  const since = (before < 0 ? log : log.slice(0, before + 1)).reverse().map((line) => line.split('\t'));
+  const texts = await filesAt(root, since.map(([commit]) => `${commit}:${path}`));
+  return texts ? since.map(([, , what = ''], i) => ({ what: before >= 0 && i === 0 ? '' : what, text: texts[i] as string | null })) : [];
 }
 
 /** The branch HEAD is on, without a look at the files; '' when it is on none. */
@@ -672,6 +687,8 @@ export interface FileHunks {
   oldRanges: [number, number][];
   /** Lines of the current version that are new or changed; for a pure deletion, the line it happened at. */
   newRanges: [number, number][];
+  /** Those of `newRanges` that replace nothing. */
+  added: [number, number][];
 }
 
 export function parseHunks(diff: string, maxAreas: number, maxLength: number): Map<string, FileHunks> {
@@ -690,11 +707,12 @@ export function parseHunks(diff: string, maxAreas: number, maxLength: number): M
       const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/.exec(line);
       if (!file || !header) continue;
       let hunks = files.get(file);
-      if (!hunks) files.set(file, (hunks = { areas: [], oldRanges: [], newRanges: [] }));
+      if (!hunks) files.set(file, (hunks = { areas: [], oldRanges: [], newRanges: [], added: [] }));
       const [oldStart, oldCount, newStart, newCount] = [Number(header[1]), Number(header[2] ?? 1), Number(header[3]), Number(header[4] ?? 1)];
       if (oldCount > 0) hunks.oldRanges.push([oldStart, oldStart + oldCount - 1]);
       if (newCount > 0) hunks.newRanges.push([newStart, newStart + newCount - 1]);
-      else hunks.newRanges.push([Math.max(1, newStart), Math.max(1, newStart)]);
+      if (oldCount === 0) hunks.added.push([newStart, newStart + newCount - 1]);
+      if (newCount === 0) hunks.newRanges.push([Math.max(1, newStart), Math.max(1, newStart)]);
       const area = areaLabel(file, header[5] ?? '')?.slice(0, maxLength);
       if (area && hunks.areas.length < maxAreas && !hunks.areas.includes(area)) hunks.areas.push(area);
     }
@@ -742,14 +760,10 @@ export async function mergeAttribute(root: string, path: string): Promise<string
   return known.value;
 }
 
-/** What each of the newest `most` commits of `from..to` that touched `path` made of it, the oldest first; a merge counts as one step. */
-export async function fileSteps(root: string, from: string, to: string, path: string, most = 50): Promise<{ commit: string; before: string | null; after: string | null }[]> {
-  const log = await tryGit(root, ['--literal-pathspecs', 'log', '--first-parent', '--reverse', '-n', String(most), '--format=%H', `${from}..${to}`, '--', path]);
-  const commits = (log ?? '').split('\n').filter(Boolean);
-  if (!commits.length) return [];
-  // One process for all of them. The file is, before each of these commits, as the one listed before it left it.
-  const names = [`${commits[0]}^`, ...commits].map((commit) => `${commit}:${path}\n`);
-  const batch = await gitResult(root, ['cat-file', '--batch'], { input: names.join('') });
+/** The files that these `<commit>:<path>` name, null for one that is not there, by one git process. Null when it cannot be told. */
+async function filesAt(root: string, names: string[]): Promise<(string | null)[] | null> {
+  if (!names.length) return [];
+  const batch = await gitResult(root, ['cat-file', '--batch'], { input: names.map((name) => `${name}\n`).join('') });
   const out = Buffer.from(batch.stdout);
   const texts: (string | null)[] = [];
   for (let at = 0; batch.code === 0 && at < out.length; ) {
@@ -757,11 +771,21 @@ export async function fileSteps(root: string, from: string, to: string, path: st
     const header = out.toString('utf8', at, end);
     const size = / blob (\d+)$/.exec(header)?.[1];
     // Not UTF-8 (the sizes are then off), or not a file: nothing can be told.
-    if (size === undefined && !header.endsWith(' missing')) return [];
+    if (size === undefined && !header.endsWith(' missing')) return null;
     texts.push(size === undefined ? null : out.toString('utf8', end + 1, end + 1 + Number(size)));
     at = end + 1 + (size === undefined ? 0 : Number(size) + 1);
   }
-  if (texts.length !== names.length) return [];
+  return texts.length === names.length ? texts : null;
+}
+
+/** What each of the newest `most` commits of `from..to` that touched `path` made of it, the oldest first; a merge counts as one step. */
+export async function fileSteps(root: string, from: string, to: string, path: string, most = 50): Promise<{ commit: string; before: string | null; after: string | null }[]> {
+  const log = await tryGit(root, ['--literal-pathspecs', 'log', '--first-parent', '--reverse', '-n', String(most), '--format=%H', `${from}..${to}`, '--', path]);
+  const commits = (log ?? '').split('\n').filter(Boolean);
+  if (!commits.length) return [];
+  // The file is, before each of these commits, as the one listed before it left it.
+  const texts = await filesAt(root, [`${commits[0]}^`, ...commits].map((commit) => `${commit}:${path}`));
+  if (!texts) return [];
   return commits.map((commit, i) => ({ commit, before: texts[i] as string | null, after: texts[i + 1] as string | null }));
 }
 
@@ -885,7 +909,7 @@ export async function hunksBetween(root: string, before: string, after: string):
   // --no-index exits 1 when the files differ: that is the answer, not a failure.
   const diff = await gitResult(root, ['diff', '--no-index', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', '--', before, after]);
   if (diff.code !== 0 && diff.code !== 1) return undefined;
-  return [...parseHunks(diff.stdout, LIMITS.maxAreas, LIMITS.maxAreaLength).values()][0] ?? { areas: [], oldRanges: [], newRanges: [] };
+  return [...parseHunks(diff.stdout, LIMITS.maxAreas, LIMITS.maxAreaLength).values()][0] ?? { areas: [], oldRanges: [], newRanges: [], added: [] };
 }
 
 /**
