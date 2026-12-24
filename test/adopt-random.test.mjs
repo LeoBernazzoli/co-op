@@ -27,6 +27,7 @@ test('random stories of adopting, undoing, landing and restacking lose and doubl
   const count = {};
   const seen = (what) => (count[what] = (count[what] ?? 0) + 1);
   for (let round = 0; round === 0 || Date.now() < until; round++) {
+    seen('stories');
     const roundSeed = SEED + round;
     await story(w, seed, round, random(roundSeed), seen, `seed ${roundSeed}`);
   }
@@ -45,6 +46,12 @@ async function story(w, seed, round, rand, seen, name) {
   const line = (who) => `${who}_${round}_${++made}()`;
   /** What each developer took out or rewrote on purpose, by file; and what each wrote, and still has. */
   const meant = Object.fromEntries(names.map((who) => [who, new Map(all.map((path) => [path, new Set()]))]));
+
+  /** Files each took as deleted: that deletion may have been merged away on main and still be waited for here. */
+  const takenBack = new Set();
+  /** Lines each was told are on main and not in the merge: said once. */
+  const told = Object.fromEntries(names.map((who) => [who, new Set()]));
+  const goneFor = Object.fromEntries(names.map((who) => [who, new Set()]));
 
   const put = (dir, path, lines) => {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -101,6 +108,7 @@ async function story(w, seed, round, rand, seen, name) {
     const result = await p.dev.coop('adopt', '--all', '--from', from.who);
     trail.push(`${p.who} adopts from ${from.who}${result.code ? ` (refused: ${result.stderr.trim().slice(0, 100)})` : ''}`);
     seen(result.code ? 'adopt refused' : 'adopt');
+    if (!result.code) for (const path of Object.values(await w.stack(p.dev)).flat()) if (!has(p.clone, path)) goneFor[p.who].add(path);
     return result.code === 0;
   };
   /** Git takes back what was taken: `before` is what the files were, with what had been changed in them on purpose. */
@@ -134,6 +142,8 @@ async function story(w, seed, round, rand, seen, name) {
         const undone = await run('git', ['apply', '-R', '--unidiff-zero', '-'], { cwd: p.clone, input: hunks[0] + hunk });
         assert.equal(undone.code, 0, undone.stderr);
         for (const back of hunk.split('\n').filter((one) => one[0] === '-')) meant[p.who].get(path).delete(back.slice(1));
+        // Once merged, that is what became of the line, for who wrote it too.
+        for (const gone of hunk.split('\n').filter((one) => one[0] === '+')) takenBack.add(gone.slice(1));
       }
     } else if (how === 'revert') {
       await commit(p);
@@ -150,6 +160,59 @@ async function story(w, seed, round, rand, seen, name) {
       await p.g('checkout', '-q', '-b', p.branch, base);
       forget(all);
     }
+    if (often(0.5)) await p.dev.who();
+  };
+  const diff = async (p) => new Map((await p.dev.coop('diff')).stdout.split(/^(?=diff --git )/m).map((part) => [part.match(/^diff --git a\/(\S+)/)?.[1], part]));
+  /** Takes a newer version on top of what is committed, and git goes back to the commit. */
+  const again = async (p, from) => {
+    await commit(p);
+    edit(from, some(files));
+    const before = [...meant[p.who]].map(([path, lines]) => [path, new Set(lines)]);
+    const at = new Map(all.map((path) => [path, String(has(p.clone, path))]));
+    const own = await diff(p);
+    if (!(await adopt(p, from))) return;
+    // Where nothing was written, nothing shows that it was undone; and a new file that is gone counts as deleted while the rest stands.
+    const written = all.filter((path) => at.get(path) !== 'null' && String(has(p.clone, path)) !== at.get(path));
+    trail.push(`${p.who} goes back to the last commit`);
+    seen('second undone');
+    await p.g('add', '-A');
+    await p.g('reset', '-q', '--hard');
+    meant[p.who] = new Map(before);
+    // The branch is as it was, and so is what counts as its own.
+    const now = await diff(p);
+    for (const path of written) assert.equal(now.get(path), own.get(path), `${path}: ${name}\n${trail.join('\n')}`);
+  };
+  /** A sparse checkout hides a file for a while, in which newer versions are taken. */
+  const hide = async (p, from) => {
+    await commit(p);
+    edit(from, some(files));
+    const path = pick(files);
+    trail.push(`${p.who} hides ${path} for a while`);
+    seen('hidden');
+    const takenFrom = async () => Object.entries(await w.stack(p.dev)).find(([, paths]) => paths.includes(path))?.[0];
+    const before = await takenFrom();
+    // What its developer deleted is not hidden by it.
+    const had = has(p.clone, path) !== null;
+    await p.g('sparse-checkout', 'set', '--no-cone', '/*', `!/${path}`);
+    const there = had && has(p.clone, path) === null;
+    await adopt(p, from);
+    if (there) assert.equal(await takenFrom(), before, `${path} while it is hidden: ${name}\n${trail.join('\n')}`);
+    await p.g('sparse-checkout', 'disable');
+  };
+  /** Merges main and gives it up: before the merge is committed, or after. */
+  const giveUp = async (p, from) => {
+    await commit(p);
+    await p.g('fetch', '-q');
+    const head = (await p.g('rev-parse', 'HEAD')).trim();
+    const early = often(0.5);
+    trail.push(`${p.who} merges main and gives it up, ${early ? 'before' : 'after'} the commit`);
+    seen('merge given up');
+    const { code } = await run('git', ['merge', '-q', '--no-ff', early ? '--no-commit' : '--no-edit', 'origin/main'], { cwd: p.clone });
+    await p.dev.who();
+    // Refused while the merge is open.
+    if (!code && from) await adopt(p, from);
+    await p.g('add', '-A');
+    await p.g('reset', '-q', '--hard', head);
     if (often(0.5)) await p.dev.who();
   };
   const land = async (p) => {
@@ -178,6 +241,8 @@ async function story(w, seed, round, rand, seen, name) {
     const onMain = new Map(all.map((path) => [path, has(seed, path)]));
     const result = JSON.parse((await p.dev.coop('restack', '--json')).stdout);
     trail.push(`${p.who} restacks: ${result.status}`);
+    // Said once: after that the file is just not there.
+    for (const path of result.carried) goneFor[p.who].add(path);
     seen(`restack ${result.status}`);
     const where = `${name}\n${trail.join('\n')}\n${JSON.stringify(result)}`;
     if (result.status !== 'done') {
@@ -194,15 +259,17 @@ async function story(w, seed, round, rand, seen, name) {
       const dump = `${where}\nmain:\n${(onMain.get(path) ?? ['(none)']).join('\n')}\nbefore:\n${(before.get(path) ?? ['(none)']).join('\n')}\nafter:\n${lines.join('\n')}`;
       const mainDeleted = files.includes(path) && !onMain.get(path);
       assert.ok(now || !before.get(path) || mainDeleted, `${path} left the branch: ${dump}`);
-      const deleted = now === null && result.carried.includes(path);
+      const deleted = now === null && (result.carried.includes(path) || (!before.get(path) && goneFor[p.who].has(path)));
       assert.equal(new Set(lines).size, lines.length, `doubled in ${path}: ${dump}`);
+      // Took out the very line that a teammate had rewritten, after undoing that: the file looks as if theirs was taken out.
+      const both = [...meant[p.who].get(path)].some((one) => one.startsWith('main_') && !(onMain.get(path) ?? []).includes(one));
       for (const one of onMain.get(path) ?? []) {
         // Of a line that was always on main and that this branch does not have, a teammate's version of the file took it out.
         if (one.startsWith('main_') && !(before.get(path) ?? []).includes(one)) continue;
-        if (!lines.includes(one) && !meant[p.who].get(path).has(one) && !deleted) assert.ok(notes.some((note) => !note.kept), `lost in silence, ${one} in ${path}: ${dump}`);
+        if (!lines.includes(one) && !meant[p.who].get(path).has(one) && !deleted && !both && !told[p.who].has(one)) assert.ok(notes.some((note) => !note.kept) && told[p.who].add(one), `lost in silence, ${one} in ${path}: ${dump}`);
       }
       for (const one of before.get(path) ?? []) {
-        if (one.startsWith(`${p.who}_`)) assert.ok(lines.includes(one) || (now === null && mainDeleted) || names.some((who) => meant[who].get(path).has(one)), `${p.who}'s own ${one} is gone from ${path}: ${dump}`);
+        if (one.startsWith(`${p.who}_`)) assert.ok(lines.includes(one) || (now === null && mainDeleted) || takenBack.has(one) || names.some((who) => meant[who].get(path).has(one)), `${p.who}'s own ${one} is gone from ${path}: ${dump}`);
       }
     }
     return true;
@@ -236,6 +303,8 @@ async function story(w, seed, round, rand, seen, name) {
     if (often(0.7)) await undo(p);
     if (often(0.5)) edit(p, some(all));
     if (often(0.2)) await adopt(p, from);
+    if (often(0.3)) await again(p, from);
+    if (often(0.2)) await hide(p, from);
     if (often(0.2)) create(p);
   };
   await build(bob, alice);
@@ -256,6 +325,7 @@ async function story(w, seed, round, rand, seen, name) {
   // Mostly in the order they were built, each restacked on what landed before.
   const order = often(0.2) ? [...names].reverse() : names;
   for (const [i, who] of order.entries()) {
+    if (i && often(0.3)) await giveUp(people[who], people[order[i + 1]]);
     if (i && !(await restack(people[who]))) return seen('ends in a conflict');
     if (i < order.length - 1 && !(await land(people[who]))) return seen('did not land');
   }

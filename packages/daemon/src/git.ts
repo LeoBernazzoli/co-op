@@ -161,6 +161,12 @@ export async function cameFrom(root: string, branch: string): Promise<string[]> 
   return names;
 }
 
+/** Whether git put this checkout's files back since `at` (milliseconds), by HEAD's reflog: a reset, a stash, or a checkout of another commit (on the same one, as `checkout -b` is, the files stay). */
+export async function wasReset(root: string, at: number): Promise<boolean> {
+  const moves = ((await tryGit(root, ['log', '-g', '-n', '500', '--date=unix', '--format=%H%x09%gd%x09%gs', 'HEAD', '--'])) ?? '').split('\n').map((line) => line.split('\t'));
+  return moves.some(([commit, when = '', what = ''], i) => (/^reset:/.test(what) || (/^checkout:/.test(what) && moves[i + 1]?.[0] !== commit)) && Number(/@\{(\d+)\}/.exec(when)?.[1]) >= Math.floor(at / 1000));
+}
+
 export async function treeStatus(root: string): Promise<TreeStatus> {
   const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
   const untracked: string[] = [];
@@ -460,10 +466,18 @@ export async function isUnmerged(root: string, path: string): Promise<boolean> {
   return Boolean(await tryGit(root, ['--literal-pathspecs', 'ls-files', '--unmerged', '-z', '--', path]));
 }
 
-/** Of files that are not on disk, those a sparse checkout keeps away: they are not deleted. */
-export async function hiddenFiles(root: string, missing: string[]): Promise<string[]> {
+/** Of files that are not on disk, those a sparse checkout keeps away: they are not deleted. Null when git does not answer. */
+export async function hiddenFiles(root: string, missing: string[]): Promise<string[] | null> {
   if (!missing.length) return [];
-  return splitNul(await tryGit(root, ['--literal-pathspecs', 'ls-files', '-t', '-z', '--', ...missing])).filter((line) => line.startsWith('S ')).map((line) => line.slice(2));
+  const listed = await tryGit(root, ['--literal-pathspecs', 'ls-files', '-t', '-z', '--', ...missing]);
+  return listed === null ? null : splitNul(listed).filter((line) => line.startsWith('S ')).map((line) => line.slice(2));
+}
+
+/** Whether the rules of this checkout's sparse checkout leave `path` out, also one that git does not have yet: `git add` would refuse it. An older git (before 2.41) cannot say: false. */
+export async function outsideSparse(root: string, path: string): Promise<boolean> {
+  if ((await tryGit(root, ['config', '--type=bool', 'core.sparseCheckout']))?.trim() !== 'true') return false;
+  const { code, stdout } = await gitResult(root, ['sparse-checkout', 'check-rules', '-z'], { input: `${path}\0` });
+  return code === 0 && !stdout;
 }
 
 /** Files in the working tree that git does not track yet (ignored files excluded). */

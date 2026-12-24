@@ -1,7 +1,7 @@
 // The record of what a branch took from a teammate stays true (#187): when git undoes it, when the branch gets
 // another name, during a rebase, and when the teammate is on another branch for a moment.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { GONE, isUndone, movedAway, undonePart } from '../packages/daemon/src/stack.ts';
@@ -303,4 +303,196 @@ test('a teammate on another branch for a moment: the work is not called gone, an
   await git(alice.clone, 'reset', '-q', '--hard', 'main');
   await alice.who();
   await waitFor(async () => /no longer has unmerged changes to src\/help\.ts/.test(await said(bob)), { what: 'that it is gone' });
+});
+
+test('a file that a sparse checkout hides is not one that was deleted or undone', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  await w.write(alice, HELP, 'export const help = 2\n');
+  await w.write(alice, LIST, TWO);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  await g('sparse-checkout', 'set', '--no-cone', `/${FLOW}`);
+  assert.deepEqual(await w.stack(bob), { alice: [LIST] }, 'still built on it');
+  // Nor the version it has already replaced by one it lacks, nor one of hers that was never here.
+  const more = TWO.replace('  third,\n', '  third,\n  extra,\n');
+  await w.write(alice, LIST, more);
+  for (const file of [LIST, HELP]) assert.match((await bob.coop('adopt', file, '--from', 'alice')).stderr, /outside your sparse checkout/, file);
+  assert.match((await bob.coop('adopt', '--all', '--from', 'alice')).stderr, /not taken: src\/list\.ts \(is outside your sparse/);
+  assert.deepEqual(await w.stack(bob), { alice: [LIST] });
+  assert.equal(await g('status', '--porcelain'), '');
+  await w.commit(alice);
+  await w.land(alice);
+  assert.equal((await w.restack(bob)).status, 'done');
+  assert.equal(await g('show', `HEAD:${LIST}`), more);
+  assert.equal(await g('show', `HEAD:${HELP}`), 'export const help = 2\n');
+
+  // Undone, and only then hidden.
+  await g('sparse-checkout', 'disable');
+  await w.write(alice, NOTE, 'export const note = 2\n');
+  await w.adopt(bob, NOTE, '--from', 'alice');
+  await g('stash', '-q', '-u');
+  await g('sparse-checkout', 'set', '--no-cone', `/${FLOW}`);
+  assert.deepEqual(await w.stack(bob), {});
+});
+
+test('a second adoption that git undid leaves the first one, and nothing of the second is lost', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  const next = TWO.replace('  third,\n', '  third,\n  extra,\n');
+  const last = next.replace('  extra,\n', '  extra,\n  another,\n');
+  await w.write(alice, LIST, TWO);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  // Also with a line of his own next to the first version.
+  await w.write(bob, LIST, TWO.replace('  second,\n', '  secondOfBob,\n'));
+  await w.write(bob, NOTE, "export const note = 'bob'\n");
+  await w.commit(bob);
+  for (const text of [next, last]) {
+    await w.write(alice, LIST, text);
+    await w.adopt(bob, LIST, '--from', 'alice');
+  }
+  assert.match(w.read(bob, LIST), /another/);
+  await g('reset', '-q', '--hard');
+  assert.deepEqual(await w.own(bob), ['-  second,', '+  secondOfBob,', '-export const note = 1', "+export const note = 'bob'"], 'measured from the first');
+  // It can be taken again, and a stash brings the newer one back.
+  await w.adopt(bob, LIST, '--from', 'alice');
+  assert.equal(w.read(bob, LIST), last.replace('  second,\n', '  secondOfBob,\n'));
+  await g('stash', '-q');
+  assert.equal((await w.own(bob)).length, 4);
+  await g('stash', 'pop', '-q');
+  assert.deepEqual((await w.own(bob)).slice(0, 2), ['-  second,', '+  secondOfBob,']);
+  await g('reset', '-q', '--hard');
+  await w.commit(alice);
+  await w.land(alice);
+  const result = await w.restack(bob);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(bob, LIST), last.replace('  second,\n', '  secondOfBob,\n'));
+  assert.deepEqual(await w.stack(bob), {});
+});
+
+test('who went back to the first version merged that one: what the other added in between stays theirs', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  await w.write(alice, LIST, TWO);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  const next = TWO.replace('  third,\n', '  thirdOfAll,\n');
+  await w.write(alice, LIST, next);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  // No scan in between: his board never says that he went back.
+  await git(bob.clone, 'reset', '-q', '--hard');
+  await w.land(bob);
+  await w.commit(alice);
+  const result = await w.restack(alice);
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(w.read(alice, LIST), next);
+});
+
+test('two branches with a commit in common are merged from there, as coop merge-check does (#200)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  // Bob goes on from a commit that alice pushed, and each adds a line next to a line of it.
+  const common = FILES[LIST].replace('  second,\n', '  secondOfAll,\n').replace('  fourth,\n', '  fourthOfAll,\n');
+  await w.write(alice, LIST, common);
+  await w.commit(alice);
+  await git(alice.clone, 'push', '-q', 'origin', 'HEAD:shared');
+  await g('fetch', '-q');
+  await g('reset', '-q', '--hard', 'origin/shared');
+  const hers = common.replace('  first,\n', '  firstOfAlice,\n');
+  await w.write(bob, LIST, common.replace('  fifth,\n', '  fifthOfBob,\n'));
+  await w.write(alice, LIST, hers);
+  await waitFor(async () => (await bob.who()).peers.find((peer) => peer.user === 'alice')?.commits?.length === 1, { what: "alice's commit on the board" });
+  assert.match((await bob.coop('merge-check', LIST)).stdout, /merges cleanly/);
+  // A version of the file that cannot be read is not a file that was not there.
+  const blob = (await g('rev-parse', `HEAD:${LIST}`)).trim();
+  const object = join(bob.clone, '.git/objects', blob.slice(0, 2), blob.slice(2));
+  renameSync(object, `${object}.away`);
+  assert.match((await bob.coop('adopt', LIST, '--from', 'alice')).stderr, /cannot read src\/list\.ts at [0-9a-f]{10}/);
+  renameSync(`${object}.away`, object);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  assert.equal(w.read(bob, LIST), hers.replace('  fifth,\n', '  fifthOfBob,\n'));
+  assert.deepEqual(await w.own(bob), ['-  fifth,', '+  fifthOfBob,']);
+});
+
+test('a rename in upper and lower case only is left to git, and said, where the disk has one file for both (#200)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  if (!existsSync(join(bob.clone, 'src/HELP.ts'))) return t.skip('this disk tells the two apart');
+  await git(alice.clone, 'mv', HELP, 'src/Help.ts');
+  await w.write(alice, NOTE, 'export const note = 2\n');
+  await waitFor(async () => (await bob.who()).peers.find((peer) => peer.user === 'alice')?.lights.length === 3, { what: 'both names on the board' });
+  const said = await w.adopt(bob, '--all', '--from', 'alice');
+  assert.match(said, /not taken: src\/Help\.ts \(differs from src\/help\.ts only in upper and lower case/);
+  assert.match(said, /not taken: src\/help\.ts \(differs from src\/Help\.ts only/);
+  assert.equal(await git(bob.clone, 'status', '--porcelain'), ` M ${NOTE}\n`);
+  assert.match((await bob.coop('adopt', 'src/Help.ts', '--from', 'alice')).stderr, /src\/Help\.ts differs from src\/help\.ts only in upper and lower case/);
+  // And it does come with main.
+  await w.commit(bob);
+  await w.commit(alice);
+  await w.land(alice);
+  assert.equal((await w.restack(bob)).status, 'done');
+  assert.deepEqual((await git(bob.clone, 'ls-files', 'src')).split('\n').filter((path) => /help/i.test(path)), ['src/Help.ts']);
+  assert.equal(await git(bob.clone, 'status', '--porcelain'), '');
+});
+
+test('a new file in a folder renamed in case only is left to git too (#200)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  if (!existsSync(join(bob.clone, 'SRC'))) return t.skip('this disk tells the two apart');
+  await git(alice.clone, 'mv', 'src', 'tmp');
+  await git(alice.clone, 'mv', 'tmp', 'Src');
+  await git(alice.clone, 'commit', '-qm', 'folder');
+  mkdirSync(join(alice.clone, 'other'));
+  await w.write(alice, 'other/extra.ts', 'export const extra = 1\n');
+  await w.write(alice, 'Src/fresh.ts', 'export const fresh = 1\n');
+  const said = await w.adopt(bob, '--all', '--from', 'alice');
+  assert.match(said, /not taken: Src\/fresh\.ts \(differs from src\/fresh\.ts only in upper and lower case/);
+  assert.equal(await git(bob.clone, 'status', '--porcelain', '-uall'), '?? other/extra.ts\n');
+  await w.commit(bob);
+  await w.commit(alice);
+  await w.land(alice);
+  assert.equal((await w.restack(bob)).status, 'done');
+  assert.deepEqual((await git(bob.clone, 'ls-files')).split('\n').filter((path) => /fresh/.test(path)), ['Src/fresh.ts']);
+});
+
+test('a file of the branch that a sparse checkout hides is given as it is committed, and no new file is taken into a folder that is away', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  const g = (...args) => git(bob.clone, ...args);
+  await w.write(bob, HELP, 'export const help = 5\n');
+  await w.commit(bob);
+  await bob.who();
+  await g('sparse-checkout', 'set', '--no-cone', `/${FLOW}`);
+  await bob.who();
+  assert.match((await alice.coop('show', HELP, '--from', 'bob', '--diff')).stdout, /help = 5/);
+  await w.adopt(alice, HELP, '--from', 'bob');
+  assert.equal(w.read(alice, HELP), 'export const help = 5\n');
+
+  mkdirSync(join(carol.clone, 'lib'));
+  await w.write(carol, 'lib/fresh.ts', 'export const fresh = 1\n');
+  assert.match((await bob.coop('adopt', 'lib/fresh.ts', '--from', 'carol')).stderr, /lib\/fresh\.ts is outside your sparse checkout: add its folder first/);
+  assert.equal(await g('status', '--porcelain', '-uall'), '');
+  await g('sparse-checkout', 'add', '/lib/');
+  await w.adopt(bob, 'lib/fresh.ts', '--from', 'carol');
+  assert.equal(await g('status', '--porcelain', '-uall'), '?? lib/fresh.ts\n');
+});
+
+test('a file that is on main as the teammate has it is not taken, nor waited for', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  await w.write(alice, LIST, TWO);
+  await w.commit(alice);
+  await w.land(alice);
+  await w.write(alice, NOTE, 'export const note = 2\n');
+  await git(bob.clone, 'merge', '-q', '--ff-only', 'origin/main');
+  // Her checkout has not fetched: to it, the list is still unmerged.
+  await git(alice.clone, 'update-ref', 'refs/remotes/origin/main', 'HEAD~1');
+  await w.write(alice, LIST, TWO);
+  await waitFor(async () => (await bob.who()).peers.find((peer) => peer.user === 'alice')?.lights.some((light) => light.path === LIST), { what: 'her list on the board' });
+  assert.match((await bob.coop('adopt', LIST, '--from', 'alice')).stderr, /alice has no unmerged change that can be taken/);
+  await w.adopt(bob, '--all', '--from', 'alice');
+  assert.deepEqual(await w.stack(bob), { alice: [NOTE] });
 });
