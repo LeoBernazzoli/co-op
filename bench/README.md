@@ -42,7 +42,7 @@ The summary reports the **textual conflict rate**, the **collision rate** (`text
 
 A scenario is a pair of tasks on one app, `tasks/<name>/feature-a.md` and `feature-b.md`, written so that the two features overlap in one particular way. Three, `five-people`, `five-people-ts` and `five-people-go`, go on to `feature-e.md`. Each run uses one scenario (`--scenario`, default `toolbar`), and its report records which (`scenario`; reports without the field ran `toolbar`).
 
-The first three share the small app in `app/`. There are three, so that co-op is not tuned to a single case, and the 1.0 targets hold for each of them. The other three ask how co-op does with another language, a larger repository and harder tasks (#99). The `five-people` scenarios ask what happens with a team of five (#135); they have no results with models yet.
+The first three share the small app in `app/`. There are three, so that co-op is not tuned to a single case, and the 1.0 targets hold for each of them. The other three ask how co-op does with another language, a larger repository and harder tasks (#99). The `five-people` scenarios ask what happens with a team of five (#135); of these only `five-people` has a [result with models](#five-people-2026-12-23).
 
 | Scenario | Language | Size of the app | Difficulty |
 | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ The first three share the small app in `app/`. There are three, so that co-op is
 | `field-rename` | Renames the fields of `DocumentItem` (`kind`, `updatedAt`, `sizeBytes`), the sort keys and `kindLabel`, everywhere | A new Insights page whose new code reads those fields | Hardly a line in common: one changes an API, the other is new code that calls it. | A clean merge that does not build: a semantic conflict. |
 | `module-split` | Moves the list's state into a hook and reducer, the list into `components/document-list/`, and deletes `lib/documents.ts` | Rename and Duplicate actions, written into the row, the list, the page and `lib/documents.ts` | One moves and deletes the files the other edits. | Conflicts where a file was deleted or moved on one side and edited on the other. |
 | `py-service` | Renames the dates of `Loan` everywhere, and gives `late_fee` another parameter | A member statement: a new report, command and endpoint that read those dates and call `late_fee` | As `field-rename`, in a language where nothing checks names before the code runs. | A clean merge that compiles and fails its tests: a semantic conflict. |
-| `go-inventory` | Stock per location | Stock per lot, with expiry dates | Both rework the same struct and the same four functions of the ledger, and all their callers. co-op's code graph does not read Go: what is left is the work at file level and the trial merges. | A textual conflict in nearly every file. |
+| `go-inventory` | Stock per location | Stock per lot, with expiry dates | Both rework the same struct and the same four functions of the ledger, and all their callers. co-op 1.1, which it was measured with, did not read Go: what was left was the work at file level and the trial merges. | A textual conflict in nearly every file. |
 | `ts-monorepo` | Tax by product category; splits `pricing/src/quote.ts` into five modules and deletes it | Coupon codes, written into `quote.ts` | One moves the module the other edits, and both follow a new field of the quote through `orders`, `documents`, `reports` and `api`. | Conflicts in several packages, one of them a file deleted on one side and edited on the other. |
 
 The first three use the same app, so a run of one costs about what a run of another does; the others need not. The expected outcomes are what the tasks are written to produce, and the baseline of each scenario says what they do. The summary (`bench/summarize.mjs`) never averages two scenarios together: each gets its own table, compared with main's numbers and with the baseline of the same scenario and model.
@@ -196,7 +196,21 @@ The exit code is 0 when the experiment ran, whatever it found. It is 1 when a ru
 
 ## Results so far
 
-co-op 1.0 was released on a batch of five runs in each of `toolbar`, `field-rename` and `module-split`: 15 clean merges out of 15, against none without co-op.
+co-op 1.0 was released on a batch of five runs in each of `toolbar`, `field-rename` and `module-split`: 15 clean merges out of 15, against none out of 27 without co-op. Means to a merged result, with `claude-opus-5-5`:
+
+| Scenario | Cost with co-op | Cost without | Time with co-op | Time without | Reports with co-op | Reports without |
+| --- | --- | --- | --- | --- | --- | --- |
+| `toolbar` | $3.24 | $3.04 | 368 s | 358 s | `2026-12-21T17-02-53Z` | `2026-12-20T20-50-26Z`, `2026-12-20T23-18-40Z` |
+| `field-rename` | $1.92 | $2.02 | 194 s | 221 s | `2026-12-21T16-45-13Z` | `2026-12-20T20-57-08Z`, `2026-12-21T00-07-04Z` |
+| `module-split` | $2.19 | $2.15 | 303 s | 279 s | `2026-12-21T16-18-33Z` | `2026-12-20T21-13-14Z`, `2026-12-21T12-55-03Z` |
+
+Costs and times without co-op are of 6 of the 9 runs of each scenario: the other three, older, had no third session to finish the merge. `node bench/summarize.mjs bench/results/<report>.json` gives the whole table of a report.
+
+The two batches before it, the same day, had 14 clean merges out of 15 each: `field-rename` failed once in `2026-12-21T13-48-10Z`, `module-split` once in `2026-12-21T15-20-27Z`. Single runs of the three scenarios on later builds, up to 1.1, were clean 11 times out of 12: `toolbar` in `2026-12-21T19-08-01Z` merged and did not build.
+
+### Five people, 2026-12-23
+
+One run of `five-people` with `claude-opus-5-5`, on a build of co-op 1.4.1 with code sharing: four of the five branches merged without a conflict. `feature-d` did not, on `toolshed/cli.py`, which main had deleted by then. main with the four was not built or tested, so this does not say that they work together. The five sessions cost $4.47. Report: `2026-12-23T22-08-57Z`.
 
 ### Other languages and sizes, 2026-12-22
 
@@ -209,7 +223,7 @@ Three more scenarios, with `claude-opus-5-5`, co-op 1.1 and code sharing. Costs 
 | `ts-monorepo`: TypeScript, 1,230 files | 2 with, 1 without | 0 of 1 | 2 of 2 | $3.47, 19% less | 387 s, 176 s shorter |
 
 - **Python needed a fix.** In the first run with co-op, not counted in the table, git merged the branches and 6 of 55 tests failed: co-op did not compare fields and parameters in Python (#107). The five runs are with the fix.
-- **Go is compared per file only**: co-op does not read its declarations. In this run that was enough. One run does not say it always is.
+- **Go was compared per file only** in co-op 1.1. In this run that was enough. Go is read by function since then, and the scenario has not been run again.
 - One or two runs show that something works, not what it costs: the difference between two runs of one scenario is easily 15%.
 - 44 of the 52 packages of `ts-monorepo` are generated from one template: it is a large repository, not a varied one.
 

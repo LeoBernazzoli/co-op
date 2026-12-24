@@ -8,7 +8,9 @@ import { test } from 'node:test';
 import { git, run, waitFor } from './helpers.mjs';
 import { setup } from './three.mjs';
 
-const SEED = Number(process.env.COOP_RANDOM_SEED) || Date.now() % 1_000_000;
+// On CI a rerun of the same run plays the same stories: a loss does not turn green by trying again.
+const CI_SEED = (Number(process.env.GITHUB_RUN_ID) + 1000 * parseInt(process.versions.node)) % 1_000_000;
+const SEED = Number(process.env.COOP_RANDOM_SEED) || CI_SEED || Date.now() % 1_000_000;
 const MS = Number(process.env.COOP_RANDOM_MS) || 5_000;
 
 /** mulberry32 */

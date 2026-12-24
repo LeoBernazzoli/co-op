@@ -1,0 +1,272 @@
+diff --git a/tests/test_http.py b/tests/test_http.py
+index 9564afe..d134701 100644
+--- a/tests/test_http.py
++++ b/tests/test_http.py
+@@ -30,7 +30,7 @@ class HttpTest(unittest.TestCase):
+ 
+     def test_a_loan_from_start_to_end(self) -> None:
+         status, loan = self.request("POST", "/loans", {"item": "T0001", "member": "M0001"})
+-        self.assertEqual((status, loan), (201, {"id": "L0001", "item": "T0001", "member": "M0001", "taken": "2026-03-20", "due": "2026-04-03", "returned": None, "renewals": 0}))
++        self.assertEqual((status, loan), (201, {"id": "L0001", "item": "T0001", "member": "M0001", "taken": "2026-03-20", "due": "2026-04-03", "returned": None, "renewals": 0, "note": ""}))
+         self.assertEqual(self.request("POST", "/loans/L0001/renew")[1]["renewals"], 1)
+         status, loan = self.request("POST", "/loans/L0001/return")
+         self.assertEqual((status, loan["returned"], loan["fee"]), (200, "2026-03-20", 0))
+diff --git a/tests/test_notes.py b/tests/test_notes.py
+new file mode 100644
+index 0000000..eaa7162
+--- /dev/null
++++ b/tests/test_notes.py
+@@ -0,0 +1,131 @@
++"""The note the desk writes down when a tool comes back, e.g. that the charger is missing."""
++
++import contextlib
++import io
++import json
++import tempfile
++import unittest
++from datetime import date
++from pathlib import Path
++from typing import Any
++
++from tests.helpers import TODAY, make_loan, make_storage
++from toolshed.cli import main
++from toolshed.http import create_app
++from toolshed.services import LoanService
++from toolshed.storage import MemoryStorage, SqliteStorage
++
++
++class ServiceTest(unittest.TestCase):
++    def setUp(self) -> None:
++        self.storage = make_storage()
++        self.loans = LoanService(self.storage)
++        self.loan = self.loans.lend("T0001", "M0001", date(2026, 3, 1))
++
++    def test_a_loan_has_no_note_until_one_is_written(self) -> None:
++        self.assertEqual(self.loan.note, "")
++        closed, _ = self.loans.give_back(self.loan.id, date(2026, 3, 5))
++        self.assertEqual(closed.note, "")
++
++    def test_the_note_is_saved_with_the_return(self) -> None:
++        closed, fee = self.loans.give_back(self.loan.id, date(2026, 3, 5), note="no charger")
++        self.assertEqual((closed.note, closed.returned, fee), ("no charger", date(2026, 3, 5), 0))
++        self.assertEqual(self.loans.get(self.loan.id).note, "no charger")
++
++
++class StorageTest(unittest.TestCase):
++    def storages(self) -> list[Any]:
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        sqlite = SqliteStorage(str(Path(folder.name) / "shed.db"))
++        self.addCleanup(sqlite.close)
++        return [MemoryStorage(), sqlite]
++
++    def test_both_storages_keep_the_note(self) -> None:
++        for storage in self.storages():
++            with self.subTest(storage=type(storage).__name__):
++                noted = make_loan(returned=date(2026, 3, 5), note="no charger")
++                storage.save_loan(noted)
++                storage.save_loan(make_loan("L0002"))
++                self.assertEqual(storage.get_loan("L0001"), noted)
++                self.assertEqual([loan.note for loan in storage.list_loans()], ["no charger", ""])
++
++    def test_the_note_survives_reopening_the_file(self) -> None:
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        path = str(Path(folder.name) / "shed.db")
++        storage = SqliteStorage(path)
++        storage.save_loan(make_loan(note="chuck key missing"))
++        storage.close()
++        reopened = SqliteStorage(path)
++        self.addCleanup(reopened.close)
++        self.assertEqual(reopened.get_loan("L0001").note, "chuck key missing")
++
++
++class CommandTest(unittest.TestCase):
++    def setUp(self) -> None:
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        self.db = str(Path(folder.name) / "shed.db")
++        self.toolshed("seed")
++
++    def toolshed(self, *args: str, today: str = "2026-03-20") -> list[str]:
++        out = io.StringIO()
++        with contextlib.redirect_stderr(out):
++            self.assertEqual(main(["--db", self.db, "--today", today, *args], out), 0)
++        return out.getvalue().splitlines()
++
++    def note_of(self, loan_id: str) -> str:
++        storage = SqliteStorage(self.db)
++        try:
++            return storage.get_loan(loan_id).note
++        finally:
++            storage.close()
++
++    def test_return_with_a_note_prints_as_before_and_keeps_the_note(self) -> None:
++        self.toolshed("lend", "T0002", "M0002")
++        self.assertEqual(self.toolshed("return", "L0004", "--note", "no charger"), ["L0004  returned 2026-03-20, fee $0.00"])
++        self.assertEqual(self.note_of("L0004"), "no charger")
++
++    def test_return_without_a_note_leaves_it_empty(self) -> None:
++        self.toolshed("lend", "T0002", "M0002")
++        self.toolshed("return", "L0004")
++        self.assertEqual(self.note_of("L0004"), "")
++
++
++class EndpointTest(unittest.TestCase):
++    def setUp(self) -> None:
++        self.storage = make_storage()
++        self.app = create_app(self.storage, today=lambda: TODAY)
++        self.request("POST", "/loans", {"item": "T0001", "member": "M0001"})
++
++    def request(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
++        content = b"" if body is None else body if isinstance(body, bytes) else json.dumps(body).encode()
++        seen: list[str] = []
++        chunks = self.app(
++            {"REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": "", "CONTENT_LENGTH": str(len(content)), "wsgi.input": io.BytesIO(content)},
++            lambda status, headers: seen.append(status),
++        )
++        return int(seen[0].split()[0]), json.loads(b"".join(chunks))
++
++    def test_every_loan_has_a_note_empty_when_there_is_none(self) -> None:
++        self.assertEqual(self.request("POST", "/loans/L0001/renew")[1]["note"], "")
++
++    def test_return_with_a_note(self) -> None:
++        status, loan = self.request("POST", "/loans/L0001/return", {"note": "no charger"})
++        self.assertEqual((status, loan["note"], loan["fee"]), (200, "no charger", 0))
++        self.assertEqual(self.storage.get_loan("L0001").note, "no charger")
++
++    def test_return_without_a_body_or_without_a_note(self) -> None:
++        self.assertEqual(self.request("POST", "/loans/L0001/return")[1]["note"], "")
++        self.request("POST", "/loans", {"item": "T0002", "member": "M0001"})
++        self.assertEqual(self.request("POST", "/loans/L0002/return", {})[1]["note"], "")
++
++    def test_a_note_that_is_not_text_is_refused(self) -> None:
++        self.assertEqual(self.request("POST", "/loans/L0001/return", {"note": 3})[0], 400)
++        self.assertEqual(self.request("POST", "/loans/L0001/return", ["no charger"])[0], 400)
++        self.assertTrue(self.storage.get_loan("L0001").is_open)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/toolshed/cli.py b/toolshed/cli.py
+index 87f2a8b..c92ee17 100644
+--- a/toolshed/cli.py
++++ b/toolshed/cli.py
+@@ -39,6 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
+ 
+     give_back = commands.add_parser("return", help="take an item back")
+     give_back.add_argument("loan")
++    give_back.add_argument("--note", default="", help='what to write down about the return, e.g. "no charger"')
+ 
+     renew = commands.add_parser("renew", help="extend a loan")
+     renew.add_argument("loan")
+@@ -66,7 +67,7 @@ def run(args: argparse.Namespace, storage: Storage, out: TextIO) -> None:
+         loan = LoanService(storage).lend(args.item, args.member, today)
+         print(f"{loan.id}  due {loan.due}", file=out)
+     elif args.command == "return":
+-        loan, fee = LoanService(storage).give_back(args.loan, today)
++        loan, fee = LoanService(storage).give_back(args.loan, today, args.note)
+         print(f"{loan.id}  returned {loan.returned}, fee {format_cents(fee)}", file=out)
+     elif args.command == "renew":
+         loan = LoanService(storage).renew(args.loan, today)
+diff --git a/toolshed/http/app.py b/toolshed/http/app.py
+index b2e4524..7d86db3 100644
+--- a/toolshed/http/app.py
++++ b/toolshed/http/app.py
+@@ -38,7 +38,10 @@ class Api:
+         return 201, loan_json(self._loans.lend(body["item"], body["member"], self._today()))
+ 
+     def give_back(self, query: dict[str, str], body: Any, id: str) -> tuple[int, Any]:
+-        loan, fee = self._loans.give_back(id, self._today())
++        body = {} if body is None else body
++        if not isinstance(body, dict) or not isinstance(body.get("note", ""), str):
++            raise Invalid('expected no body or {"note": text}')
++        loan, fee = self._loans.give_back(id, self._today(), body.get("note", ""))
+         return 200, {**loan_json(loan), "fee": fee}
+ 
+     def renew(self, query: dict[str, str], body: Any, id: str) -> tuple[int, Any]:
+diff --git a/toolshed/http/serialize.py b/toolshed/http/serialize.py
+index ecea124..a8b36f4 100644
+--- a/toolshed/http/serialize.py
++++ b/toolshed/http/serialize.py
+@@ -23,6 +23,7 @@ def loan_json(loan: Loan) -> dict[str, Any]:
+         "due": loan.due.isoformat(),
+         "returned": loan.returned.isoformat() if loan.returned else None,
+         "renewals": loan.renewals,
++        "note": loan.note,
+     }
+ 
+ 
+diff --git a/toolshed/models/loan.py b/toolshed/models/loan.py
+index 3a62e5a..1ee1a3b 100644
+--- a/toolshed/models/loan.py
++++ b/toolshed/models/loan.py
+@@ -13,6 +13,7 @@ class Loan:
+     due: date
+     returned: date | None = None
+     renewals: int = 0
++    note: str = ""
+ 
+     @property
+     def is_open(self) -> bool:
+diff --git a/toolshed/services/loans.py b/toolshed/services/loans.py
+index 0193037..248f095 100644
+--- a/toolshed/services/loans.py
++++ b/toolshed/services/loans.py
+@@ -42,12 +42,12 @@ class LoanService:
+         self._storage.save_loan(loan)
+         return loan
+ 
+-    def give_back(self, loan_id: str, today: date) -> tuple[Loan, int]:
+-        """Closes the loan. Returns it with the late fee in cents."""
++    def give_back(self, loan_id: str, today: date, note: str = "") -> tuple[Loan, int]:
++        """Closes the loan and keeps `note` with it. Returns it with the late fee in cents."""
+         loan = self.get(loan_id)
+         if not loan.is_open:
+             raise Conflict(f"loan {loan.id} was returned on {loan.returned}")
+-        closed = replace(loan, returned=today)
++        closed = replace(loan, returned=today, note=note)
+         self._storage.save_loan(closed)
+         return closed, late_fee(closed, today)
+ 
+diff --git a/toolshed/storage/schema.py b/toolshed/storage/schema.py
+index 0564772..13ec8eb 100644
+--- a/toolshed/storage/schema.py
++++ b/toolshed/storage/schema.py
+@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS loans (
+     taken TEXT NOT NULL,
+     due TEXT NOT NULL,
+     returned TEXT,
+-    renewals INTEGER NOT NULL
++    renewals INTEGER NOT NULL,
++    note TEXT NOT NULL DEFAULT ''
+ );
+ CREATE INDEX IF NOT EXISTS loans_by_member ON loans(member_id);
+ CREATE INDEX IF NOT EXISTS loans_by_item ON loans(item_id);
+diff --git a/toolshed/storage/sqlite.py b/toolshed/storage/sqlite.py
+index 944dae9..7b207e9 100644
+--- a/toolshed/storage/sqlite.py
++++ b/toolshed/storage/sqlite.py
+@@ -36,7 +36,7 @@ class SqliteStorage:
+ 
+     def save_loan(self, loan: Loan) -> None:
+         self._write(
+-            "INSERT OR REPLACE INTO loans (id, item_id, member_id, taken, due, returned, renewals) VALUES (?, ?, ?, ?, ?, ?, ?)",
++            "INSERT OR REPLACE INTO loans (id, item_id, member_id, taken, due, returned, renewals, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             (
+                 loan.id,
+                 loan.item_id,
+@@ -45,6 +45,7 @@ class SqliteStorage:
+                 loan.due.isoformat(),
+                 loan.returned.isoformat() if loan.returned else None,
+                 loan.renewals,
++                loan.note,
+             ),
+         )
+ 
+@@ -81,4 +82,5 @@ def _loan(row: sqlite3.Row) -> Loan:
+         due=date.fromisoformat(row["due"]),
+         returned=date.fromisoformat(row["returned"]) if row["returned"] else None,
+         renewals=row["renewals"],
++        note=row["note"],
+     )

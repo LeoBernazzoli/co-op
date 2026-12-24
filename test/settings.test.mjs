@@ -103,8 +103,8 @@ test('a daemon a command started from a shell gives way to the first hook, which
 
   const session = developer('dana', world.clones.dana, relay, TOKEN);
   await session.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'ls' } });
-  const replaced = daemonPid();
-  assert.notEqual(replaced, started);
+  // On a slow machine the hook lets the call through before the new daemon has written its file.
+  const replaced = await waitFor(() => { try { const pid = daemonPid(); return pid !== started && pid; } catch { return null; } }, { what: "the session's daemon" });
   await waitFor(async () => (await relayLine(session)) === `connected to ${relay.url}`, { what: "the session's daemon to connect" });
   await shell.coop('status');
   assert.equal(daemonPid(), replaced, 'a command does not take it back');

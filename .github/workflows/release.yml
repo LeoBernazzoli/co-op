@@ -3,6 +3,7 @@ name: release
 # A tag vX.Y.Z on main publishes a GitHub release: the relay bundle as an
 # asset, and notes generated from the merged pull requests. The plugin itself
 # needs no upload: `claude plugin install` copies plugin/ from the repository.
+# Tag once ci is green on that commit: here the tests run on Linux only.
 
 on:
   push:
@@ -10,6 +11,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   release:
@@ -32,11 +34,17 @@ jobs:
             version=$(node -p "require('./$file').version")
             [ "$version" = "$tag" ] || { echo "::error file=$file::version $version, tag $GITHUB_REF_NAME"; exit 1; }
           done
+      - name: ci is green on this commit, macOS and Windows included
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          green=$(gh run list --workflow ci.yml --branch main --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          [ "$green" -gt 0 ] || { echo "::error::ci is not green on this commit: wait for it, or run it again, then run this job again"; exit 1; }
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
       - name: plugin/dist is up to date
-        run: git diff --exit-code -- plugin/dist/coop.mjs plugin/dist/graph.mjs plugin/dist/view.html plugin/dist/LICENSES.txt
+        run: git add -N plugin/dist && git diff --exit-code --stat -- plugin/dist
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

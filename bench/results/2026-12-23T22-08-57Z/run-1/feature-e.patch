@@ -1,0 +1,458 @@
+diff --git a/pyproject.toml b/pyproject.toml
+new file mode 100644
+index 0000000..d4820e5
+--- /dev/null
++++ b/pyproject.toml
+@@ -0,0 +1,20 @@
++[build-system]
++requires = ["setuptools>=61"]
++build-backend = "setuptools.build_meta"
++
++[project]
++name = "toolshed"
++version = "0.1.0"
++description = "The back office of a tool-lending library."
++readme = "README.md"
++requires-python = ">=3.12"
++dependencies = []
++
++[project.optional-dependencies]
++labels = ["segno>=1.6"]
++
++[project.scripts]
++toolshed = "toolshed.cli:main"
++
++[tool.setuptools.packages.find]
++include = ["toolshed*"]
+diff --git a/tests/test_labels.py b/tests/test_labels.py
+new file mode 100644
+index 0000000..cdc9f1e
+--- /dev/null
++++ b/tests/test_labels.py
+@@ -0,0 +1,88 @@
++import contextlib
++import io
++import json
++import tempfile
++import tomllib
++import unittest
++from pathlib import Path
++from unittest import mock
++
++from tests.helpers import make_storage
++from toolshed import labels
++from toolshed.cli import main
++from toolshed.http import create_app
++from toolshed.labels import label
++from toolshed.models import Item
++
++DRILL = Item("T0001", "Cordless drill", "power")
++
++
++class FakeQr:
++    """Stands in for a segno QR code: a 3 x 3 matrix, without the quiet zone the real one adds."""
++
++    def matrix_iter(self, scale: int, border: int) -> list[list[int]]:
++        return [[1, 0, 1], [1, 1, 0], [0, 1, 1]]
++
++
++class FakeSegno:
++    made: list[str] = []
++
++    @classmethod
++    def make(cls, text: str, micro: bool) -> FakeQr:
++        cls.made.append(text)
++        return FakeQr()
++
++
++class LabelTest(unittest.TestCase):
++    def test_without_segno_the_label_is_the_name_and_the_id(self) -> None:
++        with mock.patch.object(labels, "segno", None):
++            self.assertEqual(label(DRILL), ["Cordless drill", "T0001 [power]"])
++
++    def test_with_segno_the_id_is_drawn_as_a_qr_code_under_them(self) -> None:
++        FakeSegno.made = []
++        with mock.patch.object(labels, "segno", FakeSegno):
++            self.assertEqual(label(DRILL), ["Cordless drill", "T0001 [power]", "█▄▀", " ▀▀"])
++        self.assertEqual(FakeSegno.made, ["T0001"])
++
++
++class LabelCommandTest(unittest.TestCase):
++    def setUp(self) -> None:
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        self.db = str(Path(folder.name) / "shed.db")
++        self.toolshed("seed")
++
++    def toolshed(self, *args: str, code: int = 0) -> list[str]:
++        out = io.StringIO()
++        with contextlib.redirect_stderr(out), mock.patch.object(labels, "segno", None):
++            self.assertEqual(main(["--db", self.db, "--today", "2026-03-20", *args], out), code)
++        return out.getvalue().splitlines()
++
++    def test_prints_the_label(self) -> None:
++        self.assertEqual(self.toolshed("label", "T0002"), ["Circular saw", "T0002 [power]"])
++
++    def test_an_unknown_item_is_an_error(self) -> None:
++        self.assertEqual(self.toolshed("label", "T9999", code=1), ["error: no item with id 'T9999'"])
++
++
++class LabelEndpointTest(unittest.TestCase):
++    def request(self, path: str) -> tuple[int, object]:
++        seen: list[str] = []
++        environ = {"REQUEST_METHOD": "GET", "PATH_INFO": path, "QUERY_STRING": "", "CONTENT_LENGTH": "0", "wsgi.input": io.BytesIO()}
++        with mock.patch.object(labels, "segno", None):
++            chunks = create_app(make_storage())(environ, lambda status, headers: seen.append(status))
++        return int(seen[0].split()[0]), json.loads(b"".join(chunks))
++
++    def test_returns_the_lines_of_the_label(self) -> None:
++        self.assertEqual(self.request("/items/T0001/label"), (200, {"item": "T0001", "lines": ["Cordless drill", "T0001 [power]"]}))
++
++    def test_an_unknown_item_is_404(self) -> None:
++        self.assertEqual(self.request("/items/T9999/label"), (404, {"error": "no item with id 'T9999'"}))
++
++
++class LabelsExtraTest(unittest.TestCase):
++    def test_segno_is_an_optional_dependency(self) -> None:
++        with open(Path(__file__).parent.parent / "pyproject.toml", "rb") as file:
++            project = tomllib.load(file)["project"]
++        self.assertEqual(project["optional-dependencies"]["labels"], ["segno>=1.6"])
++        self.assertNotIn("segno", " ".join(project.get("dependencies", [])))
+diff --git a/toolshed/cli.py b/toolshed/cli.py
+deleted file mode 100644
+index 87f2a8b..0000000
+--- a/toolshed/cli.py
++++ /dev/null
+@@ -1,94 +0,0 @@
+-"""The command line used at the desk."""
+-
+-import argparse
+-import sys
+-from collections.abc import Sequence
+-from datetime import date
+-from typing import TextIO
+-from wsgiref.simple_server import make_server
+-
+-from toolshed.errors import ToolshedError
+-from toolshed.http import create_app
+-from toolshed.money import format_cents
+-from toolshed.reports.overdue import overdue
+-from toolshed.reports.usage import usage
+-from toolshed.seed import seed
+-from toolshed.services import CatalogService, LoanService, MemberService
+-from toolshed.storage import SqliteStorage, Storage
+-
+-
+-def build_parser() -> argparse.ArgumentParser:
+-    parser = argparse.ArgumentParser(prog="toolshed", description="The back office of a tool-lending library.")
+-    parser.add_argument("--db", default="toolshed.db", help="SQLite file (default: toolshed.db)")
+-    parser.add_argument("--today", type=date.fromisoformat, default=None, help="pretend that today is YYYY-MM-DD")
+-    commands = parser.add_subparsers(dest="command", required=True)
+-
+-    commands.add_parser("seed", help="add sample records")
+-
+-    items = commands.add_parser("items", help="list the catalogue")
+-    items.add_argument("text", nargs="?", default="")
+-    items.add_argument("--available", action="store_true")
+-
+-    join = commands.add_parser("join", help="add a member")
+-    join.add_argument("name")
+-    join.add_argument("--level", default="basic")
+-
+-    lend = commands.add_parser("lend", help="lend an item to a member")
+-    lend.add_argument("item")
+-    lend.add_argument("member")
+-
+-    give_back = commands.add_parser("return", help="take an item back")
+-    give_back.add_argument("loan")
+-
+-    renew = commands.add_parser("renew", help="extend a loan")
+-    renew.add_argument("loan")
+-
+-    commands.add_parser("overdue", help="list the loans past their due date")
+-    commands.add_parser("usage", help="list how much each item is used")
+-
+-    serve = commands.add_parser("serve", help="run the JSON API")
+-    serve.add_argument("--port", type=int, default=8000)
+-    return parser
+-
+-
+-def run(args: argparse.Namespace, storage: Storage, out: TextIO) -> None:
+-    today = args.today or date.today()
+-    if args.command == "seed":
+-        seed(storage, today)
+-    elif args.command == "items":
+-        catalog = CatalogService(storage)
+-        for item in catalog.search(args.text, available_only=args.available):
+-            print(f"{item.id}  {item.name}  [{item.category}]", file=out)
+-    elif args.command == "join":
+-        member = MemberService(storage).join(args.name, args.level)
+-        print(f"{member.id}  {member.name}", file=out)
+-    elif args.command == "lend":
+-        loan = LoanService(storage).lend(args.item, args.member, today)
+-        print(f"{loan.id}  due {loan.due}", file=out)
+-    elif args.command == "return":
+-        loan, fee = LoanService(storage).give_back(args.loan, today)
+-        print(f"{loan.id}  returned {loan.returned}, fee {format_cents(fee)}", file=out)
+-    elif args.command == "renew":
+-        loan = LoanService(storage).renew(args.loan, today)
+-        print(f"{loan.id}  due {loan.due}", file=out)
+-    elif args.command == "overdue":
+-        for late in overdue(storage, today):
+-            print(f"{late.loan_id}  {late.member}  {late.item}  due {late.due}, {late.days} days late, {format_cents(late.fee)}", file=out)
+-    elif args.command == "usage":
+-        for row in usage(storage, today):
+-            print(f"{row.item}  {row.loans} loans, {row.days_out} days out", file=out)
+-    elif args.command == "serve":
+-        make_server("127.0.0.1", args.port, create_app(storage)).serve_forever()
+-
+-
+-def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> int:
+-    args = build_parser().parse_args(argv)
+-    storage = SqliteStorage(args.db)
+-    try:
+-        run(args, storage, out)
+-    except ToolshedError as error:
+-        print(f"error: {error}", file=sys.stderr)
+-        return 1
+-    finally:
+-        storage.close()
+-    return 0
+diff --git a/toolshed/cli/__init__.py b/toolshed/cli/__init__.py
+new file mode 100644
+index 0000000..1285f8c
+--- /dev/null
++++ b/toolshed/cli/__init__.py
+@@ -0,0 +1,25 @@
++"""The command line used at the desk."""
++
++import sys
++from collections.abc import Sequence
++from typing import TextIO
++
++from toolshed.cli.commands import run
++from toolshed.cli.parser import build_parser
++from toolshed.errors import ToolshedError
++from toolshed.storage import SqliteStorage
++
++__all__ = ["build_parser", "main", "run"]
++
++
++def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> int:
++    args = build_parser().parse_args(argv)
++    storage = SqliteStorage(args.db)
++    try:
++        run(args, storage, out)
++    except ToolshedError as error:
++        print(f"error: {error}", file=sys.stderr)
++        return 1
++    finally:
++        storage.close()
++    return 0
+diff --git a/toolshed/cli/commands.py b/toolshed/cli/commands.py
+new file mode 100644
+index 0000000..de76985
+--- /dev/null
++++ b/toolshed/cli/commands.py
+@@ -0,0 +1,88 @@
++"""What each command of the command line does, and how it prints its result."""
++
++import argparse
++from collections.abc import Callable
++from datetime import date
++from typing import TextIO
++from wsgiref.simple_server import make_server
++
++from toolshed.http import create_app
++from toolshed.labels import label
++from toolshed.money import format_cents
++from toolshed.reports.overdue import overdue
++from toolshed.reports.usage import usage
++from toolshed.seed import seed
++from toolshed.services import CatalogService, LoanService, MemberService
++from toolshed.storage import Storage
++
++Command = Callable[[argparse.Namespace, Storage, date, TextIO], None]
++
++
++def seed_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
++    seed(storage, today)
++
++
++def items_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
++    catalog = CatalogService(storage)
++    for item in catalog.search(args.text, available_only=args.available):
++        print(f"{item.id}  {item.name}  [{item.category}]", file=out)
++
++
++def join_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
++    member = MemberService(storage).join(args.name, args.level)
++    print(f"{member.id}  {member.name}", file=out)
++
++
++def lend_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
++    loan = LoanService(storage).lend(args.item, args.member, today)
++    print(f"{loan.id}  due {loan.due}", file=out)
++
++
++def return_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
++    loan, fee = LoanService(storage).give_back(args.loan, today)
++    print(f"{loan.id}  returned {loan.returned}, fee {format_cents(fee)}", file=out)
++
++
++def renew_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
++    loan = LoanService(storage).renew(args.loan, today)
++    print(f"{loan.id}  due {loan.due}", file=out)
++
++
++def label_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
++    for line in label(CatalogService(storage).get(args.item)):
++        print(line, file=out)
++
++
++def overdue_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
++    for late in overdue(storage, today):
++        print(f"{late.loan_id}  {late.member}  {late.item}  due {late.due}, {late.days} days late, {format_cents(late.fee)}", file=out)
++
++
++def usage_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
++    for row in usage(storage, today):
++        print(f"{row.item}  {row.loans} loans, {row.days_out} days out", file=out)
++
++
++def serve_command(args: argparse.Namespace, storage: Storage, today: date, out: TextIO) -> None:
++    make_server("127.0.0.1", args.port, create_app(storage)).serve_forever()
++
++
++COMMANDS: dict[str, Command] = {
++    "seed": seed_command,
++    "items": items_command,
++    "join": join_command,
++    "lend": lend_command,
++    "return": return_command,
++    "renew": renew_command,
++    "label": label_command,
++    "overdue": overdue_command,
++    "usage": usage_command,
++    "serve": serve_command,
++}
++
++
++def run(args: argparse.Namespace, storage: Storage, out: TextIO) -> None:
++    today = args.today or date.today()
++    command = COMMANDS.get(args.command)
++    if command is not None:
++        command(args, storage, today, out)
+diff --git a/toolshed/cli/parser.py b/toolshed/cli/parser.py
+new file mode 100644
+index 0000000..036c9d0
+--- /dev/null
++++ b/toolshed/cli/parser.py
+@@ -0,0 +1,41 @@
++"""The options and the commands of the command line."""
++
++import argparse
++from datetime import date
++
++
++def build_parser() -> argparse.ArgumentParser:
++    parser = argparse.ArgumentParser(prog="toolshed", description="The back office of a tool-lending library.")
++    parser.add_argument("--db", default="toolshed.db", help="SQLite file (default: toolshed.db)")
++    parser.add_argument("--today", type=date.fromisoformat, default=None, help="pretend that today is YYYY-MM-DD")
++    commands = parser.add_subparsers(dest="command", required=True)
++
++    commands.add_parser("seed", help="add sample records")
++
++    items = commands.add_parser("items", help="list the catalogue")
++    items.add_argument("text", nargs="?", default="")
++    items.add_argument("--available", action="store_true")
++
++    join = commands.add_parser("join", help="add a member")
++    join.add_argument("name")
++    join.add_argument("--level", default="basic")
++
++    lend = commands.add_parser("lend", help="lend an item to a member")
++    lend.add_argument("item")
++    lend.add_argument("member")
++
++    give_back = commands.add_parser("return", help="take an item back")
++    give_back.add_argument("loan")
++
++    renew = commands.add_parser("renew", help="extend a loan")
++    renew.add_argument("loan")
++
++    shelf_label = commands.add_parser("label", help="print the shelf label of an item")
++    shelf_label.add_argument("item")
++
++    commands.add_parser("overdue", help="list the loans past their due date")
++    commands.add_parser("usage", help="list how much each item is used")
++
++    serve = commands.add_parser("serve", help="run the JSON API")
++    serve.add_argument("--port", type=int, default=8000)
++    return parser
+diff --git a/toolshed/http/app.py b/toolshed/http/app.py
+index b2e4524..88478c3 100644
+--- a/toolshed/http/app.py
++++ b/toolshed/http/app.py
+@@ -8,6 +8,7 @@ from urllib.parse import parse_qs
+ from toolshed.errors import Conflict, Invalid, NotFound
+ from toolshed.http.router import Router
+ from toolshed.http.serialize import item_json, loan_json, member_json, overdue_json
++from toolshed.labels import label
+ from toolshed.reports.overdue import overdue
+ from toolshed.services import CatalogService, LoanService, MemberService
+ from toolshed.storage import Storage
+@@ -29,6 +30,10 @@ class Api:
+         items = self._catalog.search(query.get("q", ""), category=query.get("category"), available_only=query.get("available") == "1")
+         return 200, [item_json(item, self._catalog.is_available(item)) for item in items]
+ 
++    def get_label(self, query: dict[str, str], body: Any, id: str) -> tuple[int, Any]:
++        item = self._catalog.get(id)
++        return 200, {"item": item.id, "lines": label(item)}
++
+     def get_member(self, query: dict[str, str], body: Any, id: str) -> tuple[int, Any]:
+         return 200, member_json(self._members.get(id))
+ 
+@@ -52,6 +57,7 @@ def create_app(storage: Storage, today: Callable[[], date] = date.today) -> Call
+     api = Api(storage, today)
+     router = Router()
+     router.add("GET", "/items", api.list_items)
++    router.add("GET", "/items/<id>/label", api.get_label)
+     router.add("GET", "/members/<id>", api.get_member)
+     router.add("POST", "/loans", api.lend)
+     router.add("POST", "/loans/<id>/return", api.give_back)
+diff --git a/toolshed/labels.py b/toolshed/labels.py
+new file mode 100644
+index 0000000..602505d
+--- /dev/null
++++ b/toolshed/labels.py
+@@ -0,0 +1,29 @@
++"""The label on the shelf where an item belongs: its name, its id, and the id as a QR code.
++
++The QR code needs the optional `segno` package (`pip install toolshed[labels]`).
++Without it the label has no QR code.
++"""
++
++from toolshed.models import Item
++
++try:
++    import segno
++except ImportError:
++    segno = None
++
++# Two rows of modules per line of text: (top dark, bottom dark) -> character.
++_HALF_BLOCKS = {(False, False): " ", (True, False): "▀", (False, True): "▄", (True, True): "█"}
++
++
++def label(item: Item) -> list[str]:
++    return [item.name, f"{item.id} [{item.category}]", *qr_lines(item.id)]
++
++
++def qr_lines(text: str) -> list[str]:
++    """`text` as a QR code drawn with block characters, dark on light; empty without segno."""
++    if segno is None:
++        return []
++    rows = [[bool(module) for module in row] for row in segno.make(text, micro=False).matrix_iter(scale=1, border=4)]
++    if len(rows) % 2:
++        rows.append([False] * len(rows[0]))
++    return ["".join(_HALF_BLOCKS[pair] for pair in zip(top, bottom)) for top, bottom in zip(rows[0::2], rows[1::2])]
