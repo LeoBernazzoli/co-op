@@ -133,8 +133,18 @@ Ask your agent for `coop status` and look at the `relay:` and `board:` lines. Af
 | `it does not know your invite` | Paste the whole line again. If it is whole, it is for another relay, or was replaced by a newer one: ask for a new invite. |
 | `your invite does not open this repository` | If it says to see the `fork:` line, do what that says. Otherwise ask whoever runs the relay to add what `board:` shows (`coop-server allow`). |
 | `connected`, but you do not see a teammate | Compare the `relay:` and `board:` lines: you two must be on the same relay and the same board. A teammate shows up once they have started a session in that clone. |
+| `the relay is older than this plugin` | It works, without what only newer versions do. Whoever runs the relay [updates it](../README.md#update-or-remove-it). |
 | `coop: command not found` | In your own terminal that is normal: see [Commands](#commands). In your agent, the plugin is not installed, or the session is older than it. |
 | nothing at all, ever | The hooks need `node` on the `PATH` your agent starts with: check `node --version` there. |
+
+### Versions that work together
+
+A team does not have to update on one day.
+
+- **Any 1.3 or later and any 2.x work together**, plugins and relay, in any mix. What only the newer one knows is left out: 1.3 does not take the relay's address from an invite, so set `server_url` as well, or update. In 2.x two things never change: the protocol number, without which a relay refuses a checkout, and how a board gets its name from the repository's address, without which two people sit on two boards.
+- **1.2 and earlier may be on another board.** 1.3 changed that name for addresses with capital letters, ssh aliases, and Azure DevOps or Bitbucket Server. [Forks](#working-from-forks) that the project lists are on its board from 1.4.1 on.
+- **Update the relay first**, then people in any order. An older relay leaves out what it does not know, for everyone; `coop status` then has an `update:` line.
+- **On one machine, update every agent together and restart them**: the agents in one checkout share its background process.
 
 ### Working from forks
 

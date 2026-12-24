@@ -291,6 +291,8 @@ export interface BoardReport {
   relayProblem: string | null;
   /** What is written in a settings file and does not count, and why. */
   notApplied: string | null;
+  /** The version of the relay last connected to, as `1.4.1`; null when it did not say one. */
+  relayVersion: string | null;
   /** Server clock now, to turn timestamps into "N min ago". */
   now: number;
   own: Light[];
@@ -746,6 +748,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let relay: Relay | null = null;
   /** What names this repository's board: see BoardReport. */
   let key: string | null = null;
+  let relayVersion: string | null = null;
   /** serverClock - localClock, learnt at each welcome. */
   let clockOffset = 0;
   /** `rebasing`: see TreeStatus. Teammates are told that name, for what it changed is not all there until the rebase ends. */
@@ -1423,6 +1426,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         break;
       }
       case 'welcome': {
+        // Digits and dots only: agents read `coop status`, and a relay's own words must not reach it.
+        relayVersion = typeof message.build === 'string' ? /^\d{1,5}\.\d{1,5}\.\d{1,5}(?=\+|$)/.exec(message.build)?.[0] ?? null : null;
         decisions.clear();
         for (const decision of message.decisions ?? []) acceptDecision(decision);
         // It includes the message's own delay: a shift of that size would make every shared file look changed to teammates.
@@ -4045,6 +4050,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   // ---- loopback API for the hook handlers and the CLI -----------------------------------------
+  // Sessions of an older version ask it too: routes and fields of an answer are only added.
 
   const link = (): Link => ({ server: config?.server ?? null, connected: relay?.connected ?? false, key, relayProblem: relayProblem() });
 
@@ -4054,6 +4060,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     user: config?.user ?? '',
     branch: own.branch,
     ...link(),
+    relayVersion,
     now: serverNow(),
     own: own.lights,
     ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,

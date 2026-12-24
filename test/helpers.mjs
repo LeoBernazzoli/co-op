@@ -164,10 +164,10 @@ function alive(pid) {
   }
 }
 
-/** A developer's machine, as far as coop can tell: a clone plus the plugin's configuration. */
-export function developer(name, clone, relay, token, extraEnv = {}) {
+/** A developer's machine, as far as coop can tell: a clone plus the plugin's configuration. `plugin`: the coop.mjs it runs. */
+export function developer(name, clone, relay, token, extraEnv = {}, plugin = COOP) {
   const env = { COOP_SERVER: relay.url, COOP_TOKEN: token, COOP_USER: name, COOP_TRIAL_WAIT_MS: '3500', COOP_REFUSAL_MS: '500', ...extraEnv };
-  const coop = (...args) => run(process.execPath, [COOP, ...args], { cwd: clone, env });
+  const coop = (...args) => run(process.execPath, [plugin, ...args], { cwd: clone, env });
   return {
     name,
     clone,
@@ -183,7 +183,7 @@ export function developer(name, clone, relay, token, extraEnv = {}) {
         ...(prompt ? { prompt } : {}),
         ...extra,
       };
-      const result = await run(process.execPath, [COOP, 'hook', event], { cwd: clone, env, input: JSON.stringify(input) });
+      const result = await run(process.execPath, [plugin, 'hook', event], { cwd: clone, env, input: JSON.stringify(input) });
       if (result.code !== 0) throw new Error(`hook exited ${result.code}: ${result.stderr}`);
       return { stdout: result.stdout, json: result.stdout ? JSON.parse(result.stdout) : null };
     },
