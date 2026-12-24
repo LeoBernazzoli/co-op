@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileSteps, findGit, gitResult, headMark, isClean, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
-import { CLONE, developer, git, makeWorld, removeTree, startRelay, waitFor } from './helpers.mjs';
+import { CLONE, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
 const START = 'export function one() {\n  return 1\n}\nexport function two() {\n  return 2\n}\n';
@@ -197,6 +197,69 @@ test('a base commit downloads nothing in a partial clone, and a lock left by a k
   const commit = await commitWithFiles(clone, 'HEAD', new Map([['a.txt', 'theirs\n']]), 'base', index);
   assert.equal(await git(clone, 'show', `${commit}:a.txt`), 'theirs\n');
   assert.equal(await missing(), 1);
+});
+
+test('a scan of a partial clone downloads nothing of what main changed since the branch left it', async (t) => {
+  const world = await makeWorld({ [FILE]: START, 'src/far.ts': START }, []);
+  const relay = await startRelay(world.dir, 'git-token');
+  await git(join(world.dir, 'origin.git'), 'config', 'uploadpack.allowFilter', 'true');
+  const clone = join(world.dir, 'partial');
+  await git(world.dir, ...CLONE, '--filter=blob:none', pathToFileURL(join(world.dir, 'origin.git')).href, clone);
+  const alice = developer('alice', clone, relay, 'git-token');
+  t.after(async () => {
+    await alice.stop();
+    await relay.stop();
+    world.cleanup();
+  });
+  await git(clone, 'checkout', '-qb', 'feat/alice');
+  const seed = join(world.dir, 'seed');
+  writeFileSync(join(seed, 'src/far.ts'), START.replace('return 1', 'return 8'));
+  await git(seed, '-c', 'user.name=Seed', '-c', 'user.email=seed@example.invalid', 'commit', '-qam', 'far');
+  await git(seed, 'push', '-q', 'origin', 'HEAD:main');
+  await git(clone, 'fetch', '-q');
+  const missing = async () => (await git(clone, 'rev-list', '--objects', '--all', '--missing=print')).match(/^\?.*/gm)?.length;
+  const own = async () => (await alice.who()).own.map((light) => light.path);
+  assert.equal(await missing(), 1);
+  assert.deepEqual(await own(), []);
+  writeFileSync(join(clone, FILE), START.replace('return 1', 'return 5'));
+  assert.deepEqual(await own(), [FILE]);
+  assert.equal(await missing(), 1);
+  // On disk as main has it, and not in the index: nothing unmerged.
+  await git(clone, 'restore', '--source=origin/main', 'src/far.ts');
+  assert.deepEqual(await own(), [FILE]);
+});
+
+test('asked about some files, git says of each what it says in the whole list, whatever its name and its line ends', async (t) => {
+  const odd = process.platform === 'win32' ? [] : [':odd.ts', ':(top)x', '"q" y.txt', 'new\nline.txt', 'cr\r', '*'];
+  const names = [FILE, 'src/binary', 'src/crlf.ts', 'src/[id].ts', '-n', ...odd];
+  const text = (name, now) => `${now} ${name}${name === 'src/binary' ? '\0' : ''}${name === FILE ? '' : '\r'}\n`;
+  const world = await makeWorld(Object.fromEntries([...names, 'other.txt'].flatMap((name) => [[name, text(name, 'old')], [`${name}.same`, text(name, 'old')]])), ['alice']);
+  t.after(() => world.cleanup());
+  const seed = join(world.dir, 'seed');
+  for (const name of [...names, 'other.txt']) for (const file of [name, `${name}.same`]) writeFileSync(join(seed, file), text(name, 'new'));
+  const as = ['-c', 'user.name=Seed', '-c', 'user.email=seed@example.invalid'];
+  await git(seed, ...as, 'commit', '-qam', 'new');
+  // Two names that git cannot be asked for: in bytes that are not UTF-8, and an accent that macOS composes.
+  const blob = (await git(seed, 'rev-parse', 'HEAD:other.txt')).trim();
+  const entry = (name) => Buffer.concat([Buffer.from(`100644 ${blob}\t`), name, Buffer.from('\n')]);
+  const strange = [Buffer.from('caf\xe9', 'latin1'), Buffer.from('cafe\u0301')];
+  assert.equal((await run('git', ['update-index', '--index-info'], { cwd: seed, input: Buffer.concat(strange.map(entry)) })).code, 0);
+  await git(seed, ...as, 'commit', '-qm', 'strange');
+  await git(seed, 'push', '-q', 'origin', 'HEAD:main');
+  const { alice } = world.clones;
+  await git(alice, 'fetch', '-q');
+  await git(alice, 'config', 'core.autocrlf', 'true');
+  // Each file twice: as main has it by now, and changed here.
+  await git(alice, '--literal-pathspecs', 'restore', '--source=origin/main', '--', ...names.map((name) => `${name}.same`));
+  for (const name of names) writeFileSync(join(alice, name), 'hers\r\n');
+  const all = await changedFiles(alice, 'origin/main');
+  assert.deepEqual(all.files, [...names, 'other.txt', 'other.txt.same', 'cafe\u0301', 'caf\uFFFD'].sort());
+  const some = await changedFiles(alice, 'origin/main', names.flatMap((name) => [name, `${name}.same`]));
+  assert.deepEqual(some.files, [...names].sort());
+  // Those, and more than a command line holds, by the whole list.
+  for (const more of [['cafe\u0301'], ['caf\uFFFD'], Array.from({ length: 1000 }, (_, i) => `${i}/${'x'.repeat(4000)}`)]) {
+    assert.deepEqual(await changedFiles(alice, 'origin/main', [...names, ...more]), all);
+  }
 });
 
 test('a submodule that is only behind is nothing to commit; a staged one is', async (t) => {

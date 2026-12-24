@@ -1051,9 +1051,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const known = diffed?.key === key ? diffed : null;
       // A file that is as main has it by now holds nothing unmerged, whatever this branch's history says: it was squashed, or main was rewritten.
       const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
-      const [tracked, unlanded] = known || !base ? [{ files: [], gone: [] }, null] : await Promise.all([changedFiles(repo.root, base), moved && changedFiles(repo.root, moved)]);
+      const tracked = known || !base ? { files: [], gone: [] } : await changedFiles(repo.root, base);
       // Not "nothing changed": the board stays as it was.
       if (base && !known && !tracked) throw new Error('git diff failed');
+      // Of the files changed here only: what else main changed is not read, which a partial clone would download.
+      const unlanded = moved && tracked?.files.length ? await changedFiles(repo.root, moved, tracked.files) : null;
       const taken = stack.adopted(branch);
       const mine = unlanded && new Set([...unlanded.files, ...untracked, ...taken.map((item) => item.path)]);
       let files = known?.files ?? [...new Set([...(tracked?.files ?? []), ...untracked.sort()])].filter((path) => !mine || mine.has(path));
@@ -1346,9 +1348,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return null;
   };
 
+  /** The branch git named before the relay was joined, and the commit it left main at: until the first scan ends, a tool call goes by them. */
+  let startedOn = '';
+  let startedAt: string | null = null;
+  /** What this branch took of `path`. Before the first scan has looked, nothing if main came in since, or if git has put the file back as it was. */
+  const takenAt = (path: string): Adopted[] => {
+    const taken = stack.adopted(own.branch || startedOn).filter((item) => item.path === path);
+    if (own.branch || !taken.length) return taken;
+    const disk = readOwn(path);
+    const now = 'text' in disk && disk.text !== null ? textHash(disk.text) : null;
+    return taken.filter((item) => item.fork === startedAt && [item, ...item.before].every(({ was }) => was !== now));
+  };
+
   /** Whose versions of `path` this checkout's copy contains, the one it was taken from first, with each version. */
   const within = (path: string): { clientId: string; hash: string }[] => {
-    const [item, ...beside] = stack.adopted(own.branch).filter((entry) => entry.path === path);
+    const [item, ...beside] = takenAt(path);
     if (!item) return [];
     const found = [{ clientId: item.from, hash: item.hash }];
     for (const hash of [...item.under].reverse()) {
@@ -2526,7 +2540,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const sidesOf = async (path: string, theirs: CodeReply, peer: Presence, start = startOf(path)): Promise<{ base: string | null; theirs: string | null }> => {
     const base = await sharedBase(path, theirs, peer, start);
     const text = theirs.status === 'deleted' ? null : theirs.text;
-    const item = stack.adopted(own.branch).find((entry) => entry.path === path);
+    const [item] = takenAt(path);
     const below = item && item.hash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
     if (below === null || base === null || text === null || base === below || text === base || sharedSnapshot(path, peer) !== undefined) return { base, theirs: text };
     const both = await mergeFile(below, base, text);
@@ -2573,7 +2587,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? 'theirs is a binary file' : theirs.error.includes('too large') ? 'theirs is too large' : '');
       const shared = sharedSnapshot(path, peer);
       const text = digest(mine.text ?? '\0');
-      const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${stack.adopted(own.branch).find((item) => item.path === path)?.baseHash ?? ''}|${ownFork}|${sharedCommit(peer) ?? ''}`;
+      const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${takenAt(path)[0]?.baseHash ?? ''}|${ownFork}|${sharedCommit(peer) ?? ''}`;
       if (triedAt.get(key) === state) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       triedAt.set(key, state);
@@ -2589,7 +2603,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // What they do on another branch is other work.
       const same = told !== undefined && (told.branch === peer.branch || isDetached(told.branch) || isDetached(peer.branch));
       // Built on another teammate's version, which has the very same conflicts with this one without what was changed here. Their number is not enough: git joins changes on neighbouring lines into one.
-      const item = stack.adopted(own.branch).find((entry) => entry.path === path && entry.from !== peer.clientId);
+      const item = takenAt(path).find((entry) => entry.from !== peer.clientId);
       const below = item && count > 0 && !report.whole && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
       const sides = ({ ours, theirs }: TrialConflict): string => JSON.stringify([ours, theirs]);
       const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(sides));
@@ -2966,7 +2980,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const asked = near.filter(({ light }) => !light.symbols || light.symbols.length >= LIMITS.maxSymbols || names.some((name) => light.symbols?.includes(name))).slice(0, MAX_IMPORT_SOURCES);
       if (!names.length || !asked.length) return [];
       // A name this file had from the start, or in the version taken from a teammate, may have moved on their side.
-      const item = stack.adopted(own.branch).find((entry) => entry.path === path);
+      const [item] = takenAt(path);
       const before = item ? (stack.snapshot(item.hash) ?? null) : (await startOf(path)()).text;
       const had = before === null ? [] : graph.adds(path, before);
       const fresh = names.filter((name) => !had.includes(name));
@@ -2974,7 +2988,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         asked.map(async ({ peer, light }) => {
           const theirs = await theirVersion(peer, light);
           if (!fresh.length || !theirs.ok || theirs.truncated || theirs.status === 'deleted') return [];
-          return clashIn(path, light.path, peer, graph.sameInPackage(path, text, fresh, light.path, theirs.text, await sharedBase(light.path, theirs, peer)));
+          const both = graph.sameInPackage(path, text, fresh, light.path, theirs.text, await sharedBase(light.path, theirs, peer));
+          if (!both.length) return [];
+          // A name in the version of this file that both branches have, taken from here or in a commit of both, may have moved too.
+          const shared = sharedSnapshot(path, peer);
+          const commit = shared === undefined ? sharedCommit(peer) : undefined;
+          const common = commit ? await checkedOutAt(repo.root, commit, path) : shared;
+          const moved = common ? graph.declares(path, common) : [];
+          // One that moved within this file here is in the merge of it all the same.
+          const there = both.some((name) => moved.includes(name)) ? peer.lights.find((other) => other.kind === 'edit' && other.path === path) : undefined;
+          const version = there && (await theirVersion(peer, there));
+          const merged = version?.ok ? (await tryMerge(path, text, version, peer)).merged : undefined;
+          const still = merged ? graph.declares(path, merged) : [];
+          return clashIn(path, light.path, peer, both.filter((name) => !moved.includes(name) || still.includes(name)));
         }),
       );
       return found.flat();
@@ -3081,10 +3107,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const mergeCheck = async (only: string, from: string): Promise<MergeCheckReport> => {
-    if (!relay?.connected) return { error: 'not connected to the relay', files: [] };
+    // In `note` too: the command of 1.4.1 reads only that.
+    const failed = (error: string): MergeCheckReport => ({ error, note: error, files: [] });
+    if (!relay?.connected) return failed('not connected to the relay');
     await rescan();
     const ids = new Set(called(from).map((peer) => peer.clientId));
-    if (from && !ids.size) return { error: nobodyCalled(from), files: [] };
+    if (from && !ids.size) return failed(nobodyCalled(from));
     const wanted = only.trim().replace(/^\.\//, '');
     const paths = own.lights.filter((light) => light.kind === 'edit' && (!wanted || light.path === wanted)).map((light) => light.path);
     const files: MergeCheckFile[] = [];
@@ -4325,8 +4353,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const joinBoard = (): Promise<void> => {
     if (key || !config) return joining ?? Promise.resolve();
     joining ??= (async () => {
+      // Not waited for: an edit that comes before the answer is tried as on a branch that took nothing.
+      void baseCommit(repo.root).then((fork) => (startedAt = fork));
       // The branch goes with the first word: the board shows this checkout before its first scan ends.
       const [name, branch] = await Promise.all([repoKey(repo.root), branchNow(repo.root)]);
+      startedOn = branch;
       key = name;
       joined = true;
       if (!config.server || config.serverProblem || !key) return;
@@ -4422,8 +4453,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const paths = (Array.isArray(body.paths) ? body.paths : []).filter((path): path is string => typeof path === 'string');
           reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt(paths, whose(body.from), body.deps !== false, body.all === true));
         } else if (route === 'POST /restack') {
-          const body = JSON.parse(await readBody(req)) as { onto?: unknown; landed?: unknown; whose?: unknown };
-          reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true, person(body.whose)));
+          const body = JSON.parse(await readBody(req)) as { onto?: unknown; landed?: unknown; whose?: unknown; joins?: unknown };
+          // A command from before `joined` and `why` would be silent about the one, and wrong about the other.
+          const error = "this session's co-op is older than the background process: start a new session of your agent, then run coop restack";
+          if (body.joins !== true) reply(res, { ok: false, error, status: 'refused', files: [], conflicts: [] });
+          else reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true, person(body.whose)));
         } else if (route === 'GET /diff') {
           reply(res, await ownDiff(url.searchParams.get('stat') === '1'));
         } else if (route === 'GET /stack') {

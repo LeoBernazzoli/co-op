@@ -4,10 +4,10 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
-const TEXT = 'export const a = 1;\nexport const b = 1;\nexport const c = 1;\n';
+const TEXT = [...'abcdefghi'].map((name) => `export const ${name} = 1;\n`).join('');
 const EDIT = { tool: 'Edit', file: FILE, toolInput: { old_string: 'const a = 1;', new_string: 'const a = 3;' } };
 
 /** A TCP proxy where everything takes `delay` ms each way, or that takes connections and never says anything. */
@@ -39,7 +39,8 @@ async function start(t, port, delay, slow = 0) {
   // As on a slow machine: each git takes that much longer.
   const bin = join(world.dir, 'bin');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\nsleep ${slow}\nPATH="\${PATH#*:}" exec git "$@"\n`);
+  const slowGit = (seconds, only = '') => writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *"${only}"*) sleep ${seconds};; esac\nPATH="\${PATH#*:}" exec git "$@"\n`);
+  slowGit(slow);
   chmodSync(join(bin, 'git'), 0o755);
   const alice = developer('alice', world.clones.alice, await proxy(t, port ?? relay.port, delay), 'tok', { ...env, ...(slow ? { PATH: `${bin}:${process.env.PATH}` } : {}) });
   t.after(async () => {
@@ -51,7 +52,7 @@ async function start(t, port, delay, slow = 0) {
   await bob.hook('SessionStart');
   writeFileSync(join(bob.clone, FILE), TEXT.replace('const a = 1;', 'const a = 2;'));
   await waitFor(async () => (await bob.who()).connected && (await bob.who()).own.length === 1, { what: 'bob on the board' });
-  return { alice, bob };
+  return { alice, bob, slowGit };
 }
 
 test('the first edit after the daemon starts is tried against a board that takes a moment to come', async (t) => {
@@ -97,4 +98,48 @@ test('an edit does not wait for a configuration longer than its hook has', { ski
   const from = Date.now();
   assert.equal((await alice.hook('PreToolUse', EDIT)).json, null);
   assert.ok(Date.now() - from < 9_000, `${Date.now() - from} ms`);
+});
+
+test('before the first scan is over, a file built on a teammate\'s version is taken for that, and one that git has put back is not', { skip: process.platform === 'win32' }, async (t) => {
+  const { alice, bob, slowGit } = await start(t, undefined, 0, 0.01);
+  assert.equal((await alice.coop('adopt', FILE, '--from', 'bob')).code, 0);
+  await alice.stop();
+  // The scan that the edit starts does not end while this runs.
+  slowGit(10, ' status ');
+  const mine = TEXT.replace('const a = 1;', 'const a = 3;');
+  const before = await alice.hook('PreToolUse', { ...EDIT, toolInput: { old_string: 'const a = 2;', new_string: 'const a = 3;' } });
+  assert.equal(before.json?.hookSpecificOutput?.permissionDecision, undefined, before.stdout);
+  writeFileSync(join(alice.clone, FILE), mine);
+  const after = await alice.hook('PostToolUse', { tool: 'Write', file: FILE, toolInput: { content: mine } });
+  assert.doesNotMatch(after.stdout, /would not merge/);
+  const read = await alice.hook('PreToolUse', { tool: 'Read', file: FILE });
+  assert.doesNotMatch(read.stdout, /does not include/);
+  await alice.stop();
+  // Taken again, as bob went on: what git puts back is the file as it was before the first time.
+  slowGit(0);
+  writeFileSync(join(bob.clone, FILE), readFileSync(join(bob.clone, FILE), 'utf8').replace('const i = 1;', 'const i = 2;'));
+  await bob.who();
+  await waitFor(async () => /const i = 2;/.test((await alice.coop('adopt', FILE, '--from', 'bob'), readFileSync(join(alice.clone, FILE), 'utf8'))), { what: "bob's next version" });
+  await alice.stop();
+  slowGit(10, ' status ');
+  await git(alice.clone, 'checkout', '--', FILE);
+  const { json } = await alice.hook('PreToolUse', { ...EDIT, session: 'put back' });
+  assert.equal(json?.hookSpecificOutput?.permissionDecision, 'deny');
+});
+
+test('before the first scan is over, a file whose taken version came in with main is not taken for one built on it', { skip: process.platform === 'win32' }, async (t) => {
+  const { alice, bob, slowGit } = await start(t, undefined, 0, 0.01);
+  assert.equal((await alice.coop('adopt', FILE, '--from', 'bob')).code, 0);
+  await alice.stop();
+  const change = (dev, name) => writeFileSync(join(dev.clone, FILE), readFileSync(join(dev.clone, FILE), 'utf8').replace(`const ${name} = 1;`, `const ${name} = 2;`));
+  change(bob, 'i');
+  for (const dev of [alice, bob]) await git(dev.clone, 'commit', '-qam', dev.name);
+  await git(bob.clone, 'push', '-q', 'origin', 'HEAD:main');
+  await git(alice.clone, 'pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main');
+  await git(bob.clone, 'checkout', '-qb', 'feat/next');
+  change(bob, 'e');
+  await waitFor(async () => (await bob.who()).own[0]?.symbols?.join() === 'e', { what: "bob's next change" });
+  slowGit(10, ' status ');
+  const { json, stdout } = await alice.hook('PreToolUse', { ...EDIT, toolInput: { old_string: 'const i = 2;', new_string: 'const i = 3;' } });
+  assert.equal(json?.hookSpecificOutput?.permissionDecision, undefined, stdout);
 });

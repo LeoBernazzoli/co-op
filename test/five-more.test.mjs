@@ -155,6 +155,32 @@ test('Go: what a package may declare more than once is not told, and what moved 
   });
 });
 
+for (const how of ['adopted', 'pulled']) {
+  test(`Go: what a teammate only moved of the code they ${how} from here is not declared twice, what they add is`, async () => {
+    await team(GO, ['ann', 'bob'], async ([ann, bob]) => {
+      const mine = `${GO['cli/cli.go']}\nfunc euros() {}\n${CENTS}`;
+      const money = 'package cli\n\nfunc pounds() {}\n';
+      await wrote(ann, { 'cli/cli.go': mine, 'cli/money.go': money }, [bob]);
+      if (how === 'adopted') assert.equal((await bob.coop('adopt', '--all', '--from', 'ann')).code, 0);
+      else {
+        await git(ann.clone, 'add', '-A');
+        await git(ann.clone, 'commit', '--quiet', '-m', 'ann');
+        await git(ann.clone, 'push', '--quiet', 'origin', 'HEAD');
+        await git(bob.clone, 'pull', '--quiet', '--ff-only', 'origin', 'feat/ann');
+      }
+      // One function to a new file, and a whole file to another name.
+      rmSync(join(bob.clone, 'cli/money.go'));
+      await wrote(bob, { 'cli/cli.go': mine.replace(CENTS, ''), 'cli/coins.go': `package cli\n${CENTS}\nfunc yen() {}\n`, 'cli/pounds.go': money }, [ann]);
+      const more = mine.replace('"run"', '"ran"');
+      assert.equal(twice(await writes(ann, 'cli/cli.go', more)), '');
+      assert.equal(twice(await writes(ann, 'cli/money.go', `${money}\nfunc pence() {}\n`)), '');
+      // Moved here too, within the file: the merge has it at the new place, and in theirs.
+      assert.match(twice(await writes(ann, 'cli/cli.go', mine.replace(CENTS, '').replace('package cli\n', `package cli\n${CENTS}`))), /cli\/cli\.go adds `cents`, and bob's unmerged cli\/coins\.go adds it too/);
+      assert.match(twice(await writes(ann, 'cli/cli.go', `${more}\nfunc yen() {}\n`)), /cli\/cli\.go adds `yen`, and bob's unmerged cli\/coins\.go adds it too/);
+    });
+  });
+}
+
 test('TypeScript: overloads, declarations that merge, and a type and a value of one name are not told; an import written twice is', async () => {
   await team({ 'src/dates.ts': DATES }, ['ann', 'bob'], async ([ann, bob]) => {
     const both = (n) => `export interface Range { from: string }\nexport namespace Zone { export const z${n} = 1; }\nexport enum Unit { U${n} = ${n} }\n`;
