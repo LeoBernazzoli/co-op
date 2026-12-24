@@ -1,0 +1,60 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "coop SessionStart",
+      "trigger": "SessionStart",
+      "action": {
+        "type": "command",
+        "command": "node ~/.kiro/coop/plugin/dist/coop.mjs hook kiro"
+      },
+      "timeout": 8
+    },
+    {
+      "name": "coop UserPromptSubmit",
+      "trigger": "UserPromptSubmit",
+      "action": {
+        "type": "command",
+        "command": "node ~/.kiro/coop/plugin/dist/coop.mjs hook kiro"
+      },
+      "timeout": 8
+    },
+    {
+      "name": "coop PreToolUse",
+      "trigger": "PreToolUse",
+      "matcher": "^(read_file|fs_write|fs_append|str_replace|delete_file)$",
+      "action": {
+        "type": "command",
+        "command": "node ~/.kiro/coop/plugin/dist/coop.mjs hook kiro"
+      },
+      "timeout": 8
+    },
+    {
+      "name": "coop PostToolUse",
+      "trigger": "PostToolUse",
+      "action": {
+        "type": "command",
+        "command": "node ~/.kiro/coop/plugin/dist/coop.mjs hook kiro"
+      },
+      "timeout": 8
+    },
+    {
+      "name": "coop Stop",
+      "trigger": "Stop",
+      "action": {
+        "type": "command",
+        "command": "node ~/.kiro/coop/plugin/dist/coop.mjs hook kiro"
+      },
+      "timeout": 10
+    },
+    {
+      "name": "coop SessionEnd",
+      "trigger": "SessionEnd",
+      "action": {
+        "type": "command",
+        "command": "node ~/.kiro/coop/plugin/dist/coop.mjs hook kiro"
+      },
+      "timeout": 8
+    }
+  ]
+}
