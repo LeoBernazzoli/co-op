@@ -67,6 +67,8 @@ export function freeNames(root: Node): string[] {
     const parent = node?.parent;
     // `React.ReactNode` is a type of a global when React is not imported.
     if (!node || !parent || /^(import_specifier|import_clause|namespace_import|nested_type_identifier)$/.test(parent.type)) continue;
+    // `<label>` is a tag of HTML, whatever is named so.
+    if (/^jsx_.*_element$/.test(parent.type) && /^[a-z]/.test(node.text)) continue;
     const is = (field: string) => parent.childForFieldName(field)?.id === node.id;
     const binds = node.type.endsWith('_pattern') || /_pattern$|^infer_type$/.test(parent.type) || is('pattern') || is('parameter') || (is('name') && !parent.type.startsWith('jsx_')) || (parent.type === 'for_in_statement' && is('left'));
     (binds ? bound : used).add(node.text);
@@ -150,7 +152,12 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
   const bindings = new Map<string, Binding | null>();
   const scopes: Map<string, Binding | null>[] = [];
   const bind = (id: Node | null, binding: Binding | null) => {
-    if (id?.type !== 'identifier') return;
+    // What a pattern takes out of a value is followed no further. Its keys and default values bind nothing.
+    if (id?.type.endsWith('_pattern') && id.type !== 'shorthand_property_identifier_pattern') {
+      const part = id.childForFieldName('left') ?? id.childForFieldName('value');
+      for (const inner of part ? [part] : id.namedChildren) bind(inner, null);
+    }
+    if (id?.type !== 'identifier' && id?.type !== 'shorthand_property_identifier_pattern') return;
     const scope = scopes.at(-1)!;
     if (!scope.has(id.text)) scope.set(id.text, bindings.get(id.text) ?? null);
     bindings.set(id.text, binding);
@@ -201,12 +208,12 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
   const returns: (Binding | null)[] = [];
   const cursor = root.walk();
   let depth = 0;
-  const scoped = new Set(['program', 'statement_block', 'function_declaration', 'function_expression', 'arrow_function', 'method_definition', 'for_in_statement', 'function_type', 'constructor_type', 'function_signature', 'method_signature', 'abstract_method_signature', 'call_signature', 'construct_signature']);
+  const scoped = new Set(['program', 'statement_block', 'catch_clause', 'function_declaration', 'function_expression', 'generator_function_declaration', 'generator_function', 'arrow_function', 'method_definition', 'for_in_statement', 'function_type', 'constructor_type', 'function_signature', 'method_signature', 'abstract_method_signature', 'call_signature', 'construct_signature']);
   walk: for (;;) {
     const kind = cursor.nodeType;
     if (scoped.has(kind)) {
       scopes.push(new Map());
-      returns.push(/^(function|arrow|method)_/.test(kind) ? typeOf(cursor.currentNode.childForFieldName('return_type')) : (returns.at(-1) ?? null));
+      returns.push(/^(function|arrow|method|generator)_/.test(kind) ? typeOf(cursor.currentNode.childForFieldName('return_type')) : (returns.at(-1) ?? null));
     }
     if (kind === 'required_parameter' || kind === 'optional_parameter' || kind === 'variable_declarator') {
       const node = cursor.currentNode;
@@ -216,6 +223,8 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
       const inferred = params?.firstNamedChild?.id === node.id ? element(params.parent) : null;
       bind(node.childForFieldName('pattern') ?? node.childForFieldName('name'), binding ?? inferred);
       checked(node.childForFieldName('value'), binding);
+    } else if (kind === 'catch_clause') {
+      bind(cursor.currentNode.childForFieldName('parameter'), null);
     } else if (kind === 'return_statement') {
       checked(cursor.currentNode.firstNamedChild, returns.at(-1));
     } else if (kind === 'arrow_function') {
@@ -238,7 +247,8 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
       // How an imported function is used: what its signature is checked against (#85).
       const node = cursor.currentNode;
       const callee = node.childForFieldName('name') ?? node.childForFieldName('function');
-      const item = callee?.type === 'identifier' ? byName.get(callee.text) : null;
+      // At the top of the file `const { f } = require('./a')` is the import itself.
+      const item = callee?.type === 'identifier' && !scopes.slice(1).some((scope) => scope.has(callee.text)) ? byName.get(callee.text) : null;
       const args = node.childForFieldName('arguments');
       const given = (kind === 'call_expression' ? (args?.type === 'arguments' ? args.namedChildren : null) : node.childrenForFieldName('attribute'))?.filter((child) => child?.type !== 'comment');
       if (item && given && !given.some((child) => child?.type === 'jsx_expression' || child?.type === 'spread_element')) {

@@ -48,6 +48,8 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
   const info = emptyInfo();
   if (root.hasError) info.broken = true;
   const locals = new Map<string, string[]>();
+  /** Two functions have a `use` of their own for it. */
+  const unclear = new Set<string>();
   const seen = new Set<string>();
   /** What a path names: up to the first type in it, whose variants and functions answer for it. */
   const bring = (path: string[], local: string): string[] => {
@@ -76,7 +78,11 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
     const isPublic = !depth && named(node).some((child) => child.type === 'visibility_modifier');
     for (const { path, local } of usePaths(node.childForFieldName('argument'), [])) {
       const whole = bring(fromFile(path, depth), local);
-      if (local !== '*' && (whole.length > 1 || whole[0] !== local)) locals.set(local, whole);
+      // What a module inside brings is not for the code around it, which alone is followed.
+      if (local !== '*' && (whole.length > 1 || whole[0] !== local) && !(depth && check === 'imports')) {
+        if (locals.has(local) && locals.get(local)?.join() !== whole.join()) unclear.add(local);
+        locals.set(local, whole);
+      }
       if (whole.length > 1 && isPublic) info.reexports.push({ exported: local, imported: whole.at(-1) as string, from: whole.slice(0, -1).join('::') });
     }
   }
@@ -167,7 +173,7 @@ export function extractRust(root: Node, check?: 'imports' | 'exports'): FileInfo
   };
   items(root, '', 0, false);
   if (check === 'exports') exportsOf(root, info, locals);
-  if (check === 'imports') usesOf(root, info, locals);
+  if (check === 'imports') usesOf(root, info, locals, unclear);
   return info;
 }
 
@@ -227,7 +233,8 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
     if (type && (/^(struct|enum|union|impl)_item$/.test(node.type) && words.some((word) => !PLAIN.test(word)))) (info.open ??= []).push(type);
     attributes = [];
     if (node.type === 'foreign_mod_item') for (const item of named(node.childForFieldName('body'))) names.set(item.childForFieldName('name')?.text ?? '', null);
-    if (name && (ITEMS[node.type] || node.type === 'mod_item')) callable(node, name);
+    // shortcut: a macro that is gone is never told, since an exported one may be in any file of the crate; look for it there if one is missed.
+    if (name && (ITEMS[node.type] || node.type === 'mod_item') && node.type !== 'macro_definition') callable(node, name);
     const members = name && node.type === 'trait_item' ? membersOf(node) : null;
     if (name && members) {
       for (const { node: item, label } of members) callable(item, `${name}.${label.replace(/\(.*/s, '')}`);
@@ -246,11 +253,11 @@ function exportsOf(root: Node, info: FileInfo, locals: Map<string, string[]>): v
 }
 
 /** What the paths of a file name in a type (`Loan::new`, `Kind::Open`), the calls of what it imports, and the members of values whose type is written in the same function, or in the struct of `self`. */
-function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>): void {
+function usesOf(root: Node, info: FileInfo, locals: Map<string, string[]>, unclear: Set<string>): void {
   const found = new Map<string, ImportInfo>();
   const heirs: ImportInfo[] = [];
-  /** Declared here: no import, whatever its name. */
-  const own = new Set(info.symbols.map((symbol) => symbol.name.slice(symbol.name.lastIndexOf('.') + 1)));
+  /** Declared here: no import, whatever its name. Nor is one that `unclear` says is two. */
+  const own = new Set([...unclear, ...info.symbols.map((symbol) => symbol.name.slice(symbol.name.lastIndexOf('.') + 1))]);
   for (const node of root.descendantsOfType('type_parameter')) own.add(node?.childForFieldName('name')?.text ?? '');
   const use = (path: string[], member?: string, calls?: number): void => {
     const far = path.indexOf('>');
