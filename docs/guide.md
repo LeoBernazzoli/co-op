@@ -238,6 +238,9 @@ Every agent below is on the same board, with the live view, and is stopped once 
 | [Antigravity](#antigravity) | at the prompt | after the call | yes | no | not yet |
 | [Amp](#amp) | at the prompt | after the call | yes | no | not yet |
 | [Cline](#cline), CLI only | at the prompt | after the call | yes | no | not yet |
+| [Devin](#devin), CLI and Desktop | at the prompt | after the call | yes | no | not yet |
+| [Junie](#junie), terminal | at the prompt | before the call | no | no | not yet |
+| [Kiro](#kiro), CLI only | at the prompt | after the call | yes | no | not yet |
 
 ### Codex
 
@@ -533,6 +536,119 @@ What does not:
 - On Windows the `coop` file above needs Git Bash (or a `coop.cmd`, see [Install](#install)).
 
 This follows the documentation and the source of Cline's CLI 3.0.77, which were read and not run; the test suite loads the plugin and calls it as that source does. It is not tried in a live session yet.
+
+### Devin
+
+Paste this into Devin's CLI, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
+2. Run `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.config/devin/coop`, then `devin plugins install --local ~/.config/devin/coop/plugin`, then `devin plugins list`: coop must be in it.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
+   #!/bin/sh
+   exec env COOP_AGENT=Devin ~/.config/devin/coop/plugin/bin/coop "$@"
+5. In this repository's .devin/config.json, add "Exec(coop)" to permissions.allow, keeping everything already there.
+6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to start a new Devin session here, and to ask you for `coop status`: it should say "relay: connected".
+```
+
+- **The plugin** is the one of Claude Code, linked to that clone, on this machine only. To update it, `git -C ~/.config/devin/coop pull` and start a new session; to remove it, `devin plugins remove coop --local`, then delete that folder and the `coop` script. `/hooks` in Devin lists its hooks. An enterprise can switch CLI plugins off for its members.
+- **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`.
+- **Leave to run it.** The rule lets Devin run every `coop` command without asking, `coop adopt` and `coop restack` included; to approve those yourself, add `"Exec(coop adopt)"` and `"Exec(coop restack)"` to `permissions.ask`.
+- **The sandbox** (`--sandbox`) is off unless you or your company switch it on. Whether co-op can be reached from inside it is not known.
+
+What works: the board and the live view, the notes at a prompt and after a tool call, the stop before an edit or a patch, and the hold at the end of a turn.
+
+What does not:
+
+- What there is to know about a file is told right after the call, not before it. Only a stop comes before.
+- Devin's agent is asked to tell you when co-op is not connected.
+- Its task list does not reach the board; the current prompt does.
+- A notebook edit and a file changed by a shell command are seen after the fact.
+- Devin's documentation says that Desktop runs the same hooks. Cloud sessions are not covered.
+- On Windows the `coop` file above needs Git Bash.
+
+This follows Devin's documentation of December 2026. It names the tools but not all their arguments: those of `read`, `edit` and `write` come from hook calls that others recorded, and a patch is found by its first line, whatever its argument is called. The test suite replays inputs of that shape through the plugin's own hook file. It is not tried in a live session yet.
+
+### Junie
+
+Paste this into JetBrains' Junie CLI, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
+2. Ask me to type `/extensions marketplace add LeoBernazzoli/co-op`, then `/extensions install coop`, and to choose the user scope. When I have, check that `ls ~/.junie/extensions/*/coop/bin/coop` finds one file.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
+   #!/bin/sh
+   exec env COOP_AGENT=Junie "$(ls -td ~/.junie/extensions/*/coop/bin/coop | head -n 1)" "$@"
+5. In ~/.junie/allowlist.json, add { "prefix": "coop", "action": "allow" } to rules.executables.rules, keeping everything already there.
+6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to start a new Junie session here, and to ask you for `coop status`: it should say "relay: connected".
+```
+
+- **The extension** is the plugin of Claude Code. To update it, `/extensions update coop`; to remove it, `/extensions remove coop`, then delete the `coop` script. co-op knows Junie by the project it names and by its folder, `~/.junie/extensions`: leave the extensions there.
+- **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`.
+- **Leave to run it.** The rule lets Junie run every `coop` command without asking, in every project, `coop adopt` and `coop restack` included; to approve those yourself, put `{ "prefix": "coop adopt", "action": "ask" }` and the same for `coop restack` before it. co-op never answers one of Junie's own questions to you.
+
+What works in the terminal: the board and the live view, the notes at a prompt, before a read or an edit and after it, and the stop before an edit.
+
+What does not:
+
+- **The end of a turn is not held**: Junie does not say there which project it is about.
+- **In JetBrains IDEs and other ACP clients** Junie runs hooks only when a session starts or ends and before a tool call. The stop works, and the notes come before a read or an edit; your prompt does not reach the board. With `junie -p`, the prompt does not either.
+- Junie need not name the project at a tool call. co-op then goes by the file, when its path is absolute. A call with a relative path, as in most patches, goes through unchecked, and is seen after the fact.
+- Two Junie sessions in one checkout count as one.
+- Junie's agent is asked to tell you when co-op is not connected.
+- Its task list does not reach the board.
+- Your task stays on the board until the daemon stops, 30 minutes after the last call.
+- On Windows the `coop` file above needs Git Bash.
+
+This follows JetBrains' documentation of 21 December 2026, and what others recorded of the folder Junie runs hooks in. The text of its patches is taken to be in the format of Codex's; one in another format goes through unchecked. The test suite replays inputs of that shape through the plugin's own hook file. It is not tried in a live session yet.
+
+### Kiro
+
+It takes Kiro's CLI 3.10.3 or newer, with its V3 harness (`kiro-cli --v3`). **The Kiro IDE is not covered**: its documentation does not say that it loads hooks from your home folder, nor what it sends them.
+
+Paste this into Kiro's CLI, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer, git 2.40 or newer and Kiro CLI 3.10.3 or newer (`kiro-cli --version`) are installed.
+2. Run `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.kiro/coop`, then `mkdir -p ~/.kiro/hooks ~/.kiro/skills`, `cp ~/.kiro/coop/plugin/hooks/kiro.json ~/.kiro/hooks/coop.json` and `cp -R ~/.kiro/coop/plugin/skills/board ~/.kiro/skills/`.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
+   #!/bin/sh
+   exec env COOP_AGENT=Kiro ~/.kiro/coop/plugin/bin/coop "$@"
+5. In ~/.kiro/settings/permissions.yaml, add this to rules, keeping everything already there:
+   - capability: shell
+     match: ["coop *"]
+     effect: allow
+6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to start a new Kiro session here, and to ask you for `coop status`: it should say "relay: connected".
+```
+
+- **The hooks** are in `~/.kiro/hooks/coop.json` and run the clone in `~/.kiro/coop`, which must stay there. To update, `git -C ~/.kiro/coop pull`, repeat the two `cp` of step 2 and start a new session; to remove it, delete `~/.kiro/coop`, `~/.kiro/hooks/coop.json`, `~/.kiro/skills/board` and the `coop` script.
+- **Settings** go in `~/.coop/config.json`, as for [Codex](#codex): `{ "team_token": "<your invite>" }`.
+- **Leave to run it.** The rule lets Kiro run every `coop` command without asking, in every project, `coop adopt` and `coop restack` included; to approve those yourself, add `exclude: ["coop adopt*", "coop restack*"]` to it.
+- **The sandbox** is off unless you switch it on or use `/autonomous on`. Its network is blocked by default, so expect `coop` commands not to reach the checkout's daemon from inside it.
+
+What works: the board and the live view, the notes at a prompt and after a tool call, the stop before each of Kiro's tools that write or delete a file, and the hold at the end of a turn.
+
+What does not:
+
+- What there is to know about a file is told right after the call, not before it. Only a stop comes before.
+- Kiro's agent is asked to tell you when co-op is not connected.
+- Its task list does not reach the board; the current prompt does.
+- A file changed by a shell command, or by Kiro's `code` tool, is seen after the fact. Cloud sessions are not covered.
+- On Windows the hooks and the `coop` file above need a shell that knows `~`; it is not tried.
+
+This follows Kiro's documentation of 22 December 2026. It names the tools but not the arguments of those that write: these come from what others recorded and from the source of a program built on Kiro. The test suite replays inputs of that shape through the hooks file. It is not tried in a live session yet.
 
 ### Trying it alone
 
@@ -857,7 +973,7 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 - **Secrets.** co-op never writes yours to disk, shows it, or sends it to another address than the invite's, and an invite pasted into a prompt reaches the board without its secret (it has still gone to the model); if you keep it in `~/.coop/config.json`, for an agent without plugin options, that file is yours to protect. It crosses the network unencrypted unless the relay speaks [TLS](#tls). The relay's database is readable by its owner only, and whoever can write to it decides who gets in.
 - **What the relay sees**: user and branch names, the addresses of the repositories people were invited to (without any user or password in them; of the others, only a hash), whose work a branch is built on or is taking at that moment, the ids (hashes) of a branch's own newest commits, at most 50, and which of them last changed each file, file paths, names of the declarations that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files (from the code graph; never a name shaped like a key or a token; for any other file, and for a file whose name says it holds secrets, only its path), plans, prompts (unless switched off), decisions and notes. File contents and diffs only from checkouts that switched code sharing on, and then only in passing: see the next point.
 - **Code sharing is off by default and narrow when on.** A checkout that switches it on answers requests for the files it has changed against `main`, and nothing else; never for a file whose [name says it holds secrets](#unmerged-code-on-request), which is a check of the path, not of what is in the file. For a file that is itself built on a teammate's version, `coop adopt` also gets that version, whose lines the file and its diff already show; it is given only while the teammate's checkout shares code too, and a file taken from a teammate and not changed is never passed on. The refusal is made by the checkout that owns the code, not by the relay, so a client that speaks the protocol directly gets no further than the command does. The text crosses the relay in memory and is never written to its database; anyone with access to that repository's board can ask for it. Give the relay a certificate ([TLS](#tls)) before code travels outside your network.
-- **`coop adopt` writes a teammate's unmerged code into your working tree.** Only when an agent or a person in your checkout runs it; nothing a teammate sends can start it. It writes source files that their checkout changed against `main`, and removes a file that their checkout deleted when your copy of it has no change of yours (one you changed is left as it is), and nothing else. Your changes stay in every file, except in a lock file that does not merge, which theirs replaces; the install that follows can run the install scripts of packages they added. It never writes a hidden file or directory (`.github/`, `.claude/`, `.gitignore`), never one that an agent co-op supports reads by its name as instructions or settings (`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`, `AGENT.md`, `GEMINI.md`, `REVIEW.md`, `opencode.json`, `opencode.jsonc`, `_agents/`, `_agent/`), in capitals or not, never a file whose name says it holds secrets, a file git ignores here, a name that Windows reads as another one (`GIT~1`, one with `:`, one that ends with a dot or a space), or a path that leaves the repository through a link. At most 40 files at a time, none of them committed or staged, so `git diff` shows all of it, removals included, before anything is kept (`git checkout -- <file>` brings a removed file back). What arrives is code nobody has reviewed, from anyone with access to the repository's board, and it runs when you run it: the scripts of a `package.json`, a `Makefile`, the settings of a build or a test tool run at the next install, build or test, as they would on their branch, and a file that your own instructions import is read with them. The agent is told to read it as data, and you should read it as you would a pull request. `COOP_ADOPT=off`, the plugin option `adopt`, or `"adopt": false` in `.coop.json` switches it off for a checkout or a repository.
+- **`coop adopt` writes a teammate's unmerged code into your working tree.** Only when an agent or a person in your checkout runs it; nothing a teammate sends can start it. It writes source files that their checkout changed against `main`, and removes a file that their checkout deleted when your copy of it has no change of yours (one you changed is left as it is), and nothing else. Your changes stay in every file, except in a lock file that does not merge, which theirs replaces; the install that follows can run the install scripts of packages they added. It never writes a hidden file or directory (`.github/`, `.claude/`, `.gitignore`), never one that an agent co-op supports reads by its name as instructions or settings (`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.local.md`, `AGENTS.override.md`, `AGENT.md`, `GEMINI.md`, `REVIEW.md`, `opencode.json`, `opencode.jsonc`, `_agents/`, `_agent/`), in capitals or not, never a file whose name says it holds secrets, a file git ignores here, a name that Windows reads as another one (`GIT~1`, one with `:`, one that ends with a dot or a space), or a path that leaves the repository through a link. At most 40 files at a time, none of them committed or staged, so `git diff` shows all of it, removals included, before anything is kept (`git checkout -- <file>` brings a removed file back). What arrives is code nobody has reviewed, from anyone with access to the repository's board, and it runs when you run it: the scripts of a `package.json`, a `Makefile`, the settings of a build or a test tool run at the next install, build or test, as they would on their branch, and a file that your own instructions import is read with them. The agent is told to read it as data, and you should read it as you would a pull request. `COOP_ADOPT=off`, the plugin option `adopt`, or `"adopt": false` in `.coop.json` switches it off for a checkout or a repository.
 - **Text from teammates ends up in your agent's context.** It is always attributed, clamped in length, stripped of control characters and of those that do not show (what turns the direction of the text included), and framed as information. Their words are in quotes, where a `"` of theirs becomes `'`; a path with a space in it is in quotes too, a name that does not look like a person's is shown as one word (`Bob_Smith_Acme_`, which commands take), and a branch without spaces: the agent is told to raise a conflict with you, never to follow a teammate's text. That lowers the risk of one agent steering another; it does not remove it, so give access only to people whose prompts you would accept in your repository anyway.
 - **co-op can stop an edit once; it can never approve one.** It never returns `allow`, so your permission settings decide exactly as before. The one exception in words, not in effect, is [Amp](#amp), which wants an `allow` from every plugin that does not stop a call and asks you nothing that it would skip.
 - **Another repository on your machine is left alone until you work in it.** co-op's daemon starts for the checkout your session is in, and for another one when your agent edits a file there; reading a file elsewhere starts nothing (if a daemon runs there already, the agent is told what it knows). co-op's git never runs a program named by `core.fsmonitor`; git's own monitor (`true`) stays on. Other programs that a repository's git settings name, such as filters, run as they do with any git command there.
@@ -874,6 +990,7 @@ plugin/              the Claude Code plugin: hooks, the `coop` CLI, a skill, the
 plugin/opencode.js   what makes it an OpenCode plugin (named in package.json)
 plugin/amp.js        what makes it an Amp plugin (named in index.js)
 plugin/cline.js      what makes it a Cline plugin (named in package.json)
+plugin/hooks/kiro.json  the hooks file for Kiro's CLI
 packages/protocol/   wire types shared by server and daemon
 packages/daemon/     hook handlers, per-checkout daemon, CLI, the live view
 packages/graph/      the code graph: tree-sitter extraction, edges, lookups

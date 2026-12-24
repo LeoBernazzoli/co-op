@@ -36,7 +36,7 @@ import { isPlanFile } from './plan.ts';
 import { MERGE_RULE, ago, codeLines, nameList, personName, quoted, safeName, shellName, shellPath } from './policy.ts';
 import { INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import { findRepo, logPath, realPath, repoRelative, type Repo } from './repo.ts';
-import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDroid, fromOpenCode, toAntigravity, toCopilot, toCursor, toDroid, translate } from './translate.ts';
+import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDevin, fromDroid, fromJunie, fromKiro, fromOpenCode, toAntigravity, toCopilot, toCursor, toDevin, toDroid, toJunie, toKiro, translate } from './translate.ts';
 
 // Git gives its hooks variables that name one repository and index, for that command only: an agent, and a daemon, started from there go on after it.
 for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_PREFIX']) delete process.env[name];
@@ -101,7 +101,7 @@ and so is a name the root does not have.
 --help after any command prints this, and does nothing else.
 
 Used by the plugin (not by hand):
-  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp and Cline: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 
@@ -214,7 +214,10 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     const antigravity = 'conversationId' in sent;
     // Antigravity wants an answer even when there is nothing to say.
     if (antigravity) output = {};
-    const input = antigravity ? fromAntigravity(sent) : fromCursor(fromCopilot(fromOpenCode(fromAmp(fromCline(fromDroid(sent))))));
+    const kiro = eventFromArgv === 'kiro' ? fromKiro(sent) : undefined;
+    const junie = kiro ? undefined : fromJunie(sent);
+    const devin = kiro || junie ? undefined : fromDevin(sent);
+    const input = antigravity ? fromAntigravity(sent) : kiro ?? junie ?? devin ?? fromCursor(fromCopilot(fromOpenCode(fromAmp(fromCline(fromDroid(sent))))));
     if (!input) return;
     const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
@@ -238,12 +241,22 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     // daemon from each other at every compaction.
     const starting = input.hook_event_name === 'SessionStart' && input.source !== 'compact';
     const config = starting ? await resolveConfig(repo) : null;
-    // Cursor, Copilot, OpenCode, Droid, Antigravity, Amp and Cline get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
+    // Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro get no plugin options: without settings of its own such a session uses the daemon Claude Code started, if there is one.
     const settings = config && (config.token || !input.agent) ? settingsDigest(config) : undefined;
     const daemon = await ensureDaemon(repo, { start, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
     if (!daemon) return;
     const { output: answer } = await request<{ output: HookOutput | null }>(daemon, 'POST', '/hook', input, input.hook_event_name === 'Stop' ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
     if (antigravity) output = toAntigravity(sent, answer ?? {});
+    else if (kiro) {
+      const { stdout, stderr } = answer ? toKiro(answer) : {};
+      trace(sent, answer);
+      if (stdout) process.stdout.write(stdout);
+      if (stderr) {
+        process.stderr.write(stderr);
+        process.exitCode = 2;
+      }
+      return;
+    } else if (junie || devin) output = answer && (junie ? toJunie(answer) : toDevin(answer));
     else output = answer && (process.env.DROID_PLUGIN_ROOT ? toDroid(answer) : input.agent === 'cursor' ? toCursor(answer) : input.agent === 'copilot' ? toCopilot(answer) : answer);
     trace(sent, output);
   } catch (error) {

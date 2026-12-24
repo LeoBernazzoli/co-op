@@ -200,10 +200,10 @@ const GAVE_RECENTLY_MS = 60_000;
 const ADOPTED_CHECK_DEBOUNCE_MS = 600;
 /**
  * Never written into a working tree from another machine: hidden files and directories, and what the agents co-op
- * supports read as instructions or settings outside of those (Amp's `AGENT.md`, Codex's override, Claude Code's
+ * supports read as instructions or settings outside of those (Amp's `AGENT.md`, Codex's override, Devin's `AGENTS.local.md`, Claude Code's
  * `REVIEW.md`, Antigravity's folders, OpenCode's settings).
  */
-const NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS?\.md|AGENTS\.override\.md|GEMINI\.md|REVIEW\.md|_agents?|opencode\.jsonc?)(\/|$)/i;
+const NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS?(\.local)?\.md|AGENTS\.override\.md|GEMINI\.md|REVIEW\.md|_agents?|opencode\.jsonc?)(\/|$)/i;
 /** What Windows takes for another file than it says: a stream (`a:b`), a short name (`GIT~1`), a dot or a space at the end. */
 const OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 /** A branch name that is a commit instead: see `treeStatus`. */

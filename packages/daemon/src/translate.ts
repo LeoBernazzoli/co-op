@@ -1,6 +1,6 @@
 /**
  * Other coding agents' tool calls, turned into the calls the daemon knows, which are Claude Code's.
- * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot, OpenCode, Droid, Antigravity, Amp and Cline.
+ * Codex's `apply_patch`, one call that changes several files, and the inputs and answers of Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -225,6 +225,16 @@ function withInserted(input: HookInput, path: string, after: number, added: unkn
   }
 }
 
+/** A file's text with `added` at its end; `added` alone when there is no such file, which the call then makes. */
+function withAppended(path: string, added: unknown): string {
+  const text = String(added ?? '');
+  try {
+    return readFileSync(path, 'utf8') + text;
+  } catch {
+    return text;
+  }
+}
+
 /**
  * GitHub Copilot's hook input (@github/copilot 1.0.129): Claude Code's events and tool names, with the
  * arguments of Copilot's own tools, `view`, `create`, `edit`, `str_replace_editor` and `apply_patch`.
@@ -358,15 +368,7 @@ export function fromAntigravity(sent: HookInput): HookInput | null {
     if (name === 'read_file') return as('Read', { file_path: path });
     if (name === 'edit_file') return as('Edit', { file_path: path, old_string: args.Target, new_string: args.Replacement });
     if (name !== 'write_file') return { ...from, tool_name: name };
-    let content = args.Content;
-    if (args.Append === true && event === 'PreToolUse') {
-      try {
-        content = readFileSync(path, 'utf8') + String(content ?? '');
-      } catch {
-        // No such file: the call makes it.
-      }
-    }
-    return as('Write', { file_path: path, content });
+    return as('Write', { file_path: path, content: args.Append === true && event === 'PreToolUse' ? withAppended(path, args.Content) : args.Content });
   }
   // A subagent is part of the conversation that started it, whose prompt and end count.
   if (root !== own) return null;
@@ -387,6 +389,81 @@ export function toAntigravity(sent: HookInput, { hookSpecificOutput: said, decis
   if (event === 'PreInvocation') return { injectSteps: [{ systemMessage: { systemMessage: text } }] };
   // Without `result`, as in versions before App 2.38 and CLI 1.5.22, the note would take its place.
   return event === 'PostToolUse' && typeof result === 'string' ? { overwriteResult: [result, text].filter(Boolean).join('\n\n') } : {};
+}
+
+/** The patch among a call's arguments, whatever its name: Devin documents the tool, not the argument. */
+const patchIn = (call: Record<string, unknown>): unknown => Object.values(call).find((value) => typeof value === 'string' && value.trimStart().startsWith('*** Begin Patch'));
+
+/**
+ * Devin's hook input (docs.devin.ai/cli/extensibility/hooks, December 2026): Claude Code's events and arguments, with names of its own
+ * for the tools. It names the checkout in the environment, not in a `cwd`, which every other agent sends, save Cursor at times.
+ * Undefined for another agent's.
+ */
+export function fromDevin(input: HookInput): HookInput | undefined {
+  const cwd = process.env.DEVIN_PROJECT_DIR;
+  if (!cwd || input.cwd !== undefined || 'cursor_version' in input) return undefined;
+  // As for Droid: nothing reaches its agent before a call that goes through.
+  const from: HookInput = { ...input, cwd, agent: input.hook_event_name === 'PreToolUse' ? 'cursor' : 'copilot' };
+  if (input.tool_name === 'apply_patch') return { ...from, tool_input: { command: patchIn(input.tool_input ?? {}) } };
+  const tool = { read: 'Read', write: 'Write', edit: 'Edit' }[input.tool_name ?? ''];
+  return tool ? { ...from, tool_name: tool } : from;
+}
+
+/**
+ * JetBrains Junie's hook input (junie.jetbrains.com/docs/junie-cli-hooks.html, 21 December 2026): Claude Code's, told apart by
+ * `project_path`, or by the folder Junie keeps its extensions in, this one included. Undefined for another agent's.
+ */
+export function fromJunie(sent: HookInput): HookInput | undefined {
+  const input = sent as HookInput & Record<string, unknown>;
+  const named = typeof input.project_path === 'string';
+  if (!named && !/[\\/]\.junie[\\/]extensions[\\/]/.test(process.argv[1] ?? '')) return undefined;
+  const from: HookInput = {
+    ...input,
+    agent: 'copilot',
+    // Its `cwd` is ~/.junie. Without a project only an absolute path names a checkout.
+    cwd: named ? (input.project_path as string) : '/',
+    // shortcut: two Junie sessions in one checkout count as one, until its tool calls are documented to name theirs.
+    session_id: 'junie',
+  };
+  const call = (input.tool_input ?? {}) as Record<string, unknown>;
+  if (input.tool_name === 'apply_patch') return { ...from, tool_input: { command: patchIn(call) } };
+  return input.tool_name === 'open_entire_file' ? { ...from, tool_name: 'Read', tool_input: { file_path: call.path } } : from;
+}
+
+/** What the daemon answers, for Devin and Junie: Claude Code's fields, but a refusal as both document it. */
+export function toDevin(output: HookOutput): object {
+  const said = output.hookSpecificOutput;
+  return said?.permissionDecision === 'deny' ? { decision: 'block', reason: [said.permissionDecisionReason, said.additionalContext].filter(Boolean).join('\n') } : output;
+}
+
+/** For Junie, a note is a field of its own, except after a call. */
+export function toJunie(output: HookOutput): object {
+  const said = output.hookSpecificOutput;
+  return said?.permissionDecision === 'deny' || !said?.additionalContext || said.hookEventName === 'PostToolUse' ? toDevin(output) : { additionalContext: said.additionalContext };
+}
+
+/** The hook input of Kiro's CLI V3 (kiro.dev/docs/hooks, 22 December 2026), whose hooks file, plugin/hooks/kiro.json, says it is Kiro's. */
+export function fromKiro(input: HookInput): HookInput {
+  const before = input.hook_event_name === 'PreToolUse';
+  // As for Droid: nothing reaches its agent before a call that goes through.
+  const from: HookInput = { ...input, agent: before ? 'cursor' : 'copilot' };
+  const call = (input.tool_input ?? {}) as Record<string, unknown>;
+  const as = (tool: string, toolInput: HookInput['tool_input']): HookInput => ({ ...from, tool_name: tool, tool_input: toolInput });
+  if (input.tool_name === 'delete_file' && typeof call.targetFile === 'string') return as('Write', { file_path: call.targetFile, content: null });
+  const { path } = call;
+  if (typeof path !== 'string') return from;
+  if (input.tool_name === 'read_file') return as('Read', { file_path: path });
+  if (input.tool_name === 'fs_write') return as('Write', { file_path: path, content: call.text });
+  if (input.tool_name === 'fs_append') return as('Write', { file_path: path, content: before ? withAppended(resolve(String(input.cwd ?? ''), path), call.text) : undefined });
+  if (input.tool_name === 'str_replace') return as('Edit', { file_path: path, old_string: call.oldStr, new_string: call.newStr, replace_all: call.replace_all });
+  return from;
+}
+
+/** What the daemon answers, for Kiro: a refusal goes to stderr with exit code 2, a note at a prompt is plain text, the rest is Claude Code's. */
+export function toKiro(output: HookOutput): { stdout?: string; stderr?: string } {
+  const said = output.hookSpecificOutput;
+  if (said?.permissionDecision === 'deny') return { stderr: [said.permissionDecisionReason, said.additionalContext].filter(Boolean).join('\n') };
+  return { stdout: said?.hookEventName === 'UserPromptSubmit' ? said.additionalContext : JSON.stringify(output) };
 }
 
 /** What the daemon answers, in the fields Copilot documents. */

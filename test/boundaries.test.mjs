@@ -62,7 +62,7 @@ const ask = async (path, want = 'text') => {
 
 // First: a teammate who was given a file to build on is not built on for a while.
 test('coop adopt writes no file an agent reads as instructions or settings, however its name is spelled', async () => {
-  const instructions = ['CLAUDE.md', 'docs/claude.local.md', 'AGENTS.override.md', 'AGENT.md', 'AGENT\u017f.md', 'REVIEW.md', 'opencode.json', 'web/OpenCode.jsonc', '_agents/rules/x.md', '_agent/hooks.json', '.mcp.json'];
+  const instructions = ['CLAUDE.md', 'docs/claude.local.md', 'AGENTS.override.md', 'AGENTS.local.md', 'AGENT.md', 'AGENT\u017f.md', 'REVIEW.md', 'opencode.json', 'web/OpenCode.jsonc', '_agents/rules/x.md', '_agent/hooks.json', '.mcp.json'];
   const renamed = ['GIT~1/hooks/pre-commit', 'AGENTS~1.MD', 'CLAUDE.md:x', 'CLAUDE.md.', 'src/CLAUDE.md /x'];
   const fine = ['src/agents.ts', 'docs/opencode.md', 'src/_agents.ts', 'src/a~b.ts', 'app/[id]/page.tsx'];
   for (const path of [...instructions, ...renamed, ...fine]) theirs.set(path, 'x\n');
