@@ -297,7 +297,14 @@ export function gateEdit(
     }
     /** The stop speaks of `named`; the others it counts as told are on the file too. */
     const also = (named: Hit[]): string =>
-      shown.filter((hit) => !named.includes(hit)).map((hit) => `\nAlso changing this file: ${describe(hit, now, session, true)}.`).join('') + (more ? `\nAlso changing this file: ${more} more teammates.` : '');
+      shown
+        .filter((hit) => !named.includes(hit))
+        .map((hit) => {
+          const see = seeTheirs(path, targets, hit);
+          const clash = measured.includes(hit) ? ` This edit does not merge with their version either${see ? `: ${see} --diff` : ''}.` : '';
+          return `\nAlso changing this file: ${describe(hit, now, session, true)}.${clash}`;
+        })
+        .join('') + (more ? `\nAlso changing this file: ${more} more teammates.` : '');
     const gone = measured.find((hit) => forecast(hit)?.gone);
     if (gone) {
       const { peer } = gone;
@@ -964,8 +971,9 @@ export function noteTrial(
    * `adopt`: whether this checkout can build on their work (`first`: say how; `again`: it was said).
    * `after`: their branch is built on this one, so a file deleted here is theirs to settle.
    * `manifests`, for a lock file: what they changed of the files it is written from.
+   * `between`: whose version this file is built on, when the conflict is between that one and theirs.
    */
-  { movedTo = null, adopt = 'no', after = false, manifests = [] }: { movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; after?: boolean; manifests?: string[] } = {},
+  { movedTo = null, adopt = 'no', after = false, manifests = [], between }: { between?: string; movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; after?: boolean; manifests?: string[] } = {},
 ): string | undefined {
   const count = trialCount(report);
   const { path, user } = report;
@@ -995,6 +1003,13 @@ export function noteTrial(
     return names && lines ? `${names} (your ${lines})` : names || (lines ? `your ${lines}` : 'a place that could not be told');
   });
   const more = report.conflicts.length > where.length ? `, and ${report.conflicts.length - where.length} more` : '';
+  if (between !== undefined) {
+    return (
+      `coop: ${between}'s version of ${path}, which yours is built on, does not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
+      `That is between their two branches, not your change: leave those lines as ${between} wrote them, since copying ${user}'s would undo ${between}'s work, and say in your final answer that the two conflict there. ` +
+      `Both sides of each conflict: coop merge-check ${shellPath(path)}`
+    );
+  }
   return (
     `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
     `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. ` +
