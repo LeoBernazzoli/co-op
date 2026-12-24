@@ -313,7 +313,7 @@ test('files that lack the same names are listed in one sentence, and the owner i
 
 test('several files that moved after they were taken: one command, of those that still merge (#218)', () => {
   const file = (path, merges = true) => ({ path, merges });
-  assert.equal(noteMoved('bob', 'bob:x', [file('b.ts'), file('a (1).ts')]), "coop: bob changed 2 files after you built on them. They still merge with yours. To build on their latest version, merged with what you changed since: coop adopt 'a (1).ts' b.ts --from bob:x");
+  assert.equal(noteMoved('bob', 'bob:x', [file('b.ts'), file('a (1).ts')]), `coop: bob changed 2 files after you built on them. They still merge with yours. To build on their latest version, merged with what you changed since: coop adopt ${shellPath('a (1).ts')} b.ts --from bob:x`);
   assert.equal(
     noteMoved('bob', 'bob', [file('b.ts'), file('a.ts', false), file('c.ts')]),
     'coop: bob changed 3 files after you built on them. 2 still merge with yours. To build on their latest version, merged with what you changed since: coop adopt b.ts c.ts --from bob. ' +
@@ -407,9 +407,25 @@ test('what is copied carries the licences of the packages in it', () => {
 });
 
 test('a name in a suggested command reaches it as it is', { skip: process.platform === 'win32' && 'needs sh' }, () => {
-  for (const name of ['maya', 'Jane Doe', "Conor O'Brien", '$(x)', '`x`', 'maya:feat/a-1', "Conor O'Brien:feat/$x"]) {
+  for (const name of ['maya', 'Jane Doe', "Conor O'Brien", 'Conor O\u2019Brien', '$(x)', '`x`', 'Q&A 100%', 'maya:feat/a-1', "Conor O'Brien:feat/x"]) {
     assert.equal(execFileSync('/bin/sh', ['-c', `printf %s ${shellName(name)}`], { encoding: 'utf8' }), name);
     assert.equal(execFileSync('/bin/sh', ['-c', `printf %s ${shellPath(name)}`], { encoding: 'utf8' }), name);
   }
   assert.equal(shellName('maya:feat/a-1'), 'maya:feat/a-1');
+});
+
+test('a path that no quotes make the same word in every shell is not written into a command', (t) => {
+  const { platform } = process;
+  const on = (value) => Object.defineProperty(process, 'platform', { ...Object.getOwnPropertyDescriptor(process, 'platform'), value });
+  t.after(() => on(platform));
+  on('darwin');
+  for (const path of ["it's $x.ts", 'it\u2019s `x`.ts', `it's "x".ts`]) assert.equal(shellPath(path), '<file>');
+  assert.equal(shellPath('docs/Q&A.md'), "'docs/Q&A.md'");
+  on('win32');
+  for (const path of ['docs/Q&A.md', 'a|b.md', '100%.md', 'a^b.md', 'a"b.md', 'a\\b.md', '-a&b.md#c']) assert.equal(shellPath(path), '<file>');
+  assert.equal(shellPath('app/[id]/(group)/page.tsx'), '"app/[id]/(group)/page.tsx"', 'to cmd.exe a single quote is no quote');
+  assert.equal(shellPath('docs/My File.md'), '"docs/My File.md"');
+  assert.equal(shellPath('routes/$id.tsx'), "'routes/$id.tsx'");
+  assert.equal(shellPath("docs/Don't.md"), `"docs/Don't.md"`);
+  assert.match(noteMoved('bob', 'bob', ['Q&A.md', 'b.ts'].map((path) => ({ path, merges: true }))), /They still merge with yours \(Q&A\.md, b\.ts\)\. .* coop adopt <file> b\.ts --from bob$/);
 });

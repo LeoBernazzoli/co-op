@@ -1,11 +1,12 @@
 // What a checkout that does not share its code tells the team, end to end
 // without Claude: paths and the names of what changed, never a line of a file.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
-import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'privacy-token';
 const SECRETS = /hunter2|not-a-real-key-123|sk_live_LEAKDOC1|ghp_LEAKDOC2|STRIPE_LIVE_KEY_ROTATED|loadSecrets|AKIAIOSFODNN7EXAMPLE/;
@@ -150,4 +151,162 @@ test('a prompt goes to nobody once sharing prompts is off, in the environment or
       return shown === '' && !/loud prompt/.test(stored());
     }, { what: `the shared prompt to leave the board: ${place}` });
   }
+});
+
+test('a session that uses the daemon it finds switches off what the settings files say by then, and switches nothing on', async () => {
+  const home = mkdtempSync(join(world.dir, 'home-'));
+  mkdirSync(join(home, '.coop'));
+  const own = (settings) => writeFileSync(join(home, '.coop', 'config.json'), typeof settings === 'string' ? settings : JSON.stringify(settings));
+  const loud = { server_url: relay.url, share_code: true };
+  const env = { HOME: home, USERPROFILE: home };
+  // Claude Code has the relay in its plugin options; Cursor has none of its own.
+  const claude = developer('alice', alice.clone, { url: '' }, '', { ...env, CLAUDE_PLUGIN_OPTION_SERVER_URL: relay.url, CLAUDE_PLUGIN_OPTION_TEAM_TOKEN: TOKEN });
+  const cursor = (event, session, { more, ...fields } = {}) =>
+    developer('alice', alice.clone, { url: '' }, '', { ...env, ...more }).hook(event, { session, extra: { cursor_version: '3.13.25', workspace_roots: [alice.clone], ...fields } });
+  const memory = join(alice.clone, '.git', 'coop', 'memory.json');
+  const pid = () => JSON.parse(readFileSync(join(alice.clone, '.git', 'coop', 'daemon.json'), 'utf8')).pid;
+  const status = async () => (await claude.coop('status')).stdout;
+  const shown = async () => {
+    const board = await bob.who();
+    const peer = board.peers.find((one) => one.user === 'alice' && one.online);
+    return peer && { what: peer.what, code: peer.code === true, planned: peer.lights.length, plans: board.plans.length };
+  };
+  const becomes = (wanted, what) => waitFor(async () => JSON.stringify(await shown()) === JSON.stringify(wanted), { what }).catch(async (error) => assert.deepEqual(await shown(), wanted, error.message));
+  /** What the relay gives to someone who connects only now. */
+  const kept = () => {
+    const db = new DatabaseSync(join(world.dir, 'relay.db'), { readOnly: true });
+    const rows = JSON.stringify([db.prepare('SELECT * FROM presence').all(), db.prepare('SELECT * FROM plan').all()]);
+    db.close();
+    return rows;
+  };
+  /** Looked at once a note has come that was sent after anything else would have been, on the same link. */
+  const stays = async (wanted, note) => {
+    assert.equal((await claude.coop('msg', 'send', 'bob', note)).code, 0);
+    await waitFor(async () => (await bob.who()).notes.some((one) => one.text === note), { what: `alice's note: ${note}` });
+    await becomes(wanted, note);
+    assert.doesNotMatch(kept(), /quiet/);
+  };
+  /** A new Claude Code session, with everything shared. */
+  const open = async (session) => {
+    own(loud);
+    await claude.hook('SessionStart', { session });
+    await claude.hook('UserPromptSubmit', { session, prompt: `the prompt of ${session}` });
+    await claude.hook('PreToolUse', { session, tool: 'ExitPlanMode', toolInput: { plan: `# The plan of ${session}\nchange src/db.py` } });
+    await becomes({ what: `the prompt of ${session}`, code: true, planned: 1, plans: 1 }, `everything of ${session} on the board`);
+    return pid();
+  };
+  const nothing = { what: '', code: false, planned: 0, plans: 0 };
+
+  const daemon = await open('open-1');
+  own({ share_prompt: false, share_plan: false, share_code: false, adopt: false });
+  await cursor('sessionStart', 'cursor-1', { source: 'compact' });
+  assert.equal((await shown()).code, true, 'a compaction is no start');
+  await cursor('sessionStart', 'cursor-1');
+  await becomes(nothing, 'what was shared to be taken back');
+  assert.doesNotMatch(readFileSync(memory, 'utf8'), /open-1/, 'nor is it kept for the next daemon');
+  await cursor('beforeSubmitPrompt', 'cursor-1', { prompt: 'a quiet prompt' });
+  await claude.hook('UserPromptSubmit', { session: 'open-1', prompt: 'a quiet prompt too' });
+  await claude.hook('PostToolUse', { session: 'open-1', tool: 'TodoWrite', toolInput: { todos: [{ content: 'a quiet task', status: 'pending' }] } });
+  assert.match((await claude.coop('adopt', 'src/db.py', '--from', 'bob')).stderr, /switched off for this checkout/);
+  // On again in the file: a session without a relay of its own does not apply that.
+  own(loud);
+  await cursor('sessionStart', 'cursor-2');
+  await stays(nothing, 'after the quiet prompts');
+  assert.equal(pid(), daemon, 'the same daemon all along');
+  assert.match(await status(), /^setting: switched off by a settings file.*: share_prompt, share_plan, share_code, adopt\. .*correct the file, run coop stop, then start a new session/m);
+  assert.doesNotMatch(kept(), /The plan of|the prompt of/);
+  // The next daemon shares, and not what was written meanwhile, nor what was saved before.
+  await claude.hook('SessionStart', { session: 'open-2' });
+  assert.notEqual(pid(), daemon);
+  await stays({ ...nothing, code: true }, 'after the file was corrected');
+  assert.doesNotMatch(kept(), /The plan of|the prompt of/);
+  assert.doesNotMatch(await status(), /^setting:/m);
+
+  // Its first prompt counts as its start, for an agent that does not say when that is.
+  await open('open-3');
+  own('{ "share_prompt": false, }');
+  await cursor('beforeSubmitPrompt', 'cursor-3', { prompt: 'a quiet prompt' });
+  await becomes(nothing, 'a file that is not valid to switch off what it may hold');
+  assert.match(await status(), /^setting: NOT applied: .*config\.json is not valid JSON/m);
+
+  // The environment of the daemon counts before the files.
+  own(loud);
+  await developer('alice', alice.clone, relay, TOKEN, { ...env, COOP_SHARE_PROMPT: 'true' }).hook('SessionStart', { session: 'set' });
+  own({ share_prompt: false, share_plan: false });
+  await cursor('sessionStart', 'cursor-4');
+  await cursor('beforeSubmitPrompt', 'cursor-4', { prompt: 'a shared prompt' });
+  await becomes({ ...nothing, what: 'a shared prompt' }, 'only the plan and the code to be off');
+
+  // A session that keeps its prompts home, beside a daemon that shares them.
+  await open('open-4');
+  await cursor('beforeSubmitPrompt', 'cursor-5', { prompt: 'a quiet prompt', more: { COOP_SHARE_PROMPT: 'false' } });
+  const all = { what: 'the prompt of open-4', code: true, planned: 1, plans: 1 };
+  await stays(all, 'after the prompt kept home');
+
+  // What this version saved is taken up again; what 1.4.1 saved, by other rules, is not.
+  const restart = async (change) => {
+    await claude.stop();
+    const saved = JSON.parse(readFileSync(memory, 'utf8'));
+    change(saved);
+    writeFileSync(memory, JSON.stringify(saved));
+    await claude.hook('SessionStart', { session: 'after' });
+  };
+  await restart(() => {});
+  await stays(all, 'after a restart');
+  await restart((saved) => delete saved.shared);
+  await stays({ ...nothing, code: true }, 'after the update');
+
+  // A daemon that starts with sharing off drops what the last one saved.
+  await open('open-5');
+  assert.match(readFileSync(memory, 'utf8'), /The plan of open-5/);
+  own({ share_prompt: false, share_plan: false });
+  await claude.hook('SessionStart', { session: 'open-6' });
+  assert.doesNotMatch(readFileSync(memory, 'utf8'), /open-5/);
+});
+
+test('the hook of a session that keeps its prompts home does not send them, whatever the agent', async (t) => {
+  const cwd = join(world.dir, 'hooked');
+  await git(world.dir, 'init', '--quiet', cwd);
+  let got;
+  const build = (await run(process.execPath, [COOP, 'version'])).stdout.trim().split(/\s/)[0];
+  const daemon = createServer(async (req, res) => {
+    const body = Buffer.concat(await req.toArray()).toString('utf8');
+    if (req.url === '/hook') got = body;
+    res.end(JSON.stringify(req.url === '/ping' ? { ok: true, build, settings: 'any', origin: 'start' } : { output: null }));
+  });
+  await new Promise((done) => daemon.listen(0, '127.0.0.1', done));
+  t.after(() => daemon.close());
+  mkdirSync(join(cwd, '.git', 'coop'), { recursive: true });
+  writeFileSync(join(cwd, '.git', 'coop', 'daemon.json'), JSON.stringify({ pid: process.pid, port: daemon.address().port, secret: 'x', build }));
+
+  const usual = (prompt) => ({ hook_event_name: 'UserPromptSubmit', session_id: 's', cwd, prompt });
+  const agents = {
+    'Claude Code': { sent: usual },
+    Cursor: { sent: (prompt) => ({ hook_event_name: 'beforeSubmitPrompt', session_id: 's', cursor_version: '3.13.25', workspace_roots: [cwd], prompt }) },
+    Copilot: { sent: usual, env: { COPILOT_PLUGIN_ROOT: cwd } },
+    Droid: { sent: usual, env: { DROID_PLUGIN_ROOT: cwd } },
+    OpenCode: { sent: (prompt) => ({ ...usual(prompt), agent: 'opencode' }) },
+    Amp: { sent: (prompt) => ({ ...usual(prompt), agent: 'amp' }) },
+    Cline: { sent: (prompt) => ({ ...usual(prompt), agent: 'cline' }) },
+    Antigravity: { sent: (prompt) => ({ hookEventName: 'PreInvocation', conversationId: 's', workspacePaths: [cwd], invocationNum: 0, lastUserInput: prompt }) },
+    Devin: { sent: (prompt) => ({ ...usual(prompt), cwd: undefined }), env: { DEVIN_PROJECT_DIR: cwd } },
+    Junie: { sent: (prompt) => ({ ...usual(prompt), project_path: cwd }) },
+    Kiro: { sent: usual, arg: 'kiro' },
+  };
+  /** What reaches the daemon of a prompt. */
+  const arrives = async ({ sent, env, arg = 'UserPromptSubmit' }, prompt, more) => {
+    got = undefined;
+    const { stderr } = await run(process.execPath, [COOP, 'hook', arg], { cwd, env: { ...env, ...more }, input: JSON.stringify(sent(prompt)) });
+    assert.ok(got, stderr);
+    if (more) assert.doesNotMatch(got, /words/);
+    return JSON.parse(got).prompt;
+  };
+  for (const [name, agent] of Object.entries(agents)) {
+    assert.equal(await arrives(agent, 'my words'), 'my words', name);
+    assert.equal(await arrives(agent, 'my words', { COOP_SHARE_PROMPT: 'false' }), '', `${name}: only that the user spoke`);
+  }
+  const claude = agents['Claude Code'];
+  assert.equal(await arrives(claude, 'my words', { CLAUDE_PLUGIN_OPTION_SHARE_PROMPT: 'false' }), '');
+  // Not the user's: the turn is still the same one.
+  for (const prompt of ['coop: before you finish, words', '<task-notification>words</task-notification>']) assert.equal(await arrives(claude, prompt, { COOP_SHARE_PROMPT: 'false' }), undefined);
 });

@@ -61,6 +61,9 @@ function parseSettings(text: string): Record<string, unknown> | null {
 const enabled = (value: string | undefined) => !['false', '0', 'no', 'off'].includes((value ?? 'true').toLowerCase());
 const asked = (value: string | undefined) => ['true', '1', 'yes', 'on'].includes((value ?? '').toLowerCase());
 
+/** Whether this process's own environment, or a plugin option in it, keeps the prompts of its session home. */
+export const keepsPrompt = (): boolean => !enabled(env('COOP_SHARE_PROMPT') ?? option('share_prompt'));
+
 /** Whether the project's main asks for code sharing: a branch or a pull request alone does not. */
 async function sharedOnMain(root: string): Promise<boolean> {
   try {

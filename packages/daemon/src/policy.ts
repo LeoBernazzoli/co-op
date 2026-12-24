@@ -24,8 +24,8 @@ const PERSON = new RegExp(`^(?:${WORD}(?: ${WORD})?|${CAPITALISED}(?: ${CAPITALI
 /** A teammate's name, which goes into co-op's own sentences and commands: one that is not a word or two, or up to four with capitals, becomes one word, and none reads as an option. */
 export const personName = (name: string): string => (PERSON.test(name) ? name : name.replace(/[^\p{L}\p{M}\p{N}_.@+'’-]+/gu, '_')).replace(/^-+/, '_');
 
-/** A teammate's branch: spaces, which git allows in no branch, and what could end a quote or a parenthesis become a dash, so that it reads as one word. */
-export const branchName = (branch: string): string => branch.replace(/[\s~^:?*[\\"`<>()\u201c-\u201f\uff02]+/g, '-');
+/** A teammate's branch, which goes into co-op's own sentences and commands: only letters, digits and signs that mean nothing in a sentence or to a shell; the rest becomes a dash. */
+export const branchName = (branch: string): string => branch.replace(/[^\p{L}\p{M}\p{N}_./@+#-]+/gu, '-');
 
 /** A light counts as "someone is on it right now" when it was modified this recently by an online peer. */
 export const ACTIVE_WINDOW_MS = 15 * 60_000;
@@ -114,10 +114,17 @@ export function ago(ms: number): string {
   return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`;
 }
 
-const shellQuoted = (word: string, plain: RegExp): string => (plain.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`);
+/** `word` written so that every shell an agent may use reads that same word; null when no quotes do that in all of them. */
+const shellQuoted = (word: string, plain: RegExp): string | null => {
+  if (plain.test(word)) return word;
+  if (process.platform === 'win32' && /["&|<>^%\\]/.test(word)) return null;
+  const double = /["$`\\!\u201c-\u201f]/.test(word) ? null : `"${word}"`;
+  // To cmd.exe single quotes are no quotes. shortcut: on Windows a word with a $, a backtick or a ! still gets them, for PowerShell and Git Bash; make it null once an agent is seen to use cmd.exe.
+  return /['\u2018-\u201b]/.test(word) || (process.platform === 'win32' && double) ? double : `'${word}'`;
+};
 
 /** A user name, or `user:branch`, as a shell argument for the commands suggested to the agent. */
-export const shellName = (user: string): string => shellQuoted(user, /^[A-Za-z0-9_.@:/-]+$/);
+export const shellName = (user: string): string => shellQuoted(user, /^[A-Za-z0-9_.:/-][A-Za-z0-9_.@:/-]*$/) ?? '<name>';
 
 /** What `--from` takes for that teammate's checkout: the name alone, unless it names another one too. */
 export const fromName = (peer: { user: string; as?: string }): string => peer.as ?? peer.user;
@@ -211,8 +218,8 @@ function who(peer: Presence, light: Light, now: number): string {
   return `${peer.user} (branch ${peer.branch || 'unknown'}${when}${peer.online ? '' : ', offline now'})`;
 }
 
-/** A file path as a shell argument for the commands suggested to the agent; `./-x` for one that would read as an option. */
-export const shellPath = (path: string): string => shellQuoted(path.replace(/^-/, './-'), /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+#-]*$/);
+/** A file path as a shell argument for the commands suggested to the agent; `./-x` for one that would read as an option, `<file>` for one that cannot be written so that every shell reads it. */
+export const shellPath = (path: string): string => shellQuoted(path.replace(/^-/, './-'), /^[A-Za-z0-9_./+-][A-Za-z0-9_./@+#-]*$/) ?? '<file>';
 
 /** The command that shows what `hit`'s owner has there, when their checkout answers such requests. */
 function seeTheirs(path: string, targets: string[] | null, hit: Hit): string | null {
@@ -1074,7 +1081,7 @@ export function noteMoved(user: string, from: string, files: { path: string; mer
   return (
     `coop: ${user} changed ${files.length} files after you built on them.` +
     (fit?.length
-      ? ` ${clash?.length ? `${fit.length} still merge${fit.length === 1 ? 's' : ''}` : 'They still merge'} with yours. To build on their latest version, merged with what you changed since: coop adopt ${names(fit, shellPath, ' ')} --from ${shellName(from)}${more(fit)}`
+      ? ` ${clash?.length ? `${fit.length} still merge${fit.length === 1 ? 's' : ''}` : 'They still merge'} with yours${fit.some((path) => shellPath(path) === '<file>') ? ` (${names(fit, safeName, ', ')})` : ''}. To build on their latest version, merged with what you changed since: coop adopt ${names(fit, shellPath, ' ')} --from ${shellName(from)}${more(fit)}`
       : '') +
     (clash?.length
       ? `${fit?.length ? '. ' : ' '}No longer merging with yours: ${names(clash, safeName, ', ')}${more(clash)}. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from ${shellName(from)}`

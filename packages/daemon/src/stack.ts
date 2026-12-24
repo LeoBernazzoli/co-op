@@ -21,7 +21,7 @@ import { LIMITS, isSnapshotHash, type Light } from '@coop/protocol';
 import { writeBatch, type FileWrite } from './file-batch.ts';
 import { cameFrom, commitWithFiles, resolveCommit, setRef } from './git.ts';
 import { mergeFile } from './merge.ts';
-import { personName } from './policy.ts';
+import { branchName, personName } from './policy.ts';
 import { stateDir, type Repo } from './repo.ts';
 
 /** The name of an exact text: what both sides quote to say "this version". */
@@ -169,7 +169,7 @@ export class Stack {
               added: r.added === true,
               fork: typeof r.fork === 'string' ? r.fork : '',
               under: hashes(r.under),
-              branch: typeof r.branch === 'string' ? r.branch : '',
+              branch: branchName(typeof r.branch === 'string' ? r.branch : ''),
               before: read(r.before),
               was: isSnapshotHash(r.was) ? r.was : '',
               mark: typeof r.mark === 'string' ? r.mark : null,
@@ -178,7 +178,7 @@ export class Stack {
           });
         const readServed = (value: unknown): Served[] => (Array.isArray(value) ? value : []).flatMap((item) => {
           const r = entry(item);
-          return r && typeof r.to === 'string' ? [{ path: r.path as string, hash: r.hash as string, to: r.to, user: personName(r.user as string), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, branch: typeof r.branch === 'string' ? r.branch : '', under: hashes(r.under), fork: typeof r.fork === 'string' ? r.fork : '' }] : [];
+          return r && typeof r.to === 'string' ? [{ path: r.path as string, hash: r.hash as string, to: r.to, user: personName(r.user as string), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, branch: branchName(typeof r.branch === 'string' ? r.branch : ''), under: hashes(r.under), fork: typeof r.fork === 'string' ? r.fork : '' }] : [];
         });
         const adopted = read(raw.adopted);
         const served = readServed(raw.served);

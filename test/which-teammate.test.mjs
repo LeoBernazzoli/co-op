@@ -39,8 +39,10 @@ const posix = { skip: process.platform === 'win32' && 'needs sh' };
 
 test('of one person with two checkouts, commands and messages name the branch, and a name alone is never a guess', posix, async (t) => {
   const { maya1, maya2, bob } = await setup(t, { maya1: 'maya', maya2: 'maya', bob: 'bob' });
-  const LONG = `feat/${'long-'.repeat(20)}name`;
-  await git(maya2.clone, 'checkout', '-q', '-b', LONG);
+  const GIVEN = `feat/${'long-'.repeat(20)}q&a`;
+  // As it is shown, and written into commands.
+  const LONG = GIVEN.replace('&', '-');
+  await git(maya2.clone, 'checkout', '-q', '-b', GIVEN);
   for (const dev of [maya1, maya2, bob]) await dev.hook('SessionStart');
   await board(bob, 2);
   await change(maya1, 'src/other.ts', '1', '2');
@@ -64,6 +66,7 @@ test('of one person with two checkouts, commands and messages name the branch, a
   assert.ok((await bob.coop('show', CART)).stderr.includes(which), 'nor when no name is given');
   assert.equal(readFileSync(join(bob.clone, CART), 'utf8'), FILES[CART]);
   assert.match((await bob.coop('show', CART, '--from', 'Maya:feat/maya1')).stdout, /five\(1\)/);
+  for (const branch of [GIVEN, LONG]) assert.match((await bob.coop('show', CART, '--from', `maya:${branch}`)).stdout, /one\(2\)/, branch);
 
   await change(bob, CART, 'one()', 'one(7)');
   const check = (await bob.coop('merge-check')).stdout;

@@ -297,6 +297,8 @@ export interface BoardReport {
   relayProblem: string | null;
   /** What is written in a settings file and does not count, and why. */
   notApplied: string | null;
+  /** What the settings files switched off since this daemon began, by its key in them. */
+  switchedOff: string[];
   /** The version of the relay last connected to, as `1.4.1`; null when it did not say one. */
   relayVersion: string | null;
   /** Server clock now, to turn timestamps into "N min ago". */
@@ -651,7 +653,7 @@ function readBody(req: IncomingMessage): Promise<string> {
  * tagged block as the "prompt" (`<task-notification>` when a background command
  * ends). Those are not the user's words and must not be shared as their task.
  */
-const isSystemPrompt = (prompt: string): boolean => /^\s*<[a-z]+(-[a-z]+)+>/.test(prompt);
+export const isSystemPrompt = (prompt: string): boolean => /^\s*<[a-z]+(-[a-z]+)+>/.test(prompt);
 
 function isAlive(pid: number | undefined): boolean {
   try {
@@ -826,15 +828,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /**
    * The plan and each session's task are kept in the checkout's git directory, so
    * that a daemon started again in the middle of someone's work does not publish
-   * "no plan" over a plan that still holds.
+   * "no plan" over a plan that still holds. Only while they are shared: the next
+   * daemon can have other settings.
    */
   const memoryPath = join(stateDir(repo), 'memory.json');
   const remember = (): void => {
+    // Saved once the settings are read.
+    if (!config) return;
+    const { sharePrompt, sharePlan } = config;
     try {
       const saved = {
         root: place,
-        plan: ownPlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
-        sessions: [...sessions].filter(([, s]) => s.prompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
+        shared: true,
+        plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
+        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
       };
       writeFileSync(memoryPath, JSON.stringify(saved), { mode: 0o600 });
     } catch (error) {
@@ -844,9 +851,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const recall = (): void => {
     try {
       if (Date.now() - statSync(memoryPath).mtimeMs > REMEMBER_MS) return;
-      const saved = JSON.parse(readFileSync(memoryPath, 'utf8')) as { root?: unknown; plan?: Record<string, unknown> | null; sessions?: Record<string, unknown>[] };
-      // Copied along with the folder: the plan and the tasks are another checkout's.
-      if (saved.root !== undefined && saved.root !== place) return;
+      const saved = JSON.parse(readFileSync(memoryPath, 'utf8')) as { root?: unknown; shared?: unknown; plan?: Record<string, unknown> | null; sessions?: Record<string, unknown>[] };
+      // Copied along with the folder: the plan and the tasks are another checkout's. Without `shared`, 1.4.1 or earlier wrote it, by other rules.
+      if (saved.root !== place || !saved.shared) return;
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== 'string' || typeof item.prompt !== 'string') continue;
         sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, tasks: new Map(), holds: 0 });
@@ -928,6 +935,29 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const body = JSON.stringify(update);
     if (body === lastPlanPublished) return;
     if (relay.send({ t: 'plan', ...update, version: ++planVersion })) lastPlanPublished = body;
+  };
+
+  const switchedOff: string[] = [];
+  /** A session starts that uses the daemon it finds, settings and all: what the settings files switch off by now is off. Only a new daemon switches it on again. */
+  const readAgain = async (): Promise<void> => {
+    // Still being read for the first time.
+    if (!config) return;
+    const now = await resolveConfig(repo);
+    const before = switchedOff.length;
+    for (const [name, key] of [['sharePrompt', 'share_prompt'], ['sharePlan', 'share_plan'], ['shareCode', 'share_code'], ['adopt', 'adopt']] as const) {
+      if (!config[name] || now[name]) continue;
+      config[name] = false;
+      switchedOff.push(key);
+    }
+    config.notApplied = now.notApplied;
+    settings = settingsDigest(config);
+    if (switchedOff.length === before) return;
+    log(`switched off by the settings files: ${switchedOff.slice(before).join(', ')}`);
+    remember();
+    // Takes back what the relay has; the scan, the planned changes among the lights.
+    publish();
+    publishPlan();
+    void rescan();
   };
 
   // ---- lights: what differs from main in this checkout, and what the plan says will -----------
@@ -2084,7 +2114,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (answered.size > 500) answered.delete(answered.values().next().value as string);
     }
     const event = input.hook_event_name;
-    const s = event === 'SessionEnd' ? null : session(String(input.session_id ?? 'unknown'));
+    const id = String(input.session_id ?? 'unknown');
+    // Not every agent says when a session starts, and the first prompt can be here before that: a session's first call counts as its start.
+    if (event === 'SessionStart' ? input.source !== 'compact' : !sessions.has(id)) await readAgain();
+    const s = event === 'SessionEnd' ? null : session(id);
     // What held the last turn comes back as a prompt: not the user's words.
     if (event === 'UserPromptSubmit' && s?.followup && typeof input.prompt === 'string' && input.prompt.trim() === s.followup.trim()) input = { ...input, prompt: undefined };
     const output = (await handleHook(input)) as HookOutput | null;
@@ -4223,6 +4256,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     graph: graphState(),
     decisions: decisions.size,
     notApplied: config?.notApplied ?? null,
+    switchedOff,
     shareCode: config?.shareCode ?? false,
   });
 
@@ -4520,6 +4554,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   recall();
   config = await resolveConfig(repo);
   settings = settingsDigest(config);
+  remember();
   await joinBoard();
   joinedAt = Date.now();
   if (!relay) log(config.serverProblem ? `not connecting to ${config.server}: ${config.serverProblem}` : config.server ? 'no origin remote and no commits: cannot join a room yet' : 'no relay configured: running local only');
