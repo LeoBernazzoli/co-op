@@ -75,7 +75,7 @@ jobs:
         if: matrix.part == 1
         # `add -N`: a grammar that was built and never committed shows too.
         run: git add -N plugin/dist && git diff --exit-code --stat -- plugin/dist
-      - run: node --test --test-concurrency=3 --test-shard=${{ matrix.part }}/${{ startsWith(matrix.os, 'macos') && 3 || 6 }} "test/*.test.mjs"
+      - run: node scripts/test-part.mjs ${{ matrix.part }}/${{ startsWith(matrix.os, 'macos') && 3 || 6 }}
         env:
           # On Windows the runner's own temporary folder is on a faster disk than the user's.
           TEMP: ${{ runner.temp }}
