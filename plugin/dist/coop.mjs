@@ -1152,7 +1152,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+707cb832f1" : "dev";
+var BUILD = true ? "1.4.1+2846140dce" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1251,8 +1251,9 @@ async function resolveConfig(repo) {
 }
 function settingsDigest(config) {
   const graph2 = process.env.COOP_GRAPH?.trim() ?? "";
-  const ca = process.env.NODE_EXTRA_CA_CERTS?.trim() ?? "";
-  return createHash2("sha256").update(JSON.stringify({ ...config, graph: graph2, ...ca ? { ca } : {} })).digest("hex").slice(0, 24);
+  const proxy = process.env.NODE_USE_ENV_PROXY === "1" ? ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"] : [];
+  const node = ["NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "NODE_USE_ENV_PROXY", ...proxy].map((name) => process.env[name] ?? "");
+  return createHash2("sha256").update(JSON.stringify({ ...config, graph: graph2, node })).digest("hex").slice(0, 24);
 }
 
 // packages/daemon/src/client.ts

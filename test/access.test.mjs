@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { WebSocket as WebSocketClient } from 'ws';
 import { roomFor } from '../packages/daemon/src/git.ts';
 import { openDatabase, People, secretHash } from '../packages/server/src/access.ts';
+import { startServer } from '../packages/server/src/server.ts';
 import { SERVER, developer, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const ADDRESS = 'wss://relay.example.com:7667';
@@ -42,7 +43,7 @@ function folder(t) {
 
 let ids = 0;
 /** A 1.x client: a hello with a token, a room and a name, and nothing newer. */
-async function join1x(t, relay, { token, user = 'someone', repo = SHOP, clientId = `client-${String(++ids).padStart(6, '0')}` }) {
+async function join1x(t, relay, { token, user = 'someone', repo = SHOP, v = 1, clientId = `client-${String(++ids).padStart(6, '0')}` }) {
   const socket = new WebSocket(relay.url);
   t.after(() => socket.close());
   const got = [];
@@ -60,7 +61,7 @@ async function join1x(t, relay, { token, user = 'someone', repo = SHOP, clientId
     socket.addEventListener('open', resolve);
     socket.addEventListener('error', reject);
   });
-  client.send({ t: 'hello', v: 1, room: roomFor(repo), token, clientId, user });
+  client.send({ t: 'hello', v, room: roomFor(repo), token, clientId, user });
   client.first = await waitFor(() => got.find((m) => m.t === 'welcome' || m.t === 'error'), { what: 'an answer to hello' });
   return client;
 }
@@ -377,6 +378,38 @@ test('a real checkout gets in with an address and a secret given apart, and coop
   await says(bob, /your invite does not open this repository \(retrying; ask whoever runs the relay for a new invite with \S+origin in it, set it with \/plugin configure/);
   await command('remove', 'alice');
   await says(alice, /your invite was removed \(retrying; ask whoever runs the relay for a new invite, set it/);
+});
+
+test('refused connections are one line an hour for each person and reason, one for all strangers, without what they sent', async (t) => {
+  const { db, command, invite, running } = folder(t);
+  const [maya, zoe] = [await invite('Maya', SHOP), await invite('zoe', SHOP)];
+  await command('remove', 'maya');
+  const lines = [];
+  const server = await startServer({ port: 0, host: '127.0.0.1', token: '', dbPath: db, offlineTtlMs: 3_600_000, log: (line) => lines.push(line) });
+  running.push({ stop: () => server.close() });
+  const relay = { url: `ws://127.0.0.1:${server.port}` };
+  const { now } = Date;
+  let later = 0;
+  t.mock.method(Date, 'now', () => now() + later);
+  const refused = () => lines.splice(0).filter((line) => !/^(join|leave) zoe /.test(line));
+  refused();
+
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await join1x(t, relay, { token: maya, user: 'Mallory' })).first.reason, 'removed');
+    assert.equal((await join1x(t, relay, { token: zoe, repo: DOCS })).first.code, 'repository');
+    for (const token of [`guess-${i}`, { toString: 1, valueOf: 1 }]) assert.equal((await join1x(t, relay, { token, user: 'Mallory' })).first.reason, 'unknown');
+  }
+  // Another reason for the same person is another line, also one that is not about their access; getting in is none.
+  assert.equal((await join1x(t, relay, { token: zoe, v: 2 })).first.code, 'version');
+  assert.equal((await join1x(t, relay, { token: zoe, clientId: '../' })).first.code, 'client');
+  assert.equal((await join1x(t, relay, { token: zoe })).first.t, 'welcome');
+  const said = refused();
+  assert.deepEqual(said, ['refused Maya: auth (removed)', 'refused zoe: repository', 'refused someone unknown: auth (unknown)', 'refused zoe: version', 'refused zoe: client']);
+
+  later = 61 * 60_000;
+  await join1x(t, relay, { token: maya });
+  await join1x(t, relay, { token: maya });
+  assert.deepEqual(refused(), ['refused Maya: auth (removed), and 2 more since the last line like this']);
 });
 
 /** The relay still lets people in: it is the same process, and it answers. */

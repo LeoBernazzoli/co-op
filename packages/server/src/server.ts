@@ -411,6 +411,20 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const noteTimes = new Map<string, number[]>();
   const decisionTimes = new Map<string, number[]>();
   const codeTimes = new Map<string, number[]>();
+  /** `code|name` -> when that refusal was last logged, and how many came since. As many as our codes times the people ever invited. */
+  const refusals = new Map<string, { at: number; more: number }>();
+  /**
+   * One line an hour for the same code and person: a forgotten laptop tries again every half minute.
+   * `name` is from the access table. Whoever is not in it is `someone unknown`: nothing they sent is written.
+   */
+  const logRefusal = (code: string, reason = '', name = 'someone unknown') => {
+    const key = `${code}|${name}`;
+    const last = refusals.get(key);
+    const now = Date.now();
+    if (last && now - last.at < HOUR_MS) return void last.more++;
+    refusals.set(key, { at: now, more: 0 });
+    log(`refused ${name}: ${code}${reason && ` (${reason})`}${last?.more ? `, and ${last.more} more since the last line like this` : ''}`);
+  };
 
   const sendText = (ws: WebSocket, text: string) => {
     if (ws.readyState !== ws.OPEN) return;
@@ -460,6 +474,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
   wss.on('connection', (ws) => {
     let member: Member | null = null;
+    /** Whose access it came with, also when that is refused. */
+    let name: string | undefined;
     alive.add(ws);
     ws.on('pong', () => alive.add(ws));
     let second = 0;
@@ -478,6 +494,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     const helloTimer = setTimeout(() => ws.close(4001, 'hello timeout'), HELLO_TIMEOUT_MS);
 
     const fail = (code: string, message: string, reason?: string) => {
+      logRefusal(code, reason, name);
       send(ws, { t: 'error', code, message, reason });
       ws.close(4000, code);
     };
@@ -493,14 +510,18 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     };
 
     const onHello = (msg: Extract<ClientMessage, { t: 'hello' }>) => {
-      if (msg.v !== PROTOCOL_VERSION) return fail('version', `server speaks protocol ${PROTOCOL_VERSION}`);
-      if (options.token && !sameSecret(String(msg.token ?? ''), options.token)) return fail('auth', 'wrong team token');
-      const access = !options.token && closed() ? secretHash(String(msg.token ?? '')) : undefined;
+      const token = typeof msg.token === 'string' ? msg.token : '';
+      const access = !options.token && closed() ? secretHash(token) : undefined;
       const person = access ? people.find(access) : null;
-      const refused = access && refusal(person, String(msg.room));
+      // Known before anything is refused: the log then says whose plugin is old.
+      name = person?.name;
+      if (msg.v !== PROTOCOL_VERSION) return fail('version', `server speaks protocol ${PROTOCOL_VERSION}`);
+      // Checked before anything can throw on it: each error is a line in the log, and this may be anyone.
+      if (typeof msg.room !== 'string' || !/^[a-f0-9]{16,64}$/.test(msg.room)) return fail('room', 'bad room id');
+      if (options.token && !sameSecret(token, options.token)) return fail('auth', 'wrong team token');
+      const refused = access && refusal(person, msg.room);
       if (refused) return fail(...refused);
       const user = person?.name ?? sanitizeUser(msg.user);
-      if (typeof msg.room !== 'string' || !/^[a-f0-9]{16,64}$/.test(msg.room)) return fail('room', 'bad room id');
       if (typeof msg.clientId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(msg.clientId)) return fail('client', 'bad client id');
       if (!user) return fail('user', 'missing user name');
       if (full({ room: msg.room, clientId: msg.clientId, user })) return;

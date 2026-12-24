@@ -6,9 +6,9 @@ A shared board between the coding agents of different developers working on the 
 
 Git keeps two developers isolated until the pull request: their agents find out they changed the same code only at merge time, when both have already built on diverging versions. co-op is a Claude Code plugin that tells each agent, inside the tool call, when someone else's agent is working on the same spot, what it is doing and what it plans to do.
 
-**Setting it up:** [install](#install) · [when it does not connect](#when-it-does-not-connect) · [forks](#working-from-forks) · [the relay as a service](#the-relay-as-a-service), [in a container](#the-relay-in-a-container), [with TLS](#tls) · [your agent](#which-agent-does-what) · [settings](#settings)
+**Setting it up:** [install](#install) · [when it does not connect](#when-it-does-not-connect) · [forks](#working-from-forks) · [the relay as a service](#the-relay-as-a-service), [in a container](#the-relay-in-a-container), [its backup](#backup), [with TLS](#tls) · [your agent](#which-agent-does-what) · [settings](#settings)
 
-**Using it:** [commands](#commands) · [the live view](#the-live-view) · [sharing code](#unmerged-code-on-request) · [building on a teammate's work](#building-on-a-teammates-unmerged-work) · [decisions](#decisions) · [security model](#security-model)
+**Using it:** [commands](#commands) · [the live view](#the-live-view) · [sharing code](#unmerged-code-on-request) · [building on a teammate's work](#building-on-a-teammates-unmerged-work) · [decisions](#decisions) · [security model](#security-model) · [for whoever approves it](#for-whoever-approves-it)
 
 Known limits are told here, next to what they concern, and in the [open issues](https://github.com/LeoBernazzoli/co-op/issues).
 
@@ -131,6 +131,8 @@ Ask your agent for `coop status` and look at the `relay:` and `board:` lines. Af
 | `this repository's .coop.json is not valid JSON` | Correct the file, for example a comma too many. Until then nothing in it counts, and `coop adopt` is off. |
 | `setting: NOT applied` | Something is written in a settings file and does not count. The line says what and why. co-op also tells you, once per session. |
 | `cannot reach it` | Is the relay's machine on and awake, and are you on its network or VPN? `nc -vz <host> 7667` from your machine tells whether the port answers: if not, open it in the firewall there. If the relay's address has changed, run its `install` again with `--address`, for the invites to come. The secrets stay good: each person replaces the address in their invite, the part before the `#`, and pastes the line again. A host name, or an IP address reserved for that machine in the router, does not change. |
+| `cannot reach it`, where programs go out through a proxy | Node.js has to be told to use the proxy: `NODE_USE_ENV_PROXY=1` and its address in `HTTPS_PROXY`, see [TLS](#tls). Through a proxy, a certificate that is not trusted says `cannot reach it` too. |
+| `its TLS certificate is not trusted on this machine` | Tell Node.js which certificates to trust: `NODE_EXTRA_CA_CERTS`, or `NODE_USE_SYSTEM_CA=1` when this machine already trusts it, see [TLS](#tls). |
 | `it does not know your invite` | Paste the whole line again. If it is whole, it is for another relay, or was replaced by a newer one: ask for a new invite. |
 | `your invite does not open this repository` | If it says to see the `fork:` line, do what that says. Otherwise ask whoever runs the relay to add what `board:` shows (`coop-server allow`). |
 | `connected`, but you do not see a teammate | Compare the `relay:` and `board:` lines: you two must be on the same relay and the same board. A teammate shows up once they have started a session in that clone. |
@@ -186,6 +188,8 @@ The address it prints is this machine's on its network. If teammates use another
 - **macOS.** The log is `~/.coop/relay.log`. The relay starts when you log in, not before, and does not answer while the Mac sleeps. After a certificate renewal, `launchctl kill HUP gui/$(id -u)/io.github.leobernazzoli.coop-server`.
 - **Windows** has no `install`: start `node coop-server.cjs --host 0.0.0.0 --invited-only` from a task of your own in Task Scheduler, triggered at startup or at log on. In the task's settings, clear "Stop the task if it runs longer than", or Windows stops the relay after three days, and let it restart if it fails; under Conditions, clear "Start the task only if the computer is on AC power".
 
+**The log says who was refused**, and why (in a container, `docker compose -f deploy/compose.yml logs relay`): `refused maya: auth (removed)` for an access you took back, `refused maya: repository` for one that does not open that repository, `refused someone unknown: auth (unknown)` for a secret the relay does not know. A checkout that is refused tries again every half minute, so each of these is written once an hour at most, with how many more came since the last time. Everyone the relay does not know counts together, and nothing they send is written: not the secret, and not the name they give. On a relay with a team token, which cannot check a name, that is everyone.
+
 ### The relay in a container
 
 On a server with a public name and Docker, `deploy/` has the relay behind [Caddy](https://caddyserver.com), which gets the certificate and renews it. Ports 80 and 443 must be open:
@@ -197,6 +201,47 @@ docker compose -f deploy/compose.yml exec relay coop-server invite maya --repo g
 ```
 
 The invite then says `wss://relay.example.com`. Both containers come back after a restart, and the database is in the volume `coop_board`. The relay itself is not reachable from outside, only through Caddy; its log warns about plain WebSocket all the same, since it cannot know. The image alone is `docker build -f deploy/Dockerfile -t coop-relay .`: it listens on 7667, keeps its database in `/data`, and lets in only people who were invited.
+
+### Backup
+
+If the relay's database is lost, everyone has to be invited again. While the relay runs, a plain copy of `server.db` can miss what was written last: SQLite keeps that in a file next to it. This command makes a whole copy, readable only by you, while the relay goes on:
+
+```bash
+node -e 'process.umask(0o077); new (require("node:sqlite").DatabaseSync)(process.argv[1], { readOnly: true }).prepare("VACUUM INTO ?").run(process.argv[2])' \
+  ~/.coop/server.db ~/coop-$(date +%F).db
+```
+
+Run it as the user the relay runs as. The first path is the database (`--db`, if you gave one), the second the copy; it does not write over a file that is there. On Windows, where those permissions do not apply, the copy is as private as its folder. For the relay [in a container](#the-relay-in-a-container):
+
+```bash
+docker compose -f deploy/compose.yml exec relay node -e 'process.umask(0o077); new (require("node:sqlite").DatabaseSync)(process.argv[1], { readOnly: true }).prepare("VACUUM INTO ?").run(process.argv[2])' \
+  /data/server.db /data/copy.db
+docker compose -f deploy/compose.yml cp relay:/data/copy.db ~/coop-$(date +%F).db
+docker compose -f deploy/compose.yml exec relay rm /data/copy.db
+```
+
+**The copy holds all that the database does**: who was invited, on which repositories, a hash of each secret (never the secret), and the board, with file paths, prompts, plans, notes and decisions. What expires on the relay stays in the copy until you delete it. The options of `install` (`~/.coop/service.json`) and the certificate are not in it.
+
+**To restore one**, stop the relay, put the copy in place of the database, without the two files that may be next to it, and start the relay again:
+
+```bash
+systemctl --user stop coop-server   # on macOS: launchctl bootout gui/$(id -u)/io.github.leobernazzoli.coop-server
+rm -f ~/.coop/server.db-wal ~/.coop/server.db-shm
+cp ~/coop-2026-01-31.db ~/.coop/server.db
+node ~/.coop/coop-server.cjs people
+node ~/.coop/coop-server.cjs install
+```
+
+In a container:
+
+```bash
+docker compose -f deploy/compose.yml stop relay
+docker compose -f deploy/compose.yml run --rm -T relay sh -c 'rm -f /data/server.db-* && cat > /data/server.db' < ~/coop-2026-01-31.db
+docker compose -f deploy/compose.yml run --rm relay coop-server people
+docker compose -f deploy/compose.yml start relay
+```
+
+**An old copy brings back the people you removed since**: their secret opens the relay again. So look at what `people` lists before you start it, and `remove` them again, which works on a relay that is stopped too. Whoever was invited, or got a new secret, after the copy was made needs a new invite. Checkouts come back by themselves, and tell the board what they are changing now.
 
 ### TLS
 
@@ -211,7 +256,8 @@ node packages/server/dist/coop-server.cjs --host 0.0.0.0 \
 - Both files are PEM: the certificate chain and its private key (`COOP_TLS_CERT`, `COOP_TLS_KEY`). The relay does not start if only one is given, if one cannot be read, or if they are not a pair.
 - Each plugin's address then starts with `wss://` and names a host the certificate is for: `wss://relay.example.com:7667`.
 - After a renewal, `kill -HUP <relay pid>`: it reads both files again, for new connections. If the new pair does not load, it keeps the old one and logs why. Windows has no such signal: restart the relay there.
-- A certificate from a private authority, or a self-signed one, is trusted by setting `NODE_EXTRA_CA_CERTS` to its file in the environment your agent starts with, then starting a new session.
+- A certificate from a private authority, or a self-signed one, is trusted by setting `NODE_EXTRA_CA_CERTS` to its file in the environment your agent starts with, then starting a new session. When the machine's own store already trusts it, as a company's authority often is, `NODE_USE_SYSTEM_CA=1` does it instead, with Node.js 22.19 or a later 22, or 24.6 or newer.
+- **Through a proxy on the way out**, Node.js goes only when told to, and co-op with it: set `NODE_USE_ENV_PROXY=1`, and the proxy's address in `HTTPS_PROXY` (`HTTP_PROXY` for a `ws://` relay), in the environment your agent starts with. It takes Node.js 22.21 or a later 22, or 24 or newer. `NO_PROXY` lists the hosts to reach without it. Node.js 22.22 and 26.13 reach a `wss://` relay through a tunnel (`CONNECT`). For a `ws://` one 22.22 does too, but 26.13 needs a proxy that lets WebSocket upgrades through. A new session replaces a background process that started with other values. If the address holds a password, co-op writes it to no file or log; but when Node.js cannot read the address it does not start at all, and the error it prints can show it whole.
 - A TLS-terminating proxy in front of a plain relay works too.
 
 When a checkout cannot get in, `coop status` says whether the certificate is not trusted, is for another host name or has expired, and whether the address says `ws://` to a relay that speaks TLS, or the other way round.
@@ -993,8 +1039,30 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 - **co-op can stop an edit once; it can never approve one.** It never returns `allow`, so your permission settings decide exactly as before. The one exception in words, not in effect, is [Amp](#amp), which wants an `allow` from every plugin that does not stop a call and asks you nothing that it would skip.
 - **Another repository on your machine is left alone until you work in it.** co-op's daemon starts for the checkout your session is in, and for another one when your agent edits a file there; reading a file elsewhere starts nothing (if a daemon runs there already, the agent is told what it knows). co-op's git never runs a program named by `core.fsmonitor`; git's own monitor (`true`) stays on. Other programs that a repository's git settings name, such as filters, run as they do with any git command there.
 - **The daemon listens on loopback only**, on a random port, and wants a per-run secret that is kept in the checkout's git directory with owner-only permissions (on Windows, where those do not apply, it is as private as the checkout's folder). Requests that name another host are refused. Hooks and `coop` commands reach it directly, whatever proxy the environment names: only the link to the relay follows one. The live view gets a separate key that can only read.
-- **On your own disk**, in the checkout's git directory (`.git/coop/`, for its owner only): the daemon's port and secret, its log, your current plan and task, so that they survive a restart of the daemon, the folder they belong to (a copy of the checkout must not take them for its own), and, for a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`). co-op also keeps one ref per such branch, `refs/coop/base/<branch>`, a local commit that is never pushed. Nothing there is committed to your branches.
+- **On your own disk**, in the checkout's git directory (`.git/coop/`, for its owner only): the daemon's port and secret, its log, your current plan and task, so that they survive a restart of the daemon, the folder they belong to (a copy of the checkout must not take them for its own), and, for a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`). For a branch built on a teammate's work co-op also keeps one ref, `refs/coop/base/<branch>`: a local commit with the versions it took, never pushed. Nothing there is committed to your branches.
 - **A relay that is down changes nothing**: hooks tell the agent nothing and every tool call goes through. You are told once per session, in co-op's own words, never the relay's.
+
+### For whoever approves it
+
+co-op has no server of its own. The relay is a program on a machine of yours, and checkouts send what they share to it and to nobody else.
+
+| What | Where it is | How long it stays | How to switch it off or take it out |
+| --- | --- | --- | --- |
+| **Who may use the relay** ([Install](#install)): name, repositories, a hash of the secret, when the access was made and last used | the relay's database | as long as the database | `coop-server remove` ends an access; its row stays |
+| **What a checkout is changing** ([in full](#security-model)): the person's name, the branch, file paths, names of declarations, ids of commits | the relay's database, and the memory of the background process of each teammate on that repository's board | while the checkout is connected, and 12 hours after (`--offline-ttl-hours`) | no switch: it is what the board is for |
+| **The current prompt**, at most 200 characters of it | the same | until the next one, or as above | `COOP_SHARE_PROMPT=false` ([Settings](#settings)) |
+| **Plans and task lists** | the same | until the next one, or as above | `COOP_SHARE_PLAN=false` |
+| **Notes** between checkouts | the same | 7 days | no switch: they exist only when an agent or a person runs `coop msg send` |
+| **[Decisions](#decisions)** | the same | 180 days, and at most 2,000 for a repository | `coop decisions forget <id>` |
+| **Code of the files a developer changed** ([in full](#unmerged-code-on-request)) | in passing in the relay's memory, never in its database; on the machine of a teammate whose checkout asks for it, and in their files, `.git/coop/` and the local ref `refs/coop/base/<branch>` if they [build on it](#building-on-a-teammates-unmerged-work) | on a teammate's machine, as long as they keep it | off unless `share_code`, or `"shareCode": true` on the repository's main branch, switches it on |
+| **The relay's log** ([where](#the-relay-as-a-service)): names, when each connected, left or was refused | the relay's machine | co-op never shortens it | yours to delete |
+| **A checkout's own state** ([in full](#security-model)): its prompts and plan, a log with the names of teammates who were given code | `.git/coop/` in each clone, readable by its owner only | the log is emptied when the process starts and it is over 1 MB; the rest stays | once the clone's branches are merged, delete the folder, and with `git update-ref -d <ref>` each ref that `git for-each-ref refs/coop/` lists; git keeps what those held until its own `git gc` clears it |
+| **[Copies](#backup) of the database** | where you put them | until you delete them | yours to delete |
+
+- **Text on the board enters teammates' agents.** So it goes to the provider of the model each of them uses, and into the history that agent keeps: names, branches, file paths, prompts, plans, notes, decisions, and lines of code where sharing is on. co-op cannot take it back from there.
+- **What stays of a person you removed**: the first row of this table and the ids of their checkouts, as long as the database; what they were changing, for 12 hours; their notes for 7 days, and their decisions for 180, under their name; their name in the relay's log and in older copies; and what teammates' machines and agents already received.
+- **What the relay deletes** can stay in unused parts of the database file until SQLite writes over them. A copy made [as above](#backup) does not have it.
+- **To end all of it**, stop the relay (`coop-server uninstall` when it is a service), then delete its database, the copies and the log. A plugin without a relay sends nothing.
 
 ## Layout
 

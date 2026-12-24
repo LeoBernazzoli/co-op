@@ -185,7 +185,9 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
 export function settingsDigest(config: Config): string {
   // COOP_GRAPH is read by the daemon as it starts (codegraph.ts): it is one of these settings too.
   const graph = process.env.COOP_GRAPH?.trim() ?? '';
-  // So is NODE_EXTRA_CA_CERTS, read by Node itself once: it is how a relay's private certificate is trusted.
-  const ca = process.env.NODE_EXTRA_CA_CERTS?.trim() ?? '';
-  return createHash('sha256').update(JSON.stringify({ ...config, graph, ...(ca ? { ca } : {}) })).digest('hex').slice(0, 24);
+  // So is what Node itself reads once, as it starts: which certificates are trusted, and the proxy the relay link goes through,
+  // whose address counts only with that switch at 1. It can hold a password, so it is put in no message, file or log.
+  const proxy = process.env.NODE_USE_ENV_PROXY === '1' ? ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy'] : [];
+  const node = ['NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'NODE_USE_ENV_PROXY', ...proxy].map((name) => process.env[name] ?? '');
+  return createHash('sha256').update(JSON.stringify({ ...config, graph, node })).digest('hex').slice(0, 24);
 }

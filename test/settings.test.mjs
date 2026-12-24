@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { WebSocketServer } from 'ws';
-import { resolveConfig } from '../packages/daemon/src/config.ts';
+import { resolveConfig, settingsDigest } from '../packages/daemon/src/config.ts';
 import { Relay } from '../packages/daemon/src/relay.ts';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
@@ -207,6 +207,20 @@ test('what is switched off stays off, from each place it can be set', async () =
   assert.equal(other.shareCode, false);
   assert.match(other.notApplied, /^share_code and display_name in ~\/\.coop\/config\.json count only/);
   assert.equal((await resolved(clone, { env: invited, file: { share_prompt: false } })).notApplied, null);
+});
+
+test('the proxy and the certificates that Node.js reads as it starts are settings too, a proxy only when Node.js uses it', (t) => {
+  const before = { ...process.env };
+  const names = ['NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'NODE_USE_ENV_PROXY', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy'];
+  const clear = () => names.forEach((name) => delete process.env[name]);
+  t.after(() => (clear(), Object.assign(process.env, before)));
+  const digest = (env) => (clear(), Object.assign(process.env, env), settingsDigest({}));
+  const none = digest({});
+  for (const env of [{ NODE_EXTRA_CA_CERTS: 'ca.pem' }, { NODE_USE_SYSTEM_CA: '1' }]) assert.notEqual(digest(env), none, JSON.stringify(env));
+  for (const name of names.slice(3)) {
+    assert.equal(digest({ [name]: 'http://proxy:1' }), none, `${name} alone`);
+    assert.notEqual(digest({ NODE_USE_ENV_PROXY: '1', [name]: 'http://proxy:1' }), digest({ NODE_USE_ENV_PROXY: '1' }), name);
+  }
 });
 
 test("a repository's file takes coop adopt away however it is written, and also when it is broken, which is said", async () => {
