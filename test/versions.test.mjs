@@ -1,0 +1,73 @@
+// The published 1.4.1 plugin beside this build, on this build's relay: what docs/guide.md
+// promises in "Versions that work together". test/fixtures/v1.4.1 holds its two bundles as
+// they are at the tag v1.4.1 (`git show v1.4.1:plugin/dist/coop.mjs | gzip -9n`), since CI has no tags.
+import assert from 'node:assert/strict';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { gunzipSync } from 'node:zlib';
+import { COOP, developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+
+const FILE = 'src/flow.ts';
+const ORIGINAL = 'export function flow() {\n  load()\n  check()\n  save()\n}\n';
+const BOB = ORIGINAL.replace('  save()\n', '  saveAll()\n');
+const ALICE = BOB.replace('  saveAll()\n', '  saveAll(options)\n');
+
+function published(dir) {
+  const dist = join(dir, 'v1.4.1');
+  mkdirSync(dist);
+  for (const name of ['coop.mjs', 'graph.mjs']) writeFileSync(join(dist, name), gunzipSync(readFileSync(new URL(`fixtures/v1.4.1/${name}.gz`, import.meta.url))));
+  // The grammars are the same files as in 1.4.1.
+  for (const name of readdirSync(dirname(COOP))) if (name.endsWith('.wasm')) copyFileSync(join(dirname(COOP), name), join(dist, name));
+  return join(dist, 'coop.mjs');
+}
+
+const denied = (result) => (result.json?.hookSpecificOutput?.permissionDecision === 'deny' ? result.json.hookSpecificOutput.permissionDecisionReason : '');
+const editing = (dev, session) => dev.hook('PreToolUse', { session, tool: 'Edit', file: FILE, toolInput: { old_string: '  save()\n', new_string: '  save(options)\n' } });
+
+for (const older of ['alice', 'bob']) {
+  test(`${older} on 1.4.1, the other on this build: seen, stopped, adopted, restacked`, async (t) => {
+    const world = await makeWorld({ [FILE]: ORIGINAL }, ['alice', 'bob']);
+    const relay = await startRelay(world.dir, 'versions-token');
+    const old = published(world.dir);
+    const as = (name, plugin) => developer(name, world.clones[name], relay, 'versions-token', { COOP_SHARE_CODE: 'true' }, plugin);
+    const [alice, bob] = ['alice', 'bob'].map((name) => as(name, name === older ? old : COOP));
+    t.after(async () => {
+      for (const dev of [alice, bob]) await dev.stop();
+      await relay.stop();
+      world.cleanup();
+    });
+    for (const dev of [alice, bob]) await dev.hook('SessionStart');
+    for (const dev of [alice, bob]) await waitFor(async () => (await dev.who()).peers.length === 1, { what: `${dev.name} to see the other` });
+    assert.notEqual((await alice.who()).build, (await bob.who()).build, 'two builds are running');
+
+    writeFileSync(join(bob.clone, FILE), BOB);
+    await bob.hook('PostToolUse', { tool: 'Write', file: FILE, toolInput: { content: BOB } });
+    await waitFor(async () => (await alice.who()).peers[0]?.lights.some((light) => light.path === FILE), { what: "bob's change" });
+    assert.match(denied(await editing(alice)), /bob/);
+
+    if (older === 'bob') {
+      // A session that still runs 1.4.1 in a checkout whose daemon is this build's.
+      const daemon = () => JSON.parse(readFileSync(join(alice.clone, '.git', 'coop', 'daemon.json'), 'utf8'));
+      const before = daemon();
+      assert.match(denied(await editing(as('alice', old), 'older-session')), /bob/);
+      assert.deepEqual(daemon(), before, 'the same daemon answered');
+    }
+
+    const adopted = await alice.coop('adopt', '--all', '--from', 'bob');
+    assert.equal(adopted.code, 0, adopted.stderr);
+    assert.equal(readFileSync(join(alice.clone, FILE), 'utf8'), BOB);
+    await waitFor(async () => (await bob.who()).peers[0]?.builtOn?.user === 'bob', { what: 'bob to know that alice builds on him' });
+    writeFileSync(join(alice.clone, FILE), ALICE);
+    await alice.hook('PostToolUse', { tool: 'Write', file: FILE, toolInput: { content: ALICE } });
+
+    for (const dev of [alice, bob]) await git(dev.clone, 'commit', '-qam', dev.name);
+    await git(bob.clone, 'push', '-q', 'origin', 'HEAD:main');
+    await git(alice.clone, 'fetch', '-q', 'origin');
+    const restacked = await alice.coop('restack', '--json');
+    assert.equal(restacked.code, 0, restacked.stderr || restacked.stdout);
+    assert.equal(JSON.parse(restacked.stdout).status, 'done');
+    assert.equal(await git(alice.clone, 'show', `HEAD:${FILE}`), ALICE);
+    await git(alice.clone, 'merge-base', '--is-ancestor', 'origin/main', 'HEAD');
+  });
+}

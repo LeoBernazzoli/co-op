@@ -1152,7 +1152,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+a8c98d3abd" : "dev";
+var BUILD = true ? "1.4.1+fa605abd5b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4353,6 +4353,7 @@ async function runDaemon(repo, origin) {
   let config = null;
   let relay = null;
   let key2 = null;
+  let relayVersion = null;
   let clockOffset = 0;
   let own = { branch: "", rebasing: null, lights: [] };
   const stack = new Stack(repo, log);
@@ -4869,6 +4870,7 @@ ${state2}`;
         break;
       }
       case "welcome": {
+        relayVersion = typeof message.build === "string" ? /^\d{1,5}\.\d{1,5}\.\d{1,5}(?=\+|$)/.exec(message.build)?.[0] ?? null : null;
         decisions.clear();
         for (const decision of message.decisions ?? []) acceptDecision(decision);
         const offset = (Number(message.now) || Date.now()) - Date.now();
@@ -6980,6 +6982,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     user: config?.user ?? "",
     branch: own.branch,
     ...link(),
+    relayVersion,
     now: serverNow(),
     own: own.lights,
     ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
@@ -8346,6 +8349,8 @@ async function status2(args) {
       `user:    ${r.user}`,
       `branch:  ${r.branch}`,
       `relay:   ${await connection(r, fork)}`,
+      // Undefined: from a daemon that does not know of it.
+      ...r.connected && r.relayVersion !== void 0 && !serves(r.relayVersion ?? "") ? [`update:  the relay is older than this plugin (${r.relayVersion ?? "it does not say its version"}) and leaves out what it does not know: whoever runs it should update it`] : [],
       `board:   ${boardName(r.key)}`,
       ...fork ? [`fork:    ${fork}`] : [],
       `lights:  ${r.own.length} of yours, ${r.peers.reduce((n, p) => n + p.lights.length, 0)} from ${r.peers.length} other checkout(s)`,

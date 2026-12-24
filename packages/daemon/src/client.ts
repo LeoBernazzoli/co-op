@@ -108,7 +108,7 @@ function versionOf(build: string): number[] | null {
  * new one, in the same checkout, would take the daemon from each other at every
  * tool call.
  */
-function serves(build: string): boolean {
+export function serves(build: string): boolean {
   if (build === BUILD) return true;
   const theirs = versionOf(build);
   const ours = versionOf(BUILD);
