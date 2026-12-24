@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { collision, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
+import { collision, joinTouching, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
 import { MAX_MEASURED_STOPS, codeLines, gateEdit, hitsOn, newSessionState, noteRead, noteTrial, shellPath } from '../packages/daemon/src/policy.ts';
 import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizeDecisionFields, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 import { run } from './helpers.mjs';
@@ -343,4 +343,59 @@ test('a temporary folder that was deleted is made again (#214)', async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('two changes that only touch are joined, and nothing else is (#235)', async () => {
+  const join = async (mine, base, theirs) => {
+    const both = [await joinTouching(mine, base, theirs), await joinTouching(theirs, base, mine)];
+    assert.deepEqual(both[0], both[1], 'the same from both sides');
+    return both[0];
+  };
+  const with_ = (line, ...lines) => text(...['a', 'b', 'c', 'd', 'e'].flatMap((l) => (l === line ? lines : [l])));
+
+  // A line rewritten, and lines added directly below it.
+  assert.deepEqual(await join(with_('c', 'C'), BASE, with_('c', 'c', 'x', 'y')), { text: text('a', 'b', 'C', 'x', 'y', 'd', 'e'), places: [[3, 5]] });
+  // Neighbouring lines.
+  for (const [one, other] of [[with_('c', 'C'), with_('c', 'c', '')], [with_('c', 'c', ''), with_('c', 'C')]]) assert.equal((await join(one, BASE, other)).text, text('a', 'b', 'C', '', 'd', 'e'), 'one blank line is an addition');
+  assert.deepEqual(await join(with_('c', 'C'), BASE, with_('d', 'D')), { text: text('a', 'b', 'C', 'D', 'e'), places: [[3, 4]] });
+  // A change both made, and one more: the next line, or a line below.
+  assert.equal((await join(text('a', 'b', 'C', 'D', 'e'), BASE, with_('c', 'C'))).text, text('a', 'b', 'C', 'D', 'e'));
+  assert.equal((await join(with_('c', 'C', 'x'), BASE, with_('c', 'C'))).text, text('a', 'b', 'C', 'x', 'd', 'e'));
+  // At both ends of the file, two places in one file, and a change of only one side beside them.
+  const long = text('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h');
+  assert.deepEqual(await join(text('A', 'b', 'c', 'd', 'e', 'f', 'g', 'H'), long, text('a', 'x', 'b', 'c', 'D', 'e', 'f', 'g', 'h', 'y')), {
+    text: text('A', 'x', 'b', 'c', 'D', 'e', 'f', 'g', 'H', 'y'),
+    places: [[1, 2], [9, 10]],
+  });
+
+  // Line ends, and a last line without one.
+  const crlf = (s) => s.replace(/\n/g, '\r\n');
+  assert.equal((await join(crlf(with_('c', 'C')), crlf(BASE), crlf(with_('d', 'D')))).text, crlf(text('a', 'b', 'C', 'D', 'e')));
+  assert.equal((await join(crlf(with_('c', 'C')), BASE, crlf(with_('d', 'D')))).text, crlf(text('a', 'b', 'C', 'D', 'e')));
+  assert.equal((await join('a\nb\nC', 'a\nb\nc', 'a\nb\nc\nx')).text, 'a\nb\nC\nx');
+  assert.equal((await join('a\nb\nC', 'a\nb\nc', 'a\nb\nc\nx\n')).text, 'a\nb\nC\nx\n');
+  assert.equal((await join('a\nb\nC\n', 'a\nb\nc\n', 'a\nb\nc\nx')).text, 'a\nb\nC\nx');
+
+  const refused = {
+    'two additions at one place': [with_('c', 'c', 'x'), with_('c', 'c', 'y')],
+    'one line rewritten in two ways': [with_('c', 'C'), with_('c', 'K')],
+    'an addition directly above a rewritten line': [with_('c', 'x', 'c'), with_('c', 'C')],
+    'an addition between two rewritten lines': [text('a', 'b', 'C', 'D', 'e'), with_('c', 'c', 'x')],
+    'a rewritten line with an addition below, and another addition there': [with_('c', 'C', 'x'), with_('c', 'c', 'y')],
+    'a rewritten line with an addition below, above another rewritten line': [with_('c', 'C', 'x'), with_('d', 'D')],
+    'a deleted line and an addition below it': [with_('c'), with_('c', 'c', 'x')],
+    'a deleted line next to a rewritten one': [with_('c'), with_('d', 'D')],
+    'a line moved down': [text('a', 'b', 'd', 'x', 'e'), with_('d', 'd', 'y')],
+    'an addition that repeats the line the other side rewrote': [with_('c', 'C'), with_('c', 'c', 'x', 'c')],
+    'a line that is put into a block, and an addition below it': [with_('c', '  c'), with_('c', 'c', 'x')],
+    'a line emptied': [with_('c', ''), with_('c', 'c', 'x')],
+    'line ends changed on one side': [crlf(with_('c', 'C')), with_('d', 'D')],
+    'one place that joins and one that does not': [text('A', 'b', 'c', 'd', 'E'), text('a', 'x', 'b', 'c', 'd', 'K')],
+    'a merge without a conflict': [with_('a', 'A'), with_('e', 'E')],
+  };
+  for (const [what, [mine, theirs]] of Object.entries(refused)) assert.equal(await join(mine, BASE, theirs), null, what);
+  // Not UTF-8, or with lines like the markers.
+  assert.equal(await join(with_('c', '\uFFFD'), BASE, with_('d', 'D')), null);
+  const lines = (...own) => text('='.repeat(15), ...own);
+  assert.equal(await join(lines('A', 'b'), lines('a', 'b'), lines('a', 'B')), null);
 });
