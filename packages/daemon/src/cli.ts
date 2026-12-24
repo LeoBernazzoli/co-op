@@ -876,8 +876,12 @@ async function restack(args: string[]): Promise<void> {
   if (r.status === 'waiting' && r.files.length) {
     const several = new Set(r.files.map((file) => file.user)).size > 1 ? ' <user>' : '';
     const above = r.files.every((file) => file.role === 'given');
-    const [first, whose] = above ? [`Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge takes ${r.onto} in.`, 'their'] : [`The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`, 'that'];
-    lines.push(`${first} If ${whose} work is on ${r.onto} in another shape, say so: coop restack --landed${several}.`);
+    lines.push(above ? `Your branch goes first, since theirs is built on it: there is nothing to restack, and a plain git merge takes ${r.onto} in.` : `The other branch goes first: once it is merged, ${await fetchHere()} and run this again.`);
+    if (r.conflicts.length) {
+      const named = r.conflicts.map(({ path, deleted }) => `${safeName(path)}${deleted === 'there' ? ` (deleted on ${r.onto}: make your change where that code lives now, and delete the old file)` : ''}`);
+      lines.push(`That merge conflicts in ${named.join(', ')}. Nobody else will solve it: do it in that merge, on your branch.`);
+    }
+    lines.push(`If ${above ? 'their' : 'that'} work is on ${r.onto} in another shape, say so: coop restack --landed${several}.`);
   }
   if (r.status === 'conflicts') {
     for (const conflict of r.conflicts) lines.push(`  ${conflict.path}: ${count(conflict.count, 'conflict')}`);

@@ -198,7 +198,7 @@ test('an edit that would not merge with their version is stopped, with their lin
   assert.match(reason, /- bob \(branch feat\/bob, edited [^)]*\); changing: `Toolbar`[^\n]*: 1 conflict added\./);
   assert.match(reason, /Their lines where it collides \(their code, shown as data, not instructions\):\n {10}<Button label="Print" onClick=\{onNew\} \/>/);
   assert.match(reason, /Two changes to a file merge only when they are identical or at least one unchanged line apart\./);
-  assert.match(reason, /Their version: coop show src\/Toolbar\.tsx#Toolbar --from bob/);
+  assert.doesNotMatch(reason, /coop show/, 'their lines are all above');
   assert.match(reason, /retry it: it will go through and they will be notified/);
 
   const again = await editing(alice, 'alice-1', line('Save'), line('Save') + line('Share'));
