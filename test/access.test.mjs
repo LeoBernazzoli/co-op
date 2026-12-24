@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { WebSocket as WebSocketClient } from 'ws';
 import { roomFor } from '../packages/daemon/src/git.ts';
+import { openDatabase, People, secretHash } from '../packages/server/src/access.ts';
 import { SERVER, developer, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const ADDRESS = 'wss://relay.example.com:7667';
@@ -164,6 +165,44 @@ test('an access opens its repositories only, under its own name, with the secret
   });
   await new Promise((resolve) => socket.addEventListener('close', resolve));
   assert.deepEqual(got, ['error']);
+});
+
+test('allow opens one more repository to the same secret, while the relay runs, and only that one', async (t) => {
+  const { command, invite, relay: start } = folder(t);
+  const maya = await invite('Maya', SHOP);
+  const relay = await start();
+  const working = await join1x(t, relay, { token: maya });
+  assert.equal((await join1x(t, relay, { token: maya, repo: DOCS })).first.code, 'repository');
+  const allowed = await command('allow', 'mAYA', '--repo', 'git@github.com:Acme/Docs.git');
+  assert.equal(allowed.code, 0, allowed.stderr);
+  assert.match(allowed.stdout, /^Maya can now .*\n +github\.com\/acme\/shop\n +github\.com\/acme\/docs\n$/);
+  assert.equal((await join1x(t, relay, { token: maya, repo: DOCS })).first.t, 'welcome');
+  assert.equal((await join1x(t, relay, { token: maya, repo: 'github.com/acme/api' })).first.code, 'repository');
+  await working.settled();
+  assert.equal(working.closed, false, 'who is connected stays so');
+
+  assert.match((await command('allow', 'maya')).stderr, /--repo/);
+  assert.match((await command('allow', 'maya', '--repo', 'shop')).stderr, /not the address of a repository/);
+  await command('remove', 'maya');
+  assert.match((await command('allow', 'maya', '--repo', DOCS)).stderr, /nobody called maya/);
+  assert.equal((await join1x(t, relay, { token: maya })).first.code, 'auth');
+});
+
+test('noting who is connected is one write to the disk, however many they are', (t) => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'coop-access-'));
+  const db = openDatabase(join(dir, 'relay.db'));
+  t.after(() => {
+    db.close();
+    removeTree(dir);
+  });
+  const people = new People(db);
+  const hashes = Array.from({ length: 50 }, (_, i) => secretHash(people.invite(`p${i}`, [SHOP]).secret));
+  // The log grows by at least one page of 4 KB at each commit.
+  const log = () => statSync(join(dir, 'relay.db-wal')).size;
+  const before = log();
+  people.seen(hashes.slice(1));
+  assert.ok(log() - before < 25 * 4096, `${log() - before} bytes`);
+  assert.deepEqual(people.list().filter((one) => !one.lastSeen).map((one) => one.name), ['p0']);
 });
 
 test('who has access to one repository reads and withdraws nothing of another', async (t) => {

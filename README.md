@@ -95,7 +95,7 @@ Set up a co-op relay for my team on this machine, from https://github.com/LeoBer
 5. Show me what install printed. Do not invite anyone: that prints a secret, so I do it myself.
 ```
 
-Look at the address it printed: every invite carries it. If teammates reach this machine by another one, such as a VPN's, run `node ~/.coop/coop-server.cjs install --address ws://<that address>:7667` before you invite anyone.
+Look at the address it printed: every invite carries it. If teammates reach this machine by another one, such as a VPN's, run `node ~/.coop/coop-server.cjs install --address ws://<that address>:7667` before you invite anyone. A router can change an IP address: reserve it there, or use a host name.
 
 Then, in a terminal of your own, invite each person, yourself included. After `--repo` goes what `git remote get-url origin` prints in their clone; repeat `--repo` for each repository:
 
@@ -103,7 +103,7 @@ Then, in a terminal of your own, invite each person, yourself included. After `-
 node ~/.coop/coop-server.cjs invite maya --repo github.com/acme/shop
 ```
 
-The last line it prints, `ws://…#…`, is Maya's key: send Maya the whole line by a private channel. `people` in place of `invite …` lists who has one, and `remove maya` takes that one back within seconds.
+The last line it prints, `ws://…#…`, is Maya's key: send Maya the whole line by a private channel. `people` in place of `invite …` lists who has one, `allow maya --repo …` opens one more repository to the same key, and `remove maya` takes that one back within seconds.
 
 This relay speaks plain WebSocket: the invites and any shared code cross the network unencrypted, so keep it on a network you trust (an office network or a VPN). For a relay on the internet, a [container with a certificate](docs/guide.md#the-relay-in-a-container) is ready to start.
 

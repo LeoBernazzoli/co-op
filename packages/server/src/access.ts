@@ -99,8 +99,19 @@ export class People {
          WHERE removed = 1`,
       )
       .run(nameKey(name), name, secretHash(secret), JSON.stringify(repos), Date.now());
-    if (!Number(changes)) throw new Error(`${name} already has an access. For a new secret or other repositories, remove it first, then invite again with every --repo`);
+    if (!Number(changes)) throw new Error(`${name} already has an access. For one more repository: coop-server allow, with --repo. For a new secret, or fewer repositories, remove it first, then invite again with every --repo`);
     return { name, repos, secret };
+  }
+
+  /** Adds repositories to a person's access, whose secret stays. Null when nobody has that name. */
+  allow(rawName: string, rawRepos: string[]): { name: string; repos: string[] } | null {
+    const added = rawRepos.map(boardOf);
+    if (added.length === 0) throw new Error('say which repository to add: --repo <url>, once for each');
+    const person = this.list().find((one) => one.key === nameKey(rawName.trim()));
+    if (!person) return null;
+    const repos = [...new Set([...person.repos, ...added])];
+    this.db.prepare('UPDATE access SET repos = ? WHERE name_key = ? AND removed = 0').run(JSON.stringify(repos), person.key);
+    return { name: person.name, repos };
   }
 
   /** False when nobody has that name. */
@@ -122,8 +133,9 @@ export class People {
     return row ? personFromRow(row) : null;
   }
 
-  seen(hash: string): void {
-    this.db.prepare('UPDATE access SET last_seen = ? WHERE secret_hash = ?').run(Date.now(), hash);
+  /** One statement for all of them: each commit waits for the disk, and the relay with it. */
+  seen(hashes: string[]): void {
+    this.db.prepare('UPDATE access SET last_seen = ? WHERE secret_hash IN (SELECT value FROM json_each(?))').run(Date.now(), JSON.stringify(hashes));
   }
 
   /**
@@ -168,6 +180,6 @@ const personFromRow = (row: Record<string, unknown>): Person => ({
 export function refusal(person: Person | null, room: string): [code: string, message: string, reason?: string] | null {
   if (!person) return ['auth', 'unknown access: this relay lets in who has a personal invite. Ask whoever runs it for one (coop-server invite)', 'unknown'];
   if (person.removed) return ['auth', 'this access was removed. Ask whoever runs the relay for a new invite (coop-server invite)', 'removed'];
-  if (!person.repos.some((repo) => roomFor(repo) === room)) return ['repository', 'this access does not open this repository. Ask whoever runs the relay for an invite that does (coop-server invite --repo)'];
+  if (!person.repos.some((repo) => roomFor(repo) === room)) return ['repository', 'this access does not open this repository. Ask whoever runs the relay to add it (coop-server allow --repo)'];
   return null;
 }
