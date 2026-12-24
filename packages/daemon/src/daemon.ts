@@ -287,6 +287,8 @@ export interface BoardReport {
   key: string | null;
   /** Why the relay link is down, when known: "it refused the connection: wrong team token". */
   relayProblem: string | null;
+  /** What is written in a settings file and does not count, and why. */
+  notApplied: string | null;
   /** Server clock now, to turn timestamps into "N min ago". */
   now: number;
   own: Light[];
@@ -1711,12 +1713,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     while (Date.now() < until && opening()) await sleep(10);
   };
 
-  /** Adds, once per session, a line that Claude Code shows to the person and not to the agent: without it, co-op not connected looks like co-op with nothing to say. */
+  /** Adds, once per session, what Claude Code shows to the person and not to the agent: without it, co-op not connected looks like co-op with nothing to say, and a setting that does not count like one that does. */
   const tellPerson = (s: LocalSession, output: object | null): object | null => {
     const problem = relayProblem();
-    if (!problem || s.seen.has('not-connected')) return output;
-    s.seen.add('not-connected');
-    return { ...output, systemMessage: `co-op is not connected to your team's relay: ${problem}. See: coop status` };
+    const said: string[] = [];
+    const tell = (key: string, line: string) => void (s.seen.has(key) || (s.seen.add(key), said.push(line)));
+    if (problem) tell('not-connected', `co-op is not connected to your team's relay: ${problem}. See: coop status`);
+    if (config?.server && config.notApplied) tell('not-applied', `co-op does not apply a setting: ${config.notApplied}.`);
+    return said.length ? { ...output, systemMessage: said.join('\n') } : output;
   };
 
   const context = (event: 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit', lines: (string | undefined)[]): object | null => {
@@ -3253,7 +3257,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const adopt = async (wanted: string[], from: string, deps: boolean, all = false): Promise<AdoptResult> => {
     const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], conflicts: [], related: [], below: [] };
     const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error });
-    if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json)");
+    if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)");
     if (!relay?.connected) return fail('not connected to the relay');
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, '')).filter(Boolean))];
     const first = paths[0];
@@ -3988,6 +3992,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     notes: noteHistory,
     graph: graphState(),
     decisions: decisions.size,
+    notApplied: config?.notApplied ?? null,
     shareCode: config?.shareCode ?? false,
   });
 

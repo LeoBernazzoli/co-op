@@ -307,6 +307,13 @@ function boardFor(origin: string, json: string | null): string | null {
   }
 }
 
+/** The `.coop.json` on a remote's main, which only who can merge there writes; null when it has none. */
+export async function settingsOnMain(root: string, remote: string): Promise<string | null> {
+  let json: string | null = null;
+  for (const branch of ['HEAD', 'main', 'master']) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, '.coop.json');
+  return json;
+}
+
 /**
  * The project this checkout's `origin` is a fork of, when both sides say so: the developer has the project as the
  * remote `upstream`, and `.coop.json` on the project's main lists the fork. An `upstream` alone proves nothing: a
@@ -317,9 +324,7 @@ async function findProject(root: string): Promise<Project | null> {
   const remote = 'upstream';
   const [origin, key] = await Promise.all([remoteKey(root, 'origin'), remoteKey(root, remote)]);
   if (!origin || !key || key === origin) return null;
-  let json: string | null = null;
-  for (const branch of ['HEAD', 'main', 'master']) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, '.coop.json');
-  return boardFor(origin, json) === key ? { key, remote } : null;
+  return boardFor(origin, await settingsOnMain(root, remote)) === key ? { key, remote } : null;
 }
 
 const projects = new Map<string, Promise<Project | null>>();
