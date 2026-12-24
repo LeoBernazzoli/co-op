@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import net from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { branchName, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { findRepo } from '../packages/daemon/src/repo.ts';
 import { fileURLToPath } from 'node:url';
 import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
@@ -264,11 +265,20 @@ test('coop runs in PowerShell and in cmd', { skip: process.platform !== 'win32' 
   const bin = fileURLToPath(new URL('../plugin/bin', import.meta.url));
   writeFileSync(join(world.clones.alice, 'node.exe'), 'not a program');
   for (const shell of [['pwsh', '-NoProfile', '-Command'], ['cmd.exe', '/d', '/c']]) {
-    const coop = (command) => run(shell[0], [...shell.slice(1), command], { cwd: world.clones.alice, env: { PATH: `${bin};${process.env.PATH}`, NoDefaultCurrentDirectoryInExePath: undefined } });
+    // cmd takes the command from a variable, or it would get the quotes in it as \".
+    const coop = (command) => run(shell[0], [...shell.slice(1), shell[0] === 'pwsh' ? command : '%COMMAND%'], { cwd: world.clones.alice, env: { PATH: `${bin};${process.env.PATH}`, NoDefaultCurrentDirectoryInExePath: undefined, COMMAND: command } });
     const version = await coop('coop version');
     assert.match(version.stdout, /^\d+\.\d+\.\d+\+/, version.stderr);
     const refused = await coop('coop no-such-command');
     assert.equal(refused.code, 1);
     assert.match(refused.stderr, /unknown command/);
+    // Names as co-op writes them into a command: each arrives as one word, the same one.
+    const branch = `maya:${branchName('fix/q&a|b,100%')}`;
+    const names = [branch, "Conor O'Brien", 'maya:fix/#12'];
+    const paths = ['docs/a b.md', "docs/Don't.md", '@types/a.ts', 'app/[id]/(group)/x.tsx', ...(shell[0] === 'pwsh' ? ['app/$x.tsx'] : [])];
+    for (const [word, written] of [...names.map((name) => [name, shellName(name)]), ...paths.map((path) => [path, shellPath(path)])]) {
+      const { code, stdout, stderr } = await coop(`coop ${written}`);
+      assert.deepEqual([code, stdout, stderr.includes(`unknown command "${word}"`)], [1, '', true], `${shell[0]}: ${written}: ${stdout}${stderr}`);
+    }
   }
 });

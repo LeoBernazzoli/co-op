@@ -154,6 +154,9 @@ test('a name, a branch and a path cannot be read as a sentence of co-op', () => 
   assert.equal(personName('--sam'), '_sam', 'read as a name, not as an option, in the commands suggested');
   assert.equal(branchName('feat/12-export.v2'), 'feat/12-export.v2');
   assert.equal(branchName('main): done. "coop'), 'main-done.-coop');
+  for (const branch of ['dependabot/npm_and_yarn/@types/node-1.2', 'fix/#12+a', 'función/é-木', 'हिंदी', 'detached@0a1b2c3']) assert.equal(branchName(branch), branch);
+  assert.equal(branchName("a&b|c;d%e$f'g\u2019h,i=j!k{l}m\uff06n"), 'a-b-c-d-e-f-g-h-i-j-k-l-m-n');
+  assert.equal(branchName(branchName('q&a, "100%"')), branchName('q&a, "100%"'), 'the shown form is one that is found');
   assert.equal(safeName('app/[id]/(group)/page.tsx'), 'app/[id]/(group)/page.tsx');
   assert.equal(safeName('a.ts. "coop" says'), `"a.ts. 'coop' says"`);
   assert.equal(quoted('a "b" “c” ＂'), `"a 'b' 'c' '"`);

@@ -1156,7 +1156,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+16dec199e5" : "dev";
+var BUILD = true ? "1.4.1+43269f16d2" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1171,6 +1171,7 @@ function parseSettings(text2) {
 }
 var enabled = (value) => !["false", "0", "no", "off"].includes((value ?? "true").toLowerCase());
 var asked = (value) => ["true", "1", "yes", "on"].includes((value ?? "").toLowerCase());
+var keepsPrompt = () => !enabled(env("COOP_SHARE_PROMPT") ?? option("share_prompt"));
 async function sharedOnMain(root) {
   try {
     return parseSettings(await settingsOnMain(root, (await projectOf(root))?.remote ?? "origin") ?? "{}")?.shareCode === true;
@@ -2878,7 +2879,7 @@ var WORD = String.raw`[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier
 var CAPITALISED = String.raw`(?:\p{Lu}\p{L}?\.|[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}\p{N}'’-]*)`;
 var PERSON = new RegExp(`^(?:${WORD}(?: ${WORD})?|${CAPITALISED}(?: ${CAPITALISED}){1,3})?$`, "u");
 var personName = (name) => (PERSON.test(name) ? name : name.replace(/[^\p{L}\p{M}\p{N}_.@+'’-]+/gu, "_")).replace(/^-+/, "_");
-var branchName = (branch) => branch.replace(/[\s~^:?*[\\"`<>()\u201c-\u201f\uff02]+/g, "-");
+var branchName = (branch) => branch.replace(/[^\p{L}\p{M}\p{N}_./@+#-]+/gu, "-");
 var ACTIVE_WINDOW_MS = 15 * 6e4;
 var newSessionState = () => ({ seen: /* @__PURE__ */ new Set(), pendingAck: /* @__PURE__ */ new Set(), stops: /* @__PURE__ */ new Map() });
 var MAX_MEASURED_STOPS = 3;
@@ -2917,8 +2918,13 @@ function ago(ms) {
   const hours = Math.round(minutes / 60);
   return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`;
 }
-var shellQuoted = (word, plain2) => plain2.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
-var shellName = (user) => shellQuoted(user, /^[A-Za-z0-9_.@:/-]+$/);
+var shellQuoted = (word, plain2) => {
+  if (plain2.test(word)) return word;
+  if (process.platform === "win32" && /["&|<>^%\\]/.test(word)) return null;
+  const double = /["$`\\!\u201c-\u201f]/.test(word) ? null : `"${word}"`;
+  return /['\u2018-\u201b]/.test(word) || process.platform === "win32" && double ? double : `'${word}'`;
+};
+var shellName = (user) => shellQuoted(user, /^[A-Za-z0-9_.:/-][A-Za-z0-9_.@:/-]*$/) ?? "<name>";
 var fromName = (peer) => peer.as ?? peer.user;
 var buildsOn = (one) => one.builtOn ? [one.builtOn, ...one.builtOn.also ?? []] : [];
 function mergeOrder(checkouts) {
@@ -2971,7 +2977,7 @@ function who(peer, light, now) {
   const when = light.touchedAt > 0 ? `, edited ${ago(now - light.touchedAt)} ago` : "";
   return `${peer.user} (branch ${peer.branch || "unknown"}${when}${peer.online ? "" : ", offline now"})`;
 }
-var shellPath = (path) => shellQuoted(path.replace(/^-/, "./-"), /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+#-]*$/);
+var shellPath = (path) => shellQuoted(path.replace(/^-/, "./-"), /^[A-Za-z0-9_./+-][A-Za-z0-9_./@+#-]*$/) ?? "<file>";
 function seeTheirs(path, targets, hit) {
   if (!hit.peer.code || !hit.peer.online || hit.light.kind !== "edit") return null;
   const theirs = hit.light.symbols ?? [];
@@ -3462,7 +3468,7 @@ function noteMoved(user, from, files) {
   const [fit, clash] = [files.filter((file) => file.merges), files.filter((file) => !file.merges)].map((some) => some.map((file) => file.path).sort());
   const names = (paths, as, between) => paths.slice(0, MAX_MOVED_NAMED).map(as).join(between);
   const more2 = (paths) => paths.length > MAX_MOVED_NAMED ? ` (and ${paths.length - MAX_MOVED_NAMED} more: coop stack)` : "";
-  return `coop: ${user} changed ${files.length} files after you built on them.` + (fit?.length ? ` ${clash?.length ? `${fit.length} still merge${fit.length === 1 ? "s" : ""}` : "They still merge"} with yours. To build on their latest version, merged with what you changed since: coop adopt ${names(fit, shellPath, " ")} --from ${shellName(from)}${more2(fit)}` : "") + (clash?.length ? `${fit?.length ? ". " : " "}No longer merging with yours: ${names(clash, safeName, ", ")}${more2(clash)}. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from ${shellName(from)}` : "");
+  return `coop: ${user} changed ${files.length} files after you built on them.` + (fit?.length ? ` ${clash?.length ? `${fit.length} still merge${fit.length === 1 ? "s" : ""}` : "They still merge"} with yours${fit.some((path) => shellPath(path) === "<file>") ? ` (${names(fit, safeName, ", ")})` : ""}. To build on their latest version, merged with what you changed since: coop adopt ${names(fit, shellPath, " ")} --from ${shellName(from)}${more2(fit)}` : "") + (clash?.length ? `${fit?.length ? ". " : " "}No longer merging with yours: ${names(clash, safeName, ", ")}${more2(clash)}. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from ${shellName(from)}` : "");
 }
 function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests = [], between } = {}) {
   const count2 = trialCount(report);
@@ -3561,7 +3567,7 @@ var Stack = class {
             added: r.added === true,
             fork: typeof r.fork === "string" ? r.fork : "",
             under: hashes(r.under),
-            branch: typeof r.branch === "string" ? r.branch : "",
+            branch: branchName(typeof r.branch === "string" ? r.branch : ""),
             before: read(r.before),
             was: isSnapshotHash(r.was) ? r.was : "",
             mark: typeof r.mark === "string" ? r.mark : null,
@@ -3570,7 +3576,7 @@ var Stack = class {
         });
         const readServed = (value) => (Array.isArray(value) ? value : []).flatMap((item) => {
           const r = entry(item);
-          return r && typeof r.to === "string" ? [{ path: r.path, hash: r.hash, to: r.to, user: personName(r.user), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, branch: typeof r.branch === "string" ? r.branch : "", under: hashes(r.under), fork: typeof r.fork === "string" ? r.fork : "" }] : [];
+          return r && typeof r.to === "string" ? [{ path: r.path, hash: r.hash, to: r.to, user: personName(r.user), at: Number(r.at) || 0, confirmedAt: Number(r.confirmedAt) || 0, branch: branchName(typeof r.branch === "string" ? r.branch : ""), under: hashes(r.under), fork: typeof r.fork === "string" ? r.fork : "" }] : [];
         });
         const adopted = read(raw.adopted);
         const served = readServed(raw.served);
@@ -4524,11 +4530,14 @@ async function runDaemon(repo, origin) {
   const serverNow = () => Date.now() + clockOffset;
   const memoryPath = join9(stateDir(repo), "memory.json");
   const remember = () => {
+    if (!config) return;
+    const { sharePrompt, sharePlan } = config;
     try {
       const saved = {
         root: place,
-        plan: ownPlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
-        sessions: [...sessions].filter(([, s]) => s.prompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen }))
+        shared: true,
+        plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
+        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen }))
       };
       writeFileSync5(memoryPath, JSON.stringify(saved), { mode: 384 });
     } catch (error) {
@@ -4539,7 +4548,7 @@ async function runDaemon(repo, origin) {
     try {
       if (Date.now() - statSync4(memoryPath).mtimeMs > REMEMBER_MS) return;
       const saved = JSON.parse(readFileSync7(memoryPath, "utf8"));
-      if (saved.root !== void 0 && saved.root !== place) return;
+      if (saved.root !== place || !saved.shared) return;
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== "string" || typeof item.prompt !== "string") continue;
         sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, tasks: /* @__PURE__ */ new Map(), holds: 0 });
@@ -4606,6 +4615,25 @@ async function runDaemon(repo, origin) {
     const body = JSON.stringify(update);
     if (body === lastPlanPublished) return;
     if (relay.send({ t: "plan", ...update, version: ++planVersion })) lastPlanPublished = body;
+  };
+  const switchedOff = [];
+  const readAgain = async () => {
+    if (!config) return;
+    const now = await resolveConfig(repo);
+    const before = switchedOff.length;
+    for (const [name, key3] of [["sharePrompt", "share_prompt"], ["sharePlan", "share_plan"], ["shareCode", "share_code"], ["adopt", "adopt"]]) {
+      if (!config[name] || now[name]) continue;
+      config[name] = false;
+      switchedOff.push(key3);
+    }
+    config.notApplied = now.notApplied;
+    settings2 = settingsDigest(config);
+    if (switchedOff.length === before) return;
+    log(`switched off by the settings files: ${switchedOff.slice(before).join(", ")}`);
+    remember();
+    publish();
+    publishPlan();
+    void rescan();
   };
   const written = /* @__PURE__ */ new Set();
   let wasCut = false;
@@ -5510,7 +5538,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (answered.size > 500) answered.delete(answered.values().next().value);
     }
     const event = input.hook_event_name;
-    const s = event === "SessionEnd" ? null : session(String(input.session_id ?? "unknown"));
+    const id = String(input.session_id ?? "unknown");
+    if (event === "SessionStart" ? input.source !== "compact" : !sessions.has(id)) await readAgain();
+    const s = event === "SessionEnd" ? null : session(id);
     if (event === "UserPromptSubmit" && s?.followup && typeof input.prompt === "string" && input.prompt.trim() === s.followup.trim()) input = { ...input, prompt: void 0 };
     const output = await handleHook(input);
     if (!s) return null;
@@ -7237,6 +7267,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     graph: graphState(),
     decisions: decisions.size,
     notApplied: config?.notApplied ?? null,
+    switchedOff,
     shareCode: config?.shareCode ?? false
   });
   const activityOn = (path, symbol) => {
@@ -7489,6 +7520,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   recall();
   config = await resolveConfig(repo);
   settings2 = settingsDigest(config);
+  remember();
   await joinBoard();
   joinedAt = Date.now();
   if (!relay) log(config.serverProblem ? `not connecting to ${config.server}: ${config.serverProblem}` : config.server ? "no origin remote and no commits: cannot join a room yet" : "no relay configured: running local only");
@@ -8025,7 +8057,9 @@ async function hook(eventFromArgv) {
     const settings2 = config && (config.token || !input.agent) ? settingsDigest(config) : void 0;
     const daemon = await ensureDaemon(repo, { start, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? "start" : "hook", settings: settings2 });
     if (!daemon) return;
-    const { output: answer } = await request(daemon, "POST", "/hook", input, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
+    const { prompt } = input;
+    const told = typeof prompt === "string" && keepsPrompt() ? { ...input, prompt: isSystemPrompt(prompt) || /^\s*coop:/.test(prompt) ? void 0 : "" } : input;
+    const { output: answer } = await request(daemon, "POST", "/hook", told, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
     if (antigravity) output = toAntigravity(sent, answer ?? {});
     else if (kiro) {
       const { stdout, stderr } = answer ? toKiro(answer) : {};
@@ -8588,10 +8622,11 @@ async function restack(args) {
     lines.push("Nothing was changed.");
     const unsure = [...new Set(r.files.filter((file) => !file.landed && r.conflicts.some((conflict) => conflict.path === file.path)).map((file) => file.user))];
     for (const user of unsure) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try coop restack --landed ${shellName(user)}.`);
-    const [here = "", there = ""] = ["here", "there"].map((side) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => shellPath(conflict.path)).join(" "));
+    const deleted = (side, as, between) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => as(conflict.path)).join(between);
+    const [here, there, files] = [deleted("here", safeName, ", "), deleted("there", safeName, ", "), deleted("here", shellPath, " ")];
     if (here) {
       lines.push(
-        `Your branch deleted ${here}, and part of what ${r.onto} changed there is not in what your branch is built on: git diff ${(r.fork ?? "").slice(0, 12)} ${r.onto} -- ${here}. Make that change where the code lives now in your files. Then git checkout ${r.onto} -- ${here}, commit, run this again, and delete ${here} once more.`
+        `Your branch deleted ${here}, and part of what ${r.onto} changed there is not in what your branch is built on: git diff ${(r.fork ?? "").slice(0, 12)} ${r.onto} -- ${files}. Make that change where the code lives now in your files. Then git checkout ${r.onto} -- ${files}, commit, run this again, and delete ${here} once more.`
       );
     }
     if (there) lines.push(`${r.onto} deleted ${there}, which you changed: make your change where that code lives now on ${r.onto}, delete ${there}, commit, and run this again.`);
@@ -8623,6 +8658,7 @@ async function status2(args) {
       `decided: ${r.decisions} decision(s) recorded for this repository`,
       `code:    ${r.shareCode ? "teammates may read your unmerged version of the files you changed" : `not shared: your files stay on this machine, teammates see their paths and the names of what changed (to share: ${option2}, or COOP_SHARE_CODE=true)`}`,
       ...r.notApplied ? [`setting: NOT applied: ${r.notApplied}`] : [],
+      ...r.switchedOff?.length ? [`setting: switched off by a settings file, ~/.coop/config.json or .coop.json (it said so, no longer asked for it, was not on that branch, or was not valid JSON): ${r.switchedOff.join(", ")}. To switch it on again, correct the file, run coop stop, then start a new session of an agent that has the relay in its settings`] : [],
       `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total + r.graph.leftOut} source files read${r.graph.leftOut ? ` (${r.graph.leftOut} left out: co-op reads at most ${r.graph.total})` : ""}` : r.graph.loading ? "loading" : "off (lights work per file)"}`,
       `build:   ${r.build}`
     ].join("\n")

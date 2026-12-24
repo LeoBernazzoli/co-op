@@ -7,10 +7,11 @@ import { appendFileSync, existsSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { visible, type Light, type PlanTask } from '@coop/protocol';
 import { ensureDaemon, ORIGINS, request, serves, type Origin } from './client.ts';
-import { BUILD, resolveConfig, settingsDigest } from './config.ts';
+import { BUILD, keepsPrompt, resolveConfig, settingsDigest } from './config.ts';
 import { TOP_LEVEL } from '@coop/graph/model';
 import {
   EDIT_TOOLS,
+  isSystemPrompt,
   runDaemon,
   type AdoptResult,
   type BoardReport,
@@ -246,7 +247,10 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     const settings = config && (config.token || !input.agent) ? settingsDigest(config) : undefined;
     const daemon = await ensureDaemon(repo, { start, timeoutMs: HOOK_DAEMON_START_MS, origin: starting ? 'start' : 'hook', settings });
     if (!daemon) return;
-    const { output: answer } = await request<{ output: HookOutput | null }>(daemon, 'POST', '/hook', input, input.hook_event_name === 'Stop' ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
+    // A prompt its session keeps home is not sent, whatever the daemon was started with: that one only hears that the user spoke, which begins a new turn.
+    const { prompt } = input;
+    const told = typeof prompt === 'string' && keepsPrompt() ? { ...input, prompt: isSystemPrompt(prompt) || /^\s*coop:/.test(prompt) ? undefined : '' } : input;
+    const { output: answer } = await request<{ output: HookOutput | null }>(daemon, 'POST', '/hook', told, input.hook_event_name === 'Stop' ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
     if (antigravity) output = toAntigravity(sent, answer ?? {});
     else if (kiro) {
       const { stdout, stderr } = answer ? toKiro(answer) : {};
@@ -909,11 +913,12 @@ async function restack(args: string[]): Promise<void> {
     // Counted as not there by the share of its lines on main: then what conflicts is their work with itself.
     const unsure = [...new Set(r.files.filter((file) => !file.landed && r.conflicts.some((conflict) => conflict.path === file.path)).map((file) => file.user))];
     for (const user of unsure) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try coop restack --landed ${shellName(user)}.`);
-    const [here = '', there = ''] = ['here', 'there'].map((side) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => shellPath(conflict.path)).join(' '));
+    const deleted = (side: 'here' | 'there', as: (path: string) => string, between: string) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => as(conflict.path)).join(between);
+    const [here, there, files] = [deleted('here', safeName, ', '), deleted('there', safeName, ', '), deleted('here', shellPath, ' ')];
     if (here) {
       lines.push(
-        `Your branch deleted ${here}, and part of what ${r.onto} changed there is not in what your branch is built on: git diff ${(r.fork ?? '').slice(0, 12)} ${r.onto} -- ${here}. Make that change where the code lives now in your files. ` +
-          `Then git checkout ${r.onto} -- ${here}, commit, run this again, and delete ${here} once more.`,
+        `Your branch deleted ${here}, and part of what ${r.onto} changed there is not in what your branch is built on: git diff ${(r.fork ?? '').slice(0, 12)} ${r.onto} -- ${files}. Make that change where the code lives now in your files. ` +
+          `Then git checkout ${r.onto} -- ${files}, commit, run this again, and delete ${here} once more.`,
       );
     }
     if (there) lines.push(`${r.onto} deleted ${there}, which you changed: make your change where that code lives now on ${r.onto}, delete ${there}, commit, and run this again.`);
@@ -949,6 +954,9 @@ async function status(args: string[]): Promise<void> {
       `decided: ${r.decisions} decision(s) recorded for this repository`,
       `code:    ${r.shareCode ? 'teammates may read your unmerged version of the files you changed' : `not shared: your files stay on this machine, teammates see their paths and the names of what changed (to share: ${option}, or COOP_SHARE_CODE=true)`}`,
       ...(r.notApplied ? [`setting: NOT applied: ${r.notApplied}`] : []),
+      ...(r.switchedOff?.length
+        ? [`setting: switched off by a settings file, ~/.coop/config.json or .coop.json (it said so, no longer asked for it, was not on that branch, or was not valid JSON): ${r.switchedOff.join(', ')}. To switch it on again, correct the file, run coop stop, then start a new session of an agent that has the relay in its settings`]
+        : []),
       `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total + r.graph.leftOut} source files read${r.graph.leftOut ? ` (${r.graph.leftOut} left out: co-op reads at most ${r.graph.total})` : ''}` : r.graph.loading ? 'loading' : 'off (lights work per file)'}`,
       `build:   ${r.build}`,
     ].join('\n'),

@@ -123,6 +123,10 @@ test('an agent can always finish: after three holds a session is never held agai
   await waitFor(async () => /note 4/.test((await alice.coop('msg', 'inbox')).stdout), { what: 'the fourth note to arrive' });
   assert.equal((await stop(alice, session)).stdout, '');
   assert.match(context(await alice.hook('PostToolUse', { session, tool: 'Bash' })), /note from bob[^"]*"note 4"/, 'it is not lost: it comes with the next step');
+  // The next prompt begins a new turn, also when its words stay with the session.
+  await developer('alice', alice.clone, relay, TOKEN, { COOP_SHARE_PROMPT: 'false' }).hook('UserPromptSubmit', { session, prompt: 'go on' });
+  await bob.coop('msg', 'send', 'alice', 'note 5');
+  await waitFor(async () => /note 5/.test((await stop(alice, session)).json?.reason), { what: 'the hold of the next turn' });
 });
 
 test('with no relay the end of a turn is none of coop\'s business', async () => {

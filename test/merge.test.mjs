@@ -197,7 +197,7 @@ test('a trial is spoken of when a file stops merging, conflicts in more places, 
   assert.equal(noteTrial(report(0), undefined), undefined, 'it merges and nothing was said: nothing to say');
   const first = noteTrial(report(2), undefined);
   assert.match(first, /^coop: src\/a b\.ts as you have it now would not merge with bob's unmerged version: 2 conflicts, in `Toolbar` \(your line 10\); your lines 20-21\./);
-  assert.match(first, /Both sides of each conflict: coop merge-check 'src\/a b\.ts'$/);
+  assert.match(first, /Both sides of each conflict: coop merge-check (['"])src\/a b\.ts\1$/);
   // The change is on disk already, and `coop adopt` refuses while it conflicts (#218).
   assert.match(noteTrial(report(2), undefined, { adopt: 'first' }), /: undo your change to those lines, run `coop adopt --all --from bob`, then make it again inside theirs; `coop diff` still shows your change alone\.$/);
   assert.equal(noteTrial(report(2), 2), undefined, 'the same as before');
@@ -214,8 +214,9 @@ test("a teammate's code is bounded and stripped of control characters before an 
   assert.ok(!shown.includes('\u001b'));
   assert.match(shown, /\n {4}\.\.\. \(28 more lines\)$/);
   assert.equal(shellPath('src/a.ts#Sym'), 'src/a.ts#Sym');
-  assert.equal(shellPath("it's; rm -rf.ts"), "'it'\\''s; rm -rf.ts'");
-  assert.equal(shellPath('#start'), "'#start'");
+  assert.equal(shellPath("it's; rm -rf.ts"), `"it's; rm -rf.ts"`);
+  assert.match(shellPath('@types/a.ts'), /^(['"])@types\/a\.ts\1$/);
+  assert.match(shellPath('#start'), /^(['"])#start\1$/);
 });
 
 test('what travels for a code request is checked on arrival, and source text is kept byte for byte', () => {
