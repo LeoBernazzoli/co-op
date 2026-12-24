@@ -1117,7 +1117,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+58474d7813" : "dev";
+var BUILD = true ? "1.4.1+8d5726239a" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3775,7 +3775,52 @@ function mentionedFiles(text2, files) {
 
 // packages/daemon/src/view.ts
 var MAX_VIEW_NODES = 140;
+var MAX_OVERLAPS = 100;
 var MAX_NEIGHBOURS = 6;
+function findOverlaps(nodes, graph2) {
+  const found = [];
+  const add = (first, others, uses) => {
+    const ids = /* @__PURE__ */ new Set([first.id]);
+    const lights = /* @__PURE__ */ new Map();
+    for (const other of others) {
+      for (const a of first.lights) {
+        for (const b of other.lights) {
+          if (a.person === b.person || a.kind !== "edit" && b.kind !== "edit") continue;
+          ids.add(other.id);
+          for (const light of [a, b]) {
+            const had = lights.get(light.person);
+            if (!had || (had.kind === light.kind ? light.touchedAt > had.touchedAt : light.kind === "edit")) lights.set(light.person, light);
+          }
+        }
+      }
+    }
+    if (lights.size) found.push({ uses, ids: [...ids], lights: [...lights.values()] });
+  };
+  const files = /* @__PURE__ */ new Map();
+  for (const n of nodes) {
+    if (!n.lights.length) continue;
+    const file = files.get(n.path) ?? /* @__PURE__ */ new Map();
+    files.set(n.path, file.set(n.symbol, n));
+  }
+  for (const file of files.values()) {
+    for (const outer of file.values()) {
+      add(outer, [...file.values()].filter((n) => n === outer || n.symbol.length > outer.symbol.length && (!outer.symbol || symbolsOverlap(outer.symbol, n.symbol))), false);
+    }
+  }
+  if (graph2) for (const [path, file] of files) {
+    for (const from of file.values()) {
+      const targets = /* @__PURE__ */ new Set();
+      for (const id of graph2.uses(from.id)) {
+        const at = splitNodeId(id);
+        const to = files.get(at.path)?.get(at.symbol) ?? files.get(at.path)?.get("");
+        if (to && at.path !== path) targets.add(to);
+      }
+      for (const to of targets) add(from, [to], true);
+    }
+  }
+  const active = (o) => Number(o.lights.some((l) => l.active));
+  return found.sort((a, b) => active(b) - active(a));
+}
 function buildViewGraph(input) {
   const { now, people, graph: graph2 } = input;
   const nodes = /* @__PURE__ */ new Map();
@@ -3812,9 +3857,11 @@ function buildViewGraph(input) {
   });
   for (const decision of input.decisions) node(decision.node, false).decisions++;
   for (const id of input.focus) node(id, false);
+  const overlaps = findOverlaps(nodes.values(), graph2);
+  const overlapping = new Set(overlaps.flatMap((o) => o.ids));
   const weight = (n) => n.lights.some((l) => l.active) ? 0 : n.lights.some((l) => l.kind === "edit") ? 1 : n.lights.length ? 2 : 3;
   const focused = new Set(input.focus);
-  const seeds = [...nodes.values()].sort((a, b) => Number(focused.has(b.id)) - Number(focused.has(a.id)) || weight(a) - weight(b) || a.id.localeCompare(b.id));
+  const seeds = [...nodes.values()].sort((a, b) => Number(focused.has(b.id)) - Number(focused.has(a.id)) || Number(overlapping.has(b.id)) - Number(overlapping.has(a.id)) || weight(a) - weight(b) || a.id.localeCompare(b.id));
   let hidden = Math.max(0, seeds.length - MAX_VIEW_NODES);
   for (const dropped of seeds.slice(MAX_VIEW_NODES)) nodes.delete(dropped.id);
   if (graph2) {
@@ -3837,7 +3884,7 @@ function buildViewGraph(input) {
       }
     });
   }
-  return { nodes: list, edges: [...edges.values()], hidden };
+  return { nodes: list, edges: [...edges.values()], overlaps: overlaps.slice(0, MAX_OVERLAPS), moreOverlaps: Math.max(0, overlaps.length - MAX_OVERLAPS), hidden };
 }
 
 // packages/daemon/src/daemon.ts
@@ -6599,6 +6646,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       branch: b.branch,
       server: b.server,
       connected: b.connected,
+      relayProblem: b.relayProblem,
       now,
       graph: b.graph,
       people,

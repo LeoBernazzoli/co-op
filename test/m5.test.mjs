@@ -142,3 +142,18 @@ test('what changes on the board shows in the next answer', async () => {
   const s = await state();
   assert.equal(s.nodes.find((n) => n.id === `${BUTTON}#Button`).lights[0].active, false, 'her change is still unmerged, but nobody is on it now');
 });
+
+test('a relay that refuses the connection is said with its reason', async () => {
+  // alice's daemon was stopped by the test before.
+  const wrong = developer('alice', world.clones.alice, relay, 'wrong-token');
+  try {
+    await wrong.hook('SessionStart');
+    const url = new URL((await wrong.coop('view', '--no-open')).stdout.trim());
+    const ask = async () => (await fetch(new URL('/view/state', url), { headers: { 'x-coop-secret': url.hash.slice(1) } })).json();
+    await waitFor(async () => /wrong team token/.test((await ask()).relayProblem), { what: 'the reason to reach the page' });
+    assert.equal((await ask()).connected, false);
+  } finally {
+    await wrong.stop();
+  }
+  assert.equal((await state()).relayProblem, null, 'none while connected');
+});
