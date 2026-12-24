@@ -157,7 +157,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 
 What works in OpenCode and what does not: [the guide](docs/guide.md#opencode).
 
-**You use Cursor, Copilot, Droid, Antigravity, Amp or Cline?** The guide has the prompt to paste for each, and what works there and what does not: [Cursor](docs/guide.md#cursor), [Copilot](docs/guide.md#copilot), [Droid](docs/guide.md#droid), [Antigravity](docs/guide.md#antigravity), [Amp](docs/guide.md#amp), [Cline](docs/guide.md#cline). It also has [a table of all the agents](docs/guide.md#which-agent-does-what).
+**You use Cursor, Copilot, Droid, Antigravity, Amp, Cline, Devin, Junie or Kiro?** The guide has the prompt to paste for each, and what works there and what does not: [Cursor](docs/guide.md#cursor), [Copilot](docs/guide.md#copilot), [Droid](docs/guide.md#droid), [Antigravity](docs/guide.md#antigravity), [Amp](docs/guide.md#amp), [Cline](docs/guide.md#cline), [Devin](docs/guide.md#devin), [Junie](docs/guide.md#junie), [Kiro](docs/guide.md#kiro). It also has [a table of all the agents](docs/guide.md#which-agent-does-what).
 
 Three things to know, whichever agent you use:
 
@@ -207,7 +207,7 @@ claude plugin marketplace update coop
 claude plugin update coop@coop
 ```
 
-In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. Cursor, Copilot, Droid, Antigravity, Amp and Cline: [the guide](docs/guide.md#which-agent-does-what). In OpenCode: `git -C ~/.config/opencode/plugins/coop pull`, then a new session.
+In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. Cursor, Copilot, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro: [the guide](docs/guide.md#which-agent-does-what). In OpenCode: `git -C ~/.config/opencode/plugins/coop pull`, then a new session.
 
 The relay: `cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install`. A relay with one team token, from before 1.4, goes on working: stop it and start it again as you did the first time, or [invite everyone](docs/guide.md#install) and drop the token. The [release notes](https://github.com/LeoBernazzoli/co-op/releases) say when that is needed.
 

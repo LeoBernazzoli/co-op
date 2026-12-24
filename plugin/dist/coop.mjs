@@ -1152,7 +1152,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+229411f455" : "dev";
+var BUILD = true ? "1.4.1+a8c98d3abd" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4201,7 +4201,7 @@ var TURN_MS = Number(process.env.COOP_TURN_MS) || 6e4;
 var MAX_IMPORT_SOURCES = 3;
 var GAVE_RECENTLY_MS = 6e4;
 var ADOPTED_CHECK_DEBOUNCE_MS = 600;
-var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS?\.md|AGENTS\.override\.md|GEMINI\.md|REVIEW\.md|_agents?|opencode\.jsonc?)(\/|$)/i;
+var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS?(\.local)?\.md|AGENTS\.override\.md|GEMINI\.md|REVIEW\.md|_agents?|opencode\.jsonc?)(\/|$)/i;
 var OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 var isDetached = (branch) => branch.startsWith("detached@");
 var duringRebase = (branch) => `a rebase of ${branch} is under way: finish it (git rebase --continue) or give it up (git rebase --abort) first`;
@@ -7423,6 +7423,14 @@ function withInserted(input, path, after, added) {
     return null;
   }
 }
+function withAppended(path, added) {
+  const text2 = String(added ?? "");
+  try {
+    return readFileSync8(path, "utf8") + text2;
+  } catch {
+    return text2;
+  }
+}
 function fromCopilot(input) {
   if (!process.env.COPILOT_PLUGIN_ROOT) return input;
   const from = { ...input, agent: "copilot" };
@@ -7518,14 +7526,7 @@ function fromAntigravity(sent) {
     if (name === "read_file") return as("Read", { file_path: path });
     if (name === "edit_file") return as("Edit", { file_path: path, old_string: args.Target, new_string: args.Replacement });
     if (name !== "write_file") return { ...from, tool_name: name };
-    let content = args.Content;
-    if (args.Append === true && event === "PreToolUse") {
-      try {
-        content = readFileSync8(path, "utf8") + String(content ?? "");
-      } catch {
-      }
-    }
-    return as("Write", { file_path: path, content });
+    return as("Write", { file_path: path, content: args.Append === true && event === "PreToolUse" ? withAppended(path, args.Content) : args.Content });
   }
   if (root !== own) return null;
   if (event === "PreInvocation") return input.invocationNum ? null : { ...from, hook_event_name: "UserPromptSubmit", prompt: input.lastUserInput };
@@ -7540,6 +7541,58 @@ function toAntigravity(sent, { hookSpecificOutput: said, decision, reason }) {
   if (!text2) return {};
   if (event === "PreInvocation") return { injectSteps: [{ systemMessage: { systemMessage: text2 } }] };
   return event === "PostToolUse" && typeof result === "string" ? { overwriteResult: [result, text2].filter(Boolean).join("\n\n") } : {};
+}
+var patchIn = (call) => Object.values(call).find((value) => typeof value === "string" && value.trimStart().startsWith("*** Begin Patch"));
+function fromDevin(input) {
+  const cwd = process.env.DEVIN_PROJECT_DIR;
+  if (!cwd || input.cwd !== void 0 || "cursor_version" in input) return void 0;
+  const from = { ...input, cwd, agent: input.hook_event_name === "PreToolUse" ? "cursor" : "copilot" };
+  if (input.tool_name === "apply_patch") return { ...from, tool_input: { command: patchIn(input.tool_input ?? {}) } };
+  const tool = { read: "Read", write: "Write", edit: "Edit" }[input.tool_name ?? ""];
+  return tool ? { ...from, tool_name: tool } : from;
+}
+function fromJunie(sent) {
+  const input = sent;
+  const named = typeof input.project_path === "string";
+  if (!named && !/[\\/]\.junie[\\/]extensions[\\/]/.test(process.argv[1] ?? "")) return void 0;
+  const from = {
+    ...input,
+    agent: "copilot",
+    // Its `cwd` is ~/.junie. Without a project only an absolute path names a checkout.
+    cwd: named ? input.project_path : "/",
+    // shortcut: two Junie sessions in one checkout count as one, until its tool calls are documented to name theirs.
+    session_id: "junie"
+  };
+  const call = input.tool_input ?? {};
+  if (input.tool_name === "apply_patch") return { ...from, tool_input: { command: patchIn(call) } };
+  return input.tool_name === "open_entire_file" ? { ...from, tool_name: "Read", tool_input: { file_path: call.path } } : from;
+}
+function toDevin(output) {
+  const said = output.hookSpecificOutput;
+  return said?.permissionDecision === "deny" ? { decision: "block", reason: [said.permissionDecisionReason, said.additionalContext].filter(Boolean).join("\n") } : output;
+}
+function toJunie(output) {
+  const said = output.hookSpecificOutput;
+  return said?.permissionDecision === "deny" || !said?.additionalContext || said.hookEventName === "PostToolUse" ? toDevin(output) : { additionalContext: said.additionalContext };
+}
+function fromKiro(input) {
+  const before = input.hook_event_name === "PreToolUse";
+  const from = { ...input, agent: before ? "cursor" : "copilot" };
+  const call = input.tool_input ?? {};
+  const as = (tool, toolInput) => ({ ...from, tool_name: tool, tool_input: toolInput });
+  if (input.tool_name === "delete_file" && typeof call.targetFile === "string") return as("Write", { file_path: call.targetFile, content: null });
+  const { path } = call;
+  if (typeof path !== "string") return from;
+  if (input.tool_name === "read_file") return as("Read", { file_path: path });
+  if (input.tool_name === "fs_write") return as("Write", { file_path: path, content: call.text });
+  if (input.tool_name === "fs_append") return as("Write", { file_path: path, content: before ? withAppended(resolve3(String(input.cwd ?? ""), path), call.text) : void 0 });
+  if (input.tool_name === "str_replace") return as("Edit", { file_path: path, old_string: call.oldStr, new_string: call.newStr, replace_all: call.replace_all });
+  return from;
+}
+function toKiro(output) {
+  const said = output.hookSpecificOutput;
+  if (said?.permissionDecision === "deny") return { stderr: [said.permissionDecisionReason, said.additionalContext].filter(Boolean).join("\n") };
+  return { stdout: said?.hookEventName === "UserPromptSubmit" ? said.additionalContext : JSON.stringify(output) };
 }
 var toCopilot = ({ hookSpecificOutput, ...rest }) => {
   const { hookEventName: _, ...said } = hookSpecificOutput ?? {};
@@ -7615,7 +7668,7 @@ and so is a name the root does not have.
 --help after any command prints this, and does nothing else.
 
 Used by the plugin (not by hand):
-  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp and Cline: reads the hook JSON on stdin
+  coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
 var HOOK_DAEMON_START_MS = 2500;
@@ -7698,7 +7751,10 @@ async function hook(eventFromArgv) {
     sent.hook_event_name ??= eventFromArgv;
     const antigravity = "conversationId" in sent;
     if (antigravity) output = {};
-    const input = antigravity ? fromAntigravity(sent) : fromCursor(fromCopilot(fromOpenCode(fromAmp(fromCline(fromDroid(sent))))));
+    const kiro = eventFromArgv === "kiro" ? fromKiro(sent) : void 0;
+    const junie = kiro ? void 0 : fromJunie(sent);
+    const devin = kiro || junie ? void 0 : fromDevin(sent);
+    const input = antigravity ? fromAntigravity(sent) : kiro ?? junie ?? devin ?? fromCursor(fromCopilot(fromOpenCode(fromAmp(fromCline(fromDroid(sent))))));
     if (!input) return;
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     input.calls = translate(input, cwd);
@@ -7718,6 +7774,16 @@ async function hook(eventFromArgv) {
     if (!daemon) return;
     const { output: answer } = await request(daemon, "POST", "/hook", input, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
     if (antigravity) output = toAntigravity(sent, answer ?? {});
+    else if (kiro) {
+      const { stdout, stderr } = answer ? toKiro(answer) : {};
+      trace(sent, answer);
+      if (stdout) process.stdout.write(stdout);
+      if (stderr) {
+        process.stderr.write(stderr);
+        process.exitCode = 2;
+      }
+      return;
+    } else if (junie || devin) output = answer && (junie ? toJunie(answer) : toDevin(answer));
     else output = answer && (process.env.DROID_PLUGIN_ROOT ? toDroid(answer) : input.agent === "cursor" ? toCursor(answer) : input.agent === "copilot" ? toCopilot(answer) : answer);
     trace(sent, output);
   } catch (error) {
