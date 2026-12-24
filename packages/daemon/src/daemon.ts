@@ -7,6 +7,7 @@
  * answers the hook handlers and the CLI over a loopback HTTP port. Hooks
  * therefore never touch the network themselves.
  */
+import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, lstatSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 
@@ -66,6 +67,7 @@ import {
   isUnmerged,
   mainRef,
   MAX_GIT_AT_ONCE,
+  mergeAttribute,
   merging,
   repoKey,
   resolveCommit,
@@ -1829,8 +1831,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!stat.isFile()) return { error: 'not a regular file' };
       if (!isInside(path)) return { error: 'behind a linked folder' };
       if (stat.size > (isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxCodeBytes)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
-      const text = readFileSync(full, 'utf8');
-      return text.includes('\0') ? { error: 'a binary file' } : { text };
+      const bytes = readFileSync(full);
+      // In another encoding, what cannot be read as UTF-8 would be compared, and written, as one same character.
+      return bytes.includes(0) || !isUtf8(bytes) ? { error: 'a binary file' } : { text: bytes.toString('utf8') };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       return code === 'ENOENT' || code === 'ENOTDIR' ? (hidden.get(path)?.includes('\0') ? { error: 'a binary file' } : { text: hidden.get(path) ?? null }) : { error: 'not readable' };
@@ -1864,8 +1867,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // What is built on needs the base of this very moment.
     const base = (await (request.want === 'adopt' ? baseCommit(repo.root) : freshCommits())) ?? '';
     const before = base ? await fileAt(repo.root, base, request.path) : null;
-    // As git stores it: with CRLF, as Windows checks files out, every line of a large lock file would have changed.
-    const sent = disk.text !== null && disk.text.length > LIMITS.maxCodeBytes && lineEnds(disk.text) === 'crlf' ? toLf(disk.text) : disk.text;
+    // As git stores it: with CRLF, as Windows checks files out, it would be written so where others have LF, and every line of it would have changed.
+    // shortcut: a new file that only .gitattributes gives its line ends goes as it is on disk; ask `git check-attr text eol` if that is missed.
+    const converted = disk.text !== null && lineEnds(disk.text) === 'crlf' && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ['config', 'core.autocrlf'])).stdout.trim()) : lineEnds(before) !== 'crlf');
+    const sent = converted ? toLf(disk.text) : disk.text;
     const status: CodeReply['status'] = disk.text === null ? 'deleted' : before === null ? 'added' : 'modified';
     /** The whole file, with the versions `under` it: as it is, or a lock file too large for that as what changed in it. */
     const whole = async (text: string, under: string[] = []): Promise<Partial<CodeReply>> => {
@@ -2253,8 +2258,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path)): Promise<Trial> => {
-    const sides = await sidesOf(path, theirs, peer, start);
-    return trialMerge(mine, sides.base, sides.theirs);
+    const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
+    return trialMerge(mine, sides.base, sides.theirs, driver);
   };
 
   const conflictCount = (trial: Trial): number => (trial.whole ? 1 : trial.conflicts.length);
@@ -3083,6 +3088,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const [path, { reply, because }] of got) {
         const mine = readOwn(path);
         if ('error' in mine) return fail(`your ${path} is ${mine.error}`, who);
+        const flags = (await mergeAttribute(repo.root, path)) === 'union' ? ['--union'] : [];
         const atFork = await adoptionFile(fork, path);
         const ancestor = common === fork ? atFork : await adoptionFile(common, path);
         if (atFork === undefined || ancestor === undefined) return fail(`cannot read the base of ${path}: ${await fetchMain(repo.root)} and try again`, who);
@@ -3101,7 +3107,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (atFork !== ancestor && atFork !== null && ancestor !== null) {
           for (const [i, version] of under.entries()) {
             if (version === GONE || version === atFork) continue;
-            const aligned = await mergeFile(atFork, ancestor, version);
+            const aligned = await mergeFile(atFork, ancestor, version, flags);
             if (aligned.conflicts) {
               conflicts.push({ path, count: aligned.conflicts, upstream: true });
               break;
@@ -3137,7 +3143,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             conflicts.push({ path, count: 1, upstream: true });
             continue;
           }
-          const aligned = await mergeFile(atFork, ancestor, reply.text);
+          const aligned = await mergeFile(atFork, ancestor, reply.text, flags);
           if (aligned.conflicts) {
             conflicts.push({ path, count: aligned.conflicts, upstream: true });
             continue;
@@ -3153,7 +3159,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         else if (mine.text === null) writes.push({ ...entry, text: null, state: 'gone', beside: true });
         else if (base === onFork) writes.push({ ...entry, text: null, state: 'kept' });
         else {
-          const merged = await mergeFile(mine.text, base ?? '', onFork);
+          const merged = await mergeFile(mine.text, base ?? '', onFork, flags);
           // Written again by the next install, from the manifests (#121). go.sum is a set of lines: it needs those of both.
           if (merged.conflicts > 0 && /(^|\/)go\.sum$/.test(path)) writes.push({ ...entry, text: (await mergeFile(mine.text, base ?? '', onFork, ['--union'])).merged, state: 'merged' });
           else if (merged.conflicts > 0 && isLockFile(path)) writes.push({ ...entry, text: onFork, state: 'replaced' });

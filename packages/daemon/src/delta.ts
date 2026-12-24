@@ -2,7 +2,7 @@
  * A large lock file travels as what changed in it against a commit both checkouts have:
  * a dependency more is about a kilobyte of a file of three megabytes.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -16,6 +16,8 @@ type Change = [at: number, removed: number, text: string];
 const linesOf = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 
 async function changesBetween(before: string, after: string): Promise<Change[]> {
+  // The one of the session that started the daemon may have been deleted since.
+  mkdirSync(tmpdir(), { recursive: true });
   const dir = mkdtempSync(join(tmpdir(), 'coop-delta-'));
   try {
     writeFileSync(join(dir, 'before'), before, { mode: 0o600 });

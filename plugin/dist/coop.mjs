@@ -701,6 +701,17 @@ async function checkedOutAt(root, commit, path) {
   const written = await tryGit(root, ["cat-file", "--filters", `${commit}:${path}`]);
   return written?.split("\n").length === stored.split("\n").length ? written.replace(/\r\n/g, "\n") : stored;
 }
+var mergeAttributes = /* @__PURE__ */ new Map();
+async function mergeAttribute(root, path) {
+  const state = path.split("/").map((_, i, parts) => {
+    const stat = statSync2(join2(root, ...parts.slice(0, i), ".gitattributes"), { throwIfNoEntry: false });
+    return stat ? `${stat.mtimeMs}:${stat.size}` : "";
+  }).join("|");
+  const key2 = `${root}|${path}`;
+  let known = mergeAttributes.get(key2);
+  if (known?.state !== state) mergeAttributes.set(key2, known = { state, value: tryGit(root, ["check-attr", "-z", "merge", "--", path]).then((out) => out?.split("\0")[2] ?? "") });
+  return known.value;
+}
 async function fileSteps(root, from, to, path, most = 50) {
   const log = await tryGit(root, ["--literal-pathspecs", "log", "--first-parent", "--reverse", "-n", String(most), "--format=%H", `${from}..${to}`, "--", path]);
   const commits = (log ?? "").split("\n").filter(Boolean);
@@ -1083,7 +1094,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+0a37cc1d43" : "dev";
+var BUILD = true ? "1.4.1+cdebf359ed" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1297,6 +1308,7 @@ function symbolsAt(info, ranges, limit = 24) {
 }
 
 // packages/daemon/src/daemon.ts
+import { isUtf8 } from "node:buffer";
 import { createHash as createHash5, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync as existsSync3, lstatSync as lstatSync2, readFileSync as readFileSync7, rmSync as rmSync4, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { basename as basename2, dirname as dirname3, extname, join as join9 } from "node:path";
@@ -1408,7 +1420,7 @@ import { existsSync as existsSync2, readFileSync as readFileSync5, readdirSync, 
 import { join as join5, posix as posix2 } from "node:path";
 
 // packages/daemon/src/merge.ts
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync as mkdirSync2, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join4 } from "node:path";
 var MARKER = 15;
@@ -1482,29 +1494,37 @@ process.on("exit", () => {
     }
   }
 });
+var aligned = ["--diff-algorithm=histogram"];
 function mergeTexts(mine, base, theirs, flags = []) {
+  mkdirSync2(tmpdir(), { recursive: true });
   const dir = mkdtempSync(join4(tmpdir(), "coop-merge-"));
   underWay.add(dir);
   const files = ["mine", "base", "theirs"].map((name) => join4(dir, name));
   [mine, base, theirs].forEach((text2, i) => writeFileSync(files[i], text2, { mode: 384 }));
   return new Promise((resolve5, reject) => {
-    runGit(["merge-file", "-p", ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
+    const merge = (how) => runGit(["-c", "merge.conflictStyle=merge", "merge-file", "-p", ...how, ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
+      if (error?.code === 129 && how.length) return merge(aligned = []);
       rmSync(dir, { recursive: true, force: true });
       underWay.delete(dir);
       const status3 = error ? typeof error.code === "number" ? error.code : -1 : 0;
       if (status3 < 0 || status3 > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
       else resolve5({ conflicts: status3, merged: stdout });
     });
+    merge(aligned);
   });
 }
-async function trialMerge(mine, base, theirs) {
+async function trialMerge(mine, base, theirs, driver = "") {
   if ([mine, base, theirs].some((text2) => text2?.includes("\r\n"))) {
     [mine, base, theirs] = [mine, base, theirs].map((text2) => text2?.replace(/\r\n/g, "\n") ?? null);
   }
   if (mine === theirs || mine === base || theirs === base) return { conflicts: [] };
   if (mine === null) return { conflicts: [], whole: "deleted-here" };
   if (theirs === null) return { conflicts: [], whole: "deleted-there" };
-  const { conflicts, merged } = await mergeTexts(mine, base ?? "", theirs);
+  if (driver === "unset" || driver === "binary") {
+    const [ours, other] = [mine, theirs].map((text2) => text2.replace(/\n$/, "").split("\n"));
+    return { conflicts: [{ lines: [1, ours.length], ours, theirs: other }] };
+  }
+  const { conflicts, merged } = await mergeTexts(mine, base ?? "", theirs, driver === "union" ? ["--union"] : []);
   return conflicts === 0 ? { conflicts: [], merged } : { conflicts: parseMerged(merged, mine) };
 }
 function keeps(side, base) {
@@ -1543,7 +1563,8 @@ function parseCollision(merged) {
 }
 async function collision(mine, base, theirs) {
   const [a, b, c] = [mine, base, theirs].map((text2) => text2.replace(/\r\n/g, "\n"));
-  return parseCollision((await mergeTexts(a, b, c, ["--diff3"])).merged);
+  const { conflicts, merged } = await mergeTexts(a, b, c, ["--diff3"]);
+  return conflicts ? parseCollision(merged) : "mine";
 }
 
 // packages/daemon/src/codegraph.ts
@@ -2486,12 +2507,13 @@ var LocalGraph = class _LocalGraph {
 };
 
 // packages/daemon/src/delta.ts
-import { mkdtempSync as mkdtempSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join6 } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 var linesOf = (text2) => text2.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 async function changesBetween(before, after) {
+  mkdirSync3(tmpdir2(), { recursive: true });
   const dir = mkdtempSync2(join6(tmpdir2(), "coop-delta-"));
   try {
     writeFileSync2(join6(dir, "before"), before, { mode: 384 });
@@ -2534,18 +2556,18 @@ function unpack(base, packed) {
 
 // packages/daemon/src/stack.ts
 import { createHash as createHash4 } from "node:crypto";
-import { mkdirSync as mkdirSync3, readFileSync as readFileSync6, readdirSync as readdirSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { mkdirSync as mkdirSync5, readFileSync as readFileSync6, readdirSync as readdirSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join8, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
-import { accessSync, chmodSync as chmodSync2, constants, linkSync, lstatSync, mkdirSync as mkdirSync2, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync3, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { accessSync, chmodSync as chmodSync2, constants, linkSync, lstatSync, mkdirSync as mkdirSync4, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync3, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname2, join as join7, relative as relative2 } from "node:path";
 function writeBatch(root, files, log) {
   const cleanup = [];
   const ensureDirectory = (dir, mode) => {
     if (lstatSync(dir, { throwIfNoEntry: false })) return;
     ensureDirectory(dirname2(dir), mode);
-    mkdirSync2(dir, { mode });
+    mkdirSync4(dir, { mode });
     cleanup.push((rollback) => {
       if (rollback) rmdirSync(dir);
     });
@@ -3298,7 +3320,7 @@ var Stack = class {
     if (changes) {
       if (!changes.some((change) => change.file === file)) changes.push({ file, text: text2, mode: 384 });
     } else {
-      mkdirSync3(this.snapshots, { recursive: true, mode: 448 });
+      mkdirSync5(this.snapshots, { recursive: true, mode: 448 });
       writeFileSync4(file, text2, { mode: 384 });
     }
     return hash;
@@ -4811,8 +4833,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!stat.isFile()) return { error: "not a regular file" };
       if (!isInside(path)) return { error: "behind a linked folder" };
       if (stat.size > (isLockFile(path) ? LIMITS.maxLockBytes : LIMITS.maxCodeBytes)) return { error: `too large (${Math.round(stat.size / 1024)} KB)` };
-      const text2 = readFileSync7(full, "utf8");
-      return text2.includes("\0") ? { error: "a binary file" } : { text: text2 };
+      const bytes = readFileSync7(full);
+      return bytes.includes(0) || !isUtf8(bytes) ? { error: "a binary file" } : { text: bytes.toString("utf8") };
     } catch (error) {
       const code2 = error.code;
       return code2 === "ENOENT" || code2 === "ENOTDIR" ? hidden.get(path)?.includes("\0") ? { error: "a binary file" } : { text: hidden.get(path) ?? null } : { error: "not readable" };
@@ -4836,7 +4858,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (await isUnmerged(repo.root, request2.path)) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = await (request2.want === "adopt" ? baseCommit(repo.root) : freshCommits()) ?? "";
     const before = base ? await fileAt(repo.root, base, request2.path) : null;
-    const sent = disk.text !== null && disk.text.length > LIMITS.maxCodeBytes && lineEnds(disk.text) === "crlf" ? toLf(disk.text) : disk.text;
+    const converted = disk.text !== null && lineEnds(disk.text) === "crlf" && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ["config", "core.autocrlf"])).stdout.trim()) : lineEnds(before) !== "crlf");
+    const sent = converted ? toLf(disk.text) : disk.text;
     const status3 = disk.text === null ? "deleted" : before === null ? "added" : "modified";
     const whole = async (text2, under = []) => {
       const bytes = Buffer.byteLength(text2);
@@ -5142,8 +5165,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return both.conflicts ? { base, theirs: text2 } : { base: below, theirs: both.merged };
   };
   const tryMerge = async (path, mine, theirs, peer, start = startOf(path)) => {
-    const sides = await sidesOf(path, theirs, peer, start);
-    return trialMerge(mine, sides.base, sides.theirs);
+    const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
+    return trialMerge(mine, sides.base, sides.theirs, driver);
   };
   const conflictCount = (trial) => trial.whole ? 1 : trial.conflicts.length;
   const located = (path, conflicts) => {
@@ -5809,6 +5832,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       for (const [path, { reply: reply2, because }] of got) {
         const mine = readOwn(path);
         if ("error" in mine) return fail(`your ${path} is ${mine.error}`, who3);
+        const flags = await mergeAttribute(repo.root, path) === "union" ? ["--union"] : [];
         const atFork = await adoptionFile(fork, path);
         const ancestor = common === fork ? atFork : await adoptionFile(common, path);
         if (atFork === void 0 || ancestor === void 0) return fail(`cannot read the base of ${path}: ${await fetchMain(repo.root)} and try again`, who3);
@@ -5825,12 +5849,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (atFork !== ancestor && atFork !== null && ancestor !== null) {
           for (const [i, version2] of under.entries()) {
             if (version2 === GONE || version2 === atFork) continue;
-            const aligned = await mergeFile(atFork, ancestor, version2);
-            if (aligned.conflicts) {
-              conflicts.push({ path, count: aligned.conflicts, upstream: true });
+            const aligned2 = await mergeFile(atFork, ancestor, version2, flags);
+            if (aligned2.conflicts) {
+              conflicts.push({ path, count: aligned2.conflicts, upstream: true });
               break;
             }
-            under[i] = aligned.merged;
+            under[i] = aligned2.merged;
           }
           if (conflicts.some((conflict) => conflict.path === path)) continue;
         }
@@ -5853,12 +5877,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
             conflicts.push({ path, count: 1, upstream: true });
             continue;
           }
-          const aligned = await mergeFile(atFork, ancestor, reply2.text);
-          if (aligned.conflicts) {
-            conflicts.push({ path, count: aligned.conflicts, upstream: true });
+          const aligned2 = await mergeFile(atFork, ancestor, reply2.text, flags);
+          if (aligned2.conflicts) {
+            conflicts.push({ path, count: aligned2.conflicts, upstream: true });
             continue;
           }
-          onFork = aligned.merged;
+          onFork = aligned2.merged;
         }
         const entry = { path, original: mine.text, snapshot: reply2.text, onFork, under, added: atFork === null, because };
         if (mine.text === onFork) writes.push({ ...entry, text: null, state: "same" });
@@ -5866,7 +5890,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         else if (mine.text === null) writes.push({ ...entry, text: null, state: "gone", beside: true });
         else if (base === onFork) writes.push({ ...entry, text: null, state: "kept" });
         else {
-          const merged = await mergeFile(mine.text, base ?? "", onFork);
+          const merged = await mergeFile(mine.text, base ?? "", onFork, flags);
           if (merged.conflicts > 0 && /(^|\/)go\.sum$/.test(path)) writes.push({ ...entry, text: (await mergeFile(mine.text, base ?? "", onFork, ["--union"])).merged, state: "merged" });
           else if (merged.conflicts > 0 && isLockFile(path)) writes.push({ ...entry, text: onFork, state: "replaced" });
           else if (merged.conflicts > 0) conflicts.push({ path, count: merged.conflicts });

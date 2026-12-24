@@ -1,8 +1,8 @@
 // Unit tests for the trial merge and for the rules that speak about it.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { collision, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
 import { MAX_MEASURED_STOPS, codeLines, gateEdit, hitsOn, newSessionState, noteRead, noteTrial, shellPath } from '../packages/daemon/src/policy.ts';
@@ -249,6 +249,90 @@ test('a process that ends during a trial merge leaves no copy of the code behind
     assert.equal(code, 0, stderr);
     assert.equal(stdout, '1', 'it was under way');
     assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const MERGE = new URL('../packages/daemon/src/merge.ts', import.meta.url).href;
+const DELTA = new URL('../packages/daemon/src/delta.ts', import.meta.url).href;
+/** What `body` prints in a process of its own, for what a process keeps or reads from its environment. */
+async function inProcess(body, env) {
+  const { code, stdout, stderr } = await run(process.execPath, ['--input-type=module', '-e', body], { env });
+  assert.equal(code, 0, stderr);
+  return JSON.parse(stdout);
+}
+
+// git merge aligns with histogram, git merge-file with myers: here only the first sees that both sides moved the same functions.
+const store = 'export async function connect(opener, options) {\n  const sorted = await open(checker);\n\n  return result;\n}\n\n';
+const load = 'export async function load(loader, options) {\n  parse(options);\n  if (!parser) return null;\n  return result;\n}\n\n';
+const render = 'export async function render(opener, options) {\n  if (!renderer) return null;\n  if (error) {\n    log(error);\n    return null;\n  }\n  return result;\n}\n';
+const check = 'export async function check(saver, options) {\n  if (!parser) return null;\n\n  const parts = await save(renderer);\n  if (error) {\n    log(error);\n    return null;\n  }\n  return result;\n}\n\n';
+const sort = 'export async function sort(checker, options) {\n  sort(options);\n\n  split(options);\n  return result;\n}\n\n';
+const MOVED = [store + load + check + render, store + load + render, load + sort + store + render];
+
+test('whole functions are aligned as git merge aligns them (#214)', async () => {
+  assert.ok((await trialMerge(...MOVED)).conflicts.length > 0, 'git merge conflicts here');
+});
+
+test('a git too old to be told the algorithm is asked again without, once per process (#214)', { skip: process.platform === 'win32' && 'the stand-in is a shell script' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-old-git-'));
+  try {
+    writeFileSync(join(dir, 'git'), `#!/bin/sh\necho call >> "$CALLS"\ncase "$*" in *--diff-algorithm*) exit 129;; esac\nPATH="$REAL_PATH" exec git "$@"\n`, { mode: 0o755 });
+    const env = { ...process.env, CALLS: join(dir, 'calls'), REAL_PATH: process.env.PATH, PATH: dir + delimiter + process.env.PATH };
+    const found = await inProcess(
+      `import { readFileSync } from 'node:fs';
+      import { trialMerge } from ${JSON.stringify(MERGE)};
+      const counts = [];
+      for (let i = 0; i < 2; i++) counts.push((await trialMerge('a\\nX\\n', 'a\\nb\\n', 'a\\nY\\n')).conflicts.length);
+      console.log(JSON.stringify({ counts, calls: readFileSync(process.env.CALLS, 'utf8').split('\\n').length - 1 }));`,
+      env,
+    );
+    assert.deepEqual(found, { counts: [1, 1], calls: 3 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a conflict is placed whatever merge.conflictStyle the user's git has (#214)", async () => {
+  const file = (line) => ['a', 'b', 'c', 'd'].map((name) => `function ${name}() {\n  start();\n  ${name === 'd' && line ? line : 'work();'}\n  end();\n}\n\n`).join('');
+  const env = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'merge.conflictStyle', GIT_CONFIG_VALUE_0: 'zdiff3' };
+  const [trial, kind] = await inProcess(
+    `import { collision, trialMerge } from ${JSON.stringify(MERGE)};
+    const sides = ${JSON.stringify([file('mine();'), file(), file('theirs();')])};
+    console.log(JSON.stringify([await trialMerge(...sides), await collision(...sides)]));`,
+    env,
+  );
+  assert.deepEqual(trial.conflicts, [{ lines: [21, 21], ours: ['  mine();'], theirs: ['  theirs();'] }]);
+  assert.equal(kind, 'mine', 'where the base is asked for, it is still given');
+});
+
+test('merge=union keeps the lines of both, and a file git may not merge is one conflict (#214)', async () => {
+  const [mine, theirs] = [text('a', 'b', 'c', 'd', 'e', 'mine'), text('a', 'b', 'c', 'd', 'e', 'theirs')];
+  assert.deepEqual(await trialMerge(mine, BASE, theirs, 'union'), { conflicts: [], merged: text('a', 'b', 'c', 'd', 'e', 'mine', 'theirs') });
+  const apart = [text('A', 'b', 'c', 'd', 'e'), BASE, text('a', 'b', 'c', 'd', 'E')];
+  for (const driver of ['unset', 'binary']) {
+    assert.deepEqual((await trialMerge(...apart, driver)).conflicts, [{ lines: [1, 5], ours: ['A', 'b', 'c', 'd', 'e'], theirs: ['a', 'b', 'c', 'd', 'E'] }]);
+    assert.deepEqual(await trialMerge(BASE, BASE, theirs, driver), { conflicts: [] }, 'changed on one side only');
+  }
+  assert.deepEqual((await trialMerge(...apart, 'ours-driver')).conflicts, [], 'a driver of their own: as text');
+  assert.equal(await collision(...apart), 'mine', 'no conflict in the lines: no placement helps');
+});
+
+test('a temporary folder that was deleted is made again (#214)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-gone-'));
+  try {
+    const gone = join(dir, 'job');
+    const found = await inProcess(
+      `import { rmSync } from 'node:fs';
+      import { trialMerge } from ${JSON.stringify(MERGE)};
+      import { pack, unpack } from ${JSON.stringify(DELTA)};
+      const conflicts = (await trialMerge('a\\n', 'b\\n', 'c\\n')).conflicts.length;
+      rmSync(${JSON.stringify(gone)}, { recursive: true });
+      console.log(JSON.stringify([conflicts, unpack('a\\n', await pack('a\\n', ['b\\n']))]));`,
+      { ...process.env, TMPDIR: gone, TEMP: gone, TMP: gone },
+    );
+    assert.deepEqual(found, [1, ['b\n']]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
