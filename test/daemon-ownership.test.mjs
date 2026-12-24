@@ -104,7 +104,14 @@ test('a daemon that stalls is given time; one that is stuck is replaced, and let
 
     process.kill(pid, 'SIGSTOP');
     await alice.hook('PostToolUse', { tool: 'Bash' });
-    await waitFor(() => stateIn(gitDir).pid !== pid, { timeoutMs: 15_000, what: 'another daemon' });
+    const other = () => {
+      try {
+        return stateIn(gitDir).pid !== pid;
+      } catch {
+        return false; // being written
+      }
+    };
+    await waitFor(other, { timeoutMs: 15_000, what: 'another daemon' });
     await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 1, { what: 'its board' });
   } finally {
     process.kill(pid, 'SIGCONT');
