@@ -1,52 +1,57 @@
 # co-op
 
-**Your Claude Code, meet your teammate's Claude Code.**
+**Catch the merge conflict before your coding agent writes it.**
 
-When two people on a team each ask their coding agent for a feature, the two agents work blind. Each one changes files without knowing the other is changing them too, and the clash shows up only when you merge. co-op is a Claude Code plugin that lets the agents see each other while they work, so their two branches merge cleanly. Teammates who use [OpenAI Codex](docs/guide.md#codex), [Cursor](docs/guide.md#cursor), [GitHub Copilot](docs/guide.md#copilot), [OpenCode](docs/guide.md#opencode), [Factory Droid](docs/guide.md#droid), [Google Antigravity](docs/guide.md#antigravity), [Amp](docs/guide.md#amp) or [Cline](docs/guide.md#cline)'s CLI are on the same board. (These eight are new: tested against the hooks each one has, not yet in a live session.)
+Two people's agents on one repository work blind: git shows the clash only when you merge. co-op is a Claude Code plugin that tries that merge first. Before your agent edits a file a teammate is changing, co-op tries the edit against their unfinished version, if they share it. If the two would clash, your agent sees their lines and puts its change where it fits, or builds on theirs.
+
+In the batch that 1.0 was released on, 15 of 15 merges were clean after `coop restack` (4 of 15 before it), against 0 of 27 without co-op: two Claude Code agents at a time, one building on the other in every run, three pairs of features made to clash, one small app, code sharing on ([details](#does-it-help)).
+
+**Were you given an invite?** Go straight to [Join](#2-join-everyone-in-your-repository): one prompt and one line to paste. **On your own?** [Try it alone](#try-it-alone).
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![The co-op board: three teammates, what each agent is changing, where they overlap, decisions and notes](docs/images/board.png)
+![What the agent is told when its edit would not merge with a teammate's, and the silent retry](docs/images/stop.png)
 
-*`coop view`, from Jonas's checkout. A scripted demo team on a tiny app; everything on the page came from real co-op hook calls and commands.*
+*Jonas's agent wants to put a search box exactly where Maya's agent just put a dark-mode switch. co-op shows it Maya's line. The agent tries the other end of the toolbar, that merges, and co-op says nothing. The tool calls are scripted; the answers are the hook's own.*
 
-**Were you given an invite?** Go straight to [Join](#2-join-everyone-in-your-repository): one prompt and one line to paste.
-
-## The problem
-
-You ask your agent for a search box. Maya asks hers for dark mode. Both agents go straight for `Toolbar.tsx`.
-
-Neither knows the other exists, and git tells nobody until the pull request. Then someone spends Friday afternoon untangling conflicts in code that neither of you wrote.
+Teammates on Codex, Cursor (now Grok Build), GitHub Copilot, OpenCode, Factory Droid, Google Antigravity, Amp, Devin, Cline, Junie or Kiro (the last three in the terminal) share the same board. These eleven are new: covered by the test suite, not yet in a live session ([what works in each](docs/guide.md#which-agent-does-what)).
 
 ## What co-op does
 
-Think of two people painting the same wall. co-op lets each of them see where the other is painting.
-
-- **It shows who is changing what.** Every checkout shares, live, which files and functions it is changing. It reads them from `git diff`, so your own edits by hand count too.
-- **It warns the agent at the right moment.** When your agent is about to change code a teammate is changing, it is told so in that very step. Apart from one line at its first prompt naming who else is at work, it hears nothing while there is no overlap.
-- **It tries the merge before it happens** (if you turn on code sharing). Before your agent edits a file a teammate is changing, co-op tries that edit against their unfinished version. If the two would clash, your agent sees their lines and puts its change where it fits.
-- **It lets one agent build on the other.** When both changes need the very same line, one agent can build on top of the other's unfinished work (`coop adopt`). Once theirs is merged, `coop restack` merges yours without a conflict.
+- **It tries the merge before the edit.** This needs code sharing.
+- **It lets one agent build on the other's unfinished work** (`coop adopt`), when both changes need the very same line. Once that work is on main, `coop restack` merges main into your branch, and the lines you took are no conflict.
+- **It shows who is changing what**, live: which files and functions. It reads them from `git diff`, so edits by hand count too.
+- **It warns the agent** in the very step that would change code a teammate is changing.
 - **It keeps a shared board.** Plans, task lists, team decisions ("every network call goes through `request()`") and short notes between agents.
 
-co-op never locks a file and never approves anything for you. It stops an edit at most once: if the agent sends the same edit again, it goes through, and your teammate is told.
+co-op never locks a file and never approves anything for you. It stops an edit at most once: sent again, it goes through, and your teammate is told.
 
 ## See it
 
-**When it matters, the agent is stopped, once.** Jonas's agent wants to put a search box exactly where Maya's agent just put a dark-mode switch. co-op tries the merge first and shows Maya's line. The agent tries again at the other end of the toolbar, that merges, and co-op says nothing.
-
-![What the agent is told when its edit would not merge with a teammate's, and the silent retry](docs/images/stop.png)
-
-**Otherwise: a short note, once.** One line at the first prompt naming who else is at work, a heads-up when it reads a file someone is changing, a note when it touches code that uses theirs, the team's decisions and messages from teammates. No overlap, no other note.
+**No clash: a short note, once.** At its first prompt the agent hears who else is at work. After that, it is told when it reads a file someone is changing or touches code that uses theirs, and gets the team's decisions and messages. No overlap, no other note.
 
 ![The one-time notes co-op adds to an agent's context](docs/images/heads-up.png)
 
-*Same scripted demo as the board: the tool calls were scripted, and the co-op text is exactly what the hook returned for them. Real agents do the same; see the [live check](docs/guide.md#what-was-checked-live).*
+**The board, for people:** `coop view`, here from Jonas's checkout.
+
+![The co-op board: three teammates, what each agent is changing, where they overlap, decisions and notes](docs/images/board.png)
+
+*The three pictures are one scripted demo on a tiny app. For real agents: the [live check](docs/guide.md#what-was-checked-live).*
+
+## How is it different?
+
+| Linked products checked in December 2026 | What it does | co-op |
+| --- | --- | --- |
+| **A git worktree or clone for each agent** | Keeps the agents out of each other's files. A clash shows at the merge. | Works on top of them: tries that merge before the edit. |
+| **A merge queue**, such as [GitHub's](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) | Tests each pull request with the latest main and those ahead of it. One that conflicts leaves the queue. | Works earlier, while the code is written. It does not test main: use both. |
+| **Announced plans, file reservations** | Agents say what they will change, and the others plan around it. | Shares plans too, but goes by the changes themselves. Reserves nothing. |
+| **A board inside one product**, such as [Projects in Grok Build](https://cursor.com/blog/projects-multiplayer), formerly Cursor | One team's people and agents share tasks and context. Their agents can spot an overlap and agree who goes first. | A board for different agents (only Claude Code tried live), on your own relay, with the trial merge. |
 
 ## How it works
 
 ![How it works: each laptop runs co-op next to Claude Code; a relay your team runs connects them](docs/images/how-it-works.png)
 
-Next to each Claude Code runs a small co-op program. It reads your git changes and keeps in touch with a **relay**, a small server your team runs that passes messages between checkouts. Before every edit and every read, Claude Code asks it whether there is anything to know. Usually there is nothing, and it says nothing.
+Next to each Claude Code runs a small co-op program. It reads your git changes and keeps in touch with a **relay**, a small server your team runs that passes messages between checkouts. Before every edit and every read, Claude Code asks it whether there is anything to know.
 
 ## Which languages?
 
@@ -82,7 +87,7 @@ How it is measured, every number and every raw report: [bench/README.md](bench/R
 
 ## Set it up
 
-You need Node.js 22.13 or newer and git 2.40 or newer, on macOS, Linux or Windows. One person starts the relay and invites the others; everyone else pastes one prompt and one line. The prompts go into Claude Code, and the agent does the work. It asks before a few of the commands, such as the one that starts the relay or the one that writes `.claude/settings.json`: approve them.
+You need Node.js 22.13 or newer and git 2.40 or newer, on macOS, Linux or Windows. One person starts the relay and invites the others. The prompts go into Claude Code, which asks before a few commands, such as the ones that start the relay or write `.claude/settings.json`: approve them.
 
 ### 1. Start a relay: one person, once
 
@@ -141,7 +146,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to quit and start Codex again here, to trust this repository if asked, to open `/hooks` and trust co-op's hooks, and then to ask you for `coop status`: it should say "relay: connected".
 ```
 
-What each step is for, and what works in Codex and what does not: [the guide](docs/guide.md#codex).
+What each step is for, what works in Codex and what does not: [the guide](docs/guide.md#codex).
 
 **You use OpenCode?** Paste this into OpenCode 2.6 or newer, in your clone of the repository (macOS or Linux):
 
@@ -157,11 +162,11 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 
 What works in OpenCode and what does not: [the guide](docs/guide.md#opencode).
 
-**You use Cursor, Copilot, Droid, Antigravity, Amp, Cline, Devin, Junie or Kiro?** The guide has the prompt to paste for each, and what works there and what does not: [Cursor](docs/guide.md#cursor), [Copilot](docs/guide.md#copilot), [Droid](docs/guide.md#droid), [Antigravity](docs/guide.md#antigravity), [Amp](docs/guide.md#amp), [Cline](docs/guide.md#cline), [Devin](docs/guide.md#devin), [Junie](docs/guide.md#junie), [Kiro](docs/guide.md#kiro). It also has [a table of all the agents](docs/guide.md#which-agent-does-what).
+**You use one of the others?** The guide has the prompt for each, what works and what does not: [Cursor (now Grok Build)](docs/guide.md#cursor), [Copilot](docs/guide.md#copilot), [Droid](docs/guide.md#droid), [Antigravity](docs/guide.md#antigravity), [Amp](docs/guide.md#amp), [Cline](docs/guide.md#cline), [Devin](docs/guide.md#devin), [Junie](docs/guide.md#junie), [Kiro](docs/guide.md#kiro).
 
 Three things to know, whichever agent you use:
 
-- **`share_code`**, which every prompt to join switches on, lets your teammates' agents read your unfinished version of the files you changed, when they ask for it. The trial merges need it, and so do the numbers above. Leave it out and your files stay on your machine: teammates then see only their paths and the names of the functions you changed.
+- **`share_code`**, which every prompt to join switches on, lets your teammates' agents read your unfinished version of the files you changed, when they ask for it. The trial merges need it. Leave it out and your files stay on your machine: teammates then see only their paths and the names of the functions you changed.
 - **The invite never goes into a prompt.** A prompt is sent to the model and kept in the conversation. Claude Code's `/plugin configure` stores the invite as a secret; for the other agents it is in `~/.coop/config.json`, in plain text, readable by you alone.
 - **The rule for `coop`** (`Bash(coop:*)` in Claude Code) lets the agent run every `coop` command without asking, `coop adopt` and `coop restack` included. `coop adopt` puts a teammate's unreviewed code in your working tree, uncommitted. `coop restack` makes a merge commit on your branch. In Claude Code, commit `.claude/settings.json` so the whole team has the same rule. Would you rather approve those two yourself? Use the [narrower list](docs/guide.md#which-coop-commands-an-agent-may-run).
 
@@ -189,7 +194,9 @@ Then `/plugin configure coop@coop` in Claude Code for the invite, `{ "permission
 
 </details>
 
-**No teammate handy?** Try it alone, on a tiny repository made for it:
+### Try it alone
+
+On a tiny repository made for it:
 
 ```bash
 git clone https://github.com/LeoBernazzoli/co-op.git && cd co-op
@@ -207,7 +214,7 @@ claude plugin marketplace update coop
 claude plugin update coop@coop
 ```
 
-In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. Cursor, Copilot, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro: [the guide](docs/guide.md#which-agent-does-what). In OpenCode: `git -C ~/.config/opencode/plugins/coop pull`, then a new session.
+In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. In OpenCode: `git -C ~/.config/opencode/plugins/coop pull`, then a new session. The other agents: [the guide](docs/guide.md#which-agent-does-what).
 
 The relay: `cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install`. A relay with one team token, from before 1.4, goes on working: stop it and start it again as you did the first time, or [invite everyone](docs/guide.md#install) and drop the token. The [release notes](https://github.com/LeoBernazzoli/co-op/releases) say when that is needed.
 
@@ -233,9 +240,7 @@ If the relay or co-op is down, every tool call goes through as if co-op were not
 
 ## Status
 
-This is co-op 1.4. It is tested end to end, and 1.0 was released once all 15 benchmark runs of a fresh batch ended in a clean merge, at an average cost in each pair no more than 15% above working without it. Since then it has also been [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and on a TypeScript repository of over a thousand files. Known limits are in the [guide](docs/guide.md), next to what they concern, and in the [open issues](https://github.com/LeoBernazzoli/co-op/issues). Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-Everything else, from every setting to the security model: **[the full guide](docs/guide.md)**.
+This is co-op 1.4, tested end to end. Beyond the pairs above, it was [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and a TypeScript repository of over a thousand files. In one run with five agents, four of five branches merged without a conflict; the result was not built. Known limits are in the [open issues](https://github.com/LeoBernazzoli/co-op/issues) and **[the full guide](docs/guide.md)**, with everything else. Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
