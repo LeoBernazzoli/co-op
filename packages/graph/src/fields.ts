@@ -277,7 +277,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
 
 // ---- Python ----------------------------------------------------------------------------------
 
-const children = (node: Node | null | undefined): Node[] => (node?.namedChildren ?? []).filter((child): child is Node => child !== null && child.type !== 'comment');
+const children = (node: Node | null | undefined): Node[] => (node?.namedChildren ?? []).filter((child): child is Node => child !== null && child.type !== 'comment' && child.type !== 'line_continuation');
 
 /**
  * The annotated attributes of a class whose shape its body tells in full; null for any other. What else it has
@@ -311,18 +311,18 @@ export function pythonFields(definition: Node, decorators: Node[]): Set<string> 
   return annotated ? fields : null;
 }
 
-/** The leading positional parameters without a default; null when `*args` or `**kwargs` take what is given. */
+/** The parameters of a function; null when `*args` or `**kwargs` take what is given, or part of them cannot be read. */
 export function pythonSignature(definition: Node): Signature | null {
-  const params: string[] = [];
-  let open = true;
+  const args: NonNullable<Signature['args']> = [];
+  let by: 'name' | undefined;
   for (const param of children(definition.childForFieldName('parameters'))) {
-    const name = param.type === 'typed_parameter' ? param.firstNamedChild : param;
-    if (name?.type === 'list_splat_pattern' || name?.type === 'dictionary_splat_pattern') return null;
-    if (param.type === 'positional_separator') continue;
-    if (name?.type !== 'identifier') open = false;
-    else if (open) params.push(name.text);
+    const name = param.childForFieldName('name') ?? (param.type === 'typed_parameter' ? param.firstNamedChild : param);
+    if (param.type === 'positional_separator') for (const arg of args) arg.by = 'place';
+    else if (param.type === 'keyword_separator') by = 'name';
+    else if (name?.type !== 'identifier') return null;
+    else args.push({ name: name.text, needed: !param.childForFieldName('value'), ...(by && { by }) });
   }
-  return { params, props: null };
+  return { params: args.filter((arg) => arg.needed && arg.by !== 'name').map((arg) => arg.name), props: null, args };
 }
 
 /** An import itself (`name`), a value of an imported class (`one`), or a collection of such values (`many`). */
@@ -340,7 +340,7 @@ const PYTHON_COLLECTIONS = /^(typing\.)?(list|set|frozenset|List|Set|FrozenSet|S
 
 /**
  * `importedFields` for Python: the fields read on a value whose class is an import, by its annotation or by
- * `x = Class(...)`, or given by keyword to the class, and the argument count of each call. A name bound twice in a
+ * `x = Class(...)`, or given by keyword to the class, and what each call gives. A name bound twice in a
  * scope is followed no further. `module.name` becomes an import of its own, `indirect`.
  */
 export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
@@ -457,9 +457,11 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
         later.push(() => {
           const item = imported(callee, here);
           if (!item) return;
-          for (const arg of args) if (arg.type === 'keyword_argument') (item.fields ??= []).push(arg.childForFieldName('name')?.text ?? '');
-          // shortcut: a call with keywords is not counted; match them with the parameters' names if such a call is missed.
-          if (!args.some((arg) => ['keyword_argument', 'list_splat', 'dictionary_splat'].includes(arg.type))) (item.calls ??= []).push(args.length);
+          const names = args.filter((arg) => arg.type === 'keyword_argument').map((arg) => arg.childForFieldName('name')?.text ?? '');
+          if (names.length) (item.fields ??= []).push(...names);
+          if (list.hasError || args.some((arg) => arg.type === 'list_splat' || arg.type === 'dictionary_splat')) return;
+          if (names.length) (item.named ??= []).push({ count: args.length - names.length, names });
+          else (item.calls ??= []).push(args.length);
         });
       }
     }
