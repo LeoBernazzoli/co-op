@@ -1152,7 +1152,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+394c3cbef7" : "dev";
+var BUILD = true ? "1.4.1+287f4db0ab" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4007,7 +4007,7 @@ function mentionedFiles(text2, files) {
     }
   }
   const found = /* @__PURE__ */ new Set();
-  for (const raw of text2.match(/[A-Za-z0-9_@.+\-/[\]()]+/g) ?? []) {
+  for (const raw of text2.replaceAll("](", " ").match(/[A-Za-z0-9_@.+\-/[\]()]+/g) ?? []) {
     const token = raw.replace(/^[([]+/, "").replace(/^\.\//, "").replace(/:\d+(?::\d+)?$/, "").replace(/[.,:;)\]]+$/, "");
     if (!token.includes(".") && !token.includes("/")) continue;
     if (exact.has(token)) found.add(token);
@@ -4024,7 +4024,7 @@ function mentionedFiles(text2, files) {
 var MAX_VIEW_NODES = 140;
 var MAX_OVERLAPS = 100;
 var MAX_NEIGHBOURS = 6;
-function findOverlaps(nodes, graph2) {
+function findOverlaps(nodes, graph2, sameCommit) {
   const found = [];
   const add = (first, others, uses) => {
     const ids = /* @__PURE__ */ new Set([first.id]);
@@ -4032,7 +4032,7 @@ function findOverlaps(nodes, graph2) {
     for (const other of others) {
       for (const a of first.lights) {
         for (const b of other.lights) {
-          if (a.person === b.person || a.kind !== "edit" && b.kind !== "edit") continue;
+          if (a.person === b.person || a.kind !== "edit" && b.kind !== "edit" || sameCommit(a, b)) continue;
           ids.add(other.id);
           for (const light of [a, b]) {
             const had = lights.get(light.person);
@@ -4069,7 +4069,7 @@ function findOverlaps(nodes, graph2) {
   return found.sort((a, b) => active(b) - active(a));
 }
 function buildViewGraph(input) {
-  const { now, people, graph: graph2 } = input;
+  const { now, people, graph: graph2, commits = [] } = input;
   const nodes = /* @__PURE__ */ new Map();
   const node = (id, context) => {
     let found = nodes.get(id);
@@ -4097,14 +4097,15 @@ function buildViewGraph(input) {
       for (const id of light.symbols?.length ? light.symbols.map((symbol) => nodeId(light.path, symbol)) : [light.path]) {
         const lights = node(id, false).lights;
         const mine = lights.find((l) => l.person === index2);
-        if (!mine) lights.push({ person: index2, kind: light.kind, touchedAt: light.touchedAt, active });
-        else if (mine.kind === "intent" && light.kind === "edit") Object.assign(mine, { kind: light.kind, touchedAt: light.touchedAt, active });
+        if (!mine) lights.push({ person: index2, kind: light.kind, touchedAt: light.touchedAt, active, commit: light.commit });
+        else if (mine.kind === "intent" && light.kind === "edit") Object.assign(mine, { kind: light.kind, touchedAt: light.touchedAt, active, commit: light.commit });
       }
     }
   });
   for (const decision of input.decisions) node(decision.node, false).decisions++;
   for (const id of input.focus) node(id, false);
-  const overlaps = findOverlaps(nodes.values(), graph2);
+  const isHere = (mine, theirs) => people[mine.person]?.own === true && theirs.commit !== void 0 && commits.includes(theirs.commit);
+  const overlaps = findOverlaps(nodes.values(), graph2, (a, b) => a.commit !== void 0 && a.commit === b.commit || isHere(a, b) || isHere(b, a));
   const overlapping = new Set(overlaps.flatMap((o) => o.ids));
   const weight = (n) => n.lights.some((l) => l.active) ? 0 : n.lights.some((l) => l.kind === "edit") ? 1 : n.lights.length ? 2 : 3;
   const focused = new Set(input.focus);
@@ -4368,7 +4369,7 @@ async function runDaemon(repo, origin) {
     try {
       const saved = {
         root: place,
-        plan: ownPlan ? { ...ownPlan, symbols: [...ownPlan.symbols] } : null,
+        plan: ownPlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
         sessions: [...sessions].filter(([, s]) => s.prompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen }))
       };
       writeFileSync5(memoryPath, JSON.stringify(saved), { mode: 384 });
@@ -4391,7 +4392,7 @@ async function runDaemon(repo, origin) {
         for (const pair of Array.isArray(saved.plan.symbols) ? saved.plan.symbols : []) {
           if (Array.isArray(pair) && typeof pair[0] === "string" && Array.isArray(pair[1])) symbols.set(pair[0], pair[1].filter((name) => typeof name === "string"));
         }
-        ownPlan = { title: plan2.title, text: plan2.text, tasks: plan2.tasks, nodes: plan2.nodes, symbols, at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? "") };
+        ownPlan = { title: plan2.title, text: plan2.text, tasks: plan2.tasks, nodes: plan2.nodes, symbols, begun: new Set(Array.isArray(saved.plan.begun) ? saved.plan.begun : []), at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? "") };
       }
     } catch {
     }
@@ -4449,12 +4450,17 @@ async function runDaemon(repo, origin) {
   let scanNext = null;
   let scanTimer = null;
   const intentLights = (edited) => {
-    if (!ownPlan || !config?.sharePlan) return [];
+    if (!ownPlan) return [];
+    const { begun, nodes } = ownPlan;
+    const at = Math.round(ownPlan.at + clockOffset);
+    const begins = nodes.filter((node) => (ownTouched.get(node) ?? 0) >= at && !begun.has(node));
+    for (const node of begins) begun.add(node);
+    if (begins.length) remember();
+    if (!config?.sharePlan) return [];
     const author = sessions.get(ownPlan.sessionId);
     if (!author || Date.now() - author.lastSeen > INTENT_TTL_MS) return [];
-    const at = Math.round(ownPlan.at + clockOffset);
     const named2 = ownPlan.symbols;
-    return ownPlan.nodes.filter((node) => !edited.has(node)).map((node) => ({ nodeId: node, path: node, kind: "intent", areas: [], ...named2.has(node) ? { symbols: named2.get(node) } : {}, touchedAt: at }));
+    return nodes.filter((node) => !edited.has(node) && !begun.has(node)).map((node) => ({ nodeId: node, path: node, kind: "intent", areas: [], ...named2.has(node) ? { symbols: named2.get(node) } : {}, touchedAt: at }));
   };
   const rescan = () => {
     if (!scan) {
@@ -4626,13 +4632,17 @@ ${state2}`;
     const clean = text2.slice(0, LIMITS.maxPlanText);
     const symbols = code?.namedIn(clean) ?? /* @__PURE__ */ new Map();
     const nodes = [.../* @__PURE__ */ new Set([...mentionedFiles(clean, await knownFiles(repo.root)), ...symbols.keys()])].sort().slice(0, LIMITS.maxPlanNodes);
-    ownPlan = { title: planTitle(clean), text: clean, tasks: ownPlan?.tasks ?? [], nodes, symbols, at: Date.now(), sessionId };
+    const open = (tasks2) => tasks2.some((task) => task.status !== "completed");
+    const listed2 = sessions.get(sessionId)?.tasks;
+    if (listed2 && !open([...listed2.values()])) listed2.clear();
+    const tasks = ownPlan && open(ownPlan.tasks) ? ownPlan.tasks : [];
+    ownPlan = { title: planTitle(clean), text: clean, tasks, nodes, symbols, begun: /* @__PURE__ */ new Set(), at: Date.now(), sessionId };
     remember();
     publishPlan();
     await rescan();
   };
   const setPlanTasks = (sessionId, tasks) => {
-    ownPlan = ownPlan ? { ...ownPlan, tasks } : { title: "", text: "", tasks, nodes: [], symbols: /* @__PURE__ */ new Map(), at: Date.now(), sessionId };
+    ownPlan = ownPlan ? { ...ownPlan, tasks } : { title: "", text: "", tasks, nodes: [], symbols: /* @__PURE__ */ new Map(), begun: /* @__PURE__ */ new Set(), at: Date.now(), sessionId };
     remember();
     publishPlan();
   };
@@ -7039,7 +7049,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       people,
       decisions: listedDecisions,
       notes: b.notes.slice(-30),
-      ...buildViewGraph({ now, people, decisions: listedDecisions.filter((d) => !d.gone), focus: known, graph: code?.code ?? null })
+      ...buildViewGraph({ now, people, decisions: listedDecisions.filter((d) => !d.gone), focus: known, graph: code?.code ?? null, commits: ownCommits.commits })
     };
   };
   let viewPage = null;

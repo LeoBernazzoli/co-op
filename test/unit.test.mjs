@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
-import { applyTaskCall } from '../packages/daemon/src/plan.ts';
+import { applyTaskCall, mentionedFiles } from '../packages/daemon/src/plan.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -322,6 +322,14 @@ test('several files that moved after they were taken: one command, of those that
     'coop: bob changed 2 files after you built on them. No longer merging with yours: a.ts, b.ts. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from bob',
   );
   assert.match(noteMoved('bob', 'bob', Array.from({ length: 25 }, (_, i) => file(`f${10 + i}.ts`))), /changed 25 files.* f29\.ts --from bob \(and 5 more: coop stack\)$/);
+});
+
+test('the files a plan names are found in prose, in code spans and in Markdown links', () => {
+  const files = ['src/pay.ts', 'app/[id].tsx', 'app/other.ts'];
+  for (const text of ['src/pay.ts', '**src/pay.ts**', '(src/pay.ts)', '`./src/pay.ts:42`', '[src/pay.ts](src/pay.ts)', '[pay.ts](src/pay.ts:42)', '[the payment](src/pay.ts)', '([pay.ts](/repo/src/pay.ts#L42)).']) {
+    assert.deepEqual(mentionedFiles(`Change ${text} first`, files), ['src/pay.ts'], text);
+  }
+  assert.deepEqual(mentionedFiles('Change [the page](app/[id].tsx) and app/[id].tsx', files), ['app/[id].tsx']);
 });
 
 test('a task list is rebuilt from calls that change one task at a time', () => {
