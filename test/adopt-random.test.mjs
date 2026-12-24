@@ -45,7 +45,9 @@ async function story(w, seed, round, rand, seen, name) {
   const news = Object.fromEntries(names.map((who) => [who, `r${round}/new-${who}.ts`]));
   const all = [...files, ...Object.values(news)];
   let made = 0;
-  const line = (who) => `${who}_${round}_${++made}()`;
+  /** `head`: opens a function, with blank lines before it on disk. Between those git can have one addition twice (#263). */
+  const line = (who, head = false) => `${who}_${round}_${++made}${head ? '_head' : ''}()`;
+  const isHead = (one) => one.endsWith('_head()');
   /** What each developer took out or rewrote on purpose, by file; and what each wrote, and still has. */
   const meant = Object.fromEntries(names.map((who) => [who, new Map(all.map((path) => [path, new Set()]))]));
 
@@ -57,10 +59,10 @@ async function story(w, seed, round, rand, seen, name) {
 
   const put = (dir, path, lines) => {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
-    writeFileSync(join(dir, path), lines.map((one) => `${one}\n`).join(''));
+    writeFileSync(join(dir, path), lines.map((one, i) => `${i && isHead(one) ? '\n\n' : ''}${one}\n`).join(''));
   };
   const has = (dir, path) => (existsSync(join(dir, path)) ? linesOf(readFileSync(join(dir, path), 'utf8')) : null);
-  for (const path of files) put(seed, path, Array.from({ length: 12 }, () => line('main')));
+  for (const path of files) put(seed, path, Array.from({ length: 12 }, (_, i) => line('main', i % 4 === 0)));
   await git(seed, 'add', '-A');
   await git(seed, 'commit', '-qm', `round ${round}`);
   await git(seed, 'push', '-q', 'origin', 'HEAD:main');
@@ -81,29 +83,48 @@ async function story(w, seed, round, rand, seen, name) {
     await p.g('add', '-A');
     if ((await run('git', ['commit', '-qm', `${p.who} ${++p.commits}`], { cwd: p.clone })).code === 0) trail.push(`${p.who} commits`);
   };
-  /** Rewrites, adds or removes a few lines, whoever wrote them. */
-  const edit = (p, paths) => {
+  /** Rewrites, adds or removes a few lines, whoever wrote them; or makes one change, `only`. */
+  const edit = (p, paths, only) => {
     for (const path of paths) {
       const lines = has(p.clone, path);
       if (!lines?.length) continue;
-      if (often(0.08)) {
+      if (!only && often(0.08)) {
         trail.push(`${p.who} deletes ${path}`);
         seen('deleted');
         for (const one of lines) meant[p.who].get(path).add(one);
         rmSync(join(p.clone, path));
         continue;
       }
-      for (let n = 1 + Math.floor(rand() * 2); n > 0 && lines.length; n--) {
-        const at = Math.floor(rand() * lines.length);
-        const how = pick(['rewrite', 'rewrite', 'add', 'remove']);
-        if (how !== 'add') meant[p.who].get(path).add(lines[at]);
-        lines.splice(at, how === 'add' ? 0 : 1, ...(how === 'remove' ? [] : [line(p.who)]));
-        trail.push(`${p.who} ${how}s line ${at} of ${path}`);
+      for (let n = only ? 1 : 1 + Math.floor(rand() * 2); n > 0 && lines.length; n--) {
+        const how = only ?? pick(['rewrite', 'rewrite', 'add', 'remove', 'function']);
+        const at = how === 'function' ? Math.max(0, lines.indexOf(pick(lines.filter(isHead)))) : Math.floor(rand() * lines.length);
+        const adds = how === 'add' || how === 'function';
+        if (!adds) meant[p.who].get(path).add(lines[at]);
+        const fresh = Array.from({ length: { remove: 0, function: 4 }[how] ?? 1 }, (_, i) => line(p.who, how === 'function' && i === 0));
+        lines.splice(at, adds ? 0 : 1, ...fresh);
+        trail.push(`${p.who} ${adds ? `adds ${fresh.length} at` : `${how}s`} line ${at} of ${path}`);
       }
       put(p.clone, path, lines);
     }
   };
   const some = (list) => list.filter(() => often(0.5));
+  /** In review, before the merge: takes out, rewrites or moves lines of their own, which others may have taken (#263). */
+  const revise = (p) => {
+    for (const path of all) {
+      const lines = has(p.clone, path) ?? [];
+      const own = lines.filter((one) => one.startsWith(`${p.who}_`));
+      if (!own.length || often(0.3)) continue;
+      const at = lines.indexOf(pick(own));
+      const [one] = lines.splice(at, 1);
+      const how = pick(['takes out', 'takes out', 'rewrites', 'moves']);
+      if (how === 'moves') lines.splice(Math.floor(rand() * (lines.length + 1)), 0, one);
+      else meant[p.who].get(path).add(one);
+      if (how === 'rewrites') lines.splice(at, 0, line(p.who));
+      put(p.clone, path, lines);
+      trail.push(`${p.who} ${how} their own ${one} in ${path}`);
+      seen(`${how} in review`);
+    }
+  };
   const adopt = async (p, from) => {
     const mine = (await from.dev.who()).own.map((light) => light.path).sort().join();
     await waitFor(async () => (await p.dev.who()).peers.some((one) => one.user === from.who && one.lights.map((light) => light.path).sort().join() === mine), { what: `${p.who} to see ${from.who}'s files (${name})` });
@@ -146,6 +167,7 @@ async function story(w, seed, round, rand, seen, name) {
         for (const back of hunk.split('\n').filter((one) => one[0] === '-')) meant[p.who].get(path).delete(back.slice(1));
         // Once merged, that is what became of the line, for who wrote it too.
         for (const gone of hunk.split('\n').filter((one) => one[0] === '+')) takenBack.add(gone.slice(1));
+        if (!(await p.g('diff', base, '--', path))) forget([path]);
       }
     } else if (how === 'revert') {
       await commit(p);
@@ -164,7 +186,8 @@ async function story(w, seed, round, rand, seen, name) {
     }
     if (often(0.5)) await p.dev.who();
   };
-  const diff = async (p) => new Map((await p.dev.coop('diff')).stdout.split(/^(?=diff --git )/m).map((part) => [part.match(/^diff --git a\/(\S+)/)?.[1], part]));
+  // The command leaves out the blank lines at its end, which are those of the file it prints last.
+  const diff = async (p) => new Map((await p.dev.coop('diff')).stdout.split(/^(?=diff --git )/m).map((part) => [part.match(/^diff --git a\/(\S+)/)?.[1], part.trimEnd()]));
   /** Takes a newer version on top of what is committed, and git goes back to the commit. */
   const again = async (p, from) => {
     await commit(p);
@@ -217,13 +240,13 @@ async function story(w, seed, round, rand, seen, name) {
     await p.g('reset', '-q', '--hard', head);
     if (often(0.5)) await p.dev.who();
   };
-  const land = async (p) => {
+  const land = async (p, commitish = 'HEAD') => {
     await commit(p);
-    await p.g('push', '-q', '-f', 'origin', `HEAD:refs/heads/${p.branch}`);
+    await p.g('push', '-q', '-f', 'origin', `${commitish}:refs/heads/${p.branch}`);
     await git(seed, 'fetch', '-q', 'origin');
     let how = pick(['merge', 'squash', 'rebase']);
     if (how === 'rebase' && (await git(seed, 'rev-list', '--merges', `HEAD..origin/${p.branch}`)).trim()) how = 'squash';
-    trail.push(`${p.who} lands (${how})`);
+    trail.push(`${p.who} lands ${commitish} (${how})`);
     seen(how);
     const commits = (await git(seed, 'rev-list', '--reverse', `HEAD..origin/${p.branch}`)).trim().split('\n').filter(Boolean);
     if (!commits.length) return true;
@@ -266,15 +289,29 @@ async function story(w, seed, round, rand, seen, name) {
       const mainDeleted = files.includes(path) && !onMain.get(path);
       assert.ok(now || !before.get(path) || mainDeleted, `${path} left the branch: ${dump}`);
       const deleted = now === null && (result.carried.includes(path) || (!before.get(path) && goneFor[p.who].has(path)));
-      assert.equal(new Set(lines).size, lines.length, `doubled in ${path}: ${dump}`);
+      const times = (list, one) => list.filter((other) => other === one).length;
+      assert.ok(lines.every((one) => times(lines, one) <= Math.max(1, times(onMain.get(path) ?? [], one))), `doubled in ${path}: ${dump}`);
       // Took out the very line that a teammate had rewritten, after undoing that: the file looks as if theirs was taken out.
       const both = [...meant[p.who].get(path)].some((one) => one.startsWith('main_') && !(onMain.get(path) ?? []).includes(one));
+      // Or went on by hand right beside the place that was undone.
+      const beside = (one, main = onMain.get(path)) => takenBack.has(one) && [-1, 1].some((by) => meant[p.who].get(path).has(main[main.indexOf(one) + by]));
       for (const one of onMain.get(path) ?? []) {
         // Of a line that was always on main and that this branch does not have, a teammate's version of the file took it out.
         if (one.startsWith('main_') && !(before.get(path) ?? []).includes(one)) continue;
-        if (!lines.includes(one) && !meant[p.who].get(path).has(one) && !deleted && !both && !told[p.who].has(one)) assert.ok(notes.some((note) => !note.kept) && told[p.who].add(one), `lost in silence, ${one} in ${path}: ${dump}`);
+        if (!lines.includes(one) && !meant[p.who].get(path).has(one) && !deleted && !both && !beside(one) && !told[p.who].has(one)) assert.ok(notes.some((note) => !note.kept) && told[p.who].add(one), `lost in silence, ${one} in ${path}: ${dump}`);
+      }
+      // Named, or said to wait, which says as much of a file that is there in the smaller part.
+      const said = notes.length || mainDeleted || result.files.some((file) => file.path === path && !file.landed) || result.missing.some((file) => file.path === path);
+      if (result.missing.some((file) => file.path === path)) seen('said not to be all there');
+      // What its author took out after it was given is here still: that is said, or that the file waits.
+      for (const one of lines) {
+        if (names.some((who) => who !== p.who && meant[who].get(path).has(one)) && !(onMain.get(path) ?? []).includes(one) && !one.startsWith('main_')) assert.ok(said, `back in silence, ${one} in ${path}: ${dump}`);
+        // And what this branch took out itself does not come back with main, in a file it took: elsewhere the merge is git's own, and who took hers may have put it back.
+        if (result.files.some((file) => file.path === path && file.role === 'taken') && meant[p.who].get(path).has(one) && before.get(path) && !before.get(path).includes(one)) assert.ok(notes.some((note) => note.kept), `taken out here and back in silence, ${one} in ${path}: ${dump}`);
       }
       for (const one of before.get(path) ?? []) {
+        // A teammate's line that is not on main yet, and that nobody took out. In a file it shares no more, main had it, and somebody took it out there.
+        if (result.files.some((file) => file.path === path) && !/^main_/.test(one) && !one.startsWith(`${p.who}_`) && !lines.includes(one) && now !== null && !takenBack.has(one)) assert.ok(said || names.some((who) => meant[who].get(path).has(one)), `not on main yet and lost in silence, ${one} in ${path}: ${dump}`);
         if (one.startsWith(`${p.who}_`)) assert.ok(lines.includes(one) || (now === null && mainDeleted) || takenBack.has(one) || names.some((who) => meant[who].get(path).has(one)), `${p.who}'s own ${one} is gone from ${path}: ${dump}`);
       }
     }
@@ -282,6 +319,17 @@ async function story(w, seed, round, rand, seen, name) {
   };
 
   const [alice, bob, carol] = names.map((who) => people[who]);
+  // Few changes, where git sees no conflict: a function, one change on top of it, and something else in review (#263).
+  if (often(0.3)) {
+    seen('changed in review only');
+    for (const how of ['function', 'add']) edit(alice, files, how);
+    if (!(await adopt(bob, alice))) return;
+    for (const path of files) edit(bob, [path], pick(['rewrite', 'rewrite', 'remove']));
+    revise(alice);
+    if (!(await land(alice))) return seen('did not land');
+    if (!(await restack(bob))) seen('ends in a conflict');
+    return;
+  }
   edit(alice, [pick(files), ...some(files)]);
   /** A file that main does not have; those who build on it may be given it. */
   const create = (p) => {
@@ -316,6 +364,17 @@ async function story(w, seed, round, rand, seen, name) {
   await build(bob, alice);
   if (carol) await build(carol, pick([alice, bob]));
   if (often(0.3)) edit(alice, some(files));
+  for (const p of Object.values(people)) if (often(0.6)) revise(p);
+
+  // An earlier pull request of alice's branch: her last commit comes later.
+  if (often(0.3)) {
+    await commit(alice);
+    if (Number(await alice.g('rev-list', '--count', `${base}..HEAD`)) > 1) {
+      seen('in two pull requests');
+      if (!(await land(alice, 'HEAD~1'))) return seen('did not land');
+      for (const p of [bob, alice]) if (!(await restack(p))) return seen('ends in a conflict');
+    }
+  }
 
   // Somebody else lands the very change that alice made to one file: hers is on main before her branch is.
   const same = files.find((path) => has(alice.clone, path) && has(alice.clone, path).join() !== has(seed, path)?.join());

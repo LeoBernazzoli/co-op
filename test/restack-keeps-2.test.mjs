@@ -7,7 +7,7 @@ import { git } from './helpers.mjs';
 import { A, ADDS, all, BOB, LATER, MAIN, N, R, REWRITES, squash, swap, text, V1, world } from './restack-keeps.mjs';
 import { FLOW } from './three.mjs';
 
-test('an earlier pull request of the same branch is on main: the commits after it are not taken out, on either side', async (t) => {
+test('an earlier pull request of the same branch is on main: the commits after it stay on that branch, and who built on it is told what left', async (t) => {
   const w = await world(t);
   const { alice, bob } = w;
   await w.change(alice, A, V1);
@@ -22,7 +22,9 @@ test('an earlier pull request of the same branch is on main: the commits after i
   for (const dev of [alice, bob]) {
     const result = await w.restack(dev);
     assert.equal(result.status, 'done', `${dev.name}: ${JSON.stringify(result)}`);
-    assert.match(w.read(dev, A), /a3\(\)[^]*a20\(\)/, dev.name);
+    // From bob's side alice may have taken that line out in review (#263).
+    assert.deepEqual(result.missing, dev === bob ? [{ path: A, user: 'alice' }] : []);
+    assert.match(w.read(dev, A), dev === bob ? /a3\(\)(?![^]*a20\(\))/ : /a3\(\)[^]*a20\(\)/, dev.name);
     assert.equal(w.read(dev, N), text(['n1()', 'n2()']), dev.name);
   }
   assert.deepEqual(await w.own(bob), ['+// bob']);
