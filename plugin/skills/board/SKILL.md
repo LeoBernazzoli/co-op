@@ -17,7 +17,7 @@ Every coop command is a model turn, so run few:
 ## Commands
 
 ```
-coop who                                     who is changing which files and declarations, and their task
+coop who                                     who is changing which files and declarations, their task, and the order to merge branches built on one another
 coop show <file|file#Symbol> --from <user>   their unmerged version (--diff: only what they changed)
 coop merge-check [file]                      a trial merge of your changed files with theirs: each conflict, both sides
 coop adopt --all --from <user>               build on their version: every file they changed, merged with your changes, with their deletions

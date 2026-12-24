@@ -156,9 +156,9 @@ test('what a branch is built on travels with its presence, clamped', () => {
     what: '',
     lights: [],
     version: 1,
-    builtOn: { clientId: 'client-bob-0001', user: 'bob\u0007', files: [{ path: 'src/a.ts', hash }, { path: 'src/b.ts', hash: 'not a hash' }, { path: '', hash }, 'junk'] },
+    builtOn: { clientId: 'client-bob-0001', user: 'bob\u0007', branch: ' feat/b\u0007', files: [{ path: 'src/a.ts', hash }, { path: 'src/b.ts', hash: 'not a hash' }, { path: '', hash }, 'junk'] },
   });
-  assert.deepEqual(clean.builtOn, { clientId: 'client-bob-0001', user: 'bob', files: [{ path: 'src/a.ts', hash }] });
+  assert.deepEqual(clean.builtOn, { clientId: 'client-bob-0001', user: 'bob', branch: 'feat/b', files: [{ path: 'src/a.ts', hash }] });
   const many = Array.from({ length: LIMITS.maxAdopted + 20 }, (_, i) => ({ path: `src/f${i}.ts`, hash }));
   assert.equal(sanitizePresenceUpdate({ lights: [], builtOn: { clientId: 'client-bob-0001', user: 'bob', files: many } }).builtOn.files.length, LIMITS.maxAdopted);
   // Nothing usable in it: it is as if it was not said.

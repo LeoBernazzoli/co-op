@@ -33,7 +33,7 @@ import {
 } from './daemon.ts';
 import { fetchMain, forkNote } from './git.ts';
 import { isPlanFile } from './plan.ts';
-import { MERGE_RULE, ago, codeLines, nameList, personName, quoted, safeName, shellName, shellPath } from './policy.ts';
+import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, safeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import { findRepo, logPath, realPath, repoRelative, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDevin, fromDroid, fromJunie, fromKiro, fromOpenCode, toAntigravity, toCopilot, toCursor, toDevin, toDroid, toJunie, toKiro, translate } from './translate.ts';
@@ -46,7 +46,8 @@ process.env.NoDefaultCurrentDirectoryInExePath ??= '1';
 const HELP = `coop: a shared board between the coding agents of different developers.
 
 Read the board:
-  coop who [--json]                 Who is working where: every checkout's unmerged and planned files
+  coop who [--json]                 Who is working where: every checkout's unmerged and planned files, and
+                                    the order to merge branches in that are built on one another
   coop plan [user] [--full]         What the others intend to do: plans and task lists
   coop graph <file|file#Symbol|Symbol>
                                     A declaration or a file in the code graph: what it uses, what uses it,
@@ -359,7 +360,7 @@ async function who(args: string[]): Promise<void> {
   if (r.connected && peers.length === 0) lines.push('', 'Nobody else has unmerged work in this repository.');
   for (const peer of peers) {
     const task = peer.what ? `, task: ${quoted(peer.what)}` : '';
-    const onTop = (peer.builtOn ? [peer.builtOn, ...(peer.builtOn.also ?? [])] : [])
+    const onTop = buildsOn(peer)
       .map((on) => `, builds on ${on.clientId === r.clientId ? 'your' : `${on.user}'s`} unmerged version of ${count(on.files.length, 'file')}`)
       .join('');
     lines.push('', `${peer.user}, branch ${peer.branch || 'unknown'}, ${peer.online ? 'online' : 'offline'}${peer.code ? ', shares code' : ''}${onTop}${task}`);
@@ -367,7 +368,19 @@ async function who(args: string[]): Promise<void> {
   }
   lines.push('', 'you');
   lines.push(...(r.own.length ? lightLines(r.own, r.now) : ['  (no unmerged changes)']));
+  // The daemon of an earlier build does not say.
+  if (r.mergeOrder?.length) lines.push('', mergeOrderLine(r.mergeOrder));
   console.log(lines.join('\n'));
+}
+
+/** However many they are, one line. */
+function mergeOrderLine(order: MergeTurn[]): string {
+  const ring = order.filter((turn) => turn.ring).map((turn) => turn.name);
+  return (
+    `merge order: ${order.map((turn) => turn.name + (turn.unseen ? ' (if not merged yet)' : '')).join(', ')}. ` +
+    (ring.length ? `${ring.join(' and ')} are each built on a branch that is built on theirs: agree who goes first. ` : '') +
+    'A branch built on another needs coop restack once that one is on main. Branches not named wait for nobody.'
+  );
 }
 
 const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`;

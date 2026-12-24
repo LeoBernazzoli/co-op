@@ -110,6 +110,8 @@ export interface BuiltOn {
   /** The checkout the files were taken from. */
   clientId: string;
   user: string;
+  /** The branch that checkout was on when the newest of them were taken. Absent when unknown, and from an older checkout or relay. */
+  branch?: string;
   files: { path: string; hash: string }[];
   /** The other teammates it is built on, when there are several. Checkouts and relays from before it see only the first. */
   also?: BuiltOn[];
@@ -356,7 +358,8 @@ function sanitizeBuiltOn(raw: unknown, first = true): BuiltOn | null {
     .slice(0, LIMITS.maxBuiltOn - 1)
     .map((item) => sanitizeBuiltOn(item, false))
     .filter((item) => item !== null);
-  return clientId && files.length ? { clientId, user: text(r.user, LIMITS.maxUserLength), files, ...(also.length ? { also } : {}) } : null;
+  const branch = text(r.branch, LIMITS.maxBranchLength);
+  return clientId && files.length ? { clientId, user: text(r.user, LIMITS.maxUserLength), ...(branch ? { branch } : {}), files, ...(also.length ? { also } : {}) } : null;
 }
 
 export function sanitizeUser(raw: unknown): string {
