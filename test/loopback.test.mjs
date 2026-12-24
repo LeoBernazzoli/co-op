@@ -127,7 +127,8 @@ test('a daemon that slept longer than the idle limit is still there when the com
   await sleep(6_000);
   process.kill(carol.state.pid, 'SIGCONT');
   await sleep(500);
-  assert.ok(await carol.answers());
+  // One that ended never answers again; a slow machine may need more than one try.
+  await waitFor(() => carol.answers(), { what: 'the daemon to answer after the sleep' });
 });
 
 test('a request for a path that is no address is refused, and the daemon goes on', async () => {

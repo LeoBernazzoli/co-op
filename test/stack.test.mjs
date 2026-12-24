@@ -213,6 +213,12 @@ test('#3: an edit that rewrites the lines a teammate rewrote is told to build on
   assert.match(apart, /Rewrite the edit so that it leaves their lines alone/);
   assert.doesNotMatch(apart, /coop adopt|coop diff/);
 
+  // The same lines, and their version cannot be taken here: no advice about placing it, which would not help (#235).
+  const stuck = gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine'), editKey: 'k' }).deny;
+  assert.match(stuck, /\nIt changes lines that they changed, or added next to: no placement of this edit merges, and their version cannot be taken here\. If your task needs it, go on with it, and name this place in your final answer\./);
+  assert.match(stuck, /\nIf this edit is still needed as it is, retry it: it will go through and they will be notified\./);
+  assert.doesNotMatch(stuck, /leaves their lines alone|at least one unchanged line apart|coop adopt/);
+
   // An import line both changed: an import of one's own, on its own line, merges.
   const imports = gateEdit(newSessionState(), 'a.ts', hits, NOW, ['(top level)'], { forecasts: forecast('mine'), editKey: 'k', adoptable }).deny;
   assert.match(imports, /Rewrite the edit so that it leaves their lines alone/);
