@@ -384,6 +384,17 @@ export class LocalGraph {
     return result;
   }
 
+  /** The names a file that is not in this checkout uses of the files here, by the file that declares them: as `imports`, with what a default import stands for. */
+  uses(path: string, text: string, also: Iterable<string> = []): Map<string, string[]> {
+    const result = new Map([...this.imports(path, text, also)].map(([source, items]): [string, string[]] => [source, items.map((item) => item.imported)]));
+    for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
+      const source = item.imported === 'default' ? this.graph.resolveImport(path, item) : null;
+      const origin = source ? this.graph.origin(source, 'default') : null;
+      if (origin?.symbol) result.set(origin.path, [...(result.get(origin.path) ?? []), origin.symbol]);
+    }
+    return result;
+  }
+
   /** TypeScript: the type of what is inside a value of the type `at`, by what the types on the way are declared with here. */
   private typeAt(at: { path: string; symbol: string }, steps: string[]): { path: string; symbol: string } | null {
     let many = false;
