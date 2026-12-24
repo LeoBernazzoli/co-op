@@ -135,7 +135,7 @@ function sanitizeDecisionFields(raw) {
   const node = text(r.node, LIMITS.maxPathLength + LIMITS.maxSymbolLength + 1);
   const body = text(r.text, LIMITS.maxDecisionLength);
   if (!id || !node || !body) return null;
-  return { id, node, text: body, commit: typeof r.commit === "string" && /^[0-9a-f]{7,40}$/.test(r.commit) ? r.commit : "" };
+  return { id, node, text: body, commit: isCommit(r.commit) ? r.commit : "" };
 }
 var validId = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(value) ? value : "";
 var isCommit = (value) => typeof value === "string" && /^[0-9a-f]{7,64}$/.test(value);
@@ -164,7 +164,7 @@ function sanitizeCodeReply(raw) {
     path: text(r.path, LIMITS.maxPathLength),
     symbol: text(r.symbol, LIMITS.maxSymbolLength),
     status: r.status === "added" || r.status === "deleted" ? r.status : "modified",
-    base: typeof r.base === "string" && /^[0-9a-f]{7,40}$/.test(r.base) ? r.base : "",
+    base: isCommit(r.base) ? r.base : "",
     text: fits ? body : "",
     lines,
     truncated: r.truncated === true,
@@ -189,7 +189,7 @@ import { join as join3 } from "node:path";
 // packages/daemon/src/git.ts
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync as existsSync2, readFileSync as readFileSync2, statSync as statSync2 } from "node:fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2, rmSync, statSync as statSync2 } from "node:fs";
 import { isIP } from "node:net";
 import { delimiter, join as join2 } from "node:path";
 
@@ -297,6 +297,12 @@ function startGit(args, options, done, input = "") {
     }
     done(error, stdout, stderr);
   });
+  if (options.timeout === 0) {
+    child.once("exit", () => setTimeout(() => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }, 1e3));
+  }
   child.stdin?.on("error", () => {
   });
   child.stdin?.end(input);
@@ -304,7 +310,7 @@ function startGit(args, options, done, input = "") {
 var monitor = null;
 var settings = async (root) => {
   monitor ??= new Promise((resolve5) => runGit(["-C", root, "config", "--type=bool", "--get", "core.fsmonitor"], { timeout: 15e3 }, (error, stdout) => resolve5(!error && stdout.trim() === "true" ? "true" : "false")));
-  return ["-C", root, "-c", "core.quotePath=false", "-c", "diff.autoRefreshIndex=false", "-c", `core.fsmonitor=${await monitor}`];
+  return ["-C", root, "-c", "core.quotePath=false", "-c", "diff.autoRefreshIndex=false", "-c", "log.showSignature=false", "-c", `core.fsmonitor=${await monitor}`];
 };
 async function git(root, args) {
   const before = await settings(root);
@@ -568,7 +574,9 @@ ${listed}`;
 var baseCommit = async (root) => (await trunkOf(root))?.base ?? null;
 var mainRef = async (root) => (await trunkOf(root))?.ref ?? null;
 async function changedFiles(root, base) {
-  const out = await tryGit(root, ["diff", "--raw", "--no-abbrev", "--numstat", "--no-renames", "-z", base, "--"]);
+  const list = (...count2) => tryGit(root, ["diff", "--raw", "--no-abbrev", ...count2, "--no-renames", "-z", base, "--"]);
+  const counts = await list("--numstat");
+  const out = counts ?? await list();
   if (out === null) return null;
   const fields = splitNul(out);
   const raw = /* @__PURE__ */ new Map();
@@ -576,7 +584,7 @@ async function changedFiles(root, base) {
   for (; fields[i]?.startsWith(":"); i += 2) raw.set(fields[i + 1], fields[i]);
   const counted = new Map(fields.slice(i).map((line) => [line.split("	").slice(2).join("	"), line[0]]));
   const before = (path) => /^:(100\d+) \1 (\w+) 0+ M$/.exec(raw.get(path))?.[2];
-  const files = [...raw.keys()].filter((path) => counted.has(path) || !before(path)).sort();
+  const files = [...raw.keys()].filter((path) => counts === null || counted.has(path) || !before(path)).sort();
   const binary = files.filter((path) => counted.get(path) === "-" && before(path) && !path.includes("\n"));
   const now = binary.length ? (await gitResult(root, ["hash-object", "--stdin-paths"], { input: binary.map((path) => `${path}
 `).join("") })).stdout.split("\n") : [];
@@ -722,7 +730,7 @@ function parseHunks(diff2, maxAreas, maxLength) {
   }
   return files;
 }
-var MAX_FILES_FOR_AREAS = 200;
+var MAX_FILES_PER_DIFF = 200;
 async function fileAt(root, commit, path) {
   return tryGit(root, ["show", `${commit}:${path}`]);
 }
@@ -772,7 +780,7 @@ async function fileSteps(root, from, to, path, most = 50) {
   return commits.map((commit, i) => ({ commit, before: texts[i], after: texts[i + 1] }));
 }
 async function branchCommits(root, base, head) {
-  const log = await tryGit(root, ["log", "--topo-order", "--no-show-signature", "-n", String(LIMITS.maxCommits), "-c", "--no-renames", "--name-only", "--format=%x00%H %ct", `${base}..${head}`]);
+  const log = await tryGit(root, ["log", "--topo-order", "-n", String(LIMITS.maxCommits), "-c", "--no-renames", "--name-only", "--format=%x00%H %ct", `${base}..${head}`]);
   const commits = [];
   const last = /* @__PURE__ */ new Map();
   for (const entry of splitNul(log)) {
@@ -787,21 +795,26 @@ async function headCommit(root) {
   return (await tryGit(root, ["rev-parse", "--verify", "--quiet", "HEAD"]))?.trim() || null;
 }
 async function fileHunks(root, base, files) {
-  if (files.length === 0) return /* @__PURE__ */ new Map();
-  const diff2 = await tryGit(root, [
-    "diff",
-    "-U0",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-renames",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-    base,
-    "--",
-    ...files.slice(0, MAX_FILES_FOR_AREAS)
-  ]);
-  return diff2 === null ? null : parseHunks(diff2, LIMITS.maxAreas, LIMITS.maxAreaLength);
+  const hunks = /* @__PURE__ */ new Map();
+  let complete = true;
+  for (let i = 0; i < files.length; i += MAX_FILES_PER_DIFF) {
+    const diff2 = await tryGit(root, [
+      "diff",
+      "-U0",
+      "--no-color",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--no-renames",
+      "--src-prefix=a/",
+      "--dst-prefix=b/",
+      base,
+      "--",
+      ...files.slice(i, i + MAX_FILES_PER_DIFF)
+    ]);
+    if (diff2 === null) complete = false;
+    else for (const [path, found] of parseHunks(diff2, LIMITS.maxAreas, LIMITS.maxAreaLength)) hunks.set(path, found);
+  }
+  return { hunks, complete };
 }
 async function commitsSince(root, commit, path) {
   const count2 = (await tryGit(root, ["rev-list", "--count", `${commit}..HEAD`, "--", path]))?.trim();
@@ -823,8 +836,8 @@ async function signsCommits(root) {
   return (await tryGit(root, ["config", "--type=bool", "--get", "commit.gpgsign"]))?.trim() === "true";
 }
 async function isClean(root) {
-  const status3 = await tryGit(root, ["status", "--porcelain", "--untracked-files=no"]);
-  return status3 !== null && status3.trim() === "";
+  const status3 = await tryGit(root, ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"]);
+  return status3 !== null && status3.trim() === "" && await tryGit(root, ["diff", "--cached", "--quiet", "--ignore-submodules=none"]) !== null;
 }
 var COOP_IDENTITY = {
   GIT_AUTHOR_NAME: "coop",
@@ -834,6 +847,7 @@ var COOP_IDENTITY = {
 };
 async function commitWithFiles(root, parent, files, message, indexFile) {
   const env2 = { GIT_INDEX_FILE: indexFile };
+  rmSync(`${indexFile}.lock`, { force: true });
   if ((await gitResult(root, ["read-tree", parent], { env: env2 })).code !== 0) return null;
   for (const [path, text2] of files) {
     if (text2 === null) {
@@ -845,7 +859,7 @@ async function commitWithFiles(root, parent, files, message, indexFile) {
     const mode = /^(\d{6}) blob /.exec(await tryGit(root, ["ls-tree", parent, "--", path]) ?? "")?.[1] ?? "100644";
     if ((await gitResult(root, ["update-index", "--add", "--cacheinfo", `${mode},${blob.stdout.trim()},${path}`], { env: env2 })).code !== 0) return null;
   }
-  const tree = await gitResult(root, ["write-tree"], { env: env2 });
+  const tree = await gitResult(root, ["write-tree", "--missing-ok"], { env: env2 });
   if (tree.code !== 0) return null;
   const commit = await gitResult(root, ["commit-tree", tree.stdout.trim(), "-p", parent, "-m", message], {
     env: { ...COOP_IDENTITY, GIT_AUTHOR_DATE: "2000-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z" }
@@ -1138,7 +1152,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+709bfde957" : "dev";
+var BUILD = true ? "1.4.1+8496637c36" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1400,7 +1414,7 @@ function betweenDeclarations(info, before, after) {
 // packages/daemon/src/daemon.ts
 import { isUtf8 } from "node:buffer";
 import { createHash as createHash5, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync as existsSync4, lstatSync as lstatSync2, readFileSync as readFileSync7, rmSync as rmSync4, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { appendFileSync, existsSync as existsSync4, lstatSync as lstatSync2, readFileSync as readFileSync7, rmSync as rmSync5, statSync as statSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { basename as basename2, dirname as dirname3, extname, join as join9 } from "node:path";
 
 // packages/graph/src/resolve.ts
@@ -1524,7 +1538,7 @@ import { existsSync as existsSync3, readFileSync as readFileSync5, readdirSync, 
 import { join as join5, posix as posix2 } from "node:path";
 
 // packages/daemon/src/merge.ts
-import { mkdirSync as mkdirSync2, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync as mkdirSync2, mkdtempSync, rmSync as rmSync2, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join4 } from "node:path";
 var MARKER = 15;
@@ -1593,7 +1607,7 @@ var underWay = /* @__PURE__ */ new Set();
 process.on("exit", () => {
   for (const dir of underWay) {
     try {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync2(dir, { recursive: true, force: true });
     } catch {
     }
   }
@@ -1608,7 +1622,7 @@ function mergeTexts(mine, base, theirs, flags = []) {
   return new Promise((resolve5, reject) => {
     const merge = (how) => runGit(["-c", "merge.conflictStyle=merge", "merge-file", "-p", ...how, ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
       if (error?.code === 129 && how.length) return merge(aligned = []);
-      rmSync(dir, { recursive: true, force: true });
+      rmSync2(dir, { recursive: true, force: true });
       underWay.delete(dir);
       const status3 = error ? typeof error.code === "number" ? error.code : -1 : 0;
       if (status3 < 0 || status3 > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
@@ -2624,7 +2638,7 @@ var LocalGraph = class _LocalGraph {
 };
 
 // packages/daemon/src/delta.ts
-import { mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join6 } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -2645,7 +2659,7 @@ async function changesBetween(before, after) {
       added === "0" ? "" : lines.slice(Number(from) - 1, Number(from) - 1 + Number(added)).join("")
     ]);
   } finally {
-    rmSync2(dir, { recursive: true, force: true });
+    rmSync3(dir, { recursive: true, force: true });
   }
 }
 async function pack(base, versions) {
@@ -2677,8 +2691,17 @@ import { mkdirSync as mkdirSync5, readFileSync as readFileSync6, readdirSync as 
 import { join as join8, posix as posix3 } from "node:path";
 
 // packages/daemon/src/file-batch.ts
-import { accessSync, chmodSync as chmodSync2, constants, linkSync, lstatSync, mkdirSync as mkdirSync4, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync3, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { accessSync, chmodSync as chmodSync2, constants, copyFileSync, linkSync, lstatSync, mkdirSync as mkdirSync4, mkdtempSync as mkdtempSync3, renameSync, rmdirSync, rmSync as rmSync4, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname2, join as join7, relative as relative2 } from "node:path";
+function linked(from, to) {
+  try {
+    linkSync(from, to);
+    return true;
+  } catch (error) {
+    if (["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS", "EISDIR"].includes(error.code ?? "")) return false;
+    throw error;
+  }
+}
 function writeBatch(root, files, log) {
   const cleanup = [];
   const ensureDirectory = (dir, mode) => {
@@ -2709,7 +2732,7 @@ function writeBatch(root, files, log) {
         if (original) renameSync(backup, file);
         else unlinkSync(file);
       }
-      rmSync3(dir, { recursive: true, force: true });
+      rmSync4(dir, { recursive: true, force: true });
     });
     if (text2 === null) {
       renameSync(file, backup);
@@ -2719,10 +2742,13 @@ function writeBatch(root, files, log) {
     writeFileSync3(next, text2, { mode: mode ?? 438, flag: "wx" });
     if (original) {
       if (mode === void 0) chmodSync2(next, original.mode & 511);
-      linkSync(file, backup);
+      if (!linked(file, backup)) copyFileSync(file, backup);
       renameSync(next, file);
     } else {
-      linkSync(next, file);
+      if (!linked(next, file)) {
+        if (lstatSync(file, { throwIfNoEntry: false })) throw new Error("a file has just appeared there");
+        renameSync(next, file);
+      }
     }
     installed = true;
   };
@@ -2788,7 +2814,7 @@ function nameList(symbols) {
   return shown.join(", ") + (symbols.length > shown.length ? ` and ${symbols.length - shown.length} more` : "");
 }
 function sameSpot(targets, light) {
-  if (!targets?.length || !light.symbols?.length) return true;
+  if (!targets?.length || !light.symbols?.length || light.symbols.length >= LIMITS.maxSymbols) return true;
   return targets.some((mine) => light.symbols?.some((theirs) => symbolsOverlap(mine, theirs)));
 }
 function ago(ms) {
@@ -4160,7 +4186,7 @@ function acquireLock(repo) {
       writeFileSync5(path, String(process.pid), { flag });
       return true;
     } catch (error) {
-      if (noRoom(error)) rmSync4(path, { force: true });
+      if (noRoom(error)) rmSync5(path, { force: true });
       throw error;
     }
   };
@@ -4227,9 +4253,9 @@ async function runDaemon(repo, origin) {
     if (Date.now() - asked2 < 450 || Date.now() > deadline || !isAlive(readState(repo)?.pid)) break;
   }
   if (!acquireLock(repo)) return;
-  const unlock = () => rmSync4(lockPath(repo), { force: true });
+  const unlock = () => rmSync5(lockPath(repo), { force: true });
   process.on("exit", unlock);
-  for (const name of ["base.index", "restack.index"]) rmSync4(join9(stateDir(repo), `${name}.lock`), { force: true });
+  for (const name of ["base.index", "restack.index"]) rmSync5(join9(stateDir(repo), `${name}.lock`), { force: true });
   const log = (line) => {
     try {
       appendFileSync(logPath(repo), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
@@ -4478,6 +4504,7 @@ ${state2}`;
       const known = diffed?.key === key3 ? diffed : null;
       const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
       const [tracked, unlanded] = known || !base ? [{ files: [], gone: [] }, null] : await Promise.all([changedFiles(repo.root, base), moved && changedFiles(repo.root, moved)]);
+      if (base && !known && !tracked) throw new Error("git diff failed");
       const taken = stack.adopted(branch);
       const mine = unlanded && /* @__PURE__ */ new Set([...unlanded.files, ...untracked, ...taken.map((item) => item.path)]);
       let files = known?.files ?? [.../* @__PURE__ */ new Set([...tracked?.files ?? [], ...untracked.sort()])].filter((path) => !mine || mine.has(path));
@@ -4493,9 +4520,9 @@ ${state2}`;
         files = timed.sort((a, b) => rank(a) - rank(b) || changedAt.get(b) - changedAt.get(a)).slice(0, LIMITS.maxLights);
       }
       wasCut = cut;
-      const read = known?.hunks ?? (base ? await fileHunks(repo.root, base, files) : /* @__PURE__ */ new Map());
+      const { hunks: read, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
-      diffed = tracked && read && !cut ? { key: key3, files, gone, hunks: read } : null;
+      diffed = tracked && complete && !cut ? { key: key3, files, gone, hunks: read } : null;
       const hunks = new Map(read);
       if (taken.length > 0) {
         const loose = new Set(untracked);
@@ -4519,7 +4546,9 @@ ${state2}`;
           await code.sync();
         }
         const graph2 = code;
+        const loose = new Set(untracked);
         const name = async (path) => {
+          if (!loose.has(path) && !hunks.has(path)) return;
           if (gone.has(path) ? existsSync4(join9(repo.root, path)) : !isInside(path)) return;
           const names = await graph2.changedSymbols(path, base, hunks.get(path));
           if (names) symbols.set(path, names);
@@ -4539,8 +4568,9 @@ ${state2}`;
           if (!committed) deletedAt.set(path, modified);
         }
         const secret2 = secretFile(path);
-        const named2 = secret2 ? void 0 : symbols.get(path)?.filter((name) => !credentialShaped(name));
-        const names = named2?.length ? named2 : void 0;
+        const all = secret2 ? [] : symbols.get(path) ?? [];
+        const named2 = all.filter((name) => !credentialShaped(name));
+        const names = named2.length && (named2.length === all.length || all.length < LIMITS.maxSymbols) ? named2 : void 0;
         const areas = [];
         const commit = state2.includes(` ${path}\0`) ? void 0 : ownCommits.last.get(path)?.commit;
         return { nodeId: path, path, kind: "edit", areas, ...names ? { symbols: names } : {}, touchedAt: Math.round(modified + clockOffset), ...commit ? { commit } : {} };
@@ -6851,7 +6881,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     }
     if (commit.code !== 0) return refuse(`could not write the merge commit: ${commit.stderr.trim().split("\n")[0] ?? ""}`, { onto: name, files });
     if (await branchNow(repo.root) !== branch) return refuse(`${branch} is not checked out any more: nothing was changed`, { onto: name, files });
-    const moved = await gitResult(repo.root, ["merge", "--ff-only", "--quiet", commit.stdout.trim()], { timeoutMs: 6e4 });
+    const moved = await gitResult(repo.root, ["merge", "--ff-only", "--quiet", commit.stdout.trim()], { timeoutMs: 0 });
     if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().split("\n")[0] ?? ""}`, { onto: name, files });
     const waiting2 = [];
     for (const item of taken) {
@@ -8099,7 +8129,7 @@ async function stackShow(args) {
 }
 async function restack(args) {
   const { flags, rest } = parseArgs(args, ["--onto"], ["--landed", "--json"]);
-  const r = await request(await daemonHere(), "POST", "/restack", { onto: flags.get("--onto") ?? "", landed: flags.has("--landed"), whose: flags.has("--landed") ? rest[0] ?? "" : "" }, 15e4);
+  const r = await request(await daemonHere(), "POST", "/restack", { onto: flags.get("--onto") ?? "", landed: flags.has("--landed"), whose: flags.has("--landed") ? rest[0] ?? "" : "" }, 6e5);
   if (flags.has("--json")) {
     console.log(JSON.stringify(r));
     if (!r.ok) process.exitCode = 1;

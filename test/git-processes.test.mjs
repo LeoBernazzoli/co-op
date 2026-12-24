@@ -5,9 +5,10 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { baseCommit, changedFiles, findGit, gitResult, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
-import { developer, git, makeWorld, removeTree, startRelay, waitFor } from './helpers.mjs';
+import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileSteps, findGit, gitResult, headMark, isClean, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
+import { CLONE, developer, git, makeWorld, removeTree, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
 const START = 'export function one() {\n  return 1\n}\nexport function two() {\n  return 2\n}\n';
@@ -180,4 +181,63 @@ test('git processes run a few at a time, and all of them run', { skip: process.p
   }
   assert.equal(ended, 31, 'the 30, and the one that asks for core.fsmonitor');
   assert.ok(most > 1 && most <= MAX_GIT_AT_ONCE, `${most} at once`);
+});
+
+test('a base commit downloads nothing in a partial clone, and a lock left by a killed git does not stop it', async (t) => {
+  const world = await makeWorld({ 'a.txt': 'a\n', 'far/b.txt': 'b\n' }, []);
+  t.after(() => world.cleanup());
+  const origin = join(world.dir, 'origin.git');
+  await git(origin, 'config', 'uploadpack.allowFilter', 'true');
+  const clone = join(world.dir, 'partial');
+  await git(world.dir, ...CLONE, '--filter=blob:none', '--sparse', pathToFileURL(origin).href, clone);
+  const missing = async () => (await git(clone, 'rev-list', '--objects', '--all', '--missing=print')).match(/^\?.*/gm)?.length;
+  assert.equal(await missing(), 1);
+  const index = join(clone, '.git', 'test.index');
+  writeFileSync(`${index}.lock`, '');
+  const commit = await commitWithFiles(clone, 'HEAD', new Map([['a.txt', 'theirs\n']]), 'base', index);
+  assert.equal(await git(clone, 'show', `${commit}:a.txt`), 'theirs\n');
+  assert.equal(await missing(), 1);
+});
+
+test('a submodule that is only behind is nothing to commit; a staged one is', async (t) => {
+  const world = await makeWorld({ 'a.txt': 'a\n' }, ['alice']);
+  t.after(() => world.cleanup());
+  const { alice } = world.clones;
+  const vendor = join(alice, 'vendor');
+  await git(alice, ...CLONE, join(world.dir, 'origin.git'), vendor);
+  const commit = (cwd) => git(cwd, '-c', 'user.name=v', '-c', 'user.email=v@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'next');
+  const old = (await git(vendor, 'rev-parse', 'HEAD')).trim();
+  await commit(vendor);
+  writeFileSync(join(alice, '.gitmodules'), '[submodule "vendor"]\n\tpath = vendor\n\turl = ../origin.git\n');
+  await git(alice, 'add', '.gitmodules', 'vendor');
+  await commit(alice);
+  await git(vendor, 'checkout', '-q', old);
+  assert.match(await git(alice, 'status', '--porcelain'), /^ M vendor/);
+  assert.equal(await isClean(alice), true);
+  writeFileSync(join(alice, 'a.txt'), 'mine\n');
+  assert.equal(await isClean(alice), false);
+  await git(alice, 'checkout', '-q', 'a.txt');
+  await git(alice, 'add', 'vendor');
+  assert.equal(await isClean(alice), false);
+  await git(alice, 'config', 'submodule.vendor.ignore', 'all');
+  assert.equal(await isClean(alice), false, 'also one that git is told to ignore');
+});
+
+test('signed commits are read the same with log.showSignature', async (t) => {
+  const world = await makeWorld({ 'a.txt': 'a\n' }, ['alice']);
+  t.after(() => world.cleanup());
+  const { alice } = world.clones;
+  const key = join(world.dir, 'key');
+  execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key]);
+  for (const [name, value] of [['gpg.format', 'ssh'], ['user.signingkey', key], ['commit.gpgsign', 'true']]) await git(alice, 'config', name, value);
+  const base = await baseCommit(alice);
+  writeFileSync(join(alice, 'a.txt'), 'b\n');
+  await git(alice, 'commit', '-qam', 'signed');
+  await git(alice, 'checkout', '-qb', 'next');
+  const read = async () => [await cameFrom(alice, 'next'), await headMark(alice), await fileSteps(alice, base, 'HEAD', 'a.txt')];
+  const before = await read();
+  assert.deepEqual(before[0], ['feat/alice', 'main']);
+  assert.equal(before[2].length, 1);
+  await git(alice, 'config', 'log.showSignature', 'true');
+  assert.deepEqual(await read(), before);
 });

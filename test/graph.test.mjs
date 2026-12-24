@@ -9,7 +9,7 @@ import { parseHunks } from '../packages/daemon/src/git.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
 import { CodeGraph, TOP_LEVEL, isSupported, loadExtractor, loadGrammars, outermost, symbolsAt } from '../packages/graph/src/index.ts';
 import { besideScript, goPackage, resolveAmong } from '../packages/graph/src/resolve.ts';
-import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
+import { LIMITS, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
 
@@ -164,6 +164,9 @@ test('the same spot means the same declaration, or a class and its member; unkno
   assert.equal(sameSpot(null, light(['Toolbar'])), true);
   assert.equal(sameSpot(['Toolbar'], light(undefined)), true);
   assert.equal(sameSpot([TOP_LEVEL], light([TOP_LEVEL])), true, 'two edits to the imports collide');
+  const names = Array.from({ length: LIMITS.maxSymbols }, (_, i) => `f${i}`);
+  assert.equal(sameSpot(['g'], light(names)), true, 'a list as long as it may be was cut');
+  assert.equal(sameSpot(['g'], light(names.slice(1))), false);
 });
 
 test('someone active on another declaration of the file is a note, not a stop', () => {
