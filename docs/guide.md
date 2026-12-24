@@ -10,7 +10,7 @@ Git keeps two developers isolated until the pull request: their agents find out 
 
 **Using it:** [commands](#commands) · [the live view](#the-live-view) · [sharing code](#unmerged-code-on-request) · [building on a teammate's work](#building-on-a-teammates-unmerged-work) · [decisions](#decisions) · [security model](#security-model)
 
-Every known limit is an [open issue](https://github.com/LeoBernazzoli/co-op/issues).
+Known limits are told here, next to what they concern, and in the [open issues](https://github.com/LeoBernazzoli/co-op/issues).
 
 ## How it works
 

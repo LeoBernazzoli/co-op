@@ -72,7 +72,8 @@ jobs:
       # The plugin is installed by copying its folder: what is committed must be what the sources build.
       - name: plugin/dist is up to date
         if: matrix.part == 1
-        run: git diff --exit-code -- plugin/dist/coop.mjs plugin/dist/graph.mjs plugin/dist/view.html plugin/dist/LICENSES.txt
+        # `add -N`: a grammar that was built and never committed shows too.
+        run: git add -N plugin/dist && git diff --exit-code --stat -- plugin/dist
       - run: node --test --test-concurrency=3 --test-shard=${{ matrix.part }}/${{ startsWith(matrix.os, 'macos') && 2 || 4 }} "test/*.test.mjs"
         env:
           # On Windows the runner's own temporary folder is on a faster disk than the user's.

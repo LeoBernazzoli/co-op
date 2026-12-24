@@ -209,6 +209,17 @@ test('a checkout or a relay from before it gets the old refusal; one that change
   assert.match(much.error, /too large \(\d+ KB\), and so is what changed in it$/);
 });
 
+test('a large lock file that is not what was sent once it is put together again is not taken', async (t) => {
+  const { alice, link } = await setUp(t, { [LOCK]: yarnLock() }, ['alice']);
+  const from = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
+  const text = await pack(yarnLock(), [yarnLock(['bbb'])]);
+  await link('olive', [LOCK], () => ({ ok: true, base: from, text, delta: { from, hash: 'b'.repeat(32) } }));
+  const refused = await alice.coop('adopt', LOCK, '--from', 'olive');
+  assert.equal(refused.code, 1, refused.stdout);
+  assert.match(refused.stderr, /what changed in it does not apply to main as this checkout knows it/);
+  assert.equal(read(alice, LOCK), yarnLock());
+});
+
 test('bun.lockb changed on both sides conflicts, and it is said with the way out; a large source file is said not to be compared', async (t) => {
   const lockb = (byte) => Buffer.from([1, 0, 2, 0, byte]);
   const large = (first) => `export const first = ${first}\n${'// a line\n'.repeat(30_000)}`;

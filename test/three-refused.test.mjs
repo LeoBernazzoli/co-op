@@ -80,6 +80,31 @@ test('a ring that closes while a file is being taken is seen before anything is 
   await carol.coop('adopt', NOTE, '--from', 'dana').then((r) => assert.equal(r.code, 0, r.stderr));
 });
 
+test("a teammate's base that moves, or a relay link that drops, while files are being taken: nothing is written", async (t) => {
+  const w = await setup(t);
+  const { alice } = w;
+  const base = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
+  const newer = (await git(alice.clone, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'newer')).trim();
+  const lights = [HELP, NOTE].map((path) => ({ nodeId: path, path, kind: 'edit', areas: [], touchedAt: Date.now() }));
+  let dropped = false;
+  const dana = await byHand(w, { lights }, (request, send) => {
+    // The second file: the relay goes, with the first one taken already.
+    if (dropped && request.path === NOTE) return w.relay.child.kill('SIGKILL');
+    send({ t: 'code-reply', to: request.from, id: request.id, ok: true, error: '', path: request.path, symbol: '', status: 'modified', base: request.path === NOTE ? newer : base, text: 'export const theirs = 9\n', lines: null, truncated: false, stack: true });
+  });
+  t.after(() => dana.close());
+  await waitFor(async () => (await alice.who()).peers.some((p) => p.user === 'dana' && p.lights.length === 2), { what: 'dana on the board' });
+  const refused = async (why) => {
+    const result = await alice.coop('adopt', '--all', '--from', 'dana');
+    assert.equal(result.code, 1, result.stdout);
+    assert.match(result.stderr, why);
+    for (const file of [HELP, NOTE]) assert.equal(w.read(alice, file), FILES[file]);
+  };
+  await refused(/dana's base changed during adoption: try again/);
+  dropped = true;
+  await refused(/the relay link went down meanwhile: try again/);
+});
+
 test('three adopts at once never end in a ring', async (t) => {
   const w = await setup(t);
   const { alice, bob, carol } = w;
