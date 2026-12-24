@@ -1,11 +1,11 @@
 name: ci
 
-# Pull requests run on Linux only, so their checks answer in about a minute.
+# Pull requests run on Linux only, so their checks answer in about two minutes.
 # macOS and Windows runners are slower to start and to run: they run after a
 # merge to main and every Monday, and never block a pull request. A branch that was
 # run by hand and merged as it was is not run again on main: the files are the same.
 # The test files are divided over several machines (parts), and each machine
-# runs a few at once. By hand on a branch: `gh workflow run ci.yml --ref <branch>`.
+# runs a few at once (scripts/test-part.mjs). By hand on a branch: `gh workflow run ci.yml --ref <branch>`.
 
 on:
   push:
