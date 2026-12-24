@@ -1,7 +1,7 @@
 // What a checkout that does not share its code tells the team, end to end
 // without Claude: paths and the names of what changed, never a line of a file.
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
@@ -110,4 +110,39 @@ test('a plan shared before is taken back once a session starts with sharing plan
   const rows = JSON.stringify(db.prepare('SELECT * FROM plan').all());
   db.close();
   assert.doesNotMatch(rows, /Quiet plan|Second plan|db\.py|help\.ts/);
+});
+
+test('a prompt goes to nobody once sharing prompts is off, in the environment or in the own file', async () => {
+  const stored = () => {
+    const db = new DatabaseSync(join(world.dir, 'relay.db'), { readOnly: true });
+    try {
+      return JSON.stringify(db.prepare('SELECT * FROM presence').all());
+    } finally {
+      db.close();
+    }
+  };
+  const ask = (dev, session, prompt) => dev.hook('UserPromptSubmit', { session, prompt });
+  const what = async () => (await bob.who()).peers.find((peer) => peer.user === 'alice')?.what;
+  const open = developer('alice', alice.clone, relay, TOKEN);
+  await open.hook('SessionStart', { session: 'open' });
+  await ask(open, 'open', 'the loud prompt');
+  await waitFor(async () => (await what()) === 'the loud prompt', { what: 'the prompt that is shared' });
+
+  const home = mkdtempSync(join(world.dir, 'home-'));
+  mkdirSync(join(home, '.coop'));
+  writeFileSync(join(home, '.coop', 'config.json'), '{ "share_prompt": false }');
+  for (const [place, env] of Object.entries({ environment: { COOP_SHARE_PROMPT: 'false' }, file: { HOME: home, USERPROFILE: home } })) {
+    const quiet = developer('alice', alice.clone, relay, TOKEN, env);
+    await quiet.hook('SessionStart', { session: place });
+    await ask(quiet, place, `the quiet prompt, ${place}`);
+    // Sent after the prompt would have been, on the same link.
+    assert.equal((await quiet.coop('msg', 'send', 'bob', `after it, ${place}`)).code, 0);
+    await waitFor(async () => (await bob.who()).notes.some((note) => note.text === `after it, ${place}`), { what: "alice's note" });
+    // The one shared before leaves with the next board, which can come after the note; the new one never shows.
+    await waitFor(async () => {
+      const shown = await what();
+      assert.doesNotMatch(`${shown}${stored()}`, /quiet prompt/, place);
+      return shown === '' && !/loud prompt/.test(stored());
+    }, { what: `the shared prompt to leave the board: ${place}` });
+  }
 });

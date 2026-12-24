@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { sanitizeUser } from '@coop/protocol';
-import { gitUserName, projectOf, type Project } from './git.ts';
-import { FILE_NOT_VALID, INVITE_NOT_WHOLE, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY } from './relay.ts';
+import { gitUserName, projectOf, settingsOnMain, type Project } from './git.ts';
+import { FILE_NOT_VALID, INVITE_NOT_WHOLE, RELAY_NOT_CONFIRMED, REPOSITORY_FILE_NOT_VALID, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY } from './relay.ts';
 import type { Repo } from './repo.ts';
 
 declare const __COOP_BUILD__: string | undefined;
@@ -14,8 +14,10 @@ export const BUILD: string = typeof __COOP_BUILD__ === 'string' ? __COOP_BUILD__
 export interface Config {
   /** WebSocket URL of the team's relay, or null when none is configured (the daemon then stays local). Safe to show. */
   server: string | null;
-  /** Why no connection is tried: a secret was put in that address, it is the repository's and there is a token, or the invite or the user's own file is broken. In fixed words, never what was set. */
+  /** Why no connection is tried: a secret was put in that address, only the repository gives it, or the invite or a settings file is broken. In fixed words, never what was set. */
   serverProblem: string | null;
+  /** What is written in a settings file and does not count, and why; null when everything does. In fixed words too. */
+  notApplied: string | null;
   /** The secret of a personal invite, or the team token. Read from the environment, or from the file the user keeps it in (see ownFile): it is never written to disk by coop. */
   token: string;
   /** How teammates' agents see this developer. */
@@ -51,11 +53,36 @@ function env(...names: string[]): string | undefined {
 const option = (key: string): string | undefined =>
   env(`CLAUDE_PLUGIN_OPTION_${key.toUpperCase()}`, `CLAUDE_PLUGIN_OPTION_${key}`);
 
+function parseSettings(text: string): Record<string, unknown> | null {
+  const parsed: unknown = JSON.parse(text.replace(/^\uFEFF/, ''));
+  return typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown> | null) : null;
+}
+
+const enabled = (value: string | undefined) => !['false', '0', 'no', 'off'].includes((value ?? 'true').toLowerCase());
+const asked = (value: string | undefined) => ['true', '1', 'yes', 'on'].includes((value ?? '').toLowerCase());
+
+/** Whether the project's main asks for code sharing: a branch or a pull request alone does not. */
+async function sharedOnMain(root: string): Promise<boolean> {
+  try {
+    return parseSettings((await settingsOnMain(root, (await projectOf(root))?.remote ?? 'origin')) ?? '{}')?.shareCode === true;
+  } catch {
+    return false;
+  }
+}
+
+/** An address on this machine: what is sent there does not leave it. */
+function isLocal(address: string): boolean {
+  try {
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(address).hostname);
+  } catch {
+    return false;
+  }
+}
+
 /** Empty when there is no such file, null when it cannot be read as settings. Some Windows editors put a byte order mark first. */
 function readJson(path: string): Record<string, unknown> | null {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
-    return typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown> | null) : null;
+    return parseSettings(readFileSync(path, 'utf8'));
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null;
   }
@@ -79,14 +106,21 @@ function shownAddress(raw: string): string {
 /**
  * `~/.coop/config.json`, which a user of an agent without plugin options (Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline) makes: the same
  * keys. It counts for the relay it names, in its invite or else its `server_url`, and no other, so that its token never reaches the address
- * a repository's `.coop.json` gives.
+ * a repository's `.coop.json` gives. A setting switched off in it counts for every relay, and a file that cannot be read may hold one.
  */
-function ownFile(server: string | undefined): { own: (key: string) => string | undefined; problem: string | null } {
+function ownFile(server: string | undefined): { own: (key: string) => string | undefined; ignores: (key: string) => boolean; problem: string | null } {
   const file = readJson(join(homedir(), '.coop', 'config.json'));
   const read = (key: string) => String(file?.[key] ?? '').trim() || undefined;
   const named = inviteOf(read('team_token'))?.address ?? read('server_url');
+  const counts = named && (!server || server === named);
+  const own = (key: string) => {
+    if (!/^(share_|adopt$)/.test(key)) return counts ? read(key) : undefined;
+    if (!file) return 'false';
+    return counts || !enabled(read(key)) ? read(key) : undefined;
+  };
   return {
-    own: named && (!server || server === named) ? read : () => undefined,
+    own,
+    ignores: (key) => read(key) !== undefined && own(key) === undefined,
     problem: !file ? FILE_NOT_VALID : read('team_token') && !named ? INVITE_NOT_WHOLE : null,
   };
 }
@@ -95,13 +129,16 @@ function ownFile(server: string | undefined): { own: (key: string) => string | u
  * Precedence: COOP_* environment, then the plugin's options, then the user's own file, then `.coop.json`
  * committed at the repo root (the server URL, `shareCode` and `adopt`, so a team shares them by cloning).
  * An invite names its own relay: its secret goes there, whatever address is given elsewhere. A team token goes only to
- * an address of the user's own: anyone can write a `.coop.json` in a repository they get others to clone.
+ * an address of the user's own: anyone can write a `.coop.json` in a repository they get others to clone. For the same
+ * reason nothing at all goes to an address that only it gives, unless it is on this machine, and its `shareCode`
+ * counts only from the project's main and for who has set a relay.
  */
 export async function resolveConfig(repo: Repo): Promise<Config> {
-  const shared = readJson(join(repo.root, '.coop.json')) ?? {};
+  const file = readJson(join(repo.root, '.coop.json'));
+  const shared = file ?? {};
   const named = env('COOP_SERVER') ?? option('server_url');
   const given = env('COOP_TOKEN') ?? option('team_token');
-  const { own, problem } = ownFile(inviteOf(given)?.address ?? named);
+  const { own, ignores, problem } = ownFile(inviteOf(given)?.address ?? named);
   const setting = (key: string) => option(key) ?? own(key);
   const token = given ?? own('team_token') ?? '';
   const invite = inviteOf(token);
@@ -109,24 +146,32 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
   const address = personal ?? (typeof shared.server === 'string' ? shared.server.trim() : '');
   // Without its # an invite is only an address; without an address, only a secret, or the text it was to replace.
   const broken = invite ? !invite.secret || invite.address.includes('#') : token && (!address || /^wss?:\/\//.test(token));
-  const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes('#') ? (personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY) : broken ? INVITE_NOT_WHOLE : token ? (personal ? null : TOKEN_NOT_FOR_REPOSITORY) : problem;
+  const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes('#') ? (personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY) : broken ? INVITE_NOT_WHOLE : token ? (personal ? null : TOKEN_NOT_FOR_REPOSITORY) : (problem ?? (personal ? null : !file ? REPOSITORY_FILE_NOT_VALID : address && !isLocal(address) ? RELAY_NOT_CONFIRMED : null));
   const user =
     sanitizeUser(env('COOP_USER') ?? setting('display_name') ?? (await gitUserName(repo.root)) ?? '') ||
     sanitizeUser(userInfo().username) ||
     'someone';
-  const enabled = (value: string | undefined) => !['false', '0', 'no', 'off'].includes((value ?? 'true').toLowerCase());
-  const asked = (value: string | undefined) => ['true', '1', 'yes', 'on'].includes((value ?? '').toLowerCase());
   const share = env('COOP_SHARE_CODE') ?? setting('share_code');
+  const teamAsks = share === undefined && shared.shareCode === true;
+  const teamShares = teamAsks && Boolean(personal) && (await sharedOnMain(repo.root));
+  const notApplied = [
+    problem === FILE_NOT_VALID && serverProblem !== problem && `${FILE_NOT_VALID}. Until it is fixed, prompts, plans and code are not shared and coop adopt is off, unless the environment or a plugin option says otherwise`,
+    !file && serverProblem !== REPOSITORY_FILE_NOT_VALID && REPOSITORY_FILE_NOT_VALID,
+    teamAsks && !teamShares && '"shareCode": true in .coop.json counts only once it is on the main branch of the remote, and for who has set the relay in their own settings: your code is not shared',
+    ((share === undefined && ignores('share_code')) || (!env('COOP_USER') && !option('display_name') && ignores('display_name'))) &&
+      'share_code and display_name in ~/.coop/config.json count only for the relay which that file names, and this checkout uses another or none',
+  ].filter(Boolean);
   return {
     server: shownAddress(address) || (serverProblem && "your team's relay"),
     serverProblem,
+    notApplied: notApplied.join('; ') || null,
     token: invite?.secret ?? token,
     user,
-    sharePrompt: enabled(env('COOP_SHARE_PROMPT') ?? option('share_prompt')),
-    sharePlan: enabled(env('COOP_SHARE_PLAN') ?? option('share_plan')),
-    // A team can switch it on for a repository in `.coop.json`; each developer's own setting wins.
-    shareCode: share === undefined ? shared.shareCode === true : asked(share),
-    adopt: shared.adopt !== false && enabled(env('COOP_ADOPT') ?? setting('adopt')),
+    sharePrompt: enabled(env('COOP_SHARE_PROMPT') ?? setting('share_prompt')),
+    sharePlan: enabled(env('COOP_SHARE_PLAN') ?? setting('share_plan')),
+    // A team can switch it on for its repository in `.coop.json`; each developer's own setting wins.
+    shareCode: teamShares || asked(share),
+    adopt: file !== null && enabled(String(shared.adopt ?? 'true').trim()) && enabled(env('COOP_ADOPT') ?? setting('adopt')),
     project: await projectOf(repo.root),
   };
 }

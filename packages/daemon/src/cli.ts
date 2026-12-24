@@ -580,7 +580,7 @@ async function graph(args: string[]): Promise<void> {
 }
 
 const SHOW_LINES = 300;
-const HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugin option share_code, or "shareCode": true in .coop.json.';
+const HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugin option share_code, or "shareCode": true in .coop.json on the main branch.';
 
 async function show(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--from'], ['--diff', '--all']);
@@ -899,6 +899,7 @@ async function status(args: string[]): Promise<void> {
       `notes:   ${r.notes.filter((n) => !n.shown).length} not yet seen by an agent here`,
       `decided: ${r.decisions} decision(s) recorded for this repository`,
       `code:    ${r.shareCode ? 'teammates may read your unmerged version of the files you changed' : `not shared: your files stay on this machine, teammates see their paths and the names of what changed (to share: ${option}, or COOP_SHARE_CODE=true)`}`,
+      ...(r.notApplied ? [`setting: NOT applied: ${r.notApplied}`] : []),
       `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total + r.graph.leftOut} source files read${r.graph.leftOut ? ` (${r.graph.leftOut} left out: co-op reads at most ${r.graph.total})` : ''}` : r.graph.loading ? 'loading' : 'off (lights work per file)'}`,
       `build:   ${r.build}`,
     ].join('\n'),

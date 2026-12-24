@@ -2,12 +2,13 @@
 // that starts with other settings replaces a daemon that has stale ones, and
 // `coop status` says why the relay link is down.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { WebSocketServer } from 'ws';
+import { resolveConfig } from '../packages/daemon/src/config.ts';
 import { Relay } from '../packages/daemon/src/relay.ts';
-import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'settings-token';
 
@@ -15,7 +16,7 @@ let world;
 let relay;
 
 before(async () => {
-  world = await makeWorld({ 'README.md': '# x\n', 'src/a.ts': 'export const a = 1;\n' }, ['dana']);
+  world = await makeWorld({ 'README.md': '# x\n', 'src/a.ts': 'export const a = 1;\n' }, ['dana', 'erin']);
   relay = await startRelay(world.dir, TOKEN);
 });
 
@@ -25,6 +26,12 @@ after(async () => {
   world?.cleanup();
 });
 
+/** What is in the checkout's .coop.json, as if it had been merged and fetched. */
+const onMain = async (clone) => {
+  await git(clone, 'add', '.coop.json');
+  await git(clone, 'commit', '--quiet', '-m', 'settings');
+  await git(clone, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+};
 const daemonPid = () => JSON.parse(readFileSync(join(world.clones.dana, '.git', 'coop', 'daemon.json'), 'utf8')).pid;
 const relayLine = async (dev) => /^relay: +(.*)$/m.exec((await dev.coop('status')).stdout)?.[1] ?? '';
 
@@ -55,9 +62,14 @@ test('a session that starts with other settings replaces the daemon; nothing els
   await fixed.hook('SessionStart');
   assert.equal(daemonPid(), current);
 
-  // A setting committed with the repository counts too, from the next session on.
+  // A setting committed with the repository counts too, from the next session on, once it is on main: until then the person is told.
   writeFileSync(join(world.clones.dana, '.coop.json'), '{ "shareCode": true }\n');
   assert.match((await fixed.coop('status')).stdout, /^code: +not shared/m);
+  await fixed.hook('SessionStart');
+  assert.match((await fixed.coop('status')).stdout, /^code: +not shared[^]*^setting: NOT applied: "shareCode": true in \.coop\.json counts only once it is on the main branch/m);
+  assert.match((await fixed.hook('UserPromptSubmit', { prompt: 'x' })).json.systemMessage, /^co-op does not apply a setting: "shareCode": true/);
+  assert.equal((await fixed.hook('UserPromptSubmit', { prompt: 'x' })).json?.systemMessage, undefined, 'once');
+  await onMain(world.clones.dana);
   await fixed.hook('SessionStart');
   assert.notEqual(daemonPid(), current);
   assert.match((await fixed.coop('status')).stdout, /^code: +teammates may read your unmerged version/m);
@@ -147,4 +159,86 @@ test("a relay's own words about a refusal never reach coop status, which agents 
   refusals.shift();
   assert.match((await problemOf('some-token')).problem, /^it refused the connection: you have too many checkouts on this board \(run coop stop in those not in use: each leaves/);
   await new Promise((resolve) => wss.close(resolve));
+});
+
+const INVITE = `ws://127.0.0.1:1#${'s'.repeat(43)}`;
+/** The settings a session gets from these places and no others. */
+async function resolved(clone, { env = {}, file, shared } = {}) {
+  const home = mkdtempSync(join(world.dir, 'home-'));
+  const text = (content) => (typeof content === 'string' ? content : JSON.stringify(content));
+  if (file) {
+    mkdirSync(join(home, '.coop'));
+    writeFileSync(join(home, '.coop', 'config.json'), text(file));
+  }
+  if (shared) writeFileSync(join(clone, '.coop.json'), text(shared));
+  else rmSync(join(clone, '.coop.json'), { force: true });
+  const before = { ...process.env };
+  for (const key of Object.keys(process.env)) if (/^(COOP_|CLAUDE_PLUGIN_OPTION_)/.test(key)) delete process.env[key];
+  Object.assign(process.env, { HOME: home, USERPROFILE: home, ...env });
+  try {
+    return await resolveConfig({ root: clone });
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key];
+    Object.assign(process.env, before);
+  }
+}
+
+test('what is switched off stays off, from each place it can be set', async () => {
+  const clone = world.clones.erin;
+  const invited = { COOP_TOKEN: INVITE };
+  for (const [key, name] of [['share_prompt', 'sharePrompt'], ['share_plan', 'sharePlan'], ['share_code', 'shareCode'], ['adopt', 'adopt']]) {
+    const upper = key.toUpperCase();
+    const on = { [key]: true };
+    for (const [place, settings] of Object.entries({
+      environment: { env: { ...invited, [`COOP_${upper}`]: 'false', [`CLAUDE_PLUGIN_OPTION_${upper}`]: 'true' }, file: { team_token: INVITE, ...on } },
+      'plugin option': { env: { ...invited, [`CLAUDE_PLUGIN_OPTION_${upper}`]: 'false' }, file: { team_token: INVITE, ...on } },
+      'own file': { file: { team_token: INVITE, [key]: false } },
+      'own file without a relay': { env: invited, file: { [key]: false } },
+      'own file of another relay': { env: invited, file: { server_url: 'ws://127.0.0.1:2', [key]: 'off' } },
+      'own file that is not valid': { env: invited, file: `{ "${key}": false, }` },
+    })) {
+      assert.equal((await resolved(clone, settings))[name], false, `${key}: ${place}`);
+    }
+    assert.equal((await resolved(clone, { file: { team_token: INVITE, ...on } }))[name], true, `${key}: on`);
+  }
+  assert.match((await resolved(clone, { env: invited, file: '{,}' })).notApplied, /^~\/\.coop\/config\.json is not valid JSON/);
+  // Switched on, or a name, it is for the relay the file names, and that is said.
+  const other = await resolved(clone, { env: invited, file: { share_code: true } });
+  assert.equal(other.shareCode, false);
+  assert.match(other.notApplied, /^share_code and display_name in ~\/\.coop\/config\.json count only/);
+  assert.equal((await resolved(clone, { env: invited, file: { share_prompt: false } })).notApplied, null);
+});
+
+test("a repository's file takes coop adopt away however it is written, and also when it is broken, which is said", async () => {
+  const clone = world.clones.erin;
+  const env = { COOP_TOKEN: INVITE };
+  for (const shared of [{ adopt: false }, { adopt: 'off' }]) assert.equal((await resolved(clone, { env, shared })).adopt, false);
+  assert.equal((await resolved(clone, { env, shared: { adopt: true } })).adopt, true);
+  const broken = await resolved(clone, { env, shared: '{ "adopt": false, }' });
+  assert.equal(broken.adopt, false);
+  assert.equal(broken.serverProblem, null);
+  assert.match(broken.notApplied, /^this repository's \.coop\.json is not valid JSON/);
+  assert.match((await resolved(clone, { shared: '{ "server": "ws://r:1", }' })).serverProblem, /^this repository's \.coop\.json is not valid JSON/);
+});
+
+test("a repository's file sends nothing to a relay nobody here has set, and shares code only from main", async () => {
+  const clone = world.clones.erin;
+  for (const server of ['wss://relay.example.invalid', 'ws://127.0.0.1.example.invalid:1', 'ws://localhost@example.invalid']) {
+    for (const env of [{}, { CLAUDE_PLUGIN_OPTION_SHARE_CODE: 'true' }]) {
+      assert.match((await resolved(clone, { env, shared: { server, shareCode: true } })).serverProblem, /^this address comes only from the repository's \.coop\.json, which anyone can write/);
+    }
+    assert.equal((await resolved(clone, { env: { COOP_SERVER: server }, shared: { server } })).serverProblem, null, 'confirmed by the person');
+  }
+  const shared = { server: 'ws://127.0.0.1:1', shareCode: true };
+  const env = { COOP_TOKEN: INVITE };
+  assert.equal((await resolved(clone, { env, shared })).shareCode, false, 'only in the working tree');
+  await onMain(clone);
+  assert.equal((await resolved(clone, { env, shared })).shareCode, true);
+  assert.equal((await resolved(clone, { env })).shareCode, false, 'taken out here');
+  assert.equal((await resolved(clone, { env: { ...env, COOP_SHARE_CODE: 'false' }, shared })).shareCode, false);
+  assert.equal((await resolved(clone, { env, file: { share_code: false }, shared })).shareCode, false);
+  const nobody = await resolved(clone, { shared });
+  assert.equal(nobody.serverProblem, null, 'a relay on this machine');
+  assert.equal(nobody.shareCode, false);
+  assert.match(nobody.notApplied, /your code is not shared/);
 });

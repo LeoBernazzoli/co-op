@@ -456,13 +456,16 @@ function boardFor(origin, json) {
     return null;
   }
 }
+async function settingsOnMain(root, remote) {
+  let json = null;
+  for (const branch of ["HEAD", "main", "master"]) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, ".coop.json");
+  return json;
+}
 async function findProject(root) {
   const remote = "upstream";
   const [origin, key2] = await Promise.all([remoteKey(root, "origin"), remoteKey(root, remote)]);
   if (!origin || !key2 || key2 === origin) return null;
-  let json = null;
-  for (const branch of ["HEAD", "main", "master"]) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, ".coop.json");
-  return boardFor(origin, json) === key2 ? { key: key2, remote } : null;
+  return boardFor(origin, await settingsOnMain(root, remote)) === key2 ? { key: key2, remote } : null;
 }
 var projects = /* @__PURE__ */ new Map();
 function projectOf(root) {
@@ -890,9 +893,11 @@ var NO_WEBSOCKET = "this Node.js has no WebSocket: co-op needs Node.js 22.13 or 
 var SECRET_IN_ADDRESS = 'an invite was pasted as its address, which is not kept secret: put the whole line in "Your invite" (team_token) and leave the address empty';
 var SECRET_IN_REPOSITORY = "the address in this repository's .coop.json holds a secret, which everyone with the repository can read: take it out, and ask whoever runs the relay to remove that person and invite them again";
 var TOKEN_NOT_FOR_REPOSITORY = "this address comes only from the repository's .coop.json, and your team token is not sent there. If the person confirms that it is their team's relay, they set it themselves as the relay address (server_url, or COOP_SERVER)";
+var RELAY_NOT_CONFIRMED = "this address comes only from the repository's .coop.json, which anyone can write, so nothing is sent there. If the person confirms that it is their team's relay, they set it themselves as the relay address (server_url, or COOP_SERVER)";
+var REPOSITORY_FILE_NOT_VALID = "this repository's .coop.json is not valid JSON, or cannot be read: nothing in it counts, and coop adopt is off until it is fixed";
 var INVITE_NOT_WHOLE = "an invite is set but it is not whole: paste the entire line, ws://...#... (a team token needs the relay's address too)";
 var FILE_NOT_VALID = '~/.coop/config.json is not valid JSON, or cannot be read: it must look like { "team_token": "ws://...#...", "share_code": true }';
-var isFinal = (problem) => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
+var isFinal = (problem) => [BAD_ADDRESS, NO_WEBSOCKET, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY, RELAY_NOT_CONFIRMED, REPOSITORY_FILE_NOT_VALID, INVITE_NOT_WHOLE, FILE_NOT_VALID].includes(problem);
 var UNTRUSTED = "its TLS certificate is not trusted on this machine (for a private certificate, set NODE_EXTRA_CA_CERTS to its file in the environment your agent starts with)";
 var TLS_PROBLEMS = {
   DEPTH_ZERO_SELF_SIGNED_CERT: UNTRUSTED,
@@ -996,7 +1001,7 @@ var Relay = class {
     let refused = false;
     let heard = Date.now();
     let answers = false;
-    let asked = null;
+    let asked2 = null;
     let opening = setTimeout(() => {
       if (opened || this.socket !== socket) return;
       try {
@@ -1015,7 +1020,7 @@ var Relay = class {
     });
     socket.addEventListener("message", (event) => {
       heard = Date.now();
-      asked = null;
+      asked2 = null;
       let message;
       try {
         message = JSON.parse(String(event.data));
@@ -1035,14 +1040,14 @@ var Relay = class {
         this.watch(socket, () => {
           if (this.socket !== socket || !this.connected) return "gone";
           const now = Date.now();
-          if (asked !== null && answers && now - asked >= this.liveness.pongWithinMs) return "dead";
-          if (asked === null && now - heard >= this.liveness.pingAfterMs) {
-            asked = now;
+          if (asked2 !== null && answers && now - asked2 >= this.liveness.pongWithinMs) return "dead";
+          if (asked2 === null && now - heard >= this.liveness.pingAfterMs) {
+            asked2 = now;
             socket.send(JSON.stringify({ t: "ping" }));
           }
           return "alive";
         });
-        asked = Date.now();
+        asked2 = Date.now();
         socket.send(JSON.stringify({ t: "ping" }));
       } else if (message.t === "error") {
         if (!this.connected) {
@@ -1132,7 +1137,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+1c4296e70d" : "dev";
+var BUILD = true ? "1.4.1+fb806beda9" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1141,10 +1146,29 @@ function env(...names) {
   return void 0;
 }
 var option = (key2) => env(`CLAUDE_PLUGIN_OPTION_${key2.toUpperCase()}`, `CLAUDE_PLUGIN_OPTION_${key2}`);
+function parseSettings(text2) {
+  const parsed = JSON.parse(text2.replace(/^\uFEFF/, ""));
+  return typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+}
+var enabled = (value) => !["false", "0", "no", "off"].includes((value ?? "true").toLowerCase());
+var asked = (value) => ["true", "1", "yes", "on"].includes((value ?? "").toLowerCase());
+async function sharedOnMain(root) {
+  try {
+    return parseSettings(await settingsOnMain(root, (await projectOf(root))?.remote ?? "origin") ?? "{}")?.shareCode === true;
+  } catch {
+    return false;
+  }
+}
+function isLocal(address) {
+  try {
+    return ["127.0.0.1", "localhost", "[::1]"].includes(new URL(address).hostname);
+  } catch {
+    return false;
+  }
+}
 function readJson(path) {
   try {
-    const parsed = JSON.parse(readFileSync3(path, "utf8").replace(/^\uFEFF/, ""));
-    return typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    return parseSettings(readFileSync3(path, "utf8"));
   } catch (error) {
     return error.code === "ENOENT" ? {} : null;
   }
@@ -1161,37 +1185,52 @@ function ownFile(server) {
   const file = readJson(join3(homedir(), ".coop", "config.json"));
   const read = (key2) => String(file?.[key2] ?? "").trim() || void 0;
   const named = inviteOf(read("team_token"))?.address ?? read("server_url");
+  const counts = named && (!server || server === named);
+  const own = (key2) => {
+    if (!/^(share_|adopt$)/.test(key2)) return counts ? read(key2) : void 0;
+    if (!file) return "false";
+    return counts || !enabled(read(key2)) ? read(key2) : void 0;
+  };
   return {
-    own: named && (!server || server === named) ? read : () => void 0,
+    own,
+    ignores: (key2) => read(key2) !== void 0 && own(key2) === void 0,
     problem: !file ? FILE_NOT_VALID : read("team_token") && !named ? INVITE_NOT_WHOLE : null
   };
 }
 async function resolveConfig(repo) {
-  const shared2 = readJson(join3(repo.root, ".coop.json")) ?? {};
+  const file = readJson(join3(repo.root, ".coop.json"));
+  const shared2 = file ?? {};
   const named = env("COOP_SERVER") ?? option("server_url");
   const given = env("COOP_TOKEN") ?? option("team_token");
-  const { own, problem } = ownFile(inviteOf(given)?.address ?? named);
+  const { own, ignores, problem } = ownFile(inviteOf(given)?.address ?? named);
   const setting = (key2) => option(key2) ?? own(key2);
   const token = given ?? own("team_token") ?? "";
   const invite = inviteOf(token);
   const personal = invite?.address ?? named ?? own("server_url");
   const address = personal ?? (typeof shared2.server === "string" ? shared2.server.trim() : "");
   const broken = invite ? !invite.secret || invite.address.includes("#") : token && (!address || /^wss?:\/\//.test(token));
-  const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes("#") ? personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY : broken ? INVITE_NOT_WHOLE : token ? personal ? null : TOKEN_NOT_FOR_REPOSITORY : problem;
+  const serverProblem = invite && broken ? INVITE_NOT_WHOLE : address.includes("#") ? personal ? SECRET_IN_ADDRESS : SECRET_IN_REPOSITORY : broken ? INVITE_NOT_WHOLE : token ? personal ? null : TOKEN_NOT_FOR_REPOSITORY : problem ?? (personal ? null : !file ? REPOSITORY_FILE_NOT_VALID : address && !isLocal(address) ? RELAY_NOT_CONFIRMED : null);
   const user = sanitizeUser(env("COOP_USER") ?? setting("display_name") ?? await gitUserName(repo.root) ?? "") || sanitizeUser(userInfo().username) || "someone";
-  const enabled = (value) => !["false", "0", "no", "off"].includes((value ?? "true").toLowerCase());
-  const asked = (value) => ["true", "1", "yes", "on"].includes((value ?? "").toLowerCase());
   const share = env("COOP_SHARE_CODE") ?? setting("share_code");
+  const teamAsks = share === void 0 && shared2.shareCode === true;
+  const teamShares = teamAsks && Boolean(personal) && await sharedOnMain(repo.root);
+  const notApplied = [
+    problem === FILE_NOT_VALID && serverProblem !== problem && `${FILE_NOT_VALID}. Until it is fixed, prompts, plans and code are not shared and coop adopt is off, unless the environment or a plugin option says otherwise`,
+    !file && serverProblem !== REPOSITORY_FILE_NOT_VALID && REPOSITORY_FILE_NOT_VALID,
+    teamAsks && !teamShares && '"shareCode": true in .coop.json counts only once it is on the main branch of the remote, and for who has set the relay in their own settings: your code is not shared',
+    (share === void 0 && ignores("share_code") || !env("COOP_USER") && !option("display_name") && ignores("display_name")) && "share_code and display_name in ~/.coop/config.json count only for the relay which that file names, and this checkout uses another or none"
+  ].filter(Boolean);
   return {
     server: shownAddress(address) || serverProblem && "your team's relay",
     serverProblem,
+    notApplied: notApplied.join("; ") || null,
     token: invite?.secret ?? token,
     user,
-    sharePrompt: enabled(env("COOP_SHARE_PROMPT") ?? option("share_prompt")),
-    sharePlan: enabled(env("COOP_SHARE_PLAN") ?? option("share_plan")),
-    // A team can switch it on for a repository in `.coop.json`; each developer's own setting wins.
-    shareCode: share === void 0 ? shared2.shareCode === true : asked(share),
-    adopt: shared2.adopt !== false && enabled(env("COOP_ADOPT") ?? setting("adopt")),
+    sharePrompt: enabled(env("COOP_SHARE_PROMPT") ?? setting("share_prompt")),
+    sharePlan: enabled(env("COOP_SHARE_PLAN") ?? setting("share_plan")),
+    // A team can switch it on for its repository in `.coop.json`; each developer's own setting wins.
+    shareCode: teamShares || asked(share),
+    adopt: file !== null && enabled(String(shared2.adopt ?? "true").trim()) && enabled(env("COOP_ADOPT") ?? setting("adopt")),
     project: await projectOf(repo.root)
   };
 }
@@ -2061,8 +2100,8 @@ var LocalGraph = class _LocalGraph {
     for (const { folder, own, items } of wanted.values()) {
       for (const source of /* @__PURE__ */ new Set([...this.graph.filesOf(folder), ...[...before].filter((file) => packageFolder(file) === folder)])) {
         if (source === path || !this.visible(path, info, source, this.graph.file(source), own)) continue;
-        const asked = before.has(source) ? items : items.filter((item) => this.graph.symbol(nodeId(source, item.imported)));
-        if (asked.length) result.set(source, [...result.get(source) ?? [], ...asked]);
+        const asked2 = before.has(source) ? items : items.filter((item) => this.graph.symbol(nodeId(source, item.imported)));
+        if (asked2.length) result.set(source, [...result.get(source) ?? [], ...asked2]);
       }
     }
     return result;
@@ -4181,9 +4220,9 @@ async function runDaemon(repo, origin) {
   makeStateDir(repo);
   const deadline = Date.now() + STALLED_MS;
   for (; ; ) {
-    const asked = Date.now();
+    const asked2 = Date.now();
     if (await ping(repo, 500)) return;
-    if (Date.now() - asked < 450 || Date.now() > deadline || !isAlive(readState(repo)?.pid)) break;
+    if (Date.now() - asked2 < 450 || Date.now() > deadline || !isAlive(readState(repo)?.pid)) break;
   }
   if (!acquireLock(repo)) return;
   const unlock = () => rmSync4(lockPath(repo), { force: true });
@@ -4416,8 +4455,8 @@ async function runDaemon(repo, origin) {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
-      const asked = treeStatus(repo.root);
-      const [{ branch, rebasing, head: at, untracked, state: state2 }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status3) => status3.head))]);
+      const asked2 = treeStatus(repo.root);
+      const [{ branch, rebasing, head: at, untracked, state: state2 }, trunk] = await Promise.all([asked2, trunkOf(repo.root, asked2.then((status3) => status3.head))]);
       const fork = trunk?.base ?? null;
       head = at;
       if (!isDetached(branch)) await stack.arrive(branch);
@@ -5008,9 +5047,11 @@ ${state2}`;
   };
   const tellPerson = (s, output) => {
     const problem = relayProblem();
-    if (!problem || s.seen.has("not-connected")) return output;
-    s.seen.add("not-connected");
-    return { ...output, systemMessage: `co-op is not connected to your team's relay: ${problem}. See: coop status` };
+    const said = [];
+    const tell = (key3, line) => void (s.seen.has(key3) || (s.seen.add(key3), said.push(line)));
+    if (problem) tell("not-connected", `co-op is not connected to your team's relay: ${problem}. See: coop status`);
+    if (config?.server && config.notApplied) tell("not-applied", `co-op does not apply a setting: ${config.notApplied}.`);
+    return said.length ? { ...output, systemMessage: said.join("\n") } : output;
   };
   const context = (event, lines) => {
     const text2 = lines.filter(Boolean).join("\n");
@@ -5416,8 +5457,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const kept = theirVersions.get(key3);
     if (kept?.touchedAt === light.touchedAt && (kept.reply.ok || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     const flight = `${key3}|${light.touchedAt}`;
-    const asked = fetching.get(flight);
-    if (asked) return asked;
+    const asked2 = fetching.get(flight);
+    if (asked2) return asked2;
     const keep = (reply2) => {
       theirVersions.delete(key3);
       if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value);
@@ -5515,8 +5556,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const toLf = (text2) => text2?.replace(/\r\n/g, "\n") ?? null;
   const sameText = (base, theirs) => toLf(base) === (theirs.status === "deleted" ? null : toLf(theirs.text));
   const startOf = (path) => {
-    let asked;
-    return () => asked ??= freshCommits().then(async (ours) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : checkedOutAt(repo.root, ours, path)) : null }));
+    let asked2;
+    return () => asked2 ??= freshCommits().then(async (ours) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : checkedOutAt(repo.root, ours, path)) : null }));
   };
   const sharedCommit = (peer) => ownCommits.commits.find((commit) => peer.commits?.includes(commit));
   const sharedBase = async (path, theirs, peer, startHere = startOf(path)) => {
@@ -5691,15 +5732,15 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const lasts = /* @__PURE__ */ new Set([...hit.map((item) => lastOf(item.imported)), ...[...gained.values()].flat().map((part) => part.replace(/\(.*/s, ""))]);
     const folders = new Set([source, ...hit.flatMap((item) => (item.via ?? []).map((at) => at.path))].map(packageFolder));
     const anywhere = !source.endsWith(".go");
-    const asked = (peer?.lights ?? []).filter((light) => {
+    const asked2 = (peer?.lights ?? []).filter((light) => {
       if (light.kind !== "edit" || extname(light.path) !== extname(source) && !rewrites(light.path, source) || light.path === file.path || !(anywhere || folders.has(packageFolder(light.path)))) return false;
       if (source.endsWith(".rs") && (holdsModule(light.path, source) || hit.some((item) => graph2.code.resolve(file.path, item.from) === light.path))) return true;
       return light.path === source || !light.symbols || light.symbols.length >= LIMITS.maxSymbols || light.symbols.some((name) => roots.has(rootSymbol(name)) || anywhere && lasts.has(lastOf(name)) || hidden2 && !name.includes(".") && !graph2.code.has(light.path));
     });
     const unknown = { missing: [], gained: /* @__PURE__ */ new Map() };
-    if (asked.length > MAX_STOP_TRIALS) return unknown;
-    const replies = await Promise.all(asked.map((light) => Promise.race([theirVersion(peer, light), deadline2])));
-    for (const [i, light] of asked.entries()) {
+    if (asked2.length > MAX_STOP_TRIALS) return unknown;
+    const replies = await Promise.all(asked2.map((light) => Promise.race([theirVersion(peer, light), deadline2])));
+    for (const [i, light] of asked2.entries()) {
       const reply2 = replies[i];
       if (!reply2?.ok || reply2.truncated) return unknown;
       theirs.set(light.path, reply2.status === "deleted" ? null : reply2.text);
@@ -5838,8 +5879,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
             const how = { adoptable: true, ...apart ? { apart } : {} };
             if (missing.length) hits.push({ consumer: light.path, source, peer, missing, ...how });
             for (const [of, parts] of fits.gained) {
-              const asked = parts.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
-              if (asked.length) hits.push({ consumer: light.path, source, peer, missing: asked, ...how, of });
+              const asked2 = parts.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              if (asked2.length) hits.push({ consumer: light.path, source, peer, missing: asked2, ...how, of });
             }
           }
         })
@@ -5868,14 +5909,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const text2 = "error" in disk ? null : edit ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
       if (!text2 || Buffer.byteLength(text2) > LIMITS.maxCodeBytes) return [];
       const names = graph2.adds(path, text2);
-      const asked = near.filter(({ light }) => !light.symbols || light.symbols.length >= LIMITS.maxSymbols || names.some((name) => light.symbols?.includes(name))).slice(0, MAX_IMPORT_SOURCES);
-      if (!names.length || !asked.length) return [];
+      const asked2 = near.filter(({ light }) => !light.symbols || light.symbols.length >= LIMITS.maxSymbols || names.some((name) => light.symbols?.includes(name))).slice(0, MAX_IMPORT_SOURCES);
+      if (!names.length || !asked2.length) return [];
       const item = stack.adopted(own.branch).find((entry) => entry.path === path);
       const before = item ? stack.snapshot(item.hash) ?? null : (await startOf(path)()).text;
       const had = before === null ? [] : graph2.adds(path, before);
       const fresh = names.filter((name) => !had.includes(name));
       const found = await Promise.all(
-        asked.map(async ({ peer, light }) => {
+        asked2.map(async ({ peer, light }) => {
           const theirs = await theirVersion(peer, light);
           if (!fresh.length || !theirs.ok || theirs.truncated || theirs.status === "deleted") return [];
           return clashIn(path, light.path, peer, graph2.sameInPackage(path, text2, fresh, light.path, theirs.text, await sharedBase(light.path, theirs, peer)));
@@ -6112,13 +6153,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const [start, text2] = [await fileAt(repo.root, fork, item.path), toLf(disk.text)];
         const is = text2 === null ? "" : textHash(text2);
         let steps;
-        let asked = null;
+        let asked2 = null;
         let guess = false;
         let proof;
         const wentBack = async (before, taken2, since, version2 = "") => {
           const exact = is !== "" && since.was === is;
           if (!exact && !isUndone(before, taken2, text2, true)) return false;
-          asked = head;
+          asked2 = head;
           const has = (text3) => holds(before, taken2, text3);
           if ((await (steps ??= fileSteps(repo.root, fork, "HEAD", item.path))).some(({ after }) => has(after))) return false;
           const out = tookOut(await headMoves(repo.root, item.path, at.mark, at.at), has);
@@ -6137,7 +6178,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
         if (!guess) stack.saw(item, at === item ? "" : at.baseHash);
         const undone2 = asFile(taken) !== start && (isUndone(start, taken, text2) || await wentBack(start, taken, at));
-        undoneAt.set(of, known = { key: key3, is: undone2, at: at.baseHash, head: asked, guess, proof: proof === true });
+        undoneAt.set(of, known = { key: key3, is: undone2, at: at.baseHash, head: asked2, guess, proof: proof === true });
       }
       if (known.guess) guessed.add(item.path);
       if (known.proof) proven.add(item.path);
@@ -6218,7 +6259,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const adopt2 = async (wanted, from, deps, all = false) => {
     const blank = { ok: false, user: from, branch: "", files: [], skipped: [], lacking: [], conflicts: [], related: [], below: [] };
     const fail = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
-    if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json)`);
+    if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)`);
     if (!relay?.connected) return fail("not connected to the relay");
     const paths = [...new Set(wanted.map((path) => path.trim().replace(/^\.\//, "")).filter(Boolean))];
     const first = paths[0];
@@ -6840,6 +6881,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     notes: noteHistory,
     graph: graphState(),
     decisions: decisions.size,
+    notApplied: config?.notApplied ?? null,
     shareCode: config?.shareCode ?? false
   });
   const activityOn = (path, symbol) => {
@@ -7852,7 +7894,7 @@ async function graph(args) {
   console.log(graphLines(report).join("\n"));
 }
 var SHOW_LINES = 300;
-var HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugin option share_code, or "shareCode": true in .coop.json.';
+var HOW_TO_SHARE = 'They can switch it on with COOP_SHARE_CODE=true, the plugin option share_code, or "shareCode": true in .coop.json on the main branch.';
 async function show(args) {
   const { flags, rest } = parseArgs(args, ["--from"], ["--diff", "--all"]);
   if (!rest[0]) throw new Error("usage: coop show <file | file#Symbol> [--from <user>] [--diff] [--all]");
@@ -8134,6 +8176,7 @@ async function status2(args) {
       `notes:   ${r.notes.filter((n) => !n.shown).length} not yet seen by an agent here`,
       `decided: ${r.decisions} decision(s) recorded for this repository`,
       `code:    ${r.shareCode ? "teammates may read your unmerged version of the files you changed" : `not shared: your files stay on this machine, teammates see their paths and the names of what changed (to share: ${option2}, or COOP_SHARE_CODE=true)`}`,
+      ...r.notApplied ? [`setting: NOT applied: ${r.notApplied}`] : [],
       `graph:   ${r.graph.available ? `${r.graph.indexed} of ${r.graph.total + r.graph.leftOut} source files read${r.graph.leftOut ? ` (${r.graph.leftOut} left out: co-op reads at most ${r.graph.total})` : ""}` : r.graph.loading ? "loading" : "off (lights work per file)"}`,
       `build:   ${r.build}`
     ].join("\n")
@@ -8154,8 +8197,8 @@ async function stop(args) {
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   const text2 = command === "decide" ? 1 : command === "msg" && args[0] === "send" ? 2 : 0;
-  const asked = text2 && args.length > text2 + 1 ? [args[text2 - 1]] : args;
-  if (command !== "hook" && command !== "daemon" && asked.some((arg) => arg === "--help" || arg === "-h")) {
+  const asked2 = text2 && args.length > text2 + 1 ? [args[text2 - 1]] : args;
+  if (command !== "hook" && command !== "daemon" && asked2.some((arg) => arg === "--help" || arg === "-h")) {
     process.stdout.write(HELP);
     return;
   }
