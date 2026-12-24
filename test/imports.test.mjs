@@ -383,7 +383,8 @@ test('Go: names a teammate removed are named, those moved to another file of the
   };
   await put(bob, his);
   await sees(alice, his);
-  const light = (await alice.who()).peers.find((p) => p.user === 'bob').lights.find((l) => l.path === 'stock/level.go');
+  // The names come once his graph is read, which can be after the files.
+  const light = await waitFor(async () => (await alice.who()).peers.find((p) => p.user === 'bob').lights.find((l) => l.path === 'stock/level.go' && l.symbols));
   for (const name of ['Level.Held', 'Level.Reserved', 'Level.Free']) assert(light.symbols.includes(name), `the declarations that changed are named: ${light.symbols}`);
 
   assert.equal(await propose('stock/ok.go', 'package stock\n\nfunc ok(l *Level) (string, int, string) { return clean(root()), l.Free() + l.OnHand, (&Ledger{}).Name() }\n'), '', 'moved to another file, or there for one platform');

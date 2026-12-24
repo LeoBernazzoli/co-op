@@ -225,7 +225,8 @@ test('a scan of a partial clone downloads nothing of what main changed since the
   assert.deepEqual(await own(), [FILE]);
   assert.equal(await missing(), 1);
   // On disk as main has it, and not in the index: nothing unmerged.
-  await git(clone, 'restore', '--source=origin/main', 'src/far.ts');
+  // Not with `git restore`: on Windows it does not find the file that it has just downloaded itself.
+  writeFileSync(join(clone, 'src/far.ts'), await git(clone, 'show', 'origin/main:src/far.ts'));
   assert.deepEqual(await own(), [FILE]);
 });
 
