@@ -194,6 +194,26 @@ One run is one sample of a noisy process. Use `--runs N` for a rate you can quot
 
 The exit code is 0 when the experiment ran, whatever it found. It is 1 when a run could not be completed or a dry run did not match its fixtures, and 2 for a usage error, a missing `claude` CLI or, with `--with-coop`, a plugin or relay that is not built.
 
+### The recorded runs again
+
+`replay.mjs` plays the agents of the last measurement again on the co-op of this checkout, without a model and for free. The traces in `results/` have every hook call of both sessions. The replay makes the same edits and runs the same commands in the same order, with the real hooks, daemons and relay, then merges, builds and tests with the runner's own code.
+
+```bash
+npm run build
+node bench/replay.mjs                # all 15 runs, 4 to 6 minutes
+node bench/replay.mjs toolbar        # one scenario
+node bench/replay.mjs toolbar/2      # one run
+```
+
+It takes, for each scenario with two agents, the newest report with co-op, code sharing and five runs or more. Each run gets a line with what came out and, in brackets, what was recorded: the merge before and after `coop restack` with the number of tests that pass, the adopts, the stops and the notes. `strayed` counts the files that were not as the recorded agent had them, at an edit or at the end, and the merged app when it does not build to the same files. The command fails when a merge or a number of tests is worse than recorded, or when a run strayed. Stops, notes and the text of an adopt may differ: read the last line, which names them. A note or two more or less is timing.
+
+Use it in place of a paid run when the question is whether a change of co-op breaks what was measured. It cannot show:
+
+- **What an agent would do with another answer.** The recorded edits and adopts are made whatever co-op says: with no stops at all the merges would still be clean. A change to what agents are told needs a try by hand or a paid run.
+- **Cost and time.** Pauses are cut to a second, so rules that wait longer may act differently too.
+- **Restack where it is hard.** In 12 of the 15 runs of 2026-12-24 the merged tree is the dependent agent's own, and git merges the five of `field-rename` without it. The other three also have work the owner did after the adopt. The harder cases are in the test suite.
+- **Lost work that is neither built nor counted.** Vite names the built files after their content, so app code that a restack loses shows, and so does a lost test. A change inside a test, a comment or a README does not, and that is all the late work of `module-split/2`.
+
 ## Results so far
 
 ### The three pairs again, 2026-12-24
@@ -530,6 +550,7 @@ bench/
   run.mjs        the experiment
   load.mjs       many people on one relay, without a model
   five-people.mjs  the five-people scenarios played by scripts, without a model
+  replay.mjs     the recorded runs played again, without a model
   app/           the app of the first three scenarios; a standalone npm package
   apps/          the apps of the scenarios that bring their own
   tasks/         the scenarios: two feature prompts in a folder each (five in three), and what their app needs

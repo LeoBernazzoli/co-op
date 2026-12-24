@@ -35,13 +35,13 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 const BENCH_DIR = path.dirname(fileURLToPath(import.meta.url));
 const TASKS_DIR = path.join(BENCH_DIR, 'tasks');
 const FIXTURES_DIR = path.join(BENCH_DIR, 'fixtures');
-const RESULTS_DIR = path.join(BENCH_DIR, 'results');
+export const RESULTS_DIR = path.join(BENCH_DIR, 'results');
 
 /** The co-op checkout this benchmark lives in: its plugin and its relay are what --with-coop runs. */
 const REPO_DIR = path.dirname(BENCH_DIR);
-const COOP_PLUGIN_DIR = path.join(REPO_DIR, 'plugin');
+export const COOP_PLUGIN_DIR = path.join(REPO_DIR, 'plugin');
 const COOP_PLUGIN_MANIFEST = path.join(COOP_PLUGIN_DIR, '.claude-plugin', 'plugin.json');
-const COOP_CLI = path.join(COOP_PLUGIN_DIR, 'dist', 'coop.mjs');
+export const COOP_CLI = path.join(COOP_PLUGIN_DIR, 'dist', 'coop.mjs');
 const COOP_SERVER = path.join(REPO_DIR, 'packages', 'server', 'dist', 'coop-server.cjs');
 
 const REPORT_SCHEMA_VERSION = 1;
@@ -51,7 +51,7 @@ export const DEFAULT_SCENARIO = 'toolbar';
 const DEFAULT_SESSION_TIMEOUT_MIN = 45;
 const CHECK_TIMEOUT_MS = 10 * 60_000;
 
-const DEVELOPERS = ['a', 'b', 'c', 'd', 'e'].map((id) => ({ name: `feature-${id}`, clone: `dev-${id}`, author: `Dev ${id.toUpperCase()}`, email: `dev-${id}@example.invalid` }));
+export const DEVELOPERS = ['a', 'b', 'c', 'd', 'e'].map((id) => ({ name: `feature-${id}`, clone: `dev-${id}`, author: `Dev ${id.toUpperCase()}`, email: `dev-${id}@example.invalid` }));
 /** The developers of the scenario: two, or as many as it has tasks. Branches are merged into `main` in this order. */
 let FEATURES = DEVELOPERS.slice(0, 2);
 
@@ -159,7 +159,7 @@ const liveChildren = new Set();
  * Runs a command and resolves with its outcome. Never rejects: a failed spawn
  * (command not found, for example) resolves with `code: null` and `spawnError`.
  */
-function run(command, args, { cwd, env = process.env, input = '', timeoutMs } = {}) {
+export function run(command, args, { cwd, env = process.env, input = '', timeoutMs } = {}) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
     let stdout = '';
@@ -210,7 +210,7 @@ const GIT_ENV = {
   LC_ALL: 'C',
 };
 
-async function git(cwd, args, { allowFailure = false } = {}) {
+export async function git(cwd, args, { allowFailure = false } = {}) {
   const result = await run('git', args, { cwd, env: GIT_ENV });
   if (result.spawnError) throw new Error(result.spawnError);
   if (result.code !== 0 && !allowFailure) {
@@ -330,7 +330,7 @@ async function setIdentity(repo, name, email) {
 }
 
 /** Turns a copy of the app into a git repository with one commit on `main`, and returns its tree hash. */
-async function createSeedRepo(seed, app) {
+export async function createSeedRepo(seed, app) {
   await fs.cp(path.join(BENCH_DIR, app.dir), seed, {
     recursive: true,
     filter: (source) => !NOT_COPIED.has(path.basename(source)),
@@ -346,7 +346,7 @@ async function createSeedRepo(seed, app) {
   return (await git(seed, ['rev-parse', 'HEAD^{tree}'])).stdout.trim();
 }
 
-async function cloneFor(origin, target, { name, email, branch }) {
+export async function cloneFor(origin, target, { name, email, branch }) {
   await git(path.dirname(target), ['clone', '--quiet', origin, target]);
   await setIdentity(target, name, email);
   if (branch) await git(target, ['checkout', '--quiet', '-b', branch]);
@@ -485,7 +485,7 @@ async function applyFixture(cwd, patchFile) {
 }
 
 /** Commits whatever the session left in the working tree and publishes the branch to origin. */
-async function commitAndPush(clone, feature, subject) {
+export async function commitAndPush(clone, feature, subject) {
   await git(clone, ['add', '--all']);
   const staged = await git(clone, ['diff', '--cached', '--quiet'], { allowFailure: true });
   if (staged.code !== 0) await git(clone, ['commit', '--quiet', '-m', subject]);
@@ -502,7 +502,7 @@ async function commitAndPush(clone, feature, subject) {
 // ---------------------------------------------------------------------------
 
 /** Checks that the plugin and the relay bundle are there, and reads the plugin build. Spends nothing. */
-async function preflightCoop() {
+export async function preflightCoop() {
   if (!(await pathExists(COOP_SERVER))) {
     return {
       ok: false,
@@ -524,7 +524,7 @@ async function preflightCoop() {
 }
 
 /** Starts a relay for one run on a free loopback port, with its database in the run's workspace. */
-async function startRelay(workspace) {
+export async function startRelay(workspace) {
   const token = randomBytes(16).toString('hex');
   const child = spawn(
     process.execPath,
@@ -573,7 +573,7 @@ async function startRelay(workspace) {
 }
 
 /** The variables that make a checkout a co-op participant: which relay, which room secret, who, and where to trace. */
-function coopEnv(relay, feature, traceFile, shareCode) {
+export function coopEnv(relay, feature, traceFile, shareCode) {
   // Said either way, so that a variable left in the caller's shell cannot change what is measured.
   return { COOP_SERVER: relay.url, COOP_TOKEN: relay.token, COOP_USER: feature.clone, COOP_TRACE: traceFile, COOP_SHARE_CODE: shareCode ? 'true' : 'false' };
 }
@@ -921,7 +921,7 @@ async function collectConflicts(repo, oursName, theirsName) {
  * Merges the branches into `main` one after the other, resolving nothing.
  * Stops at the first conflicting merge, records it and aborts it.
  */
-async function mergeInOrder(repo, artifactsDir) {
+export async function mergeInOrder(repo, artifactsDir) {
   await git(repo, ['checkout', '--quiet', 'main']);
   const steps = [];
   let merged = 'main';
@@ -995,7 +995,7 @@ export function parseGoSummary(output) {
 const TEST_COUNTS = { vitest: parseVitestSummary, unittest: parseUnittestSummary, go: parseGoSummary };
 
 /** Installs, builds and tests whatever is checked out in `dir`. */
-async function checkTree(dir, label, { app, artifactsDir, scrub }) {
+export async function checkTree(dir, label, { app, artifactsDir, scrub }) {
   const install = await ensureDeps(dir, app);
   if (!install.ok) return { ok: false, install, build: null, test: null };
 
