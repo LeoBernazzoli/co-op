@@ -63,6 +63,8 @@ export interface ImportInfo {
   /** Only for an import check. The attribute names of each `<Name ... />`, with `children` when it has any, and the argument count of each `name(...)`; none for a use with a spread. */
   jsx?: string[][];
   calls?: number[];
+  /** Python: each call with keywords: how many arguments come before them, and their names. */
+  named?: { count: number; names: string[] }[];
   literals?: Literal[];
   /** Only its fields and calls are compared: that the name is not there says nothing, it may come from elsewhere. */
   indirect?: true;
@@ -91,6 +93,8 @@ export interface Signature {
   params: string[];
   /** The required fields of its first parameter (a component's props), when that is a closed object shape of the same file. */
   props: Set<string> | null;
+  /** Python: all its parameters, in order. `by`: the one way it can be given, when there is only one. */
+  args?: { name: string; needed: boolean; by?: 'place' | 'name' }[];
   /** Of a type: the fields every value written out has to give (Go: all of them, in order). TypeScript: `types` has the text of each field's type. */
   shape?: { required: Set<string>; types?: Map<string, string> };
 }

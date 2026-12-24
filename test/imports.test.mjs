@@ -174,6 +174,19 @@ test('a Python import of a function a teammate no longer has is named', async (t
   assert.match(message, /coop show pkg\/fmt\.py --from bob --diff/);
 });
 
+test('a Python call by keyword of a function a teammate changed is told, by the name it lost and the one it needs (#115)', async (t) => {
+  const { alice, bob, propose } = await setup(t);
+  writeFileSync(join(bob.clone, 'pkg/fmt.py'), 'def kind_label(value, *, lang):\n    return str(value)\n\ndef title(x, short=False):\n    return x\n');
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await waitFor(async () => {
+    const board = await alice.who();
+    return board.graph.indexed > 0 && board.peers.some((p) => p.user === 'bob' && p.lights.some((l) => l.path === 'pkg/fmt.py'));
+  });
+  const message = (await propose('from pkg.fmt import kind_label, title\n\nprint(kind_label(x=title(x=1)))\n', 'page.py'))?.additionalContext ?? '';
+  assert.match(message, /page\.py uses `kind_label\(x=\)`, which bob's unmerged pkg\/fmt\.py no longer has\. page\.py uses `kind_label` without `value`, `lang`, which bob's unmerged pkg\/fmt\.py now requires\./);
+  assert.doesNotMatch(message, /title/);
+});
+
 test('adopting one Python file brings the files of theirs it imports, new ones included', async (t) => {
   for (const graph of ['true', 'false']) {
     const { alice, bob } = await setup(t, { COOP_GRAPH: graph });

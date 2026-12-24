@@ -511,7 +511,7 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
       const key = `import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`;
       if (session.seen.has(key)) return false;
       session.seen.add(key);
-      session.seen.add(`near|${source}#${of ?? name.split('.')[0]}|${peer.clientId}`);
+      session.seen.add(`near|${source}#${of ?? name.split(/[.(]/)[0]}|${peer.clientId}`);
       return true;
     });
     if (!fresh.length) continue;

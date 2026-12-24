@@ -4265,7 +4265,7 @@ function importedFields(root, imports) {
   }
   cursor.delete();
 }
-var children = (node) => (node?.namedChildren ?? []).filter((child) => child !== null && child.type !== "comment");
+var children = (node) => (node?.namedChildren ?? []).filter((child) => child !== null && child.type !== "comment" && child.type !== "line_continuation");
 function pythonFields(definition, decorators) {
   const body2 = definition.childForFieldName("body");
   if (!body2 || children(definition.childForFieldName("superclasses")).length) return null;
@@ -4293,16 +4293,16 @@ function pythonFields(definition, decorators) {
   return annotated ? fields : null;
 }
 function pythonSignature(definition) {
-  const params = [];
-  let open = true;
+  const args2 = [];
+  let by;
   for (const param of children(definition.childForFieldName("parameters"))) {
-    const name2 = param.type === "typed_parameter" ? param.firstNamedChild : param;
-    if (name2?.type === "list_splat_pattern" || name2?.type === "dictionary_splat_pattern") return null;
-    if (param.type === "positional_separator") continue;
-    if (name2?.type !== "identifier") open = false;
-    else if (open) params.push(name2.text);
+    const name2 = param.childForFieldName("name") ?? (param.type === "typed_parameter" ? param.firstNamedChild : param);
+    if (param.type === "positional_separator") for (const arg of args2) arg.by = "place";
+    else if (param.type === "keyword_separator") by = "name";
+    else if (name2?.type !== "identifier") return null;
+    else args2.push({ name: name2.text, needed: !param.childForFieldName("value"), ...by && { by } });
   }
-  return { params, props: null };
+  return { params: args2.filter((arg) => arg.needed && arg.by !== "name").map((arg) => arg.name), props: null, args: args2 };
 }
 var PYTHON_SCOPES = /* @__PURE__ */ new Set(["function_definition", "class_definition", "lambda", "list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"]);
 var PYTHON_COLLECTIONS = /^(typing\.)?(list|set|frozenset|List|Set|FrozenSet|Sequence|Iterable|Iterator|Collection)$/;
@@ -4414,8 +4414,11 @@ function importedPythonFields(root, imports) {
         later.push(() => {
           const item = imported(callee, here);
           if (!item) return;
-          for (const arg of args2) if (arg.type === "keyword_argument") (item.fields ??= []).push(arg.childForFieldName("name")?.text ?? "");
-          if (!args2.some((arg) => ["keyword_argument", "list_splat", "dictionary_splat"].includes(arg.type))) (item.calls ??= []).push(args2.length);
+          const names = args2.filter((arg) => arg.type === "keyword_argument").map((arg) => arg.childForFieldName("name")?.text ?? "");
+          if (names.length) (item.fields ??= []).push(...names);
+          if (list.hasError || args2.some((arg) => arg.type === "list_splat" || arg.type === "dictionary_splat")) return;
+          if (names.length) (item.named ??= []).push({ count: args2.length - names.length, names });
+          else (item.calls ??= []).push(args2.length);
         });
       }
     }
