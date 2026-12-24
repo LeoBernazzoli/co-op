@@ -605,6 +605,12 @@ export function landedShare(fork: string | null, versions: readonly string[], ta
   return Math.min(landedScore(fork, top, target), below === undefined ? 1 : landedScore(asFile(below), top, target));
 }
 
+/** Whether `result` has a line of `version` again that `text` had taken out: `main` moved it, or, which looks the same, both took it out and `main` added an equal one. */
+export function cameBack(version: string, text: string, main: string, result: string): boolean {
+  const [out, added] = [more(lineCounts(text), lineCounts(version)), more(lineCounts(version), lineCounts(main))];
+  return [...more(lineCounts(text), lineCounts(result))].some(([line, count]) => out.has(line) && count > (added.get(line) ?? 0));
+}
+
 /** Whether every line that `target` added to `fork`, or removed from it, is one that some of `versions` added or removed. */
 export function madeOf(fork: string | null, versions: readonly string[], target: string | null): boolean {
   if (target === null) return false;

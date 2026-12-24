@@ -86,7 +86,7 @@ import {
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
 import { collision, joinTouching, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, type Adopted, asFile, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, lacks, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, type Adopted, asFile, cameBack, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, lacks, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   branchName,
@@ -532,6 +532,8 @@ export interface RestackResult {
   undone: { path: string; user: string; kept: boolean; yours?: boolean }[];
   /** Files git finds a conflict in where the two changes only touch (#235): both are in the merge. `places`: first and last line of each. */
   joined: { path: string; places: [number, number][] }[];
+  /** Files of which the target does not have all that was taken from `user`: the merge, or what conflicts, is without the rest (#263). */
+  missing: { path: string; user: string }[];
   fork?: string;
   /**
    * What git cannot see in the merge it made (#87): a file one side brought uses names the other side's `source`
@@ -3888,7 +3890,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * whole merge is clean.
    */
   const restack = async (onto: string, force: boolean, whose: string, last: ReadonlySet<string> = new Set()): Promise<RestackResult> => {
-    const blank: RestackResult = { ok: false, status: 'refused', onto, files: [], conflicts: [], carried: [], moved: [], undone: [], joined: [], misfits: [] };
+    const blank: RestackResult = { ok: false, status: 'refused', onto, files: [], conflicts: [], carried: [], moved: [], undone: [], joined: [], missing: [], misfits: [] };
     const refuse = (error: string, more: Partial<RestackResult> = {}): RestackResult => ({ ...blank, ...more, ok: false, error });
     await rescan();
     const branch = own.branch;
@@ -3956,6 +3958,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     let partly = false;
     const movedOn = new Set<string>();
     const undone: RestackResult['undone'] = [];
+    const missing: RestackResult['missing'] = [];
     const noteUndone = (path: string, user: string, kept: boolean, yours = false): void => {
       if (!undone.some((file) => file.path === path && file.kept === kept && Boolean(file.yours) === yours)) undone.push({ path, user, kept, ...(yours ? { yours } : {}) });
     };
@@ -4030,6 +4033,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const put = async (version: string): Promise<void> => {
         if (!gone) {
           bases.set(item.path, asFile(version));
+          // Taken out before the merge, or still to come: nothing tells. It leaves this branch either way: merged from the fork, what is there can come twice (#263).
+          if (item.role === 'taken' && landedScore(atFork, version, atTarget) < 1) missing.push({ path: item.path, user: item.user });
           if (version !== GONE) mergedFrom.set(item.path, { user: item.user, given: item.role === 'given', version, previous: version === text ? (previous ?? atFork) : atFork, atFork });
           // What this branch gave and then changed is its own to change.
           if ((item.role === 'given' && !passedOn(item)) || version === GONE || atFork === null || atHead === null || atTarget === null) return;
@@ -4068,13 +4073,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           continue;
         }
         previous = earlier[0] ?? older[0];
-      }
-      // Part of it is there and git merges the two as they are: the rest is not on the target yet (an earlier pull request was merged), and as the base this version would take it out here.
-      if (item.role === 'taken' && !force && share >= LANDED && share < 1 && text !== GONE && atTarget !== null && atHead !== null && !(await mergeFile(atHead, atFork ?? '', atTarget)).conflicts) {
-        files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: false });
-        lower.set(`${item.path}|${item.from}`, 0);
-        partly = true;
-        continue;
       }
       // A new file that the target does not have is not there, whatever is said: as the base it would leave this branch too.
       const there = (force && (!whose || item.user.toLowerCase() === whose.toLowerCase()) && (atFork !== null || atTarget !== null || text === GONE)) || share >= LANDED || (item.role === 'given' && atFork !== null && atTarget === null && text !== GONE && (await cameFirst(item.from)));
@@ -4151,9 +4149,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const again = guesses.length ? await restack(onto, force, whose, new Set(guesses)) : null;
       if (again?.ok) return again;
       const whole = last.size ? null : await join3(merged.stdout, tree, base, ours, theirs);
-      if (!whole) return result({ status: 'conflicts', files, conflicts, fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
+      if (!whole) return result({ status: 'conflicts', files, conflicts, missing: missing.filter((file) => conflicted.includes(file.path)), fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
       ({ tree, joined } = whole);
     } else if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split('\n')[0] ?? 'no output'}`, { onto: name, files });
+
+    // Of a file that waits, git can put in once more what is on the target already, and calls it no conflict (#263).
+    for (const { path, user } of files.filter((file) => file.role === 'taken' && !file.landed && file.share > 0)) {
+      const [before, mine, now] = [await fileAt(repo.root, fork, path), await fileAt(repo.root, ours, path), await fileAt(repo.root, tree, path)];
+      if (mine === null || now === null || !movedAway(now, mine, [{ before, now: mine }])) continue;
+      return result({ status: 'conflicts', files, conflicts: [{ path, count: 1 }], missing: [{ path, user }], fork: base, error: `git would put what ${name} has of ${user}'s ${path} there twice` });
+    }
 
     // No side's lines go without a word: see `lostInMerge`.
     for (const path of new Set([...bases.keys(), ...others.keys(), ...joined.map((file) => file.path)])) {
@@ -4165,6 +4170,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const lost = async (side: string, other: string): Promise<boolean> =>
         from !== undefined &&
         (await lostInMerge(atFork, from.previous, from.version, side, other, now, async () => (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '-U0', base, tree, '--', path])).stdout)).length > 0;
+      // Taken out here and moved on main: git puts it back, though before the merge it may have seemed to be missing (#263).
+      const back = from && cameBack(from.version, mine, main, now);
+      if (back && !lacks(atFork, main, now)) undone.splice(0, undone.length, ...undone.filter((file) => file.path !== path));
+      if (back) noteUndone(path, from.user, true);
       if (from?.given && (await lost(mine, main))) noteUndone(path, from.user, false, true);
       // Main's lines count whatever the record says: it may be wrong about what this branch was built on.
       const dropped = (await lost(main, mine)) || (await droppedByBase(atFork, mine, main, now, async () => (await fileSteps(repo.root, fork, head, path)).map((step) => step.after)));
@@ -4224,7 +4233,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       log(`could not check that the merged files fit together: ${String(error)}`);
       return [];
     });
-    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined, fork, misfits });
+    return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined, missing, fork, misfits });
   };
 
   // ---- loopback API for the hook handlers and the CLI -----------------------------------------

@@ -833,7 +833,14 @@ async function restack(args: string[]): Promise<void> {
   }
   const shared = r.files.map((file) => {
     const whose = file.role === 'taken' ? `taken from ${file.user}` : `given to ${file.user}`;
-    return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? 'deleted ' : ''}on ${r.onto}${r.moved.includes(file.path) ? ' after it was taken' : ''}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
+    return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? 'deleted ' : ''}on ${r.onto}${r.moved.includes(file.path) ? ' after it was taken' : ''}${r.missing.some((one) => one.path === file.path) ? ', but not all of it' : ''}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
+  });
+  const lacking = [...new Set(r.missing.map((file) => file.user))].map((user) => {
+    const paths = r.missing.filter((file) => file.user === user).map((file) => file.path);
+    const named = (as: (path: string) => string, between: string) => paths.slice(0, MAX_FILES_SHOWN).map(as).join(between) + (paths.length > MAX_FILES_SHOWN ? ` (and ${paths.length - MAX_FILES_SHOWN} more, see above)` : '');
+    if (!r.ok) return `${r.onto} does not have all that you took from ${personName(user)} in ${named(safeName, ', ')}. If the rest is still to come, wait for it and run this again then.`;
+    return `${r.onto} does not have all that you took from ${personName(user)}, and your branch has only what is there, with your changes: git diff HEAD^ -- ${named(shellPath, ' ')} shows what left. ` +
+      'If it was taken out or rewritten before the merge, that is all. If it is still to come, it comes with that merge. If the work here needs those lines now, put them back by hand from there, exactly where they were.';
   });
   if (r.ok) {
     const waiting = r.files.filter((file) => !file.landed).length;
@@ -868,6 +875,7 @@ async function restack(args: string[]): Promise<void> {
                   `and put back what you did not take out on purpose before you push.`,
               ];
         }),
+        ...lacking,
         ...r.undone
           .filter((file) => file.yours)
           .map(({ path, user, kept }) => kept
@@ -913,6 +921,7 @@ async function restack(args: string[]): Promise<void> {
     // Counted as not there by the share of its lines on main: then what conflicts is their work with itself.
     const unsure = [...new Set(r.files.filter((file) => !file.landed && r.conflicts.some((conflict) => conflict.path === file.path)).map((file) => file.user))];
     for (const user of unsure) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try coop restack --landed ${shellName(user)}.`);
+    lines.push(...lacking);
     const deleted = (side: 'here' | 'there', as: (path: string) => string, between: string) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => as(conflict.path)).join(between);
     const [here, there, files] = [deleted('here', safeName, ', '), deleted('there', safeName, ', '), deleted('here', shellPath, ' ')];
     if (here) {

@@ -1156,7 +1156,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+43269f16d2" : "dev";
+var BUILD = true ? "1.4.1+0535e8566d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3937,6 +3937,10 @@ function landedScore(fork, snapshot, target) {
 function landedShare(fork, versions, target) {
   const [below, top] = [versions.at(-2), versions.at(-1)];
   return Math.min(landedScore(fork, top, target), below === void 0 ? 1 : landedScore(asFile(below), top, target));
+}
+function cameBack(version, text2, main2, result) {
+  const [out, added] = [more(lineCounts(text2), lineCounts(version)), more(lineCounts(version), lineCounts(main2))];
+  return [...more(lineCounts(text2), lineCounts(result))].some(([line, count2]) => out.has(line) && count2 > (added.get(line) ?? 0));
 }
 function madeOf(fork, versions, target) {
   if (target === null) return false;
@@ -6955,7 +6959,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return misfits2;
   };
   const restack2 = async (onto, force, whose2, last = /* @__PURE__ */ new Set()) => {
-    const blank = { ok: false, status: "refused", onto, files: [], conflicts: [], carried: [], moved: [], undone: [], joined: [], misfits: [] };
+    const blank = { ok: false, status: "refused", onto, files: [], conflicts: [], carried: [], moved: [], undone: [], joined: [], missing: [], misfits: [] };
     const refuse = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     await rescan();
     const branch = own.branch;
@@ -7012,6 +7016,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     let partly = false;
     const movedOn = /* @__PURE__ */ new Set();
     const undone = [];
+    const missing = [];
     const noteUndone = (path, user, kept, yours = false) => {
       if (!undone.some((file) => file.path === path && file.kept === kept && Boolean(file.yours) === yours)) undone.push({ path, user, kept, ...yours ? { yours } : {} });
     };
@@ -7075,6 +7080,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const put = async (version3) => {
         if (!gone) {
           bases.set(item.path, asFile(version3));
+          if (item.role === "taken" && landedScore(atFork, version3, atTarget) < 1) missing.push({ path: item.path, user: item.user });
           if (version3 !== GONE) mergedFrom.set(item.path, { user: item.user, given: item.role === "given", version: version3, previous: version3 === text2 ? previous ?? atFork : atFork, atFork });
           if (item.role === "given" && !passedOn(item) || version3 === GONE || atFork === null || atHead === null || atTarget === null) return;
           const part = await undonePart(atFork, version3, atHead, atTarget, elsewhere(item.path));
@@ -7109,12 +7115,6 @@ If it changes what you are about to hand over, deal with it now or say so in you
           continue;
         }
         previous = earlier[0] ?? older[0];
-      }
-      if (item.role === "taken" && !force && share >= LANDED && share < 1 && text2 !== GONE && atTarget !== null && atHead !== null && !(await mergeFile(atHead, atFork ?? "", atTarget)).conflicts) {
-        files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: false });
-        lower.set(`${item.path}|${item.from}`, 0);
-        partly = true;
-        continue;
       }
       const there = force && (!whose2 || item.user.toLowerCase() === whose2.toLowerCase()) && (atFork !== null || atTarget !== null || text2 === GONE) || share >= LANDED || item.role === "given" && atFork !== null && atTarget === null && text2 !== GONE && await cameFirst(item.from);
       if (there && item.role === "given" && atTarget === null && text2 !== GONE) movedOn.add(item.path);
@@ -7184,15 +7184,23 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const again = guesses.length ? await restack2(onto, force, whose2, new Set(guesses)) : null;
       if (again?.ok) return again;
       const whole = last.size ? null : await join32(merged.stdout, tree, base, ours, theirs);
-      if (!whole) return result({ status: "conflicts", files, conflicts, fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
+      if (!whole) return result({ status: "conflicts", files, conflicts, missing: missing.filter((file) => conflicted.includes(file.path)), fork: base, error: `${name} does not merge into ${branch} even on top of the shared versions` });
       ({ tree, joined: joined2 } = whole);
     } else if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split("\n")[0] ?? "no output"}`, { onto: name, files });
+    for (const { path, user } of files.filter((file) => file.role === "taken" && !file.landed && file.share > 0)) {
+      const [before, mine, now] = [await fileAt(repo.root, fork, path), await fileAt(repo.root, ours, path), await fileAt(repo.root, tree, path)];
+      if (mine === null || now === null || !movedAway(now, mine, [{ before, now: mine }])) continue;
+      return result({ status: "conflicts", files, conflicts: [{ path, count: 1 }], missing: [{ path, user }], fork: base, error: `git would put what ${name} has of ${user}'s ${path} there twice` });
+    }
     for (const path of /* @__PURE__ */ new Set([...bases.keys(), ...others.keys(), ...joined2.map((file) => file.path)])) {
       const [mine, main2, now, atFork] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, theirs, path), await fileAt(repo.root, tree, path), await fileAt(repo.root, fork, path)];
       const from = mergedFrom.get(path);
       if (from && now === null && mine === null && main2 !== null && !carried.has(path) && files.some((file) => file.landed && file.user === from.user)) noteUndone(path, from.user, false);
       if (now === null || mine === null || main2 === null) continue;
       const lost = async (side, other2) => from !== void 0 && (await lostInMerge(atFork, from.previous, from.version, side, other2, now, async () => (await gitResult(repo.root, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "-U0", base, tree, "--", path])).stdout)).length > 0;
+      const back = from && cameBack(from.version, mine, main2, now);
+      if (back && !lacks2(atFork, main2, now)) undone.splice(0, undone.length, ...undone.filter((file) => file.path !== path));
+      if (back) noteUndone(path, from.user, true);
       if (from?.given && await lost(mine, main2)) noteUndone(path, from.user, false, true);
       const dropped = await lost(main2, mine) || await droppedByBase(atFork, mine, main2, now, async () => (await fileSteps(repo.root, fork, head2, path)).map((step) => step.after));
       if (dropped && last.has(path)) return refuse(`${path} does not merge`);
@@ -7241,7 +7249,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       log(`could not check that the merged files fit together: ${String(error)}`);
       return [];
     });
-    return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined: joined2, fork, misfits: misfits2 });
+    return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined: joined2, missing, fork, misfits: misfits2 });
   };
   const link = () => ({ server: config?.server ?? null, connected: relay?.connected ?? false, key: key2, relayProblem: relayProblem() });
   const orderHere = () => {
@@ -8562,7 +8570,13 @@ async function restack(args) {
   }
   const shared2 = r.files.map((file) => {
     const whose = file.role === "taken" ? `taken from ${file.user}` : `given to ${file.user}`;
-    return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? "deleted " : ""}on ${r.onto}${r.moved.includes(file.path) ? " after it was taken" : ""}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
+    return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? "deleted " : ""}on ${r.onto}${r.moved.includes(file.path) ? " after it was taken" : ""}${r.missing.some((one) => one.path === file.path) ? ", but not all of it" : ""}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
+  });
+  const lacking = [...new Set(r.missing.map((file) => file.user))].map((user) => {
+    const paths = r.missing.filter((file) => file.user === user).map((file) => file.path);
+    const named = (as, between) => paths.slice(0, MAX_FILES_SHOWN).map(as).join(between) + (paths.length > MAX_FILES_SHOWN ? ` (and ${paths.length - MAX_FILES_SHOWN} more, see above)` : "");
+    if (!r.ok) return `${r.onto} does not have all that you took from ${personName(user)} in ${named(safeName, ", ")}. If the rest is still to come, wait for it and run this again then.`;
+    return `${r.onto} does not have all that you took from ${personName(user)}, and your branch has only what is there, with your changes: git diff HEAD^ -- ${named(shellPath, " ")} shows what left. If it was taken out or rewritten before the merge, that is all. If it is still to come, it comes with that merge. If the work here needs those lines now, put them back by hand from there, exactly where they were.`;
   });
   if (r.ok) {
     const waiting2 = r.files.filter((file) => !file.landed).length;
@@ -8587,6 +8601,7 @@ async function restack(args) {
             `${names}: lines${whose ? ` of ${whose}` : ""} that are on ${r.onto} are not in your branch, and co-op cannot tell whether you meant that. See git diff ${r.onto} -- ${those.map((file) => shellPath(file.path)).join(" ")}, and put back what you did not take out on purpose before you push.`
           ];
         }),
+        ...lacking,
         ...r.undone.filter((file) => file.yours).map(({ path, user, kept }) => kept ? `${safeName(path)}: ${personName(user)} built on lines of yours and merged without them. The merge has them, because co-op cannot tell whether that was meant or git did it (a reset, a checkout). They are yours: keep them, or ask ${personName(user)}. git diff ${r.onto} -- ${shellPath(path)} shows them.` : `${safeName(path)}: lines of yours are not in the merge, because ${personName(user)}'s branch, built on yours, was merged without them. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
         ...r.moved.length ? [
           `${r.moved.join(", ")}: changed by you, deleted or moved on ${r.onto} by a branch built on yours. The merge keeps that deletion. What you changed: git diff ${(r.fork ?? "").slice(0, 12)} HEAD^ -- ${r.moved.map(shellPath).join(" ")}. Check that it is where that code lives now, and add what is missing.`
@@ -8622,6 +8637,7 @@ async function restack(args) {
     lines.push("Nothing was changed.");
     const unsure = [...new Set(r.files.filter((file) => !file.landed && r.conflicts.some((conflict) => conflict.path === file.path)).map((file) => file.user))];
     for (const user of unsure) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try coop restack --landed ${shellName(user)}.`);
+    lines.push(...lacking);
     const deleted = (side, as, between) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => as(conflict.path)).join(between);
     const [here, there, files] = [deleted("here", safeName, ", "), deleted("there", safeName, ", "), deleted("here", shellPath, " ")];
     if (here) {
