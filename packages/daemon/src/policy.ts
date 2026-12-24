@@ -659,6 +659,46 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
   return lines.join('\n') || undefined;
 }
 
+/** By the usual names: a folder of tests, `test_x.py`, `x_test.go`, `x.spec.ts`, `XTest.java`. */
+export const isTest = (path: string): boolean => /(^|\/)(tests?|__tests__|specs?)\/|(^|\/)test_[^/]*$|[._-](test|spec)\.\w+$|Tests?\.(java|cs)$/.test(path);
+
+/** A test that the teammate this branch is built on added, that is not here, and that uses `names`, changed here in `source`. */
+export interface Added {
+  peer: Presence;
+  path: string;
+  source: string;
+  names: string[];
+}
+
+const MAX_ADDED_NAMED = 3;
+
+/**
+ * At the end of a turn: nobody has run those tests with what this agent changed (#236). Only tests: of other files the
+ * names and parameters are compared, and one that still fits is no reason to keep an agent.
+ * Held once per teammate; not when `said`, another hold of this moment, has the same command.
+ */
+export function holdAdded(session: SessionState, added: Added[], said: string): string | undefined {
+  const groups = new Map<string, Added[]>();
+  for (const item of added) if (!session.seen.has(`added-stop|${item.peer.clientId}`)) groups.set(item.peer.clientId, [...(groups.get(item.peer.clientId) ?? []), item]);
+  const lines: string[] = [];
+  for (const [id, items] of groups) {
+    session.seen.add(`added-stop|${id}`);
+    const { peer } = items[0] as Added;
+    const take = `\`${adoptAll(fromName(peer))}\``;
+    if (said.includes(take)) continue;
+    const files = [...new Set(items.map((item) => item.path))].sort();
+    const short = (list: string[], by: string): string => list.slice(0, MAX_ADDED_NAMED).join(by) + (list.length > MAX_ADDED_NAMED ? ` and ${list.length - MAX_ADDED_NAMED} more` : '');
+    const uses = files.map((path) => `${safeName(path)} (uses ${short(items.filter((item) => item.path === path).map((item) => `${nameList(item.names)} of ${safeName(item.source)}`), ', ')})`);
+    lines.push(
+      `coop: you are about to finish, and ${peer.user}, whose work your branch is built on, has added ${files.length === 1 ? 'a test that is' : 'tests that are'} not here and ${files.length === 1 ? 'uses' : 'use'} what you changed: ${short(uses, '; ')}. ` +
+        `git will merge the two without a conflict, and ${files.length === 1 ? 'that test' : 'those tests'} can still fail with your change: nobody has run them together. Their branch is merged first, so only you can. ` +
+        `Run ${take}: it puts every file they changed in your working tree and keeps your own changes. Then run the tests. One of theirs that fails because of your change is yours to settle now, in that test or in your code, whichever is right. ` +
+        `One that fails for another reason is theirs, still mid-change: do not wait for them, name it in your final answer. Say in your final answer what you did; the command says what to tell your user.`,
+    );
+  }
+  return lines.join('\n') || undefined;
+}
+
 /**
  * Changes one step away in the code graph: not the same code, so never a stop,
  * but the place where two branches that merge cleanly still break each other.

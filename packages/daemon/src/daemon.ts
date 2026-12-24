@@ -97,6 +97,8 @@ import {
   newSessionState,
   noteDecisions,
   holdAbove,
+  holdAdded,
+  isTest,
   holdImports,
   isBinary,
   isLockFile,
@@ -120,6 +122,7 @@ import {
   trialCount,
   type BrokenImport,
   type Clash,
+  type Added,
   type Unfit,
   type DecisionHit,
   type EditForecast,
@@ -1937,7 +1940,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           checkImports(deadline),
           checkAbove(deadline).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
-            return { hits: [], unfit: [] };
+            return { hits: [], unfit: [], added: [] };
           }),
           Promise.race([findClashes(deadline), deadline.then((): Clash[] => [])]).catch((error) => {
             log(`could not compare the names added here with teammates': ${String(error)}`);
@@ -1948,7 +1951,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // What the hold says in full is not said again as "tell your user".
         if (onTop) notices = notices.filter((n) => !above.unfit.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
         // Names a teammate removed and this checkout can build on: held for, new or not (#69), once per teammate. The rest, and what they removed since: only when new.
-        const stale = [holdImports(s, broken), onTop].filter(Boolean).join('\n');
+        const told = [holdImports(s, broken), onTop].filter(Boolean).join('\n');
+        const stale = [told, holdAdded(s, above.added, told)].filter(Boolean).join('\n');
         // Of a branch built on this one, nothing: its agent is held for it.
         const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join('\n');
         const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && !s.seen.has(`notice|${n.id}`));
@@ -2786,13 +2790,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * of which it now requires a prop or a parameter they do not give (#85) (`hits`).
    * On a branch that is not built on theirs, only the hits, and only of a teammate who seems done (#107);
    * and, done or not, the files changed here that they deleted (#224).
+   * `added`: tests they added that are not here and use a declaration changed here, though its name still fits (#236).
    * Fails open, like checkImports.
    */
-  const checkAbove = async (deadline: Promise<void>): Promise<{ hits: BrokenImport[]; unfit: Unfit[] }> => {
+  const checkAbove = async (deadline: Promise<void>): Promise<{ hits: BrokenImport[]; unfit: Unfit[]; added: Added[] }> => {
     const graph = code;
     const base = ownBase;
     const taken = stack.adopted(own.branch);
-    const found = { hits: [] as BrokenImport[], unfit: [] as Unfit[] };
+    const found = { hits: [] as BrokenImport[], unfit: [] as Unfit[], added: [] as Added[] };
     if (!base || config?.adopt !== true) return found;
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
     const before = new Map<string, Promise<string | null>>();
@@ -2839,18 +2844,29 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (!reply?.ok || reply.truncated || reply.path !== light.path) return;
           const item = taken.find((entry) => entry.path === light.path && entry.from === peer.clientId);
           let text = reply.text;
+          let isNew = false;
           if (item?.hash !== (reply.status === 'deleted' ? GONE_HASH : snapshotHash(reply.text))) {
             const here = readOwn(light.path);
             const shared = await sharedBase(light.path, reply, peer);
             // On the main this branch is on: nothing of it is unmerged, and its callers here are main's.
             if (!item && sameText(shared, reply)) return;
             const trial = 'error' in here ? null : await trialMerge(here.text, shared, reply.status === 'deleted' ? null : reply.text);
+            isNew = !apart && shared === null && !('error' in here) && here.text === null;
             // Changed on both sides: what counts is what the merge makes of it.
             text = trial?.merged ?? text;
             if (trial && conflictCount(trial) > 0 && apart) return;
             if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...(trial.whole ? { whole: trial.whole } : {}) });
           }
           if (item || !graph?.isSupported(light.path) || reply.status === 'deleted') return;
+          if (isNew && isTest(light.path) && canAdoptFrom(peer, light.path)) {
+            const uses: Added[] = [];
+            for (const [source, names] of graph.uses(light.path, text, mine)) {
+              const changed = own.lights.find((one) => one.kind === 'edit' && one.path === source)?.symbols;
+              const used = [...new Set(names)].filter((name) => changed?.some((symbol) => symbolsOverlap(symbol, name)) && name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              if (used.length) uses.push({ peer, path: light.path, source, names: used });
+            }
+            if (uses.length && !(await isMoved(peer, light.path, reply.text, deadline))) found.added.push(...uses);
+          }
           for (const [source, imports] of graph.imports(light.path, text, mine)) {
             if (!mine.has(source)) continue;
             const here = readOwn(source);
@@ -2874,6 +2890,27 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return found;
   };
 
+  // git asks for half of the larger one: a little more here, since a hold too many costs a turn and one too few the merge.
+  const mostlySame = (one: string, other: string): boolean => Math.min(landedScore(null, one, other), landedScore(null, other, one)) >= LANDED;
+
+  /** Whether a test they added is one this branch has had already, which they moved: like one they changed in place, it is no news. */
+  const isMoved = async (peer: Presence, path: string, text: string, deadline: Promise<void>): Promise<boolean> => {
+    const candidate = (old: string): boolean => old !== path && isTest(old) && extname(old) === extname(path);
+    // One of their own that was taken here is no change of theirs any more once they moved it.
+    const taken = stack.adopted(own.branch).filter((item) => item.from === peer.clientId && candidate(item.path) && !peer.lights.some((light) => light.kind === 'edit' && light.path === item.path));
+    if (taken.some((item) => mostlySame(stack.snapshot(item.hash) ?? '', text))) return true;
+    const named = (light: Light): number => Number(basename(light.path) === basename(path));
+    const lights = peer.lights.filter((light) => light.kind === 'edit' && candidate(light.path)).sort((a, b) => named(b) - named(a));
+    // shortcut: only the first MAX_STOP_TRIALS, those of the same name first; past these, a test moved and renamed is held for once.
+    for (const light of lights.slice(0, MAX_STOP_TRIALS)) {
+      const gone = await Promise.race([theirVersion(peer, light), deadline]);
+      // Out of time: nothing is claimed.
+      if (!gone) return true;
+      if (gone.ok && gone.status === 'deleted' && mostlySame((await sharedBase(light.path, gone, peer)) ?? '', text)) return true;
+    }
+    return false;
+  };
+
   /** Whether git takes a file they deleted for renamed, to one they added that is mostly the same, and merges this checkout's change into it there. */
   const gitFollows = async (peer: Presence, path: string, mine: string, gone: CodeReply, deadline: Promise<void>): Promise<boolean> => {
     const base = await sharedBase(path, gone, peer);
@@ -2882,8 +2919,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // shortcut: git compares other kinds of files and all of them too; past these, a move that would merge is held for once.
     const found = await Promise.all(added.slice(0, MAX_STOP_TRIALS).map(async (light) => {
       const there = await Promise.race([theirVersion(peer, light), deadline]);
-      // git asks for half of the larger one: a little more here, since a hold too many costs a turn and one too few the merge.
-      if (!there?.ok || there.status === 'deleted' || Math.min(landedScore(null, base, there.text), landedScore(null, there.text, base)) < LANDED) return false;
+      if (!there?.ok || there.status === 'deleted' || !mostlySame(base, there.text)) return false;
       return conflictCount(await trialMerge(mine, base, there.text)) === 0;
     }));
     return found.includes(true);

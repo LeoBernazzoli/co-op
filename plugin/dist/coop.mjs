@@ -1152,7 +1152,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+aa3e1f54ff" : "dev";
+var BUILD = true ? "1.4.1+707cb832f1" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2008,6 +2008,16 @@ var LocalGraph = class _LocalGraph {
         const type = at.length ? this.typeAt(origin, at) : null;
         if (type?.symbol && type.path !== path) add(type.path, { local: item.local, imported: type.symbol, from: item.from, indirect: true, literals: [{ at: [], gives }] });
       }
+    }
+    return result;
+  }
+  /** The names a file that is not in this checkout uses of the files here, by the file that declares them: as `imports`, with what a default import stands for. */
+  uses(path, text2, also = []) {
+    const result = new Map([...this.imports(path, text2, also)].map(([source, items]) => [source, items.map((item) => item.imported)]));
+    for (const item of this.inspect(path, text2, "imports")?.imports ?? []) {
+      const source = item.imported === "default" ? this.graph.resolveImport(path, item) : null;
+      const origin = source ? this.graph.origin(source, "default") : null;
+      if (origin?.symbol) result.set(origin.path, [...result.get(origin.path) ?? [], origin.symbol]);
     }
     return result;
   }
@@ -3189,6 +3199,26 @@ function holdAbove(session, hits, unfit2 = []) {
     ].filter(Boolean);
     lines.push(
       `coop: you are about to finish, and ${reasons.join(" ")} ` + (files.length ? `That is a conflict when your branch is merged, and \`coop restack\` cannot solve it. ` : "") + (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : "") + (files.some((file) => file.apart) ? `${peer.user}'s work can be taken as it is now, finished or not, also when other teammates build on your branch, and only you can still move your change into it. ` : hits.some((hit) => hit.apart && hit.peer.clientId === peer.clientId) ? `${peer.user}'s agent has not changed a file for a while and may be done: only you can still fix this, by building on their version. ` : `Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow yours: only you can still fix this. `) + `Do not stop to ask, and do not leave it for after their merge, as a follow-up or to your user: finish your user's task in a way that merges. ` + (files.length ? `Their changes are in the branch that is merged first, so they belong in your version too, also where they change what users see: your user still reviews your change alone with \`coop diff\`. ` : "") + `Run \`coop adopt --all ${from}\`: it puts every file they changed in your working tree and keeps your own changes` + (gone.length ? `; a file you deleted stays deleted, and their version of it becomes what your branch is built on, so that the deletion merges. ` : ". ") + (theirs.length ? `Then move what you changed in ${theirs.join(", ")} to where that code lives now in their files, and delete the old file (one your task needs at that very path can stay, with your own additions only). ` : "") + (gone.length ? `Then make what they changed in each file you deleted (coop show <file> ${from} --diff) where that code lives now in your files. ` : "") + `If it says a file of yours does not merge with theirs, make yours fit (coop merge-check <file> shows both sides) and run it again. Then ${names.length ? `change their files to ${hits.some((hit) => hit.of) ? "fit yours" : "your names"}, ` : ""}build and test. If the build fails inside their files for another reason, ${MID_CHANGE} Say in your final answer what you did; the command says what to tell your user.`
+    );
+  }
+  return lines.join("\n") || void 0;
+}
+var isTest = (path) => /(^|\/)(tests?|__tests__|specs?)\/|(^|\/)test_[^/]*$|[._-](test|spec)\.\w+$|Tests?\.(java|cs)$/.test(path);
+var MAX_ADDED_NAMED = 3;
+function holdAdded(session, added, said) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const item of added) if (!session.seen.has(`added-stop|${item.peer.clientId}`)) groups.set(item.peer.clientId, [...groups.get(item.peer.clientId) ?? [], item]);
+  const lines = [];
+  for (const [id, items] of groups) {
+    session.seen.add(`added-stop|${id}`);
+    const { peer } = items[0];
+    const take = `\`${adoptAll(fromName(peer))}\``;
+    if (said.includes(take)) continue;
+    const files = [...new Set(items.map((item) => item.path))].sort();
+    const short = (list, by) => list.slice(0, MAX_ADDED_NAMED).join(by) + (list.length > MAX_ADDED_NAMED ? ` and ${list.length - MAX_ADDED_NAMED} more` : "");
+    const uses = files.map((path) => `${safeName(path)} (uses ${short(items.filter((item) => item.path === path).map((item) => `${nameList(item.names)} of ${safeName(item.source)}`), ", ")})`);
+    lines.push(
+      `coop: you are about to finish, and ${peer.user}, whose work your branch is built on, has added ${files.length === 1 ? "a test that is" : "tests that are"} not here and ${files.length === 1 ? "uses" : "use"} what you changed: ${short(uses, "; ")}. git will merge the two without a conflict, and ${files.length === 1 ? "that test" : "those tests"} can still fail with your change: nobody has run them together. Their branch is merged first, so only you can. Run ${take}: it puts every file they changed in your working tree and keeps your own changes. Then run the tests. One of theirs that fails because of your change is yours to settle now, in that test or in your code, whichever is right. One that fails for another reason is theirs, still mid-change: do not wait for them, name it in your final answer. Say in your final answer what you did; the command says what to tell your user.`
     );
   }
   return lines.join("\n") || void 0;
@@ -5326,7 +5356,7 @@ ${state2}`;
           checkImports(deadline2),
           checkAbove(deadline2).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
-            return { hits: [], unfit: [] };
+            return { hits: [], unfit: [], added: [] };
           }),
           Promise.race([findClashes(deadline2), deadline2.then(() => [])]).catch((error) => {
             log(`could not compare the names added here with teammates': ${String(error)}`);
@@ -5335,7 +5365,8 @@ ${state2}`;
         ]);
         const onTop = holdAbove(s, above.hits, above.unfit);
         if (onTop) notices = notices.filter((n) => !above.unfit.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
-        const stale = [holdImports(s, broken), onTop].filter(Boolean).join("\n");
+        const told = [holdImports(s, broken), onTop].filter(Boolean).join("\n");
+        const stale = [told, holdAdded(s, above.added, told)].filter(Boolean).join("\n");
         const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join("\n");
         const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && !s.seen.has(`notice|${n.id}`));
         if (!news && !warning && !stale) return null;
@@ -5990,7 +6021,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const graph2 = code;
     const base = ownBase;
     const taken2 = stack.adopted(own.branch);
-    const found = { hits: [], unfit: [] };
+    const found = { hits: [], unfit: [], added: [] };
     if (!base || config?.adopt !== true) return found;
     const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
     const before = /* @__PURE__ */ new Map();
@@ -6031,16 +6062,27 @@ If it changes what you are about to hand over, deal with it now or say so in you
           if (!reply2?.ok || reply2.truncated || reply2.path !== light.path) return;
           const item = taken2.find((entry) => entry.path === light.path && entry.from === peer.clientId);
           let text2 = reply2.text;
+          let isNew = false;
           if (item?.hash !== (reply2.status === "deleted" ? GONE_HASH : snapshotHash(reply2.text))) {
             const here = readOwn(light.path);
             const shared2 = await sharedBase(light.path, reply2, peer);
             if (!item && sameText(shared2, reply2)) return;
             const trial = "error" in here ? null : await trialMerge(here.text, shared2, reply2.status === "deleted" ? null : reply2.text);
+            isNew = !apart && shared2 === null && !("error" in here) && here.text === null;
             text2 = trial?.merged ?? text2;
             if (trial && conflictCount(trial) > 0 && apart) return;
             if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...trial.whole ? { whole: trial.whole } : {} });
           }
           if (item || !graph2?.isSupported(light.path) || reply2.status === "deleted") return;
+          if (isNew && isTest(light.path) && canAdoptFrom(peer, light.path)) {
+            const uses = [];
+            for (const [source, names] of graph2.uses(light.path, text2, mine)) {
+              const changed = own.lights.find((one) => one.kind === "edit" && one.path === source)?.symbols;
+              const used = [...new Set(names)].filter((name) => changed?.some((symbol) => symbolsOverlap(symbol, name)) && name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              if (used.length) uses.push({ peer, path: light.path, source, names: used });
+            }
+            if (uses.length && !await isMoved(peer, light.path, reply2.text, deadline2)) found.added.push(...uses);
+          }
           for (const [source, imports] of graph2.imports(light.path, text2, mine)) {
             if (!mine.has(source)) continue;
             const here = readOwn(source);
@@ -6063,13 +6105,27 @@ If it changes what you are about to hand over, deal with it now or say so in you
     await Promise.all([...checks, ...gone]);
     return found;
   };
+  const mostlySame = (one, other) => Math.min(landedScore(null, one, other), landedScore(null, other, one)) >= LANDED;
+  const isMoved = async (peer, path, text2, deadline2) => {
+    const candidate = (old) => old !== path && isTest(old) && extname(old) === extname(path);
+    const taken2 = stack.adopted(own.branch).filter((item) => item.from === peer.clientId && candidate(item.path) && !peer.lights.some((light) => light.kind === "edit" && light.path === item.path));
+    if (taken2.some((item) => mostlySame(stack.snapshot(item.hash) ?? "", text2))) return true;
+    const named2 = (light) => Number(basename2(light.path) === basename2(path));
+    const lights = peer.lights.filter((light) => light.kind === "edit" && candidate(light.path)).sort((a, b) => named2(b) - named2(a));
+    for (const light of lights.slice(0, MAX_STOP_TRIALS)) {
+      const gone = await Promise.race([theirVersion(peer, light), deadline2]);
+      if (!gone) return true;
+      if (gone.ok && gone.status === "deleted" && mostlySame(await sharedBase(light.path, gone, peer) ?? "", text2)) return true;
+    }
+    return false;
+  };
   const gitFollows = async (peer, path, mine, gone, deadline2) => {
     const base = await sharedBase(path, gone, peer);
     if (base === null) return false;
     const added = peer.lights.filter((light) => light.kind === "edit" && extname(light.path) === extname(path) && !existsSync4(join9(repo.root, light.path)));
     const found = await Promise.all(added.slice(0, MAX_STOP_TRIALS).map(async (light) => {
       const there = await Promise.race([theirVersion(peer, light), deadline2]);
-      if (!there?.ok || there.status === "deleted" || Math.min(landedScore(null, base, there.text), landedScore(null, there.text, base)) < LANDED) return false;
+      if (!there?.ok || there.status === "deleted" || !mostlySame(base, there.text)) return false;
       return conflictCount(await trialMerge(mine, base, there.text)) === 0;
     }));
     return found.includes(true);
