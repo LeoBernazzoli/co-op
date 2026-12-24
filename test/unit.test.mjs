@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
 import { applyTaskCall, mentionedFiles } from '../packages/daemon/src/plan.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
-import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
+import { PROTOCOL_VERSION, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
 
@@ -69,7 +69,9 @@ test('every way of writing one repository gives one board, without the credentia
   assert.equal(normalizeRemote('file:///srv/Git/widgets.git'), '/srv/Git/widgets');
   assert.equal(normalizeRemote('C:/Git/widgets.git'), 'C:/Git/widgets');
   assert.notEqual(roomFor('github.com/acme/widgets'), roomFor('github.com/acme/other'));
-  assert.match(roomFor('x'), /^[a-f0-9]{32}$/);
+  // Written out: another value, and people on two versions no longer see each other (docs/guide.md, "Versions that work together").
+  assert.equal(roomFor('github.com/acme/widgets'), '9d824d56635d9cc92c312284b715e0cf');
+  assert.equal(PROTOCOL_VERSION, 1);
 });
 
 test('hunk headers become per-file areas', () => {

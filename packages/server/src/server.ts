@@ -61,6 +61,9 @@ export interface RunningServer {
   close(): Promise<void>;
 }
 
+declare const __COOP_BUILD__: string | undefined;
+const BUILD = typeof __COOP_BUILD__ === 'string' ? __COOP_BUILD__ : 'dev';
+
 const HELLO_TIMEOUT_MS = 5_000;
 const LIVENESS_MS = 30_000;
 /** How often a running relay looks for people removed by a command. */
@@ -535,6 +538,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         notes: store.pendingNotes(member.room, user, member.clientId, now - LIMITS.noteTtlMs),
         decisions: store.listDecisions(member.room),
         now,
+        build: BUILD,
       });
       log(`join ${user} room=${member.room.slice(0, 8)} client=${member.clientId.slice(0, 8)}`);
     };

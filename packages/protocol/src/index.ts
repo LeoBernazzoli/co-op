@@ -3,6 +3,7 @@
  * Everything that crosses the network is declared here.
  */
 
+/** Stays as it is in all of 2.x: a relay refuses every other number. Fields and messages are only added, and must be safe to ignore (docs/guide.md, "Versions that work together"). */
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_PORT = 7667;
 
@@ -253,8 +254,8 @@ export type ClientMessage =
   | { t: 'ping' };
 
 export type ServerMessage =
-  /** `now` is the server clock, so clients can translate timestamps between machines. */
-  | { t: 'welcome'; peers: Presence[]; plans: PeerPlan[]; notes: Note[]; decisions: Decision[]; now: number }
+  /** `now` is the server clock, so clients can translate timestamps between machines. `build`: the relay's own; one up to 1.4.1 does not say. */
+  | { t: 'welcome'; peers: Presence[]; plans: PeerPlan[]; notes: Note[]; decisions: Decision[]; now: number; build?: string }
   /** With `without`, only to a checkout that takes `changes`: the lights are the new and changed ones, and those of these node ids are out. */
   | { t: 'presence'; peer: Presence; without?: string[] }
   /** A peer's lights expired and were dropped. */

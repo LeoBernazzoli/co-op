@@ -378,6 +378,7 @@ export async function repoKey(root: string): Promise<string | null> {
   return first ? `root:${first}` : null;
 }
 
+/** Stays as it is in all of 2.x, like what `repoKey` gives: with another name, two versions sit on two boards and nobody is told. */
 export function roomFor(key: string): string {
   return createHash('sha256').update(`coop:1:${key}`).digest('hex').slice(0, 32);
 }

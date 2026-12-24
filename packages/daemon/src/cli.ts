@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { visible, type Light, type PlanTask } from '@coop/protocol';
-import { ensureDaemon, ORIGINS, request, type Origin } from './client.ts';
+import { ensureDaemon, ORIGINS, request, serves, type Origin } from './client.ts';
 import { BUILD, resolveConfig, settingsDigest } from './config.ts';
 import { TOP_LEVEL } from '@coop/graph/model';
 import {
@@ -913,6 +913,10 @@ async function status(args: string[]): Promise<void> {
       `user:    ${r.user}`,
       `branch:  ${r.branch}`,
       `relay:   ${await connection(r, fork)}`,
+      // Undefined: from a daemon that does not know of it.
+      ...(r.connected && r.relayVersion !== undefined && !serves(r.relayVersion ?? '')
+        ? [`update:  the relay is older than this plugin (${r.relayVersion ?? 'it does not say its version'}) and leaves out what it does not know: whoever runs it should update it`]
+        : []),
       `board:   ${boardName(r.key)}`,
       ...(fork ? [`fork:    ${fork}`] : []),
       `lights:  ${r.own.length} of yours, ${r.peers.reduce((n, p) => n + p.lights.length, 0)} from ${r.peers.length} other checkout(s)`,
