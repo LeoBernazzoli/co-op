@@ -1152,7 +1152,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+8496637c36" : "dev";
+var BUILD = true ? "1.4.1+e437a06af6" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2895,8 +2895,12 @@ function gateEdit(session, path, hits, now, targets = null, {
       session.seen.add(key("note", path, hit));
       if (forecast(hit)) session.stops.set(pair(hit), (session.stops.get(pair(hit)) ?? 0) + 1);
     }
-    const also = (named) => shown.filter((hit) => !named.includes(hit)).map((hit) => `
-Also changing this file: ${describe(hit, now, session, true)}.`).join("") + (more2 ? `
+    const also = (named) => shown.filter((hit) => !named.includes(hit)).map((hit) => {
+      const see3 = seeTheirs(path, targets, hit);
+      const clash = measured.includes(hit) ? ` This edit does not merge with their version either${see3 ? `: ${see3} --diff` : ""}.` : "";
+      return `
+Also changing this file: ${describe(hit, now, session, true)}.${clash}`;
+    }).join("") + (more2 ? `
 Also changing this file: ${more2} more teammates.` : "");
     const gone = measured.find((hit) => forecast(hit)?.gone);
     if (gone) {
@@ -3303,7 +3307,7 @@ function noteMoved(user, from, files) {
   const more2 = (paths) => paths.length > MAX_MOVED_NAMED ? ` (and ${paths.length - MAX_MOVED_NAMED} more: coop stack)` : "";
   return `coop: ${user} changed ${files.length} files after you built on them.` + (fit?.length ? ` ${clash?.length ? `${fit.length} still merge${fit.length === 1 ? "s" : ""}` : "They still merge"} with yours. To build on their latest version, merged with what you changed since: coop adopt ${names(fit, shellPath, " ")} --from ${shellName(from)}${more2(fit)}` : "") + (clash?.length ? `${fit?.length ? ". " : " "}No longer merging with yours: ${names(clash, safeName, ", ")}${more2(clash)}. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from ${shellName(from)}` : "");
 }
-function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests = [] } = {}) {
+function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests = [], between } = {}) {
   const count2 = trialCount(report);
   const { path, user } = report;
   if (count2 === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version.` : void 0;
@@ -3329,6 +3333,9 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
     return names && lines ? `${names} (your ${lines})` : names || (lines ? `your ${lines}` : "a place that could not be told");
   });
   const more2 = report.conflicts.length > where.length ? `, and ${report.conflicts.length - where.length} more` : "";
+  if (between !== void 0) {
+    return `coop: ${between}'s version of ${path}, which yours is built on, does not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. That is between their two branches, not your change: leave those lines as ${between} wrote them, since copying ${user}'s would undo ${between}'s work, and say in your final answer that the two conflict there. Both sides of each conflict: coop merge-check ${shellPath(path)}`;
+  }
   return `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. ${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. Both sides of each conflict: coop merge-check ${shellPath(path)}` + // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
   (adopt2 === "first" ? `
 If no placement can merge (they rewrote or re-indented the lines yours goes into), build on their version: undo your change to those lines, run \`${adoptAll(fromName(report))}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.` : "");
@@ -4154,7 +4161,7 @@ var QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
 var MAX_ASKED_AGAIN = 5;
 var TRIAL_DEBOUNCE_MS = 400;
 var FOREWARNED_MS = 2 * 6e4;
-var STOP_WAIT_MS = 3500;
+var STOP_WAIT_MS = 4500;
 var MAX_STOP_TRIALS = 12;
 var CLOCK_MARGIN_MS = 5e3;
 var DONE_AFTER_MS = 6e4;
@@ -4393,6 +4400,15 @@ async function runDaemon(repo, origin) {
     s.lastSeen = Date.now();
     return s;
   };
+  const subagent = (s, id) => {
+    let one = s.subagents?.get(id);
+    if (!one) {
+      const seen = /* @__PURE__ */ new Set(["team", ...[...s.seen].filter((key3) => key3.startsWith("notice|"))]);
+      one = { ...s, ...newSessionState(), seen, filesTold: void 0, toldLast: void 0, subagents: void 0, isSubagent: true };
+      (s.subagents ??= /* @__PURE__ */ new Map()).set(id, one);
+    }
+    return one;
+  };
   const currentWhat = () => {
     if (!config?.sharePrompt) return "";
     let latest = null;
@@ -4580,7 +4596,11 @@ ${state2}`;
         if (ownTouched.get(light.path) !== light.touchedAt) queueTrial(light.path);
         ownTouched.set(light.path, light.touchedAt);
       }
-      for (const path of ownTouched.keys()) if (!files.includes(path)) ownTouched.delete(path);
+      for (const path of ownTouched.keys()) {
+        if (files.includes(path)) continue;
+        ownTouched.delete(path);
+        if (!rebasing) notices = notices.filter((n) => !n.id.startsWith(`overlap|${path}|`));
+      }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
       lights.push(...intentLights(new Set(files)));
       const switched = branch !== own.branch;
@@ -4810,10 +4830,11 @@ ${state2}`;
         if (answer && (!waiting2 || waiting2.late)) heardFrom(message.from);
         break;
       }
-      case "welcome":
+      case "welcome": {
         decisions.clear();
         for (const decision of message.decisions ?? []) acceptDecision(decision);
-        clockOffset = (Number(message.now) || Date.now()) - Date.now();
+        const offset = (Number(message.now) || Date.now()) - Date.now();
+        if (Math.abs(offset - clockOffset) > 1e3) clockOffset = offset;
         peers.clear();
         plans.clear();
         for (const peer of message.peers ?? []) acceptPeer(peer);
@@ -4825,6 +4846,7 @@ ${state2}`;
         void rescan();
         loadGraph();
         break;
+      }
       case "presence":
         if (message.without) {
           const known = peers.get(message.peer?.clientId);
@@ -4855,8 +4877,10 @@ ${state2}`;
       case "overlap": {
         const user = person(message.user) || "another developer";
         const path = text(message.path, LIMITS.maxPathLength);
+        const about = `overlap|${path}|${message.clientId}|`;
+        if (notices.some((n) => n.id.startsWith(about) && isCurrent(n))) break;
         addNotice(
-          `overlap|${message.clientId}|${path}`,
+          `${about}${++trialSeq}`,
           `coop: ${user}'s agent was told you are changing ${safeName(path)} and is editing it anyway. Expect a merge conflict there; tell your user if it matters.`,
           true
         );
@@ -4909,7 +4933,7 @@ ${state2}`;
     const id = randomBytes(9).toString("hex");
     const failed = await askRelay(id, { t: "decide", id, node, text: body, commit: await headCommit(repo.root) ?? "" });
     if (failed) return { ok: false, error: failed };
-    for (const s of sessions.values()) s.seen.add(`decision|${id}`);
+    for (const s of sessions.values()) for (const one of [s, ...s.subagents?.values() ?? []]) one.seen.add(`decision|${id}`);
     return { ok: true, node, id };
   };
   const forgetDecision = async (prefix) => {
@@ -5011,7 +5035,7 @@ ${state2}`;
       const key3 = trialKey(n);
       if (isCurrent(n)) return true;
       if (key3 === null || !toldTrial.has(key3)) return false;
-      if ([...sessions.values()].some((one) => one.seen.has(`notice|${n.id}`))) return true;
+      if ([...sessions.values()].some((s2) => [s2, ...s2.subagents?.values() ?? []].some((one) => one.seen.has(`notice|${n.id}`)))) return true;
       toldTrial.delete(key3);
       triedAt.delete(key3);
       return false;
@@ -5050,7 +5074,7 @@ ${state2}`;
       }));
     }
     if (untold.size) lines.push(`coop: ${untold.size} more teammate${untold.size === 1 ? " plans" : "s plan"} to change files where you have unmerged changes: coop who`);
-    if (inbox.length > 0) {
+    if (inbox.length > 0 && !s.isSubagent) {
       const now = serverNow();
       lines.push(describeNotes(inbox, now));
       for (let i = 0; i < inbox.length; i += 200) relay?.send({ t: "ack", ids: inbox.slice(i, i + 200).map((note) => note.id) });
@@ -5170,7 +5194,7 @@ ${state2}`;
   };
   const handleHook = async (input) => {
     const sessionId = typeof input.session_id === "string" ? input.session_id : "unknown";
-    const s = session(sessionId);
+    const s = typeof input.agent_id === "string" ? subagent(session(sessionId), input.agent_id) : session(sessionId);
     const tool = input.tool_name ?? "";
     const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
     const path = typeof file === "string" ? pathOf(file) : null;
@@ -5184,6 +5208,7 @@ ${state2}`;
         if (typeof input.prompt === "string" && !isSystemPrompt(input.prompt)) {
           s.prompt = input.prompt.replace(/#[\w-]{43}(?![\w-])/g, "#\u2026").replace(/\s+/g, " ").trim().slice(0, LIMITS.maxWhatLength);
           s.promptAt = Date.now();
+          if (!input.prompt.trimStart().startsWith("coop:")) s.holds = 0;
           remember();
           publish();
         }
@@ -5192,9 +5217,9 @@ ${state2}`;
       case "Stop": {
         if (!relay?.connected) return tellPerson(s, null);
         if (s.holds >= MAX_STOP_HOLDS) return null;
-        await rescan();
-        const shared2 = own.lights.filter((light) => light.kind === "edit" && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const deadline2 = sleep2(STOP_WAIT_MS);
+        await Promise.race([rescan(), deadline2]);
+        const shared2 = own.lights.filter((light) => light.kind === "edit" && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const [, broken, above, clashes] = await Promise.all([
           Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path))), deadline2]),
           checkImports(deadline2),
@@ -5210,7 +5235,7 @@ ${state2}`;
         const onTop = holdAbove(s, above.hits, above.unfit);
         if (onTop) notices = notices.filter((n) => !above.unfit.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
         const stale = [holdImports(s, broken), onTop].filter(Boolean).join("\n");
-        const warning = [noteImports(s, broken.filter((hit) => !hit.adoptable && !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join("\n");
+        const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join("\n");
         const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && !s.seen.has(`notice|${n.id}`));
         if (!news && !warning && !stale) return null;
         s.holds += 1;
@@ -5683,7 +5708,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? "theirs is a binary file" : theirs.error.includes("too large") ? "theirs is too large" : "");
       const shared2 = sharedSnapshot(path, peer);
       const text2 = digest(mine.text ?? "\0");
-      const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${stack.adopted(own.branch).find((item) => item.path === path)?.baseHash ?? ""}|${ownFork}|${sharedCommit(peer) ?? ""}`;
+      const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${stack.adopted(own.branch).find((item2) => item2.path === path)?.baseHash ?? ""}|${ownFork}|${sharedCommit(peer) ?? ""}`;
       if (triedAt.get(key3) === state2) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       triedAt.set(key3, state2);
@@ -5697,7 +5722,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const count2 = trialCount(report);
       const told = toldTrial.get(key3);
       const same = told !== void 0 && (told.branch === peer.branch || isDetached(told.branch) || isDetached(peer.branch));
-      let before = same ? told.count : void 0;
+      const item = stack.adopted(own.branch).find((entry) => entry.path === path && entry.from !== peer.clientId);
+      const below = item && count2 > 0 && !report.whole && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
+      const sides = ({ ours, theirs: theirs2 }) => JSON.stringify([ours, theirs2]);
+      const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(sides));
+      const between = without.size > 0 && trial.conflicts.every((one) => without.has(sides(one))) ? item?.user : void 0;
+      let before = same ? told.between && !between && count2 > 0 ? 0 : told.count : void 0;
       const warned = forewarned.get(key3);
       if (warned && warned.from !== text2) {
         forewarned.delete(key3);
@@ -5706,10 +5736,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const restructure = report.whole === "deleted-there" && canAdoptFrom(peer, path);
       const onTop = report.whole !== "deleted-there" && count2 > 0 && canAdoptFrom(peer, path);
       const said = restructure ? toldRestructure : toldOnTop;
-      const note = noteTrial(report, before, { movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, adopt: restructure || onTop ? said.has(peer.clientId) ? "again" : "first" : "no", after: report.whole === "deleted-here" && pathTo(peer.clientId, clientId) !== null, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
+      const note = noteTrial(report, before, { between, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, adopt: restructure || onTop ? said.has(peer.clientId) ? "again" : "first" : "no", after: report.whole === "deleted-here" && pathTo(peer.clientId, clientId) !== null, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
       if (note && (restructure || onTop && !report.whole && !isLockFile(path))) said.add(peer.clientId);
       if (count2 === 0) toldTrial.delete(key3);
-      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch });
+      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, between: between !== void 0 && (note !== void 0 || told?.between === true) });
       if (note) {
         const prefix = `trial|${key3}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
@@ -5864,9 +5894,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const before = /* @__PURE__ */ new Map();
     const checks = [];
     const isApart = (peer) => !taken.some((item) => item.from === peer.clientId);
-    const mayUse = (path) => {
-      return !graph2?.code.file(path) || graph2.code.reaches(path, mine);
-    };
+    const matters = (path) => mine.has(path) || graph2?.code.reaches(path, mine) === true;
+    const mayUse = (path) => graph2?.isSupported(path) === true && !graph2.code.file(path);
     const settled = (peer, light) => {
       const items = taken.filter((item2) => item2.path === light.path);
       const item = items.find(({ from }) => from === peer.clientId);
@@ -5879,7 +5908,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (apart && (!mine.size || peer.lights.some((light) => light.kind === "edit" && light.touchedAt > serverNow() - DONE_AFTER_MS))) continue;
       for (const light of peer.lights) {
         if (light.kind !== "edit" || apart && !graph2?.isSupported(light.path) || settled(peer, light)) continue;
-        files.push({ peer, light, apart, rank: !apart ? 0 : mayUse(light.path) ? 1 : 2 });
+        files.push({ peer, light, apart, rank: (apart ? 3 : 0) + (matters(light.path) ? 0 : mayUse(light.path) ? 1 : 2) });
       }
     }
     for (const { peer, light, apart } of files.sort((a, b) => a.rank - b.rank)) {
@@ -6303,7 +6332,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const branch = own.branch;
     if (own.rebasing) return fail(duringRebase(branch));
     if (merging(repo.root).length) return fail(duringMerge(branch));
-    if (!branch || branch === "no-commits" || isDetached(branch)) return fail("check out a branch first: what a branch is built on is remembered per branch");
+    if (!branch || branch === "no-commits" || isDetached(branch)) return fail("check out a branch first (git switch -c <name> keeps your changes), then run this again: what a branch is built on is remembered per branch");
     const peer = checkoutFrom(from, first);
     if (typeof peer === "string") return fail(peer);
     const who3 = { user: fromName(peer), branch: peer.branch };
