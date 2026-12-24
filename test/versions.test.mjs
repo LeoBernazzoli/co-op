@@ -71,3 +71,36 @@ for (const older of ['alice', 'bob']) {
     await git(alice.clone, 'merge-base', '--is-ancestor', 'origin/main', 'HEAD');
   });
 }
+
+test('a command of 1.4.1 on the daemon of this build: coop restack changes nothing and says why, and so does merge-check when it did not run', async (t) => {
+  const world = await makeWorld({ [FILE]: ORIGINAL }, ['alice', 'bob']);
+  const relay = await startRelay(world.dir, 'versions-token');
+  const [alice, bob] = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'versions-token', { COOP_SHARE_CODE: 'true' }));
+  const older = developer('alice', alice.clone, relay, 'versions-token', { COOP_SHARE_CODE: 'true' }, published(world.dir));
+  t.after(async () => {
+    for (const dev of [alice, bob]) await dev.stop();
+    await relay.stop();
+    world.cleanup();
+  });
+  for (const dev of [alice, bob]) await dev.hook('SessionStart');
+  writeFileSync(join(bob.clone, FILE), BOB);
+  await bob.who();
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 1, { what: "bob's change" });
+  assert.equal((await alice.coop('adopt', '--all', '--from', 'bob')).code, 0);
+  for (const dev of [alice, bob]) await git(dev.clone, 'commit', '-qam', dev.name);
+  await git(bob.clone, 'push', '-q', 'origin', 'HEAD:main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  const { build } = await alice.who();
+  const before = await git(alice.clone, 'rev-parse', 'HEAD');
+
+  const refused = await older.coop('restack');
+  assert.equal(refused.code, 1, refused.stdout);
+  assert.match(refused.stderr, /this session's co-op is older than the background process: start a new session of your agent, then run coop restack\.\n$/);
+  assert.equal(await git(alice.clone, 'rev-parse', 'HEAD'), before);
+  assert.match((await older.coop('merge-check', '--from', 'carol')).stdout, /nothing to try: nobody called carol/);
+  assert.equal((await alice.coop('restack')).code, 0);
+  await relay.stop();
+  await waitFor(async () => !(await alice.who()).connected, { what: 'the relay to be gone' });
+  assert.match((await older.coop('merge-check')).stdout, /nothing to try: not connected to the relay/);
+  assert.equal((await alice.who()).build, build, 'the same daemon answered');
+});

@@ -147,7 +147,7 @@ A team does not have to update on one day.
 - **Any 1.3 or later and any 2.x work together**, plugins and relay, in any mix. What only the newer one knows is left out: 1.3 does not take the relay's address from an invite, so set `server_url` as well, or update. In 2.x two things never change: the protocol number, without which a relay refuses a checkout, and how a board gets its name from the repository's address, without which two people sit on two boards.
 - **1.2 and earlier may be on another board.** 1.3 changed that name for addresses with capital letters, ssh aliases, and Azure DevOps or Bitbucket Server. [Forks](#working-from-forks) that the project lists are on its board from 1.4.1 on.
 - **Update the relay first**, then people in any order. An older relay leaves out what it does not know, for everyone; `coop status` then has an `update:` line.
-- **On one machine, update every agent together and restart them**: the agents in one checkout share its background process.
+- **On one machine, update every agent together and restart them**: the agents in one checkout share its background process. In a session still open on 1.4.1 or older, `coop restack` changes nothing and says to start a new one.
 
 ### Working from forks
 

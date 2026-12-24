@@ -821,7 +821,7 @@ async function stackShow(args: string[]): Promise<void> {
 
 async function restack(args: string[]): Promise<void> {
   const { flags, rest } = parseArgs(args, ['--onto'], ['--landed', '--json']);
-  const r = await request<RestackResult>(await daemonHere(), 'POST', '/restack', { onto: flags.get('--onto') ?? '', landed: flags.has('--landed'), whose: flags.has('--landed') ? (rest[0] ?? '') : '' }, 600_000);
+  const r = await request<RestackResult>(await daemonHere(), 'POST', '/restack', { onto: flags.get('--onto') ?? '', landed: flags.has('--landed'), whose: flags.has('--landed') ? (rest[0] ?? '') : '', joins: true }, 600_000);
   if (flags.has('--json')) {
     console.log(JSON.stringify(r));
     if (!r.ok) process.exitCode = 1;

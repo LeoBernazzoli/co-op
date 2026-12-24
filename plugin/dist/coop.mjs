@@ -574,8 +574,11 @@ ${listed}`;
 }
 var baseCommit = async (root) => (await trunkOf(root))?.base ?? null;
 var mainRef = async (root) => (await trunkOf(root))?.ref ?? null;
-async function changedFiles(root, base) {
-  const list = (...count2) => tryGit(root, ["diff", "--raw", "--no-abbrev", ...count2, "--no-renames", "-z", base, "--"]);
+var MAX_PATHS_LENGTH = 24e3;
+async function changedFiles(root, base, among = []) {
+  const names = among.join(" ");
+  const paths = names.length > MAX_PATHS_LENGTH || names.includes("\uFFFD") || names !== names.normalize("NFC") ? [] : among;
+  const list = (...count2) => tryGit(root, ["--literal-pathspecs", "diff", "--raw", "--no-abbrev", ...count2, "--no-renames", "-z", base, "--", ...paths]);
   const counts = await list("--numstat");
   const out = counts ?? await list();
   if (out === null) return null;
@@ -1153,7 +1156,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+05665f51ec" : "dev";
+var BUILD = true ? "1.4.1+16dec199e5" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4688,8 +4691,9 @@ ${trunk?.tip}
 ${state2}`;
       const known = diffed?.key === key3 ? diffed : null;
       const moved = trunk?.tip && trunk.tip !== fork ? trunk.tip : null;
-      const [tracked, unlanded] = known || !base ? [{ files: [], gone: [] }, null] : await Promise.all([changedFiles(repo.root, base), moved && changedFiles(repo.root, moved)]);
+      const tracked = known || !base ? { files: [], gone: [] } : await changedFiles(repo.root, base);
       if (base && !known && !tracked) throw new Error("git diff failed");
+      const unlanded = moved && tracked?.files.length ? await changedFiles(repo.root, moved, tracked.files) : null;
       const taken2 = stack.adopted(branch);
       const mine = unlanded && /* @__PURE__ */ new Set([...unlanded.files, ...untracked, ...taken2.map((item) => item.path)]);
       let files = known?.files ?? [.../* @__PURE__ */ new Set([...tracked?.files ?? [], ...untracked.sort()])].filter((path) => !mine || mine.has(path));
@@ -4918,8 +4922,17 @@ ${state2}`;
     }
     return null;
   };
+  let startedOn = "";
+  let startedAt = null;
+  const takenAt = (path) => {
+    const taken2 = stack.adopted(own.branch || startedOn).filter((item) => item.path === path);
+    if (own.branch || !taken2.length) return taken2;
+    const disk = readOwn(path);
+    const now = "text" in disk && disk.text !== null ? textHash(disk.text) : null;
+    return taken2.filter((item) => item.fork === startedAt && [item, ...item.before].every(({ was }) => was !== now));
+  };
   const within = (path) => {
-    const [item, ...beside] = stack.adopted(own.branch).filter((entry) => entry.path === path);
+    const [item, ...beside] = takenAt(path);
     if (!item) return [];
     const found = [{ clientId: item.from, hash: item.hash }];
     for (const hash of [...item.under].reverse()) {
@@ -5849,7 +5862,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const sidesOf = async (path, theirs, peer, start = startOf(path)) => {
     const base = await sharedBase(path, theirs, peer, start);
     const text2 = theirs.status === "deleted" ? null : theirs.text;
-    const item = stack.adopted(own.branch).find((entry) => entry.path === path);
+    const [item] = takenAt(path);
     const below = item && item.hash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
     if (below === null || base === null || text2 === null || base === below || text2 === base || sharedSnapshot(path, peer) !== void 0) return { base, theirs: text2 };
     const both = await mergeFile(below, base, text2);
@@ -5882,7 +5895,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? "theirs is a binary file" : theirs.error.includes("too large") ? "theirs is too large" : "");
       const shared2 = sharedSnapshot(path, peer);
       const text2 = digest(mine.text ?? "\0");
-      const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${stack.adopted(own.branch).find((item2) => item2.path === path)?.baseHash ?? ""}|${ownFork}|${sharedCommit(peer) ?? ""}`;
+      const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${takenAt(path)[0]?.baseHash ?? ""}|${ownFork}|${sharedCommit(peer) ?? ""}`;
       if (triedAt.get(key3) === state2) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       triedAt.set(key3, state2);
@@ -5896,7 +5909,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const count2 = trialCount(report);
       const told = toldTrial.get(key3);
       const same = told !== void 0 && (told.branch === peer.branch || isDetached(told.branch) || isDetached(peer.branch));
-      const item = stack.adopted(own.branch).find((entry) => entry.path === path && entry.from !== peer.clientId);
+      const item = takenAt(path).find((entry) => entry.from !== peer.clientId);
       const below = item && count2 > 0 && !report.whole && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
       const sides = ({ ours, theirs: theirs2 }) => JSON.stringify([ours, theirs2]);
       const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(sides));
@@ -6194,7 +6207,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const names = graph2.adds(path, text2);
       const asked2 = near.filter(({ light }) => !light.symbols || light.symbols.length >= LIMITS.maxSymbols || names.some((name) => light.symbols?.includes(name))).slice(0, MAX_IMPORT_SOURCES);
       if (!names.length || !asked2.length) return [];
-      const item = stack.adopted(own.branch).find((entry) => entry.path === path);
+      const [item] = takenAt(path);
       const before = item ? stack.snapshot(item.hash) ?? null : (await startOf(path)()).text;
       const had = before === null ? [] : graph2.adds(path, before);
       const fresh = names.filter((name) => !had.includes(name));
@@ -6202,7 +6215,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
         asked2.map(async ({ peer, light }) => {
           const theirs = await theirVersion(peer, light);
           if (!fresh.length || !theirs.ok || theirs.truncated || theirs.status === "deleted") return [];
-          return clashIn(path, light.path, peer, graph2.sameInPackage(path, text2, fresh, light.path, theirs.text, await sharedBase(light.path, theirs, peer)));
+          const both = graph2.sameInPackage(path, text2, fresh, light.path, theirs.text, await sharedBase(light.path, theirs, peer));
+          if (!both.length) return [];
+          const shared2 = sharedSnapshot(path, peer);
+          const commit = shared2 === void 0 ? sharedCommit(peer) : void 0;
+          const common = commit ? await checkedOutAt(repo.root, commit, path) : shared2;
+          const moved = common ? graph2.declares(path, common) : [];
+          const there = both.some((name) => moved.includes(name)) ? peer.lights.find((other) => other.kind === "edit" && other.path === path) : void 0;
+          const version2 = there && await theirVersion(peer, there);
+          const merged = version2?.ok ? (await tryMerge(path, text2, version2, peer)).merged : void 0;
+          const still = merged ? graph2.declares(path, merged) : [];
+          return clashIn(path, light.path, peer, both.filter((name) => !moved.includes(name) || still.includes(name)));
         })
       );
       return found.flat();
@@ -6294,10 +6317,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
   };
   const mergeCheck2 = async (only, from) => {
-    if (!relay?.connected) return { error: "not connected to the relay", files: [] };
+    const failed = (error) => ({ error, note: error, files: [] });
+    if (!relay?.connected) return failed("not connected to the relay");
     await rescan();
     const ids = new Set(called(from).map((peer) => peer.clientId));
-    if (from && !ids.size) return { error: nobodyCalled(from), files: [] };
+    if (from && !ids.size) return failed(nobodyCalled(from));
     const wanted = only.trim().replace(/^\.\//, "");
     const paths = own.lights.filter((light) => light.kind === "edit" && (!wanted || light.path === wanted)).map((light) => light.path);
     const files = [];
@@ -7319,7 +7343,9 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
   const joinBoard = () => {
     if (key2 || !config) return joining ?? Promise.resolve();
     joining ??= (async () => {
+      void baseCommit(repo.root).then((fork) => startedAt = fork);
       const [name, branch] = await Promise.all([repoKey(repo.root), branchNow(repo.root)]);
+      startedOn = branch;
       key2 = name;
       joined = true;
       if (!config.server || config.serverProblem || !key2) return;
@@ -7405,7 +7431,9 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
           reply(res, body.drop === true ? await dropAdopted(paths, body.all === true) : await adopt2(paths, whose(body.from), body.deps !== false, body.all === true));
         } else if (route === "POST /restack") {
           const body = JSON.parse(await readBody(req));
-          reply(res, await restack2(typeof body.onto === "string" ? body.onto.trim().slice(0, 200) : "", body.landed === true, person(body.whose)));
+          const error = "this session's co-op is older than the background process: start a new session of your agent, then run coop restack";
+          if (body.joins !== true) reply(res, { ok: false, error, status: "refused", files: [], conflicts: [] });
+          else reply(res, await restack2(typeof body.onto === "string" ? body.onto.trim().slice(0, 200) : "", body.landed === true, person(body.whose)));
         } else if (route === "GET /diff") {
           reply(res, await ownDiff(url.searchParams.get("stat") === "1"));
         } else if (route === "GET /stack") {
@@ -8492,7 +8520,7 @@ async function stackShow(args) {
 }
 async function restack(args) {
   const { flags, rest } = parseArgs(args, ["--onto"], ["--landed", "--json"]);
-  const r = await request(await daemonHere(), "POST", "/restack", { onto: flags.get("--onto") ?? "", landed: flags.has("--landed"), whose: flags.has("--landed") ? rest[0] ?? "" : "" }, 6e5);
+  const r = await request(await daemonHere(), "POST", "/restack", { onto: flags.get("--onto") ?? "", landed: flags.has("--landed"), whose: flags.has("--landed") ? rest[0] ?? "" : "", joins: true }, 6e5);
   if (flags.has("--json")) {
     console.log(JSON.stringify(r));
     if (!r.ok) process.exitCode = 1;

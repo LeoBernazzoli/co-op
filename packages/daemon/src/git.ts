@@ -475,12 +475,19 @@ export const baseCommit = async (root: string): Promise<string | null> => (await
 /** The main branch, or the develop this checkout forked from, as last seen on the remote; else the local one. */
 export const mainRef = async (root: string): Promise<string | null> => (await trunkOf(root))?.ref ?? null;
 
+/** How long the paths on one command line may be together: Windows takes 32,767 characters for all of it. */
+const MAX_PATHS_LENGTH = 24_000;
+
 /**
  * Every tracked path that differs from `base` in the working tree, committed or not; null when git cannot tell.
  * `gone`: those of them that git has as deleted, even where a file it ignores is still on disk.
+ * `among`: git looks at these files only, if a command line can hold them.
  */
-export async function changedFiles(root: string, base: string): Promise<{ files: string[]; gone: string[] } | null> {
-  const list = (...count: string[]) => tryGit(root, ['diff', '--raw', '--no-abbrev', ...count, '--no-renames', '-z', base, '--']);
+export async function changedFiles(root: string, base: string, among: string[] = []): Promise<{ files: string[]; gone: string[] } | null> {
+  const names = among.join(' ');
+  // Not a name that git would not know again: one that is not UTF-8, or that git on macOS composes when it is an argument.
+  const paths = names.length > MAX_PATHS_LENGTH || names.includes('\uFFFD') || names !== names.normalize('NFC') ? [] : among;
+  const list = (...count: string[]) => tryGit(root, ['--literal-pathspecs', 'diff', '--raw', '--no-abbrev', ...count, '--no-renames', '-z', base, '--', ...paths]);
   const counts = await list('--numstat');
   // One file that git cannot read (no permission, a filter that is not installed) fails the count of all: listed without it.
   const out = counts ?? (await list());
