@@ -73,6 +73,8 @@ export class CodeGraph {
   }
 
   setAliases(aliases: Aliases): void {
+    // Set again at every sync: every edge would be recomputed at the next edit.
+    if (JSON.stringify(aliases) === JSON.stringify(this.aliases)) return;
     this.aliases = aliases;
     this.stale = true;
   }
@@ -318,7 +320,7 @@ export class CodeGraph {
 
   /** Resolve an import even when the importing file has not been written yet. */
   resolve(from: string, specifier: string, among: ReadonlySet<string> = this.universe): string | null {
-    return resolveAmong(from, specifier, among, this.aliases);
+    return resolveAmong(from, specifier, among, this.aliases, this.universe);
   }
 
   /** C#: what the `global using`s of its project add to a file. shortcut: those of the files in the folders above it, read the project file when that misses some. */

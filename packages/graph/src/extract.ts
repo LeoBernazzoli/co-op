@@ -62,6 +62,10 @@ function wasm(file: string, pkg: string): string {
   return existsSync(bundled) ? bundled : createRequire(import.meta.url).resolve(`${pkg}/${file}`);
 }
 
+/** `new(3)`, a value given to `new` as from Go 1.26, which the grammar takes for an error. Not `new(T)`, nor a function or a method called `new`. */
+const GO_NEW_VALUE =
+  /(?<!\.|func |\) )\bnew\((?!\s*(?:(?:\*|\[\w*\]|map\[[\w.*]+\]|(?:<-)?chan(?:<-)? )*[\p{L}_]\w*(?:\.\w+)?(?:\[[\p{L}_*[][^{()"]*\])?|\w+ [\w.[\]]+|(?:struct|interface) ?\{[^}]*\})\s*\))/gu;
+
 let loading: Promise<Extractor> | null = null;
 const parsers = new Map<Grammar, Parser>();
 
@@ -85,7 +89,15 @@ export function loadExtractor(): Promise<Extractor> {
     await Parser.init({ locateFile: () => wasm('web-tree-sitter.wasm', 'web-tree-sitter') });
     return (path, source, check) => {
       const grammar = grammarOf(path);
-      const tree = grammar ? parsers.get(grammar)?.parse(source) : null;
+      let tree = grammar ? parsers.get(grammar)?.parse(source) : null;
+      if (grammar === 'go' && tree?.rootNode.hasError) {
+        // `len` takes any value, is as long, and is no name of the package either.
+        const readable = source.replace(GO_NEW_VALUE, 'len(');
+        if (readable !== source) {
+          tree.delete();
+          tree = parsers.get(grammar)?.parse(readable);
+        }
+      }
       if (!tree) return null;
       try {
         // A half-written declaration is not evidence that an export is gone.
@@ -390,13 +402,14 @@ function extract(root: Node, check?: Check): FileInfo {
 /** Statements whose blocks still run at module level: what they import and define is the module's. */
 const PYTHON_BLOCKS = new Set(['if_statement', 'elif_clause', 'else_clause', 'try_statement', 'except_clause', 'finally_clause', 'with_statement', 'for_statement', 'while_statement', 'block']);
 
+/** The plain names of a target: `a`, `a, (b, *c)`, not `a.b` nor `a[0]`. */
+const targetNames = (target: Node | null): string[] =>
+  target?.type === 'identifier' ? [target.text] : target && /_pattern$|^(pattern_list|tuple|list|as_pattern_target)$/.test(target.type) ? named(target).flatMap(targetNames) : [];
+
 /** The plain names an assignment binds: `A = B = 1`, `a, b = 1, 2`, `x: int`. */
 function pythonTargets(assignment: Node): string[] {
   const names: string[] = [];
-  for (let node: Node | null = assignment; node?.type === 'assignment'; node = node.childForFieldName('right')) {
-    const left = node.childForFieldName('left');
-    for (const target of left?.type === 'identifier' ? [left] : left ? named(left) : []) if (target.type === 'identifier') names.push(target.text);
-  }
+  for (let node: Node | null = assignment; node?.type === 'assignment'; node = node.childForFieldName('right')) names.push(...targetNames(node.childForFieldName('left')));
   return names;
 }
 
@@ -412,6 +425,8 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
   }
   // A name bound twice is one or the other: what is known of it no longer holds.
   const bind = (name: string, fields: Set<string> | null = null, signature: Signature | null = null): void => {
+    // A module with `__getattr__` can supply any name.
+    if (name === '__getattr__') name = '*';
     const again = info.namedExports?.has(name);
     info.namedExports?.set(name, again ? null : fields);
     info.signatures?.delete(name);
@@ -449,14 +464,18 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
         const kind = node.type === 'class_definition' ? 'class' : owner ? 'method' : 'function';
         if (top) add(info, owner ? `${owner}.${name}` : name, kind, statement, true, statement, name);
         if (owner) continue;
-        // A module with `__getattr__` can supply any name.
         const decorators = named(statement).filter((child) => child.type === 'decorator');
-        if (name === '__getattr__') bind('*');
-        else if (!top || !check) bind(name);
+        if (!top || !check) bind(name);
         else if (kind === 'class') bind(name, pythonFields(node, decorators));
         else bind(name, null, decorators.length ? null : pythonSignature(node));
         const body = node.childForFieldName('body');
         if (top && kind === 'class' && body) visit(body, name, true);
+      } else if (node.type === 'type_alias_statement') {
+        // `type Rows[T] = list[T]`
+        const name = node.childForFieldName('left')?.descendantsOfType('identifier')[0]?.text;
+        if (!name) continue;
+        if (top) add(info, owner ? `${owner}.${name}` : name, owner ? 'field' : 'type', statement, true, node, name);
+        if (!owner) bind(name);
       } else if (node.type === 'expression_statement') {
         for (const assignment of named(node)) {
           for (const name of pythonTargets(assignment)) {
@@ -472,6 +491,12 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
     }
   };
   visit(root, null, true);
+  // What a loop, a `with ... as` and a `:=` bind outside every function and class.
+  for (const node of check === 'exports' ? root.descendantsOfType(['for_statement', 'as_pattern_target', 'named_expression']) : []) {
+    let around = node?.parent;
+    while (around && !/^(function|class)_definition$/.test(around.type)) around = around.parent;
+    if (node && !around) targetNames(node.childForFieldName('left') ?? node.childForFieldName('name') ?? node).forEach((name) => bind(name));
+  }
   if (check === 'imports') {
     info.modules = [];
     for (const node of root.descendantsOfType(['import_statement', 'import_from_statement'])) {

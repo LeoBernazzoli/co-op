@@ -12,6 +12,8 @@ export interface Aliases {
   paths: { prefix: string; suffix: string; targets: string[]; exact?: boolean }[];
   /** Per-package configs, `[folder, its aliases]`, deepest folder first: a file takes those of the nearest folder above it. */
   nested?: [string, Aliases][];
+  /** The packages of this repository by the name in their package.json, each with what it leads to: after a file's own `paths` and `baseUrl`. */
+  packages?: Record<string, Aliases['paths']>;
   /** Go: every folder with a go.mod, deepest first. */
   modules?: GoModule[];
   /** Rust: the name of every library crate, and the file it starts from. */
@@ -98,8 +100,11 @@ export function pythonModule(name: string): string {
   return (dots.length > 1 ? '../'.repeat(dots.length - 1) : dots && './') + rest.replaceAll('.', '/');
 }
 
-/** The file among `candidates` that `specifier`, written in `from`, names; null when it names none of them. In Go it names a folder: see `goPackage`. */
-export function resolveAmong(from: string, specifier: string, candidates: ReadonlySet<string>, aliases: Aliases): string | null {
+/**
+ * The file among `candidates` that `specifier`, written in `from`, names; null when it names none of them. In Go it names
+ * a folder: see `goPackage`. `known`: where Python's `__init__.py` files are looked for, when `candidates` is only a part.
+ */
+export function resolveAmong(from: string, specifier: string, candidates: ReadonlySet<string>, aliases: Aliases, known = candidates): string | null {
   if (from.endsWith('.go')) return goPackage(from, specifier, aliases.modules);
   if (from.endsWith('.rs')) return rustModule(from, specifier, candidates, aliases.crates);
   if (byNamespace(from)) return null;
@@ -108,17 +113,27 @@ export function resolveAmong(from: string, specifier: string, candidates: Readon
   if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
     bases.push(posix.join(posix.dirname(from), specifier));
   } else if (python) {
-    // From the repository root, a `src/` layout, or next to a script run from its own folder.
-    bases.push(specifier, `src/${specifier}`, posix.join(posix.dirname(from), specifier));
+    // From the folders above the file, the nearest first, and the `src/` of each. What is in a package is never imported by its bare name.
+    const own = posix.dirname(from);
+    const dirs = ['.'];
+    for (let dir = own; dir !== '.'; dir = posix.dirname(dir)) if (!known.has(`${dir}/__init__.py`)) dirs.splice(-1, 0, dir);
+    // The file's own folder counts for a script run from it: last.
+    if (dirs[0] === own) dirs.push(dirs.shift() as string);
+    bases.push(...dirs.flatMap((dir) => [posix.join(dir, specifier), posix.join(dir, 'src', specifier)]));
   } else {
-    aliases = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
-    for (const alias of aliases.paths) {
-      if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
-      if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
-      const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
-      for (const target of alias.targets) bases.push(posix.normalize(target.replace('*', star)));
-    }
-    if (aliases.baseUrl !== null) bases.push(posix.join(aliases.baseUrl, specifier));
+    const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
+    const follow = (among: Aliases['paths']): void => {
+      for (const alias of among) {
+        if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
+        if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
+        const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
+        for (const target of alias.targets) bases.push(posix.normalize(target.replace('*', star)));
+      }
+    };
+    follow(paths);
+    if (baseUrl !== null) bases.push(posix.join(baseUrl, specifier));
+    const name = /^(@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? '';
+    if (aliases.packages && Object.hasOwn(aliases.packages, name)) follow(aliases.packages[name] as Aliases['paths']);
   }
   for (const base of bases) {
     const clean = posix.normalize(base).replace(/^\.\//, '').replace(/\/$/, '');

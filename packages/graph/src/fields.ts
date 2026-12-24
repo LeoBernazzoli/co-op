@@ -89,11 +89,13 @@ function requiredFields(body: Node | undefined): Set<string> | null {
 
 /**
  * What each top-level function asks of its callers (#85), and each type of its values (#202). `shapes` is `declaredFields(root)`.
+ * What a function with overloads, or a constant with a type (`const parse: Parse = ...`), asks is written there and not in its own parameters.
  * shortcut: overloads, `React.FC<Props>`, `memo()` and `forwardRef()` are not read; add them if such a component is missed.
  */
 export function signatures(root: Node, shapes: Map<string, Set<string> | null>): Map<string, Signature> {
   const bodies = new Map<string, Node>();
   const functions: [string, Node][] = [];
+  const overloaded = new Set<string>();
   for (const statement of root.namedChildren) {
     const node = statement?.type === 'export_statement' ? statement.childForFieldName('declaration') : statement;
     if (!node) continue;
@@ -101,18 +103,21 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
     if (node.type === 'interface_declaration' || node.type === 'type_alias_declaration') {
       const body = node.childForFieldName('body') ?? node.childForFieldName('value');
       if (name && body && shapes.get(name)) bodies.set(name, body);
+    } else if (node.type === 'function_signature') {
+      if (name) overloaded.add(name);
     } else if (node.type === 'function_declaration') {
       if (name) functions.push([name, node]);
     } else if (node.type === 'lexical_declaration') {
       for (const declarator of node.namedChildren) {
         const id = declarator?.childForFieldName('name');
         const value = declarator?.childForFieldName('value');
-        if (id?.type === 'identifier' && (value?.type === 'arrow_function' || value?.type === 'function_expression')) functions.push([id.text, value]);
+        if (id?.type === 'identifier' && !declarator?.childForFieldName('type') && (value?.type === 'arrow_function' || value?.type === 'function_expression')) functions.push([id.text, value]);
       }
     }
   }
   const found = new Map<string, Signature>();
   for (const [name, fn] of functions) {
+    if (overloaded.has(name)) continue;
     const list = fn.childForFieldName('parameters')?.namedChildren.filter((child): child is Node => child !== null && child.type !== 'comment');
     if (!list) continue;
     const params: string[] = [];
@@ -196,7 +201,7 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
   const returns: (Binding | null)[] = [];
   const cursor = root.walk();
   let depth = 0;
-  const scoped = new Set(['program', 'statement_block', 'function_declaration', 'function_expression', 'arrow_function', 'method_definition', 'for_in_statement']);
+  const scoped = new Set(['program', 'statement_block', 'function_declaration', 'function_expression', 'arrow_function', 'method_definition', 'for_in_statement', 'function_type', 'constructor_type', 'function_signature', 'method_signature', 'abstract_method_signature', 'call_signature', 'construct_signature']);
   walk: for (;;) {
     const kind = cursor.nodeType;
     if (scoped.has(kind)) {

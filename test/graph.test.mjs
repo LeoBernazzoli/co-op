@@ -8,7 +8,7 @@ import { loadAliases } from '../packages/daemon/src/codegraph.ts';
 import { parseHunks } from '../packages/daemon/src/git.ts';
 import { ACTIVE_WINDOW_MS, gateEdit, hitsOn, newSessionState, noteDecisions, noteNear, sameSpot } from '../packages/daemon/src/policy.ts';
 import { CodeGraph, TOP_LEVEL, isSupported, loadExtractor, loadGrammars, outermost, symbolsAt } from '../packages/graph/src/index.ts';
-import { goPackage } from '../packages/graph/src/resolve.ts';
+import { goPackage, resolveAmong } from '../packages/graph/src/resolve.ts';
 import { sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -113,6 +113,20 @@ test('re-reading one file updates its edges without touching the others', () => 
   assert.deepEqual(local.usedBy('src/Button.tsx#Btn'), []);
   local.set('src/Button.tsx', extract('src/Button.tsx', FILES['src/Button.tsx']));
   assert.deepEqual(local.usedBy('src/Button.tsx#Button'), ['src/Toolbar.tsx#Toolbar']);
+});
+
+test('the same aliases again leave the edges as they are, others do not (#217)', () => {
+  const code = new CodeGraph();
+  const files = { 'a.ts': "import { b } from '@/b';\nexport const a = b;\n", 'src/b.ts': 'export const b = 1;\n', 'lib/b.ts': 'export const b = 2;\n' };
+  const to = (folder) => ({ baseUrl: null, paths: [{ prefix: '@/', suffix: '', targets: [`${folder}/*`] }] });
+  code.setUniverse(Object.keys(files));
+  code.setAliases(to('src'));
+  for (const [path, source] of Object.entries(files)) code.set(path, extract(path, source));
+  assert.deepEqual(code.uses('a.ts#a'), ['src/b.ts#b']);
+  code.setAliases(to('src'));
+  assert.equal(code.stale, false);
+  code.setAliases(to('lib'));
+  assert.deepEqual(code.uses('a.ts#a'), ['lib/b.ts#b']);
 });
 
 test('hunk headers give the changed lines on both sides', () => {
@@ -287,6 +301,15 @@ test('import checks tie fields to their typed receiver and keep private analysis
   assert.equal(extract('new.ts', text + 'const x =', 'imports'), null);
 });
 
+test('a parameter named in a type is no value of the code around it (#217)', () => {
+  const fields = (code) => extract('Row.tsx', `import type { Doc } from './doc';\n${code}`, 'imports').imports[0].fields;
+  for (const type of ['interface P { on: (item: Doc) => void }', 'type P = new (item: Doc) => void;', 'interface P { on(item: Doc): void }', 'interface P { (item: Doc): void }', 'interface P { new (item: Doc): P }', 'declare function p(item: Doc): void;', 'abstract class P { abstract on(item: Doc): void }']) {
+    assert.equal(fields(`${type}\nfunction Row({ item }: Props) { return item.kind; }\n`), undefined, type);
+  }
+  assert.deepEqual(fields('interface P { on: (item: Doc) => void }\nconst kind = (d: Doc) => d.kind;\n'), ['kind']);
+  assert.deepEqual(fields('const row = (item: Doc, on: (item: string) => void) => item.kind;\n'), ['kind'], 'nor does it hide the one around it');
+});
+
 test('what a function requires of its callers, and what each use of an import gives (#85)', () => {
   const api = extract('Toolbar.tsx', `export interface Props { title: string; count?: number; onExport: () => void }
     export function Toolbar({ title }: Props) { return <b>{title}</b>; }
@@ -299,6 +322,15 @@ test('what a function requires of its callers, and what each use of an import gi
   assert.deepEqual(api.get('Row'), { params: ['argument 1', 'key'], props: new Set(['title']) });
   assert.deepEqual(api.get('Loose'), { params: ['props'], props: null });
   assert(!api.has('hidden') && !api.has('Wrapped') && api.get('Props').shape && !api.get('Props').props);
+  // The type of the constant, or the overloads, say what a call has to give (#217).
+  const typed = extract('parse.ts', `type Parse = (source: string, name?: string) => string[];
+    export const parse: Parse = (source, name) => [];
+    export function split(a: string): string[];
+    export function split(a: string, by?: string): string[];
+    export function split(a: string, by: string) { return []; }
+    export const plain = (source: string, name: string) => [];
+  `, 'exports').signatures;
+  assert.deepEqual([...typed.keys()], ['plain']);
   const uses = extract('use.tsx', `import { Toolbar, format, Other } from './Toolbar';
     const a = <Toolbar title="a" onExport={go} />;
     const b = <Toolbar><i /></Toolbar>;
@@ -489,6 +521,38 @@ test('Python: declarations with their decorators and members, imports within the
   assert.deepEqual(extract('m.py', 'if T:\n    from .a import f as g\ndef h(): pass\n', 'imports'), { symbols: [], imports: [{ local: 'g', imported: 'f', from: './a' }], reexports: [{ exported: 'g', imported: 'f', from: './a' }], defaultExport: null, exportAliases: {}, modules: [{ from: './a', names: ['f'] }] });
 });
 
+test('Python: an absolute import is looked for from the folders above its package, never in the package (#217)', () => {
+  const resolve = (from, specifier, ...files) => resolveAmong(from, specifier, new Set(files), { baseUrl: null, paths: [] });
+  const backend = ['backend/shop/__init__.py', 'backend/shop/models.py', 'backend/orders/__init__.py'];
+  assert.equal(resolve('backend/orders/views.py', 'shop/models', ...backend), 'backend/shop/models.py');
+  assert.equal(resolve('backend/orders/views.py', 'shop/models', ...backend, 'shop/models.py'), 'backend/shop/models.py', 'the nearest one');
+  assert.equal(resolve('orders/views.py', 'shop/models', ...backend, 'shop/models.py'), 'shop/models.py');
+  assert.equal(resolve('orders/views.py', 'shop/models', ...backend), null, 'not in a folder beside it');
+  assert.equal(resolve('backend/tests/unit/test_a.py', 'shop/models', 'backend/src/shop/models.py'), 'backend/src/shop/models.py');
+  assert.equal(resolve('tools/run.py', 'config', 'tools/config.py'), 'tools/config.py', 'next to a script');
+  assert.equal(resolve('tools/run.py', 'config', 'tools/config.py', 'config.py'), 'config.py');
+  const lib = ['lib/__init__.py', 'lib/typing.py', 'lib/util/__init__.py', 'lib/util/typing.py', 'lib/bare/a.py'];
+  for (const from of ['lib/a.py', 'lib/util/lang.py', 'lib/bare/a.py']) assert.equal(resolve(from, 'typing', ...lib), null, from);
+  assert.equal(resolve('lib/util/lang.py', './typing', ...lib), 'lib/util/typing.py');
+  assert.equal(resolve('__init__.py', 'typing', '__init__.py', 'typing.py'), 'typing.py');
+  // Asked among a few files only (those that are gone), the packages are those of the whole repository.
+  const code = new CodeGraph();
+  code.setUniverse([...backend, ...lib]);
+  assert.equal(code.resolve('backend/orders/views.py', 'shop/old', new Set(['shop/old.py', 'backend/shop/old.py'])), 'backend/shop/old.py');
+  assert.equal(code.resolve('lib/util/lang.py', 'redis', new Set(['lib/util/redis.py'])), null);
+});
+
+test('Python: every way a module binds a name counts as having it (#217)', () => {
+  const api = (text) => [...extract('m.py', text, 'exports').namedExports.keys()];
+  assert.deepEqual(api('type Config = dict[str, Any]\ntype Rows[T] = list[T]\n'), ['Config', 'Rows']);
+  assert.deepEqual(extract('m.py', 'type Config = dict[str, Item]\nclass K:\n    type Id = int\n').symbols.map((s) => `${s.kind} ${s.name} ${s.refs}`), ['type Config dict,str,Item', 'class K Id,int', 'field K.Id int']);
+  assert.deepEqual(api('a, (b, *c) = x\n[d, e.f, g[0]] = y\n'), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(api('for a, (b, c) in x:\n    d = 1\nwith o() as e, p() as (f, g):\n    pass\nif (h := 1):\n    pass\n'), ['d', 'a', 'b', 'c', 'e', 'f', 'g', 'h'], 'a loop, a with, a :=');
+  assert.deepEqual(api('def f():\n    for a in x:\n        with o() as b: (c := 1)\nclass K:\n    for d in x: pass\n'), ['f', 'K'], 'not those of a function or a class');
+  for (const text of ['__getattr__ = lazy(__name__)\n', '__getattr__, __dir__, __all__ = lazy.attach(__name__)\n', 'from lazy import __getattr__\n', 'def __getattr__(name): pass\n']) assert(api(text).includes('*'), text);
+  assert.equal(extract('m.py', 'def f(a): pass\nwith g() as f: pass\n', 'exports').signatures.has('f'), false, 'bound twice');
+});
+
 test('require() and import() with a literal path are imports; anything else is ignored', () => {
   const files = {
     'lib/a.js': 'exports.f = () => 1;\nfunction g() {}\nmodule.exports.g = g;\n',
@@ -547,7 +611,7 @@ test('tsconfig: a relative extends is followed, the child wins, and a file takes
     writeFileSync(join(root, path), text);
   }
   const aliases = loadAliases(root, Object.keys(configs));
-  assert.deepEqual({ ...aliases, nested: undefined, modules: undefined }, { baseUrl: '.', paths: [{ prefix: '@/', suffix: '', exact: false, targets: ['src/*'] }], nested: undefined, modules: undefined });
+  assert.deepEqual({ ...aliases, nested: undefined, packages: undefined, modules: undefined }, { baseUrl: '.', paths: [{ prefix: '@/', suffix: '', exact: false, targets: ['src/*'] }], nested: undefined, packages: undefined, modules: undefined });
   assert.deepEqual(aliases.nested.map(([dir]) => dir), ['packages/api', 'packages/ui']);
 
   const code = new CodeGraph();
@@ -562,6 +626,63 @@ test('tsconfig: a relative extends is followed, the child wins, and a file takes
   assert.equal(code.resolve('packages/ui/src/Button.tsx', '@/a'), null, 'the root config is not this package\'s');
   assert.equal(code.resolve('packages/api/server.ts', '@/a'), null);
   assert.deepEqual(loadAliases(root), { ...aliases, nested: [] });
+});
+
+test('tsconfig: one that only references others takes the paths of the first beside it that has them (#217)', (t) => {
+  const paths = '"compilerOptions": { "paths": { "@/*": ["./src/*"] } }';
+  const app = { 'web/src/money.ts': '', 'web/tsconfig.node.json': '{}', 'web/tsconfig.app.json': `{ ${paths} }` };
+  const references = '"references": [{ "path": "../lib" }, { "path": "./gone.json" }, { "path": "./tsconfig.node.json" }, { "path": "./tsconfig.app.json" }]';
+  const money = (files) => {
+    const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    return resolveAmong('web/src/a.ts', '@/money', new Set(Object.keys(files)), loadAliases(root, Object.keys(files)));
+  };
+  assert.equal(money({ ...app, 'web/tsconfig.json': `{ "files": [], ${references} }` }), 'web/src/money.ts');
+  assert.equal(money({ ...app, 'web/tsconfig.json': `{ "compilerOptions": { "baseUrl": "." }, ${references} }` }), null, 'its own come first');
+  assert.equal(money({ ...app, 'web/tsconfig.json': '{ "references": [{ "path": "../lib/tsconfig.json" }] }', 'lib/tsconfig.json': `{ ${paths} }` }), null, 'one of another folder is for the files there');
+});
+
+test('an import by the name of a package of the repository leads to its sources (#217)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coop-aliases-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = {
+    'package.json': '{ "name": "acme", "main": "index.js" }',
+    'index.js': '',
+    'packages/ui/package.json': '{ "name": "@acme/ui", "exports": { ".": { "types": "./dist/index.d.ts", "import": "./src/main.ts" }, "./theme": "./src/styles/theme.ts", "./icons/*": "./src/svg/*.tsx" } }',
+    'packages/ui/src/main.ts': '',
+    'packages/ui/src/index.ts': '',
+    'packages/ui/src/button.tsx': '',
+    'packages/ui/src/styles/theme.ts': '',
+    'packages/ui/src/svg/plus.tsx': '',
+    'packages/built/package.json': '{ "name": "built", "main": "dist/index.js", "exports": "./dist/index.js" }',
+    'packages/built/src/index.ts': '',
+    'packages/plain/package.json': '{ "name": "@acme/plain" }',
+    'packages/plain/index.js': '',
+    'packages/odd/package.json': '{ "name": 3, "exports": null }',
+    'packages/broken/package.json': '{{ name }}',
+    'examples/deep/ui/package.json': '{ "name": "@acme/ui" }',
+    'examples/deep/ui/index.ts': '',
+    'apps/web/tsconfig.json': '{ "compilerOptions": { "paths": { "built": ["./src/mine.ts"] } } }',
+    'apps/web/src/mine.ts': '',
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  const aliases = loadAliases(root, Object.keys(files));
+  const resolve = (specifier, from = 'apps/web/src/a.ts') => resolveAmong(from, specifier, new Set(Object.keys(files)), aliases);
+  assert.equal(resolve('@acme/ui'), 'packages/ui/src/main.ts');
+  assert.equal(resolve('@acme/ui/button'), 'packages/ui/src/button.tsx');
+  assert.equal(resolve('@acme/ui/theme'), 'packages/ui/src/styles/theme.ts');
+  assert.equal(resolve('@acme/ui/icons/plus'), 'packages/ui/src/svg/plus.tsx');
+  assert.equal(resolve('@acme/plain'), 'packages/plain/index.js');
+  assert.equal(resolve('built', 'packages/ui/src/main.ts'), 'packages/built/src/index.ts', 'dist is not in git');
+  assert.equal(resolve('built'), 'apps/web/src/mine.ts', 'the paths of a tsconfig come first');
+  for (const other of ['@acme/ui-kit', '@acme', 'acme', 'react', 'constructor', '3']) assert.equal(resolve(other), null, other);
 });
 
 const GO = {
@@ -627,6 +748,19 @@ test('Go: declarations by their type, uses through the package a folder is (#114
   go.set('stock/level.go', extract('stock/level.go', `${GO['stock/level.go']}\nfunc clean(s string) string { return s }\n`));
   assert(go.uses('stock/ledger.go#New').includes('stock/level.go#clean'));
   assert.equal(isSupported('vendor/x/y.go'), false);
+});
+
+test('Go: a value given to new, as from Go 1.26, does not hide the file (#217)', () => {
+  const read = (body, check) => extract('a.go', `package a\n\ntype I interface { new(a int) int }\n\nfunc (t *T) new(a int) *[]int { return new([]int) }\n${body}\n`, check);
+  for (const value of ['3', '-1', '"a"', '`a`', 'limit + 1', 'time.Now()', 'a.b.c', 'f(new(3))', 'T{A: 1}', '&T{}', '[]int{1}', 'map[string]int{}', '\n\tlimit * 2,\n']) {
+    const info = read(`var Limit = use(t.new(1), new(map[string]*T), new(T), new(${value}))`);
+    assert.equal(info.broken, undefined, value);
+    assert.deepEqual(info.symbols.map((s) => s.name), ['I', 'I.new', 'T.new', 'Limit'], value);
+  }
+  assert.deepEqual(read('var Limit = new(old + 1)').symbols.at(-1).refs, ['old']);
+  assert.deepEqual(read('var Limit = new(old + 1)', 'imports').uses.at(-1), { of: '', name: 'old' });
+  assert(read('var Limit = new(3)', 'exports').namedExports.has('Limit'));
+  assert.equal(read('var Limit = new(3').broken, true, 'half written is still broken');
 });
 
 test('Go: modules, go.work and replace say which import paths are of this repository (#114)', (t) => {
