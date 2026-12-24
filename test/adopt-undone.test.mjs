@@ -149,6 +149,7 @@ test('nothing is taken in the middle of a merge, and what was taken on a main th
   await main({ [NOTE]: 'export const note = 3\n', 'src/big.ts': big(mains) });
   assert.notEqual((await run('git', ['merge', 'origin/main'], { cwd: bob.clone })).code, 0);
   for (const command of [['adopt', 'src/big.ts', '--from', 'alice'], ['restack']]) assert.match((await bob.coop(...command)).stderr, /a merge into feat\/bob is under way/);
+  await waitFor(async () => (await carol.who()).peers.some((p) => p.user === 'bob' && p.lights.some((l) => l.path === 'src/big.ts')), { what: "carol to see bob's src/big.ts" });
   assert.match((await carol.coop('adopt', 'src/big.ts', '--from', 'bob')).stderr, /in the middle of a merge/);
   // A merge that was made and then taken back is not seen at the time: the record is put right after it.
   await g('checkout', '--theirs', '--', NOTE);
