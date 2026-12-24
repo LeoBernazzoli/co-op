@@ -1,11 +1,11 @@
 name: ci
 
-# Pull requests run on Linux only, so their checks answer in about a minute.
+# Pull requests run on Linux only, so their checks answer in about two minutes.
 # macOS and Windows runners are slower to start and to run: they run after a
 # merge to main and every Monday, and never block a pull request. A branch that was
 # run by hand and merged as it was is not run again on main: the files are the same.
 # The test files are divided over several machines (parts), and each machine
-# runs a few at once. By hand on a branch: `gh workflow run ci.yml --ref <branch>`.
+# runs a few at once (scripts/test-part.mjs). By hand on a branch: `gh workflow run ci.yml --ref <branch>`.
 
 on:
   push:
@@ -53,12 +53,13 @@ jobs:
       matrix:
         os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
         node: [22, 24]
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6]
         # GitHub cancels a job that finds no macOS runner in 15 minutes: few of them, and Intel, because the arm64 ones run out.
         exclude:
           - { os: macos-15-intel, node: 22 }
-          - { os: macos-15-intel, part: 3 }
           - { os: macos-15-intel, part: 4 }
+          - { os: macos-15-intel, part: 5 }
+          - { os: macos-15-intel, part: 6 }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -74,7 +75,7 @@ jobs:
         if: matrix.part == 1
         # `add -N`: a grammar that was built and never committed shows too.
         run: git add -N plugin/dist && git diff --exit-code --stat -- plugin/dist
-      - run: node --test --test-concurrency=3 --test-shard=${{ matrix.part }}/${{ startsWith(matrix.os, 'macos') && 2 || 4 }} "test/*.test.mjs"
+      - run: node scripts/test-part.mjs ${{ matrix.part }}/${{ startsWith(matrix.os, 'macos') && 3 || 6 }}
         env:
           # On Windows the runner's own temporary folder is on a faster disk than the user's.
           TEMP: ${{ runner.temp }}

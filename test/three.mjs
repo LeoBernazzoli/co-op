@@ -16,6 +16,11 @@ export const FILES = {
   [LIST]: 'export const list = [\n  first,\n  second,\n  third,\n  fourth,\n  fifth,\n]\n',
 };
 // Bob's part is most of the file: once it is on main, most of what alice made of it is there too, and her part is not.
+export const text = (...lines) => lines.map((line) => `${line}\n`).join('');
+export const NEW = 'src/new.ts';
+export const FRESH = 'export function fresh() {\n  first()\n  second()\n}\n';
+export const TWO = FILES[LIST].replace('first,', 'firstOfAll,').replace('fifth,', 'fifthOfAll,');
+export const said = async (dev) => (await dev.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'true' } })).json?.hookSpecificOutput?.additionalContext ?? '';
 export const BOB = 'export function flow(options) {\n  openStore(options)\n  loadEverything(options)\n  checkEverything(options)\n  sortEverything(options)\n  saveEverything(options)\n  closeStore(options)\n}\n';
 export const ALICE = BOB.replace('  sortEverything(options)\n', '  sortEverything(options, byDate)\n  audit(options)\n');
 export const CAROL = ALICE.replace('  audit(options)\n', '  audit(options)\n  notify(options)\n');
