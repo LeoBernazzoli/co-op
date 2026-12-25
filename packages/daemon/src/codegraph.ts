@@ -14,7 +14,7 @@ import { MAX_LINES_PER_RANGE, TOP_LEVEL, betweenDeclarations, nodeId, outermost,
 import { byNamespace, packageFolder, rewrites } from '@coop/graph/resolve';
 import { LIMITS } from '@coop/protocol';
 import { fileAt, knownFiles, type FileHunks } from './git.ts';
-import { lineEnds } from './merge.ts';
+import { inMerge, lineEnds, type Together } from './merge.ts';
 import type { Repo } from './repo.ts';
 
 const MAX_FILES = 8000;
@@ -845,28 +845,53 @@ export class LocalGraph {
 
   /**
    * The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93).
-   * With `changed`, the files of both branches: gone once the two are merged, and nothing new stands in either (#297).
+   * With `changed`, the files of both branches: gone once the two are merged, and nothing new stands in either. When the merge
+   * has the file at `path` and not at `was`, also those that its imports led to from there and no longer do (#297).
    */
-  lost(path: string, text: string, gone: ReadonlySet<string>, changed: string[] = []): Set<string> {
+  lost(path: string, text: string, gone: ReadonlySet<string>, changed: string[] = [], was = path): Set<string> {
     const found = new Set<string>();
-    if (!gone.size) return found;
+    if (!gone.size && was === path) return found;
+    const before = was === path ? gone : new Set([...this.known, ...changed]);
     // `./data` may lead to data.json, data.vue or data.ios.tsx, as a bundler is set, and `.data` to what data.pyx builds.
     const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, posix.extname(path))])) : undefined;
     /** Where a path that is not relative starts may be set anew, or have moved with the file. */
-    const elsewhere = (file: string) => changed.some((other) => /(^|\/)(package|[jt]sconfig[^/]*)\.json$/.test(other) || (other !== file && other.endsWith(`/${file.split('/').slice(-2).join('/')}`)));
+    const elsewhere = (file: string) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || (other !== file && other.endsWith(`/${file.split('/').slice(-2).join('/')}`)));
+    const isPackage = (file: string) => file.endsWith('/__init__.py') && [...(among ?? [])].some((other) => other.startsWith(file.slice(0, -'__init__.py'.length)));
     for (const { from, names } of this.inspect(path, text, 'imports')?.modules ?? []) {
       const add = (file: string) => (from.startsWith('.') || !elsewhere(file)) && found.add(file);
       const now = this.graph.resolve(path, from, among);
-      const whole = now ? null : this.graph.resolve(path, from, gone);
-      if (whole && !names.length) add(whole);
+      const whole = now ? null : this.graph.resolve(was, from, before);
+      // A folder without its __init__.py is a package still, as long as it has a file.
+      if (whole && !names.length && !isPackage(whole)) add(whole);
       for (const name of names) {
         if (this.graph.resolve(path, `${from}/${name}`, among)) continue;
-        const source = this.graph.resolve(path, `${from}/${name}`, gone) ?? whole;
+        const own = this.graph.resolve(was, `${from}/${name}`, before);
+        const source = own && isPackage(own) ? null : (own ?? whole);
         // `from pkg import name`: pkg/__init__.py may supply what pkg/name.py was, and one of theirs is not here to be read.
         if (source && !(now && (changed.includes(now) || this.mayExport(now, name)))) add(source);
       }
     }
     return found;
+  }
+
+  /**
+   * TypeScript, JavaScript, Python: the files that `consumer`, changed on the side `whose`, imports by their path and that are not there in the merge
+   * (#297): the other side deleted or moved them, or moved `consumer`, to `at`, from where the path leads nowhere. Not when the other side's own
+   * version, or `base` where it has none, does the same: that one is theirs to bring up to date. `changed`: also files that git was not told of.
+   */
+  nowhere(all: Together, consumer: string, whose: 'ours' | 'theirs', changed: string[], base: string | null): { source: string; at?: string }[] {
+    const placed = inMerge(all, consumer);
+    const other = all[whose === 'ours' ? 'theirs' : 'ours'];
+    // One that git ignores from now on is made by their build, for all that can be told from here.
+    if (!placed || (whose === 'ours' && [...other.keys()].some((path) => posix.basename(path) === '.gitignore'))) return [];
+    const { at } = placed;
+    const either = [...new Set([...all.files.keys(), ...changed])];
+    const gone = new Set(either.filter((path) => all.files.get(path) === null));
+    const there = other.get(at);
+    const theirs = there == null ? this.lost(consumer, other.get(consumer) ?? base ?? '', gone, either) : this.lost(at, there, gone, either);
+    return [...this.lost(at, placed.text, gone, either, consumer)]
+      .filter((source) => all[whose].get(source) !== null && !theirs.has(source))
+      .map((source) => (gone.has(source) ? { source } : { source, at }));
   }
 
   private mayExport(path: string, name: string): boolean {

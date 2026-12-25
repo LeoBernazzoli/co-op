@@ -413,10 +413,11 @@ function pythonTargets(assignment: Node): string[] {
   return names;
 }
 
-/** Whether an import is in a `try` that goes on without it: `except ImportError:`. */
-function isHandled(node: Node): boolean {
+/** Whether an import is in a `try` that goes on without it: `except ImportError:`. With `then`, also whether it is what is done instead. */
+function isHandled(node: Node, then = false): boolean {
   let child = node;
   for (let at = node.parent; at && at.type !== 'function_definition'; child = at, at = at.parent) {
+    if (then && at.type === 'except_clause' && /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text)) return true;
     if (at.type !== 'try_statement' || at.childForFieldName('body')?.id !== child.id) continue;
     for (const clause of named(at)) {
       if (clause.type !== 'except_clause') continue;
@@ -516,7 +517,7 @@ function extractPython(root: Node, check?: Check): FileInfo {
   if (check === 'imports') {
     info.modules = [];
     for (const node of root.descendantsOfType(['import_statement', 'import_from_statement'])) {
-      if (!node || isHandled(node)) continue;
+      if (!node || isHandled(node, true)) continue;
       const module = node.childForFieldName('module_name');
       const names = node.childrenForFieldName('name').flatMap((item) => (item ? [item.childForFieldName('name')?.text ?? item.text] : []));
       if (module) info.modules.push({ from: pythonModule(module.text), names });

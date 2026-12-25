@@ -4087,7 +4087,10 @@ function freeNames(root) {
     if (/^jsx_.*_element$/.test(parent.type) && /^[a-z]/.test(node.text)) continue;
     const is = (field2) => parent.childForFieldName(field2)?.id === node.id;
     if (parent.type === "keyword_argument" && is("name") || is("attribute")) continue;
-    const binds = node.type.endsWith("_pattern") || BINDS.test(parent.type) || is("pattern") || is("parameter") || is("name") && !parent.type.startsWith("jsx_") || /^(for_(in_)?statement|for_in_clause|(augmented_)?assignment)$/.test(parent.type) && is("left");
+    let target = parent;
+    while (/^(tuple|list)$/.test(target.type) && target.parent) target = target.parent;
+    const isParameter = parent.type === "type" && parent.parent?.type === "type_parameter" && parent.parent.parent?.type.endsWith("_definition") === true;
+    const binds = isParameter || target.type === "as_pattern_target" || node.type.endsWith("_pattern") || BINDS.test(parent.type) || is("pattern") || is("parameter") || is("name") && !parent.type.startsWith("jsx_") || /^(for_(in_)?statement|for_in_clause|(augmented_)?assignment)$/.test(parent.type) && is("left");
     (binds ? bound : used).add(node.text);
   }
   return [...used].filter((name2) => !bound.has(name2));
@@ -6043,9 +6046,10 @@ function pythonTargets(assignment) {
   for (let node = assignment; node?.type === "assignment"; node = node.childForFieldName("right")) names.push(...targetNames(node.childForFieldName("left")));
   return names;
 }
-function isHandled(node) {
+function isHandled(node, then = false) {
   let child = node;
   for (let at = node.parent; at && at.type !== "function_definition"; child = at, at = at.parent) {
+    if (then && at.type === "except_clause" && /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text)) return true;
     if (at.type !== "try_statement" || at.childForFieldName("body")?.id !== child.id) continue;
     for (const clause of named2(at)) {
       if (clause.type !== "except_clause") continue;
@@ -6133,7 +6137,7 @@ function extractPython(root, check) {
   if (check === "imports") {
     info2.modules = [];
     for (const node of root.descendantsOfType(["import_statement", "import_from_statement"])) {
-      if (!node || isHandled(node)) continue;
+      if (!node || isHandled(node, true)) continue;
       const module2 = node.childForFieldName("module_name");
       const names = node.childrenForFieldName("name").flatMap((item) => item ? [item.childForFieldName("name")?.text ?? item.text] : []);
       if (module2) info2.modules.push({ from: pythonModule(module2.text), names });

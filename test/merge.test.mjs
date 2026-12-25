@@ -1,14 +1,14 @@
 // Unit tests for the trial merge and for the rules that speak about it.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { collision, joinTouching, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
+import { collision, joinTouching, mergeBranches, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
 import { onNewerMain } from '../packages/daemon/src/stack.ts';
 import { MAX_MEASURED_STOPS, codeLines, gateEdit, hitsOn, newSessionState, noteRead, noteTrial, shellPath } from '../packages/daemon/src/policy.ts';
 import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizeDecisionFields, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
-import { run } from './helpers.mjs';
+import { git, makeWorld, run } from './helpers.mjs';
 
 const NOW = 1_800_000_000_000;
 const text = (...lines) => lines.map((l) => `${l}\n`).join('');
@@ -258,6 +258,21 @@ test('a process that ends during a trial merge leaves no copy of the code behind
     assert.equal(code, 0, stderr);
     assert.equal(stdout, '1', 'it was under way');
     assert.deepEqual(readdirSync(dir), []);
+
+    // Nor when git is writing there: it would make the folder again (#297).
+    const branches = `import { existsSync, readdirSync } from 'node:fs';
+      import { mergeBranches } from ${JSON.stringify(merge)};
+      const { stdout } = await (await import(${JSON.stringify(new URL('../packages/daemon/src/git.ts', import.meta.url).href)})).gitResult('.', ['rev-parse', 'HEAD']);
+      const side = (name) => ({ parents: [stdout.trim()], files: new Map(Array.from({ length: 3000 }, (_, i) => [name + i, (name + i).repeat(500)])) });
+      void mergeBranches('.', side('a'), side('b')).then(() => process.exit(3));
+      setInterval(() => {
+        const [work] = readdirSync(${JSON.stringify(dir)});
+        if (work && existsSync(${JSON.stringify(dir)} + '/' + work + '/objects/pack') && readdirSync(${JSON.stringify(dir)} + '/' + work + '/objects/pack').some((name) => /^tmp_idx|keep$/.test(name))) process.exit(3);
+      }, 0);`;
+    const ended = await run(process.execPath, ['--input-type=module', '-e', branches], { env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir } });
+    assert.equal(ended.code, 3, ended.stderr);
+    await new Promise((done) => setTimeout(done, 500));
+    assert.deepEqual(readdirSync(dir), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -401,4 +416,82 @@ test('two changes that only touch are joined, and nothing else is (#235)', async
   assert.equal(await join(with_('c', '\uFFFD'), BASE, with_('d', 'D')), null);
   const lines = (...own) => text('='.repeat(15), ...own);
   assert.equal(await join(lines('A', 'b'), lines('a', 'b'), lines('a', 'B')), null);
+});
+
+test('two whole branches: a change goes where git takes it, whichever side moved the file, and nothing is left in the repository (#297)', async (t) => {
+  const lines = (name, count = 12) => Array.from({ length: count }, (_, i) => `const ${name}${i} = ${i};\n`).join('');
+  const base = {
+    'src/long.ts': `// ${'x'.repeat(600)}\n${lines('a', 6)}`,
+    'src/orders.ts': lines('o') + lines('s'),
+    'src/members.ts': lines('m', 3) + lines('o') + lines('s'),
+    'src/empty.ts': '',
+    'src/mine.ts': lines('n'),
+    'src/both.ts': lines('b'),
+    'src/gone.ts': lines('g'),
+    'old/one.ts': lines('p'),
+    'old/two.ts': lines('q'),
+  };
+  const world = await makeWorld(base, ['alice']);
+  t.after(world.cleanup);
+  const root = world.clones.alice;
+  const start = (await git(root, 'rev-parse', 'HEAD')).trim();
+  const before = await git(root, 'count-objects', '-v');
+  const side = (files, parent = start) => ({ parents: [parent], files: new Map(Object.entries(files)) });
+  const his = {
+    // Half of the lines are new, and nearly all of the bytes are the same.
+    'src/long.ts': null, 'src/far.ts': base['src/long.ts'].replace(/const a[0-2].*\n/g, '') + lines('z', 3),
+    // The members, moved as they were: not the orders, which are much alike.
+    'src/orders.ts': null, 'src/members.ts': null, 'src/people.ts': base['src/members.ts'],
+    'src/empty.ts': null, 'src/nothing.ts': '',
+    'src/mine.ts': base['src/mine.ts'].replace('n9 = 9', 'n9 = 99'),
+    'src/both.ts': null, 'src/lib/both.ts': base['src/both.ts'].replace('b1 = 1', 'b1 = 11'),
+    'src/gone.ts': null,
+    'old/one.ts': null, 'old/two.ts': null, 'new/one.ts': base['old/one.ts'], 'new/two.ts': base['old/two.ts'],
+  };
+  const hers = {
+    'src/long.ts': base['src/long.ts'].replace('a4 = 4', 'a4 = 44'),
+    'src/orders.ts': base['src/orders.ts'].replace('o1 = 1;', 'o1 = 11;'),
+    'src/empty.ts': 'export {};\n',
+    'src/mine.ts': null, 'src/lib/mine.ts': base['src/mine.ts'].replace('n1 = 1', 'n1 = 11'),
+    'src/both.ts': null, 'src/lib/both.ts': base['src/both.ts'].replace('b9 = 9', 'b9 = 99'),
+    'src/gone.ts': base['src/gone.ts'].replace('g1 = 1', 'g1 = 11'),
+    'old/three.ts': 'export {};\n',
+  };
+  const all = await mergeBranches(root, side(hers), side(his));
+  assert.deepEqual([...all.moved].sort(), [['old/three.ts', 'new/three.ts'], ['src/long.ts', 'src/far.ts'], ['src/mine.ts', 'src/lib/mine.ts']]);
+  assert.deepEqual([...all.conflicts].sort(), ['new/three.ts', 'old/three.ts', 'src/empty.ts', 'src/gone.ts', 'src/orders.ts']);
+  assert.match(all.files.get('src/far.ts'), /a4 = 44;[^]*z2/);
+  assert.equal(all.files.get('src/lib/mine.ts'), base['src/mine.ts'].replace('n1 = 1', 'n1 = 11').replace('n9 = 9', 'n9 = 99'));
+  assert.equal(all.files.get('src/lib/both.ts'), base['src/both.ts'].replace('b1 = 1', 'b1 = 11').replace('b9 = 9', 'b9 = 99'));
+  assert.equal(all.files.get('src/long.ts'), null);
+
+  // The settings of the repository count, and line ends that only the checkout has do not.
+  const crlf = (files) => Object.fromEntries(Object.entries(files).map(([path, text]) => [path, text?.replaceAll('\n', '\r\n') ?? null]));
+  assert.deepEqual([...(await mergeBranches(root, side(crlf(hers)), side(his))).files], [...all.files]);
+  await git(root, 'config', 'merge.renames', 'false');
+  assert.deepEqual([...(await mergeBranches(root, side({ ...hers, 'src/other.ts': '' }), side(his))).moved], []);
+
+  // No program of the developer's is run, and the file is merged as text.
+  const ran = join(world.dir, 'ran');
+  const hooks = join(world.dir, 'hooks');
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, 'reference-transaction'), `#!/bin/sh\necho hook >> '${ran}'\n`, { mode: 0o755 });
+  await git(root, 'config', 'merge.own.driver', `echo driver >> '${ran}'; false`);
+  await git(root, 'config', 'merge.renames', 'true');
+  writeFileSync(join(root, '.gitattributes'), '*.ts merge=own\n');
+  process.env.GIT_CONFIG_COUNT = '1';
+  process.env.GIT_CONFIG_KEY_0 = 'core.hooksPath';
+  process.env.GIT_CONFIG_VALUE_0 = hooks;
+  const plain = await mergeBranches(root, side({ ...hers, 'src/more.ts': '' }), side(his)).finally(() => {
+    for (const name of ['COUNT', 'KEY_0', 'VALUE_0']) delete process.env[`GIT_CONFIG_${name}`];
+  });
+  assert.equal(plain.files.get('src/far.ts'), all.files.get('src/far.ts'));
+  assert.equal(existsSync(ran), false);
+
+  // A name from another machine is a name, never a command to git.
+  const name = 'a"\nreset refs/heads/ours\nD src/long.ts\n.ts';
+  await mergeBranches(root, side(hers), side({ [name]: 'x\n', 'data 1': 'blob\nmark :1\n' }));
+  assert.equal(await mergeBranches(root, side(hers), side(his, '0'.repeat(39) + '1')), undefined, 'a commit that git does not have');
+  assert.equal(await git(root, 'count-objects', '-v'), before);
+  assert.equal(await git(root, 'for-each-ref', '--format=%(refname)', 'refs/heads'), 'refs/heads/feat/alice\nrefs/heads/main\n');
 });

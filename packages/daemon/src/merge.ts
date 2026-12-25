@@ -3,10 +3,11 @@
  * unmerged version of it merge, and if not, where? It is what git itself would
  * say at merge time, asked now, while both sides can still move.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGit } from './git.ts';
+import { filesAt, gitResult, runGit } from './git.ts';
 
 export interface TrialConflict {
   /** The lines of this checkout's file the conflict covers; null when they could not be placed. */
@@ -21,6 +22,8 @@ export interface Trial {
   whole?: 'deleted-here' | 'deleted-there';
   /** The result, when both sides changed the file and it merges. */
   merged?: string;
+  /** Set when git takes the file for one that a side moved: where the merge has it, and what each side has there. */
+  moved?: { to: string; sides: string[] };
 }
 
 /** Longer than any marker a source file is likely to contain on its own. */
@@ -112,10 +115,12 @@ export async function mergeFile(mine: string, base: string, theirs: string, flag
 }
 
 /** Folders of merges under way: they hold teammates' unmerged code, so none outlives the daemon (#177). */
-const underWay = new Set<string>();
+const underWay = new Map<string, AbortController>();
 process.on('exit', () => {
-  for (const dir of underWay) {
+  for (const [dir, git] of underWay) {
     try {
+      // One that goes on writing there would make the folder again.
+      git.abort();
       rmSync(dir, { recursive: true, force: true });
     } catch {
       // On Windows a folder that git still reads cannot go.
@@ -123,21 +128,29 @@ process.on('exit', () => {
   }
 });
 
+const workFolder = (): string => {
+  // The one of the session that started the daemon may have been deleted since.
+  mkdirSync(tmpdir(), { recursive: true });
+  const dir = mkdtempSync(join(tmpdir(), 'coop-merge-'));
+  underWay.set(dir, new AbortController());
+  return dir;
+};
+const dropFolder = (dir: string): void => {
+  rmSync(dir, { recursive: true, force: true });
+  underWay.delete(dir);
+};
+
 /** As `git merge` aligns two texts; its own default is another. git before 2.44 cannot be told, and is asked without from then on. */
 let aligned = ['--diff-algorithm=histogram'];
 
 function mergeTexts(mine: string, base: string, theirs: string, flags: string[] = []): Promise<{ conflicts: number; merged: string }> {
-  // The one of the session that started the daemon may have been deleted since.
-  mkdirSync(tmpdir(), { recursive: true });
-  const dir = mkdtempSync(join(tmpdir(), 'coop-merge-'));
-  underWay.add(dir);
+  const dir = workFolder();
   const files = ['mine', 'base', 'theirs'].map((name) => join(dir, name));
   [mine, base, theirs].forEach((text, i) => writeFileSync(files[i] as string, text, { mode: 0o600 }));
   return new Promise((resolve, reject) => {
     const merge = (how: string[]): void => runGit(['-c', 'merge.conflictStyle=merge', 'merge-file', '-p', ...how, ...flags, `--marker-size=${MARKER}`, '-L', 'mine', '-L', 'base', '-L', 'theirs', ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
       if (error?.code === 129 && how.length) return merge((aligned = []));
-      rmSync(dir, { recursive: true, force: true });
-      underWay.delete(dir);
+      dropFolder(dir);
       // The exit status is the number of conflicts; anything else (a binary file, no git) is a failure.
       const status = error ? (typeof error.code === 'number' ? error.code : -1) : 0;
       if (status < 0 || status > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
@@ -296,4 +309,108 @@ export async function collision(mine: string, base: string, theirs: string): Pro
   const { conflicts, merged } = await mergeTexts(a, b, c, ['--diff3']);
   // Lines that merge, in a file that does not: .gitattributes keeps git from merging it, wherever they are put.
   return conflicts ? parseCollision(merged) : 'mine';
+}
+
+/** What a branch changed: the text of each file, null for one it deleted, on top of `parents`, commits that git has here. */
+export interface Branch {
+  parents: string[];
+  files: Map<string, string | null>;
+}
+
+/** What git makes of two branches. */
+export interface Together {
+  /** Every file that either changed, as the merge has it: null when it is not there. */
+  files: Map<string, string | null>;
+  /** Where the merge has a file that one side changed or added and the other moved, alone or with its folder. */
+  moved: Map<string, string>;
+  conflicts: Set<string>;
+  /** What was merged. */
+  ours: Branch['files'];
+  theirs: Branch['files'];
+}
+
+/** `path` of either side as the merge has it, and where, with what each side has there; undefined when it is not there, or does not merge. */
+export function inMerge({ files, moved, conflicts, ours, theirs }: Together, path: string): { at: string; text: string; sides: string[] } | undefined {
+  const at = moved.get(path) ?? path;
+  const text = files.get(at);
+  return text == null || conflicts.has(at) ? undefined : { at, text, sides: [ours.get(at) ?? '', theirs.get(at) ?? ''] };
+}
+
+/** The last merges of two branches, by what is in them: every edit asks for the same one more than once. shortcut: a setting of git changed since counts from the next change of a file. */
+const joined = new Map<string, Promise<Together | undefined>>();
+const MAX_JOINED = 8;
+
+/**
+ * Two branches with all they changed, merged by git itself (#297): what it takes for a file moved, and where a change to that file goes,
+ * follow from every file of both and from the settings and attributes of this repository, and are not guessed. Nothing is written to the
+ * repository: the commits are in a folder that goes with the merge. Undefined when git cannot say, as before 2.38.
+ */
+export function mergeBranches(root: string, ours: Branch, theirs: Branch): Promise<Together | undefined> {
+  const key = createHash('sha1').update(JSON.stringify([root, ...[ours, theirs].map(({ parents, files }) => [parents, ...files])])).digest('base64url');
+  const asked = joined.get(key) ?? joinBranches(root, ours, theirs);
+  joined.delete(key);
+  joined.set(key, asked);
+  if (joined.size > MAX_JOINED) joined.delete(joined.keys().next().value as string);
+  return asked;
+}
+
+async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise<Together | undefined> {
+  const crlf = [...ours.files, ...theirs.files].filter(([, text]) => text?.includes('\r\n')).map(([path]) => `${ours.parents[0]}:${path}`);
+  // On Windows a checkout has CRLF where git stores LF, unless it stores CRLF too.
+  if (crlf.length && !(await filesAt(root, crlf))?.some((text) => text?.includes('\r\n'))) {
+    [ours, theirs] = [ours, theirs].map((branch) => ({ ...branch, files: new Map([...branch.files].map(([path, text]) => [path, text?.replace(/\r\n/g, '\n') ?? null])) })) as [Branch, Branch];
+  }
+  const dir = workFolder();
+  const signal = underWay.get(dir)?.signal;
+  try {
+    const [objects, drivers] = await Promise.all([
+      gitResult(root, ['rev-parse', '--path-format=absolute', '--git-path', 'objects']),
+      gitResult(root, ['config', '--name-only', '--get-regexp', '^merge\\..*\\.driver$']),
+    ]);
+    // As in a trial of one file, no program of the developer's is run: neither a merge driver nor a hook.
+    const asText = drivers.stdout.split('\n').filter(Boolean).flatMap((name) => ['-c', `${name}=git merge-file --marker-size=%L %A %O %B`]);
+    mkdirSync(join(dir, 'refs'));
+    mkdirSync(join(dir, 'objects', 'info'), { recursive: true });
+    writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/ours\n');
+    writeFileSync(join(dir, 'objects', 'info', 'alternates'), objects.stdout);
+    // A second merge, of the same files with a line more in each that the other side deleted, says where git put them.
+    const mark = randomUUID();
+    const marked: string[] = [];
+    const withMark = (branch: Branch, other: Branch): Branch => ({ ...branch, files: new Map([...branch.files].map(([path, text]) => [path, text !== null && other.files.get(path) === null ? `${text}\n${mark} ${marked.push(path)};\n` : text])) });
+    const [oursMarked, theirsMarked] = [withMark(ours, theirs), withMark(theirs, ours)];
+    // As JSON a path is quoted as git reads it, or refused: a name from another machine is never a command.
+    const commit = (name: string, { parents, files }: Branch): string =>
+      `commit refs/heads/${name}\ncommitter coop <coop@localhost> 0 +0000\ndata 0\n${parents.map((parent, i) => `${i ? 'merge' : 'from'} ${parent}\n`).join('')}` +
+      // First what is gone: a folder may be where a file was.
+      [...files].filter(([, text]) => text === null).map(([path]) => `D ${JSON.stringify(path)}\n`).join('') +
+      [...files].map(([path, text]) => (text === null ? '' : `M 100644 inline ${JSON.stringify(path)}\ndata ${Buffer.byteLength(text)}\n${text}\n`)).join('');
+    const commits = { ours, theirs, ...(marked.length ? { oursMarked, theirsMarked } : {}) };
+    const written = await gitResult(root, ['-c', 'fastimport.unpackLimit=0', '-c', 'core.fsync=none', '-c', `core.hooksPath=${dir}`, 'fast-import', '--quiet'], { signal, env: { GIT_DIR: dir }, input: Object.entries(commits).map(([name, branch]) => commit(name, branch)).join('') });
+    if (written.code !== 0) return undefined;
+    const env = { GIT_OBJECT_DIRECTORY: join(dir, 'objects') };
+    const merge = async (...names: string[]): Promise<string[]> =>
+      (await gitResult(root, ['-c', 'merge.conflictStyle=merge', ...asText, 'merge-tree', '--write-tree', '-z', '--name-only', '--messages', ...names.map((name) => readFileSync(join(dir, 'refs', 'heads', name), 'utf8').trim())], { signal, env })).stdout.split('\0');
+    const [[tree, ...said] = [], [treeMarked] = []] = await Promise.all([merge('ours', 'theirs'), ...(marked.length ? [merge('oursMarked', 'theirsMarked')] : [])]);
+    if (!tree) return undefined;
+    const end = said.indexOf('');
+    const conflicts = new Set(said.slice(0, end));
+    const moved = new Map<string, string>();
+    // Then, for each message: how many paths, the paths, its kind, its text.
+    for (let at = end + 1, count: number; (count = Number(said[at])); at += count + 3) {
+      const paths = said.slice(at + 1, at + 1 + count);
+      const kind = said[at + 1 + count] ?? '';
+      if (kind.startsWith('CONFLICT')) for (const path of paths) conflicts.add(path);
+      if (kind.includes('directory rename') && count === 2) moved.set(paths[1] as string, paths[0] as string);
+    }
+    const paths = [...new Set([...ours.files.keys(), ...theirs.files.keys(), ...moved.values()])];
+    const texts = await filesAt(root, [tree, ...(treeMarked ? [treeMarked] : [])].flatMap((from) => paths.map((path) => `${from}:${path}`)), env);
+    if (!texts) return undefined;
+    for (const [i, path] of marked.entries()) {
+      const to = paths[texts.slice(paths.length).findIndex((text) => text?.includes(`${mark} ${i + 1};`))];
+      if (to && to !== path) moved.set(path, to);
+    }
+    return { files: new Map(paths.map((path, i) => [path, texts[i] ?? null])), moved, conflicts, ours: ours.files, theirs: theirs.files };
+  } finally {
+    dropFolder(dir);
+  }
 }

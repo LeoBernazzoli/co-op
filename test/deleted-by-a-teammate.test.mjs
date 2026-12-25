@@ -116,6 +116,9 @@ test('an edit of a file he only moved is not stopped when git carries it over; o
   assert.match(denied(await change('src/Split.tsx', 'six', '6')), /deleted this file/, 'most of it is not there');
   await alice.hook('PreToolUse', { tool: 'Read', file: 'src/Late.tsx' });
   await alice.coop('show', 'src/Late.tsx', '--from', 'bob');
+  put(bob.clone, 'src/list/Another.tsx', 'export const another = 1;\n');
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, ['src/list/Another.tsx']);
   const { pid } = JSON.parse(readFileSync(join(bob.clone, '.git', 'coop', 'daemon.json'), 'utf8'));
   if (process.platform !== 'win32') {
     process.kill(pid, 'SIGSTOP');
@@ -133,6 +136,49 @@ test('an edit of a file he only moved is not stopped when git carries it over; o
   await git(alice.clone, 'fetch', '-q', bob.clone, 'HEAD');
   await git(alice.clone, 'merge', '-q', '--no-edit', 'FETCH_HEAD');
   assert.equal(readFileSync(join(alice.clone, 'src/list/Moved.tsx'), 'utf8'), moved.replace("'six'", "'6'"), 'as git does');
+});
+
+test('who moves a file that a teammate is changing is told of no conflict once git carries the change over, nor are two who moved one to the same place (#297)', async (t) => {
+  const text = (name) => ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map((line) => `export const ${name}_${line} = '${line}';\n`).join('\n');
+  const { alice, bob, sees, heard } = await setup(t, { 'src/Moved.tsx': text('moved'), 'src/Same.tsx': text('same') });
+  put(alice.clone, 'src/Moved.tsx', text('moved').replace("'six'", "'6'"));
+  put(alice.clone, 'src/list/Same.tsx', text('same').replace("'six'", "'6'"));
+  rmSync(join(alice.clone, 'src/Same.tsx'));
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  await sees(bob, alice, ['src/Moved.tsx', 'src/Same.tsx', 'src/list/Same.tsx']);
+
+  // Deleted first, and written elsewhere, under another name, by the next command.
+  rmSync(join(bob.clone, 'src/Moved.tsx'));
+  await heard(bob, /you deleted src\/Moved\.tsx, which alice is changing: that is a conflict at merge time/);
+  put(bob.clone, 'src/far/Other.tsx', text('moved').replace("'two'", "'2'"));
+  await heard(bob, /src\/Moved\.tsx now merges cleanly with alice's/);
+  put(bob.clone, 'src/list/Same.tsx', text('same').replace("'two'", "'2'"));
+  rmSync(join(bob.clone, 'src/Same.tsx'));
+  assert.doesNotMatch((await bob.hook('PostToolUse', { tool: 'Bash' })).stdout, /conflict/);
+  await sees(alice, bob, ['src/far/Other.tsx', 'src/list/Same.tsx']);
+  for (const dev of [alice, bob]) {
+    const { files } = JSON.parse((await dev.coop('merge-check', '--json')).stdout);
+    assert.deepEqual(files.map(({ path, whole, conflicts }) => [path, whole, conflicts]).sort(), [['src/Moved.tsx', undefined, []], ['src/Same.tsx', undefined, []], ['src/list/Same.tsx', undefined, []]]);
+    assert.doesNotMatch((await dev.hook('Stop')).stdout, /conflict/);
+  }
+});
+
+test('of a restructure with more files than are asked for, one that keeps its name is followed all the same, and no import is told (#297)', async (t) => {
+  const files = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`src/part${i}.ts`, `export const one${i} = 'one';\n// ${'x'.repeat(200)}\nexport const two${i} = 'two';\n`]));
+  const { alice, bob, sees } = await setup(t, files);
+  for (const [path, text] of Object.entries(files)) {
+    put(bob.clone, path.replace('src/', 'src/parts/'), text);
+    rmSync(join(bob.clone, path));
+  }
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, Object.keys(files).flatMap((path) => [path, path.replace('src/', 'src/parts/')]));
+  for (const i of [0, 59]) {
+    const answer = await alice.hook('PreToolUse', { tool: 'Edit', file: `src/part${i}.ts`, toolInput: { old_string: "'two'", new_string: "'2'" } });
+    assert.equal(denied(answer), '', `src/part${i}.ts`);
+    assert.match(answer.json.hookSpecificOutput.additionalContext, /merges with their version/);
+  }
+  const { stdout } = await alice.hook('PreToolUse', { tool: 'Write', file: 'src/new.ts', toolInput: { content: "import { one3 } from './part3';\nexport const three = one3;\n" } });
+  assert.doesNotMatch(stdout, /no longer has/);
 });
 
 for (const took of ['src/lib/documents.ts', 'src/Long.tsx']) {

@@ -563,8 +563,10 @@ export interface BrokenImport {
   /** An empty name is the file itself, which is gone (#297). */
   missing: string[];
   adoptable: boolean;
-  /** With a file that is gone: the one of the same name they have elsewhere, when there is exactly one. */
+  /** With a file that is gone: where it is on their branch, when that can be told. */
   movedTo?: string | null;
+  /** Set when the file is there and the import leads to it no more, as the other side has `consumer` here now (#297). */
+  at?: string;
   /** Set when `missing` is what the source now requires of the users of this function, not names it removed (#85). */
   of?: string;
   /** Set when their code does not fit this checkout's and neither branch is built on the other. */
@@ -576,8 +578,8 @@ export interface BrokenImport {
 /** What files on one side use of a source on the other that is not there or not as it was: the files are listed once for each set of names. `whose` and `where`: the owner of the files and of the source. */
 const misfits = (hits: BrokenImport[], whose: string, where: string): string[] => {
   const files = new Map<string, Set<string>>();
-  for (const { consumer, of, source, missing, movedTo } of hits) {
-    const what = missing.includes('') ? `${safeName(source)}, which ${where} version no longer has${movedTo ? ` (it has ${safeName(movedTo)})` : ''}.` : of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
+  for (const { consumer, of, source, missing, movedTo, at } of hits) {
+    const what = at ? `${safeName(source)} by a path that leads nowhere from ${safeName(at)}, where ${where} version has it.` : missing.includes('') ? `${safeName(source)}, which ${where} version no longer has${movedTo ? ` (it has ${safeName(movedTo)})` : ''}.` : of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
     files.set(what, (files.get(what) ?? new Set()).add(safeName(consumer)));
   }
   return [...files].map(([what, those]) => `${whose}${[...those].sort().join(', ')} ${those.size === 1 ? 'uses' : 'use'} ${what}`);
@@ -592,7 +594,7 @@ const misfits = (hits: BrokenImport[], whose: string, where: string): string[] =
 export function noteImports(session: SessionState, hits: BrokenImport[]): string | undefined {
   const groups = new Map<string, { peer: Presence; hits: BrokenImport[]; source: string; adoptable: boolean; follows?: true }>();
   for (const hit of hits) {
-    const { source, peer, missing, adoptable, of, follows, movedTo } = hit;
+    const { source, peer, missing, adoptable, of, follows, movedTo, at } = hit;
     const fresh = missing.filter((name) => {
       const key = `import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`;
       if (session.seen.has(key)) return false;
@@ -603,7 +605,7 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
     if (!fresh.length) continue;
     let group = groups.get(peer.clientId);
     if (!group) {
-      group = { peer, hits: [], source: movedTo ?? source, adoptable, follows };
+      group = { peer, hits: [], source: at ?? movedTo ?? source, adoptable, follows };
       groups.set(peer.clientId, group);
     }
     group.hits.push({ ...hit, missing: fresh });
@@ -644,11 +646,11 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
 export function holdImports(session: SessionState, hits: BrokenImport[]): string | undefined {
   const groups = new Map<string, { peer: Presence; hits: BrokenImport[]; source: string }>();
   for (const hit of hits) {
-    const { source, peer, missing, adoptable, of, movedTo } = hit;
+    const { source, peer, missing, adoptable, of, movedTo, at } = hit;
     if (!adoptable || session.seen.has(`import-stop|${peer.clientId}`)) continue;
     for (const name of missing) session.seen.add(`import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`);
     let group = groups.get(peer.clientId);
-    if (!group) groups.set(peer.clientId, (group = { peer, hits: [], source: movedTo ?? source }));
+    if (!group) groups.set(peer.clientId, (group = { peer, hits: [], source: at ?? movedTo ?? source }));
     group.hits.push(hit);
   }
   const lines: string[] = [];

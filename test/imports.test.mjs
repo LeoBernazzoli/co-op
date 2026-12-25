@@ -929,7 +929,7 @@ for (const [language, ext, code] of [
     gap: '\n# one\n# two\n# three\n\n',
     other: 'from .labels import *\n',
     own: 'type kindLabel = int\n',
-    fits: ['c = "kindLabel(2)"  # kindLabel(2)\n', 'def c(kindLabel: int, *URL):\n    return kindLabel + 1, URL\n', 'c = dict(kindLabel=1).kindLabel\n', 'c = [kindLabel for kindLabel in (1, 2)]\n', 'def c(rows):\n    with rows as kindLabel:\n        for i, URL in rows:\n            print(kindLabel, URL)\n'],
+    fits: ['c = "kindLabel(2)"  # kindLabel(2)\n', 'def c(kindLabel: int, *URL):\n    return kindLabel + 1, URL\n', 'c = dict(kindLabel=1).kindLabel\n', 'c = [kindLabel for kindLabel in (1, 2)]\n', 'def c(rows):\n    with rows as kindLabel:\n        for i, URL in rows:\n            print(kindLabel, URL)\n', 'def c(rows):\n    with rows as (kindLabel, [URL, x]):\n        return kindLabel, URL\n', 'def c[kindLabel](x: kindLabel) -> kindLabel:\n    return x\n'],
   }],
 ]) {
   test(`${language}: a name that the merge of a file both changed still uses, and does not import any more, is told (#297)`, async (t) => {
@@ -973,18 +973,21 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
     'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }\n',
     'packages/ui/package.json': '{ "name": "@acme/ui", "exports": { ".": "./src/index.ts" } }',
     ...all(['src/lib.ts', 'src/folder.ts', 'src/phone.ts', 'src/jsx.ts', 'src/data.js', 'src/both.ts', 'src/both/index.ts', 'src/hers.ts', 'packages/ui/src/index.ts'], ts),
+    'src/other/lib.ts': ts,
     'src/barrel.ts': "export { kindLabel } from './lib';\n",
     'src/untouched.ts': "import { kindLabel } from './lib';\nexport const first = kindLabel(1);\n" + spaced,
     'src/updated.ts': "import { kindLabel } from './lib';\nexport const first = kindLabel(1);\n" + spaced,
     'src/stale.ts': "import { kindLabel } from './lib';\nexport const first = kindLabel(1);\n" + spaced,
     'src/kept.ts': ts,
     'src/carried.ts': 'export const first = 1;\nexport const second = 2;\nexport const third = 3;\n' + spaced,
-    ...all(['app/__init__.py', 'tools/__init__.py', 'backend/shop/__init__.py', 'backend/orders/__init__.py'], ''),
+    'tools/plug/one.py': py,
+    ...all(['app/__init__.py', 'tools/__init__.py', 'tools/plug/__init__.py', 'backend/shop/__init__.py', 'backend/orders/__init__.py'], ''),
     ...all(['app/lib.py', 'app/pack.py', 'app/built.py', 'app/inlined.py', 'tools/lib.py', 'backend/shop/lib.py'], py),
   };
   const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
   const his = {
     'src/core/lib.ts': ts,
+    'src/other/lib.ts': `${ts}// Always there.\n`,
     'src/folder/index.ts': ts,
     'src/jsx.tsx': ts,
     'src/phone.ios.ts': ts,
@@ -1001,7 +1004,7 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
     'tools/core/lib.py': py,
     'libs/shop/lib.py': py,
     ...all(['src/lib.ts', 'src/folder.ts', 'src/phone.ts', 'src/jsx.ts', 'src/data.js', 'src/both.ts', 'src/hers.ts', 'src/carried.ts', 'src/kept.ts'], null),
-    ...all(['app/lib.py', 'app/pack.py', 'app/built.py', 'app/inlined.py', 'tools/lib.py', 'backend/shop/lib.py'], null),
+    ...all(['app/lib.py', 'app/pack.py', 'app/built.py', 'app/inlined.py', 'tools/lib.py', 'tools/plug/__init__.py', 'backend/shop/lib.py'], null),
   };
   // A file of her own stands in for one of his.
   await put(alice, { 'src/hers/index.ts': ts });
@@ -1016,6 +1019,7 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
     'src/stale.ts': files['src/stale.ts'].replace('last = 1', 'last = kindLabel(2)'),
     'app/a.py': 'from . import inlined\nfrom .pack import kind_label\nfrom .built import kind_label as built\n\nprint(inlined(kind_label(built(1))))\n',
     'app/tried.py': 'try:\n    from .lib import kind_label\nexcept ImportError:\n    kind_label = str\n',
+    'app/instead.py': 'try:\n    from fast import kind_label\nexcept ImportError:\n    from .lib import kind_label\n',
     'backend/orders/a.py': 'from shop.lib import kind_label\n\nprint(kind_label(1))\n',
   };
   for (const [file, text] of Object.entries(quiet)) assert.doesNotMatch(await propose(file, text), /no longer has/, file);
@@ -1034,7 +1038,7 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
   for (const [file, text] of Object.entries(loud)) assert.match(await again(`for ${file}`, file, text), new RegExp(`${file} uses \\w+/lib\\.\\w+, which bob's unmerged version no longer has`), file);
 
   // What takes no name of the file is looked at when the turn ends.
-  const whole = { 'src/whole.tsx': "import lib from './lib';\nexport const x = lib(1);\n", 'tools/whole.py': 'from . import lib\n\nprint(lib.kind_label(1))\n', 'app/fine.py': 'from . import inlined\n\nprint(inlined(1))\n', ...Object.fromEntries(['folder', 'phone', 'hers'].map((to) => [`src/fine-${to}.ts`, `import lib from './${to}';\nexport const x = lib(1);\n`])) };
+  const whole = { 'src/whole.tsx': "import lib from './lib';\nexport const x = lib(1);\n", 'tools/whole.py': 'from . import lib\n\nprint(lib.kind_label(1))\n', 'app/fine.py': 'from . import inlined\nfrom tools import plug\nimport tools.plug\n\nprint(inlined(1), plug, tools.plug)\n', ...Object.fromEntries(['folder', 'phone', 'hers'].map((to) => [`src/fine-${to}.ts`, `import lib from './${to}';\nexport const x = lib(1);\n`])) };
   await put(alice, whole);
   await waitFor(async () => (await alice.who()).own.some((light) => light.path === 'src/whole.tsx'));
   const held = (await alice.hook('Stop')).json;
@@ -1044,6 +1048,13 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
   assert.doesNotMatch(held.reason, /fine|hers/);
 
   // Where a package's name leads may be set anew.
+  for (const [settings, file] of [['config/base.json', 'src/alias.js'], ['pyproject.toml', 'app/absolute.py']]) {
+    await put(bob, { [settings]: '{}\n' });
+    await sees(alice, { [settings]: '' });
+    assert.doesNotMatch(await again(`${settings} for ${file}`, file, loud[file]), new RegExp(`${file} uses`), file);
+    await put(bob, { [settings]: null });
+    await waitFor(async () => !(await alice.who()).peers.some((p) => p.lights.some((l) => l.path === settings)));
+  }
   const entry = { 'packages/ui/package.json': files['packages/ui/package.json'].replace('src/index', 'lib/main'), 'packages/ui/lib/main.ts': ts, 'packages/ui/src/index.ts': null };
   await put(bob, entry);
   await sees(alice, entry);
@@ -1062,4 +1073,63 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
   assert.match(last, /alice's unmerged tools\/whole\.py uses tools\/lib\.py, which your version no longer has\./);
   assert.match(last, /change their files to fit yours, build and test/);
   assert.doesNotMatch(last, /fine|src\/hers|kept-too|stale/, 'a file changed there is a conflict, told as one, and what his own copy still imports fails in his build');
+});
+
+test('TypeScript, Python: an import is judged where git puts the file, with what the other side changed in it (#297)', async (t) => {
+  const languages = {
+    ts: { root: 'src', use: (from, name) => `import { ${name} } from '${from}';\n`, def: (name) => `export function ${name}(n: number) {\n  return n;\n}\n`, here: './' },
+    py: { root: 'app', use: (from, name) => `from ${from} import ${name}\n`, def: (name) => `def ${name}(n):\n    return n\n`, here: '.' },
+  };
+  const sides = { base: {}, his: {}, hers: {}, new: {} };
+  for (const [ext, { root, use, def, here }] of Object.entries(languages)) {
+    const at = (name) => `${root}/${name}.${ext}`;
+    const gap = ['one', 'two', 'three', 'four', 'five', 'six'].map((name) => `\n${def(name)}`).join('');
+    const add = (side, files) => { for (const [name, text] of Object.entries(files)) sides[side][at(name)] = text; };
+    if (ext === 'py') for (const folder of ['', 'core/']) add('base', { [`${folder}__init__`]: '' });
+    add('base', { lib: def('lib'), source: def('source') + gap, place: def('place') + gap });
+    // He moves what she changed, and what she only imports.
+    add('his', { source: null, 'core/source': def('source') + gap, place: null, 'core/place': def('place') + gap });
+    add('hers', { source: def('source') + gap + def('added') });
+    // And brings up to date a file that she renamed.
+    if (ext === 'ts') {
+      add('base', { names: def('old_name') + gap, reader: use('./names', 'old_name') + gap });
+      add('his', { names: def('new_name') + gap, reader: use('./names', 'new_name') + gap });
+      add('hers', { reader: null, viewer: use('./names', 'old_name') + gap + def('added') });
+    } else {
+      add('base', { dep: def('dep'), user: use('.dep', 'dep') + gap });
+      add('his', { dep: null, 'core/dep': def('dep'), user: use('.core.dep', 'dep') + gap });
+      add('hers', { user: null, member: use('.dep', 'dep') + gap + def('added') });
+    }
+    add('new', { consumer: use(`${here}source`, 'source'), place: use(`${here}lib`, 'lib') + def('place') + gap });
+  }
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, sides.base);
+  await put(bob, sides.his);
+  await sees(alice, sides.his);
+  await put(alice, sides.hers);
+  await sees(bob, sides.hers);
+  for (const ext of ['ts', 'py']) {
+    const { root } = languages[ext];
+    const [consumer, place] = [`${root}/consumer.${ext}`, `${root}/place.${ext}`];
+    assert.match(await propose(consumer, sides.new[consumer]), new RegExp(`${consumer} uses ${root}/source.${ext}, which bob's unmerged version no longer has \\(it has ${root}/core/source.${ext}\\)`));
+    assert.match(await propose(place, sides.new[place]), new RegExp(`${place} uses ${root}/lib.${ext} by a path that leads nowhere from ${root}/core/place.${ext}, where bob's unmerged version has it`));
+  }
+  // His rename is hers to follow; what she wrote there a moment ago is there on her side only, and no scan has seen it.
+  writeFileSync(join(alice.clone, 'src/names.ts'), sides.base['src/names.ts'] + "export const floor = 1;\n");
+  assert.doesNotMatch(await propose('src/floor.ts', "import { floor } from './names';\nexport const x = floor;\n"), /no longer has/);
+  writeFileSync(join(alice.clone, 'src/names.ts'), sides.base['src/names.ts']);
+
+  await put(alice, sides.new);
+  const told = ['src/consumer.ts', 'src/place.ts', 'app/consumer.py', 'app/place.py'];
+  const { reason } = (await alice.hook('Stop')).json;
+  for (const file of told) assert.ok(reason.includes(`${file} uses `), file);
+  assert.doesNotMatch(reason, /(user|reader|member|viewer)\.(ts|py)|is a conflict/, 'git gives the files she renamed what he changed in them');
+
+  // She is done, without those, and he is the last to finish.
+  const back = Object.fromEntries(['src/reader.ts', 'app/user.py'].map((path) => [path, sides.base[path]]));
+  const left = { 'src/source.ts': sides.hers['src/source.ts'], 'app/source.py': sides.hers['app/source.py'], ...sides.new };
+  await put(alice, { ...back, 'src/viewer.ts': null, 'app/member.py': null, ...left }, 90);
+  await sees(bob, left, 80);
+  await waitFor(async () => !(await bob.who()).peers.some((p) => p.lights.some((l) => l.path === 'app/member.py')));
+  const last = (await bob.hook('Stop')).json?.reason ?? '';
+  for (const file of told) assert.ok(last.includes(`alice's unmerged ${file} uses `), file);
 });

@@ -1311,7 +1311,7 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 
 - Whole files travel. Normally a file is sent again only when her copy of it has changed. A checkout may ask 3,000 times an hour ([what happens past that](#many-teammates-at-once)).
 - Her version of a file is asked for when an agent here reads that file, as well as when it edits it. So the trial is ready at the edit, also over a slow link.
-- A file she changed is not asked for while no agent here opens it or writes code that imports it.
+- A file she changed is not asked for while no agent here opens it or writes code that imports it. The exception is a file that one of you deleted and the other changes or imports. Where its code went can only be told from all that both of you changed, so all her changed files are asked for, up to 100.
 
 ## Building on a teammate's unmerged work
 
@@ -1417,7 +1417,7 @@ It comes once per name and teammate. It never stops an edit and never takes a fi
 
 - **His change comes after your code was written.** Your agent hears of it at its next edit, or is kept from finishing once: co-op holds the end of its turn and says it then.
 - **Your agent has finished by then.** Then bob's agent is kept from finishing instead, if your checkout has changed no file for a minute. co-op compares the names and signatures (what a function takes) that he changed with your unmerged files, in the same way. His agent is told to run the same command for your branch, and then to bring your new code up to date.
-- **Both of you changed the file that uses the name.** What counts is the file as git merges it. That includes a name whose import he took out and your lines still use (TypeScript, JavaScript, Python).
+- **Both of you changed the file that uses the name, or one of you moved it.** What counts is the file as git merges it, at the path where git puts it. That includes a name whose import he took out and your lines still use (TypeScript, JavaScript, Python).
 
 #### The same name twice
 
@@ -1439,6 +1439,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 - Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`.
 - A file they import that he deleted or moved, when nothing else is at that path after the merge.
+- An import of theirs that leads nowhere from where he moved the file it is in: your agent adds `import { size } from './format'` to `src/Row.tsx`, which on his branch is `src/list/Row.tsx`.
 
 **TypeScript**
 
@@ -1484,10 +1485,11 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 - A type or a result that changed under the same name. The compiler tells you that.
 - A teammate's file that does not parse at that moment, or that re-exports with `export *`.
-- A declaring file that both sides changed. The [trial merge](#unmerged-code-on-request) speaks only when the two changes collide. If they merge, your agent may hear nothing of a name that is gone.
+- A declaring file that both sides changed, unless he moved or deleted it. The [trial merge](#unmerged-code-on-request) speaks only when the two changes collide. If they merge, your agent may hear nothing of a name that is gone.
 - What is past the reading limits. They keep co-op's hooks short, the checks that your agent waits for:
   - At an edit, co-op reads teammates' versions of at most three of the files that the edited file imports.
   - At the end of a turn, it reads at most 12 changed files of teammates for each check, here and in the [next section](#a-teammate-deleted-or-moved-the-file-you-are-changing). Those you changed too, or that use what you changed, come first.
+  - When bob has changed more than 100 files, or you 500, no import is told of a file that one of you deleted or moved.
 
 **TypeScript, JavaScript and Python**
 
@@ -1541,7 +1543,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 ### A teammate deleted or moved the file you are changing
 
-Bob's branch restructures: it moves a component into a folder of its own, splits a module, deletes the old files. Yours edits those old files. git cannot merge a change into a file that is gone. (When he only moved it, and most of its text is the same, git carries your change into the new file. If that merges, co-op says nothing of it.) So here too the way out is to build on his work:
+Bob's branch restructures: it moves a component into a folder of its own, splits a module, deletes the old files. Yours edits those old files. git cannot merge a change into a file that is gone. (When he moved it, and git takes the new file for the old one, it carries your change over. co-op does not guess that: it has git merge everything the two of you changed, in a temporary folder. If your change merges in the new file, nothing is said of it.) So here too the way out is to build on his work:
 
 ```
 coop adopt --all --from bob
@@ -1568,7 +1570,7 @@ co-op never takes a deletion on its own: only `coop adopt` does, when you or you
 
 #### You deleted or moved a file he is changing
 
-Your agent then gets a note with the command to run: `coop adopt --all --from bob`. The file stays deleted, and co-op records his version of it as what your branch is built on. So `coop restack` merges the deletion without a conflict once his branch is on `main`. What he changed in the file is yours to make where that code lives now: `coop show <file> --from bob --diff` shows it.
+If git carries his change over to where you moved the file, co-op says nothing of it. Otherwise your agent gets a note with the command to run: `coop adopt --all --from bob`. The file stays deleted, and co-op records his version of it as what your branch is built on. So `coop restack` merges the deletion without a conflict once his branch is on `main`. What he changed in the file is yours to make where that code lives now: `coop show <file> --from bob --diff` shows it.
 
 **Check that his changes were carried over.** Nothing can tell whether they were, and a clean merge without them would lose his work silently. So both commands say it:
 
