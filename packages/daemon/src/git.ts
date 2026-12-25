@@ -802,9 +802,9 @@ async function filesAt(root: string, names: string[]): Promise<(string | null)[]
   return texts.length === names.length ? texts : null;
 }
 
-/** What each of the newest `most` commits of `from..to` that touched `path` made of it, the oldest first; a merge counts as one step. */
-export async function fileSteps(root: string, from: string, to: string, path: string, most = 50): Promise<{ commit: string; before: string | null; after: string | null }[]> {
-  const log = await tryGit(root, ['--literal-pathspecs', 'log', '--first-parent', '--reverse', '-n', String(most), '--format=%H', `${from}..${to}`, '--', path]);
+/** What each of the newest `most` commits of `from..to` that touched `path` made of it, the oldest first; a merge counts as one step. None that is in the history of `older`. */
+export async function fileSteps(root: string, from: string, to: string, path: string, most = 50, older: string | null = null): Promise<{ commit: string; before: string | null; after: string | null }[]> {
+  const log = await tryGit(root, ['--literal-pathspecs', 'log', '--first-parent', '--reverse', '-n', String(most), '--format=%H', `${from}..${to}`, ...(older ? [`^${older}`] : []), '--', path]);
   const commits = (log ?? '').split('\n').filter(Boolean);
   if (!commits.length) return [];
   // The file is, before each of these commits, as the one listed before it left it.

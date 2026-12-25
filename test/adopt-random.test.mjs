@@ -293,8 +293,9 @@ async function story(w, seed, round, rand, seen, name) {
       assert.ok(lines.every((one) => times(lines, one) <= Math.max(1, times(onMain.get(path) ?? [], one))), `doubled in ${path}: ${dump}`);
       // Took out the very line that a teammate had rewritten, after undoing that: the file looks as if theirs was taken out.
       const both = [...meant[p.who].get(path)].some((one) => one.startsWith('main_') && !(onMain.get(path) ?? []).includes(one));
-      // Or went on by hand right beside the place that was undone.
-      const beside = (one, main = onMain.get(path)) => takenBack.has(one) && [-1, 1].some((by) => meant[p.who].get(path).has(main[main.indexOf(one) + by]));
+      // Or went on by hand right beside the place that was undone, or in it: a line of their own there looks like that one rewritten.
+      const inPlace = (next, by, mine = before.get(path) ?? []) => mine.includes(next) && mine[mine.indexOf(next) - by]?.startsWith(`${p.who}_`);
+      const beside = (one, main = onMain.get(path)) => takenBack.has(one) && [-1, 1].some((by) => meant[p.who].get(path).has(main[main.indexOf(one) + by]) || inPlace(main[main.indexOf(one) + by], by));
       for (const one of onMain.get(path) ?? []) {
         // Of a line that was always on main and that this branch does not have, a teammate's version of the file took it out.
         if (one.startsWith('main_') && !(before.get(path) ?? []).includes(one)) continue;
@@ -305,7 +306,7 @@ async function story(w, seed, round, rand, seen, name) {
       if (result.missing.some((file) => file.path === path)) seen('said not to be all there');
       // What its author took out after it was given is here still: that is said, or that the file waits.
       for (const one of lines) {
-        if (names.some((who) => who !== p.who && meant[who].get(path).has(one)) && !(onMain.get(path) ?? []).includes(one) && !one.startsWith('main_')) assert.ok(said, `back in silence, ${one} in ${path}: ${dump}`);
+        if (names.some((who) => who !== p.who && meant[who].get(path).has(one)) && !(onMain.get(path) ?? []).includes(one) && !one.startsWith('main_') && !one.startsWith(`${p.who}_`)) assert.ok(said, `back in silence, ${one} in ${path}: ${dump}`);
         // And what this branch took out itself does not come back with main, in a file it took: elsewhere the merge is git's own, and who took hers may have put it back.
         if (result.files.some((file) => file.path === path && file.role === 'taken') && meant[p.who].get(path).has(one) && before.get(path) && !before.get(path).includes(one)) assert.ok(notes.some((note) => note.kept), `taken out here and back in silence, ${one} in ${path}: ${dump}`);
       }

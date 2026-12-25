@@ -120,3 +120,92 @@ test('restack --landed keeps a new file that is not on main', async (t) => {
   assert.equal((await w.restack(bob, '--landed')).status, 'done');
   assert.equal(w.read(bob, NEW), FRESH);
 });
+
+// Bob goes back to his last commit, which has an older version of alice's file: only what he wrote is his (#281).
+const LONG = FILES[LIST].replace('  second,\n', '  second,\n  extra,\n  another,\n');
+
+test('git took a newer version back, and he had taken out before it a line that it takes out too', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  await w.write(alice, LIST, LONG);
+  await w.write(bob, LIST, FILES[LIST].replace('  fifth,\n', ''));
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  await w.write(alice, LIST, LONG.replace('  extra,\n', '').replace('  fifth,\n', ''));
+  await w.adopt(bob, LIST, '--from', 'alice');
+  assert.doesNotMatch(w.read(bob, LIST), /extra/);
+  await git(bob.clone, 'reset', '-q', '--hard');
+  assert.deepEqual(await w.own(bob), ['-  fifth,']);
+});
+
+test('git took a newer version back, and an earlier commit of his, reverted since, had taken out the same line', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  await w.write(alice, LIST, LONG);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.write(bob, LIST, LONG.replace('  another,\n', '  anotherOfBob,\n'));
+  await w.commit(bob);
+  await git(bob.clone, 'revert', '--no-edit', 'HEAD');
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  await w.write(alice, LIST, LONG.replace('  another,\n', ''));
+  await w.adopt(bob, LIST, '--from', 'alice');
+  assert.doesNotMatch(w.read(bob, LIST), /another/);
+  await git(bob.clone, 'reset', '-q', '--hard');
+  assert.deepEqual(await w.own(bob), []);
+  // Also when he goes on from there.
+  await w.write(bob, LIST, LONG.replace('  fifth,\n', '  fifthOfBob,\n'));
+  assert.deepEqual(await w.own(bob), ['-  fifth,', '+  fifthOfBob,']);
+});
+
+test('git took a deletion back, and an earlier commit of his had deleted the file too', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  await w.write(alice, LIST, LONG);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  rmSync(join(bob.clone, LIST));
+  await w.commit(bob);
+  await git(bob.clone, 'checkout', 'main', '--', LIST);
+  await w.adopt(bob, LIST, '--from', 'alice');
+  await w.commit(bob);
+  rmSync(join(alice.clone, LIST));
+  await alice.who();
+  await w.adopt(bob, LIST, '--from', 'alice');
+  assert.equal(existsSync(join(bob.clone, LIST)), false);
+  await git(bob.clone, 'reset', '-q', '--hard');
+  assert.deepEqual(await w.own(bob), []);
+});
+
+test('she goes back to an earlier version of hers: what he had taken out himself before is still shown as his', async (t) => {
+  const w = await setup(t);
+  const { alice, bob } = w;
+  const take = async (text) => {
+    await w.write(alice, LIST, text);
+    await w.adopt(bob, LIST, '--from', 'alice');
+  };
+  const more = LONG.replace('  fourth,\n', '  fourth,\n  more,\n');
+  // He takes out what the first version added, or what the second did.
+  await take(LONG);
+  await w.commit(bob);
+  await w.write(bob, LIST, FILES[LIST].replace('  first,\n', ''));
+  await w.commit(bob);
+  await take(more);
+  await w.commit(bob);
+  const mine = w.read(bob, LIST);
+  await take(LONG);
+  await w.commit(bob);
+  await w.write(bob, LIST, mine);
+  assert.deepEqual(await w.own(bob), ['-  first,', '-  extra,', '-  another,', '+  more,']);
+
+  await git(bob.clone, 'checkout', '-q', '-f', '-b', 'feat/second', 'main');
+  for (const text of [LONG, more]) {
+    await take(text);
+    await w.commit(bob);
+  }
+  await w.write(bob, LIST, LONG.replace('  first,\n', ''));
+  await w.commit(bob);
+  await take(more.replace('  fifth,\n', '  fifth,\n  last,\n'));
+  await w.commit(bob);
+  await take(more);
+  assert.deepEqual(await w.own(bob), ['-  first,', '-  more,']);
+});

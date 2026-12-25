@@ -775,8 +775,8 @@ async function filesAt(root, names) {
   }
   return texts.length === names.length ? texts : null;
 }
-async function fileSteps(root, from, to, path, most = 50) {
-  const log = await tryGit(root, ["--literal-pathspecs", "log", "--first-parent", "--reverse", "-n", String(most), "--format=%H", `${from}..${to}`, "--", path]);
+async function fileSteps(root, from, to, path, most = 50, older = null) {
+  const log = await tryGit(root, ["--literal-pathspecs", "log", "--first-parent", "--reverse", "-n", String(most), "--format=%H", `${from}..${to}`, ...older ? [`^${older}`] : [], "--", path]);
   const commits = (log ?? "").split("\n").filter(Boolean);
   if (!commits.length) return [];
   const texts = await filesAt(root, [`${commits[0]}^`, ...commits].map((commit) => `${commit}:${path}`));
@@ -1156,7 +1156,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+79e88be977" : "dev";
+var BUILD = true ? "1.4.1+012ff17787" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6510,19 +6510,20 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if ("error" in disk || taken2 === null) continue;
         const [start, text2] = [await fileAt(repo.root, fork, item.path), toLf(disk.text)];
         const is = text2 === null ? "" : textHash(text2);
-        let steps;
         let asked2 = null;
         let guess = false;
         let proof;
         const wentBack = async (before, taken3, since, version2 = "") => {
           const exact = is !== "" && since.was === is;
           if (!exact && !isUndone(before, taken3, text2, true)) return false;
+          const seen = version2 !== "" && (exact || item.seen === version2);
           asked2 = head;
           const has = (text3) => holds(before, taken3, text3);
-          if ((await (steps ??= fileSteps(repo.root, fork, "HEAD", item.path))).some(({ after }) => has(after))) return false;
+          const older = seen && since === at && since.mark ? await resolveCommit(repo.root, since.mark.split("	", 1)[0]) : null;
+          if ((await fileSteps(repo.root, fork, "HEAD", item.path, void 0, older)).some(({ after }) => has(after))) return false;
           const out = tookOut(await headMoves(repo.root, item.path, at.mark, at.at), has);
           if (out?.by === "hand") return false;
-          const sure = exact || version2 !== "" && item.seen === version2 || out?.by === "git" || out?.by === "reset" && out.text === text2;
+          const sure = exact || seen || out?.by === "git" || out?.by === "reset" && out.text === text2;
           if (!sure && !out && !isUndone(before, taken3, text2)) return false;
           guess ||= !sure;
           proof = proof !== false && out?.by === "git";
