@@ -326,10 +326,9 @@ test('a crossed plan names `coop plan` only of those who have a plan (#218)', ()
 
 test('a break that is theirs to fix is named in the final answer when their co-op may be too old to tell them', () => {
   const on = { clientId: 'client-me', user: 'me', files: [{ path: 'src/a.ts', hash: 'a'.repeat(32) }] };
-  const said = (builtOn, missing = ['Line.total']) => noteImports(newSessionState(), [{ consumer: 'src/b.ts', source: 'src/types.ts', peer: peer({ code: true, builtOn }), missing, adoptable: false, follows: true }]);
+  const said = (builtOn) => noteImports(newSessionState(), [{ consumer: 'src/b.ts', source: 'src/types.ts', peer: peer({ code: true, builtOn }), missing: ['Line.total'], adoptable: false, follows: true }]);
   assert.match(said(on), /keep your names, and go on as you were\. Say this in your final answer too: alice's co-op may be too old to tell their agent\.$/);
   assert.match(said({ ...on, branch: 'feat/me' }), /keep your names, and go on as you were\.$/);
-  assert.match(said({ ...on, branch: 'feat/me' }, ['']), /no longer has\..*too old to tell their agent\.$/, 'a file that is gone (#297)');
 });
 
 test('files that lack the same names are listed in one sentence, and the owner is named once (#218)', () => {

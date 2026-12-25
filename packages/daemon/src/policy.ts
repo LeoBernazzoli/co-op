@@ -617,8 +617,8 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
   for (const { peer, hits: those, source, adoptable, follows } of groups.values()) {
     const reasons = misfits(those, '', `${peer.user}'s unmerged`);
     if (follows) {
-      // An older co-op does not say whose branch it took from, and may not know this kind of break. None before this one looks for a file that is gone (#297).
-      const old = buildsOn(peer).some((on) => !on.branch) || those.some((hit) => hit.at || hit.missing.includes(''));
+      // An older co-op does not say whose branch it took from, and may not know this kind of break.
+      const old = buildsOn(peer).some((on) => !on.branch);
       lines.push(`coop: ${reasons.join(' ')} Their branch is built on yours, so this is theirs to bring up to date: keep your names, and go on as you were.${old ? ` Say this in your final answer too: ${peer.user}'s co-op may be too old to tell their agent.` : ''}`);
       continue;
     }

@@ -24,7 +24,7 @@ export interface Trial {
   merged?: string;
   /** Set when git takes the file for one that a side moved: where the merge has it, and what each side has there. */
   moved?: { to: string; sides: string[] };
-  /** Set when git was asked where the merge has the file: there, or null when that was not known in time. */
+  /** Set when git was asked where the merge has the file: there, '' when it does not carry it over, or null when that was not known in time. */
   at?: string | null;
 }
 

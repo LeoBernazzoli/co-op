@@ -491,6 +491,7 @@ test('two whole branches: a change goes where git takes it, whichever side moved
   await git(root, 'config', 'merge.o=wn.driver', `echo driver >> '${ran}'; false`);
   await git(root, 'config', 'merge.renames', 'true');
   const attributes = { '.gitattributes': '*.ts merge=o=wn\n' };
+  writeFileSync(join(root, '.gitattributes'), attributes['.gitattributes']);
   process.env.GIT_CONFIG_COUNT = '1';
   process.env.GIT_CONFIG_KEY_0 = 'core.hooksPath';
   process.env.GIT_CONFIG_VALUE_0 = hooks;

@@ -168,6 +168,14 @@ test('who moves a file that a teammate is changing is told of no conflict once g
   put(bob.clone, 'src/far/Other.tsx', text('moved').replace("'six'", "'VI'"));
   await heard(bob, /you deleted src\/Moved\.tsx, which alice is changing: that is a conflict at merge time/);
   await heard(alice, /bob deleted src\/Moved\.tsx, which you are changing/);
+  assert.match((await alice.hook('PostToolUse', { tool: 'Bash', session: 'new' })).stdout, /bob deleted src\/Moved\.tsx/, 'a new session hears it too');
+  // Until he goes on with another branch.
+  await git(bob.clone, 'add', '-A');
+  await git(bob.clone, 'commit', '-qm', 'move');
+  await git(bob.clone, 'checkout', '-q', '-b', 'feat/next', 'origin/main');
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await waitFor(async () => (await alice.who()).peers.some((peer) => peer.branch === 'feat/next' && !peer.lights.length));
+  assert.doesNotMatch((await alice.hook('PostToolUse', { tool: 'Bash', session: 'newer' })).stdout, /Moved/);
 });
 
 test('of a restructure with more files than are asked for, one that keeps its name is followed all the same, and no import is told (#297)', async (t) => {
