@@ -720,9 +720,13 @@ async function adopt(args: string[]): Promise<void> {
   if (!r.ok) {
     const lines = [`${r.error ?? 'no answer'}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`];
     lines.push(...left);
-    for (const conflict of r.conflicts) lines.push(`  ${safeName(conflict.path)}: ${count(conflict.count, 'conflict')}`);
+    for (const conflict of r.conflicts) lines.push(`  ${safeName(conflict.path)}: ${conflict.count ? count(conflict.count, 'conflict') : 'main has part of their version already, and git puts that in twice, without a conflict'}`);
     if (r.conflicts.some((conflict) => conflict.upstream)) {
-      lines.push(`Their version conflicts with changes already on main. Ask ${r.user} to update their branch from main and resolve the conflict before you try again.`);
+      lines.push(
+        r.conflicts.every((conflict) => conflict.count)
+          ? `Their version conflicts with changes already on main. Ask ${r.user} to update their branch from main and resolve the conflict before you try again.`
+          : `Their version does not fit what is already on main. Ask ${r.user} to update their branch from main, and to resolve the conflict or take out what git put in twice there, before you try again.`,
+      );
     } else if (r.conflicts.length) {
       lines.push(
         `Both sides of each: coop merge-check ${shellPath(r.conflicts[0]?.path ?? '')}. Make your version merge first (move your change off their lines, or undo it and make it again once you have theirs), then run this again.` +

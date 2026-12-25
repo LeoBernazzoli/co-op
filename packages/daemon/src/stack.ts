@@ -18,6 +18,7 @@ import { join, posix } from 'node:path';
 import { rootSymbol } from '@coop/graph/model';
 import { goPackage, packageFolder, pythonModule, resolveAmong, type Aliases } from '@coop/graph/resolve';
 import { LIMITS, isSnapshotHash, type Light } from '@coop/protocol';
+import { diffTexts } from './delta.ts';
 import { writeBatch, type FileWrite } from './file-batch.ts';
 import { cameFrom, commitWithFiles, resolveCommit, setRef } from './git.ts';
 import { mergeFile } from './merge.ts';
@@ -622,6 +623,12 @@ export function putTwice(fork: string | null, text: string, result: string, diff
     if ([...hunk.matchAll(/^-\s*(\S.+)/gm)].some(([, line = '']) => block.includes(line.trim()))) return false;
     return lineCounts(block).size > 2 || result.includes(block + block);
   });
+}
+
+/** A teammate's `version` on `fork`, a newer main. An earlier part of it can be there under another commit: `twice` when git puts that in again, and calls it no conflict (#270). */
+export async function onNewerMain(ancestor: string, fork: string, version: string, flags: string[]): Promise<{ conflicts: number; merged: string; twice: boolean }> {
+  const result = await mergeFile(fork, ancestor, version, flags);
+  return { ...result, twice: !result.conflicts && putTwice(ancestor, version, result.merged, await diffTexts(version, result.merged)) };
 }
 
 /** Whether every line that `target` added to `fork`, or removed from it, is one that some of `versions` added or removed. */

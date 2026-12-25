@@ -86,7 +86,7 @@ import {
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
 import { collision, joinTouching, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, type Adopted, asFile, cameBack, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, lacks, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, putTwice, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, type Adopted, asFile, cameBack, carries, goNeeds, importSpecifiers, holds, landedShare, landedScore, lacks, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, onNewerMain, putTwice, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   branchName,
@@ -474,7 +474,7 @@ export interface AdoptResult {
   skipped: { path: string; why: string }[];
   /** Files taken that use names of a file that is here from another teammate, and has not those names. */
   lacking: { path: string; source: string; names: string[] }[];
-  /** Why nothing was taken: this checkout's version of these does not merge with theirs. */
+  /** Why nothing was taken: this checkout's version of these does not merge with theirs. `count` 0: git finds no conflict, and has lines twice. */
   conflicts: { path: string; count: number; upstream?: boolean }[];
   /** Files they changed that go with the files taken by name, and were not taken. */
   related: string[];
@@ -3610,8 +3610,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (atFork !== ancestor && atFork !== null && ancestor !== null) {
           for (const [i, version] of under.entries()) {
             if (version === GONE || version === atFork) continue;
-            const aligned = await mergeFile(atFork, ancestor, version, flags);
-            if (aligned.conflicts) {
+            const aligned = await onNewerMain(ancestor, atFork, version, flags);
+            if (aligned.conflicts || aligned.twice) {
               conflicts.push({ path, count: aligned.conflicts, upstream: true });
               break;
             }
@@ -3646,8 +3646,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             conflicts.push({ path, count: 1, upstream: true });
             continue;
           }
-          const aligned = await mergeFile(atFork, ancestor, reply.text, flags);
-          if (aligned.conflicts) {
+          const aligned = await onNewerMain(ancestor, atFork, reply.text, flags);
+          if (aligned.conflicts || aligned.twice) {
             conflicts.push({ path, count: aligned.conflicts, upstream: true });
             continue;
           }
@@ -3675,7 +3675,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who, skipped });
       if (conflicts.length > 0) {
-        return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(', ')} does not merge with ${peer.user}'s`, { ...who, conflicts, skipped });
+        return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(', ')} does not merge cleanly with ${peer.user}'s`, { ...who, conflicts, skipped });
       }
 
       const mark = await headMark(repo.root);
