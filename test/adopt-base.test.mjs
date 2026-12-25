@@ -165,9 +165,17 @@ test('adopt --all leaves out the file that conflicts with main, says what lacks 
 });
 
 test('adopt refuses an unknown peer base before writing and succeeds after fetch', async (t) => {
-  const { alice, publish } = await setup(t, 'bob');
+  const { alice, bob, publish } = await setup(t, 'bob');
   const version = UPDATED.replace('finish()', 'finishWithLog()');
   await publish(version);
+  // Said with the first answer: of all his files only the few that are asked for at a time are (#352).
+  for (let i = 0; i < 12; i++) writeFileSync(join(bob.clone, `new${i}.ts`), 'x()\n');
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await waitFor(async () => (await alice.who()).peers.some((peer) => peer.lights.length === 13), { what: 'his new files' });
+  const all = await alice.coop('adopt', '--all', '--from', 'bob', '--json');
+  assert.match(JSON.parse(all.stdout).error, /^cannot find a common base with bob: git fetch and try again$/);
+  const given = () => readFileSync(join(bob.clone, '.git/coop/daemon.log'), 'utf8').match(/code: sent \S+ \(adopt\) to alice/g)?.length;
+  assert.ok(given() >= 1 && given() <= 4, `${given()} files given`);
   const result = await adopt(alice);
   assert.equal(result.code, 1, result.stdout);
   assert.match(JSON.parse(result.stdout).error, /git fetch/);

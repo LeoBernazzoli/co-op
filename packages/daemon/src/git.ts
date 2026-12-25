@@ -833,11 +833,18 @@ export function fileAt(root: string, commit: string, path: string): Promise<stri
   if (known) return known;
   const text = tryGit(root, ['show', `${commit}:${path}`]);
   if (!/^[0-9a-f]{40,}$/.test(commit)) return text;
-  textsAt.set(key, text);
-  if (textsAt.size > MAX_TEXTS_AT) textsAt.delete(textsAt.keys().next().value as string);
+  keepText(key, text);
   // Not there, or not known here yet: a fetch may change that.
   void text.then((found) => (found === null || found.length > MAX_TEXT_KEPT) && textsAt.delete(key));
   return text;
+}
+function keepText(key: string, text: Promise<string | null>): void {
+  textsAt.set(key, text);
+  if (textsAt.size > MAX_TEXTS_AT) textsAt.delete(textsAt.keys().next().value as string);
+}
+/** What `fileAt` would find, from who has read it: null when that commit, named by its hash, is here and does not have the file. */
+export function knownAt(root: string, commit: string, path: string, text: string | null): void {
+  if (text === null || text.length <= MAX_TEXT_KEPT) keepText(`${root}|${commit}|${path}`, Promise.resolve(text));
 }
 
 /** Files that .gitattributes gives a filter, by `root|path`. shortcut: asked once each, a filter added later counts from the daemon's next start. */

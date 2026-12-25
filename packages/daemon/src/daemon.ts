@@ -70,7 +70,9 @@ import {
   outsideSparse,
   hunksBetween,
   isClean,
+  inTurn,
   isIgnored,
+  knownAt,
   knownFiles,
   isUnmerged,
   mainRef,
@@ -186,6 +188,8 @@ const FIRST_BOARD_MS = 500;
 const COMMAND_BOARD_MS = 3_000;
 /** How long a daemon that is there and does not answer has before another takes its place. */
 const STALLED_MS = 5_000;
+/** How many files `coop adopt` asks a teammate's checkout for at a time: each starts several git processes there, which its own hooks wait behind, and which have to end within CODE_TIMEOUT_MS. */
+const MAX_ASKED_AT_ONCE = 4;
 /** A checkout that did not answer is not asked again for this long, unless it is heard from. */
 const QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
 /** How often a version that was not given is asked for again while their file stays as it is: after REFUSAL_MS, then twice as long each time. */
@@ -3748,7 +3752,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** null means absent. A missing object or a failed read must never look like a new file. */
-  const adoptionFile = async (commit: string, path: string): Promise<string | null | undefined> => {
+  const readAt = async (commit: string, path: string): Promise<string | null | undefined> => {
     const blob = await gitResult(repo.root, ['cat-file', 'blob', `${commit}:${path}`]);
     if (blob.code === 0) return blob.stdout;
     const entry = await gitResult(repo.root, ['--literal-pathspecs', 'ls-tree', '-z', commit, '--', path]);
@@ -3820,14 +3824,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         return undefined;
       };
+      const noCommonBase = async (): Promise<AdoptResult> => fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who);
       const got = new Map<string, { reply: CodeReply; because: string }>();
       const skipped: AdoptResult['skipped'] = [];
       // A file that cannot be taken stops the command when it was named, and is left out otherwise.
       const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: '', named: !all }));
-      for (let next = queue.shift(); next; next = queue.shift()) {
-        const { path, because, named } = next;
-        if (got.has(path) || skipped.some((item) => item.path === path)) continue;
-        if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who);
+      const add = (needs: string, because: string) => queue.some((item) => item.path === needs) || queue.push({ path: needs, because, named: false });
+      /** Why a file cannot be taken, or their version of it. Done for a few ahead of their turn: one that may be too many is asked for when it is reached. */
+      const look = async ({ path }: { path: string }, i: number): Promise<{ problem?: string; asked?: CodeReply }> => {
+        if (!theirs.has(path)) return {};
         // A file git ignores here would be written where no diff and no commit ever shows it.
         const ignored = await isIgnored(repo.root, path);
         // Nor one a sparse checkout keeps away: it is not deleted here, and `git add -A` would leave what is written out of the commit without a word.
@@ -3840,6 +3845,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ??
           (away ? 'is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it' : null) ??
           takenElsewhere(peer, path);
+        return problem ? { problem } : i < LIMITS.maxAdopted ? { asked: await askCode(peer, path, '', 'adopt') } : {};
+      };
+      for await (const [{ path, because, named }, { problem, asked }] of inTurn(queue, look, MAX_ASKED_AT_ONCE)) {
+        if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who);
         if (problem && named) return fail(`${path} ${problem}`, who);
         if (problem) {
           skipped.push({ path, why: problem });
@@ -3848,7 +3857,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (got.size >= LIMITS.maxAdopted) {
           return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
         }
-        const reply = await askCode(peer, path, '', 'adopt');
+        const reply = asked ?? (await askCode(peer, path, '', 'adopt'));
         if (!reply.ok && named) return fail(`${path}: ${reply.error}`, who);
         if (!reply.ok && lostLink) return fail('the relay link went down meanwhile: try again', who);
         // Refused for the moment, not for what the file is: without it the others would be half of a change.
@@ -3860,13 +3869,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           continue;
         }
         got.set(path, { reply, because });
+        // Known with the first answer: the other files would be asked for in vain.
+        if (got.size === 1) {
+          const start = await baseCommit(repo.root);
+          if (start && reply.base && !(await commonBase(repo.root, start, reply.base))) return noCommonBase();
+        }
         if (!deps || all) continue;
         const byName = path.endsWith('.go') ? goNeeds(path, reply.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply.text, peer.lights) : path.endsWith('.rs') ? rustNeeds(path, reply.text, new Set([...known, ...theirs]), aliases, !known.includes(path)).filter((needs) => theirs.has(needs)) : null;
-        if (byName) queue.push(...byName.filter((needs) => !got.has(needs)).map((needs) => ({ path: needs, because: path, named: false })));
+        if (byName) for (const needs of byName) add(needs, path);
         else for (const specifier of importSpecifiers(reply.text, path.endsWith('.py'))) {
           const adds = (file: string, name: string) => theirs.has(file) && peer.lights.some((light) => light.path === file && light.symbols?.includes(name));
           const needs = resolveAmong(path, specifier, theirs, aliases) ?? besideScript(path, specifier, (file) => theirs.has(file) || known.includes(file), adds);
-          if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path, named: false });
+          if (needs) add(needs, path);
         }
       }
 
@@ -3877,13 +3891,30 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!fork || !peerFork) return fail('cannot determine where both branches started: nothing was taken', who);
       if ([...got.values()].some(({ reply }) => reply.base !== peerFork)) return fail(`${peer.user}'s base changed during adoption: try again`, who);
       const common = await commonBase(repo.root, fork, peerFork);
-      if (!common) return fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who);
+      if (!common) return noCommonBase();
 
       const writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[]; beside?: boolean })[] = [];
       let conflicts: AdoptResult['conflicts'] = [];
       // In this repository once they have pushed it and a fetch brought it. Without it, one that was handed in can be missing too.
       const theirNewest = peers.get(peer.clientId)?.commits?.[0];
       const newest = theirNewest ? await resolveCommit(repo.root, theirNewest) : null;
+      const read = new Map<string, ReturnType<typeof readAt>>();
+      const adoptionFile = (commit: string, path: string): ReturnType<typeof readAt> => {
+        const key = `${commit}:${path}`;
+        const text = read.get(key) ?? readAt(commit, path);
+        read.set(key, text);
+        return text;
+      };
+      // What git says of each file is read a few files at a time. What to do with them is then decided one by one.
+      const commits = [fork, common, sharedCommit(peer) ?? fork, common === fork ? peerFork : fork];
+      const readAhead = async (path: string): Promise<void> => {
+        await mergeAttribute(repo.root, path);
+        for (const commit of commits) await adoptionFile(commit, path);
+        // The scan at the end asks for it again, for one file after the other.
+        const atFork = await adoptionFile(fork, path);
+        if (atFork !== undefined) knownAt(repo.root, fork, path, atFork);
+      };
+      for await (const _ of inTurn([...got.keys()], readAhead));
       for (const [path, { reply, because }] of got) {
         const mine = readOwn(path);
         if ('error' in mine) return fail(`your ${path} is ${mine.error}`, who);

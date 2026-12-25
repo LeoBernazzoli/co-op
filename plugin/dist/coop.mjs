@@ -807,10 +807,16 @@ function fileAt(root, commit, path) {
   if (known) return known;
   const text2 = tryGit(root, ["show", `${commit}:${path}`]);
   if (!/^[0-9a-f]{40,}$/.test(commit)) return text2;
-  textsAt.set(key2, text2);
-  if (textsAt.size > MAX_TEXTS_AT) textsAt.delete(textsAt.keys().next().value);
+  keepText(key2, text2);
   void text2.then((found) => (found === null || found.length > MAX_TEXT_KEPT) && textsAt.delete(key2));
   return text2;
+}
+function keepText(key2, text2) {
+  textsAt.set(key2, text2);
+  if (textsAt.size > MAX_TEXTS_AT) textsAt.delete(textsAt.keys().next().value);
+}
+function knownAt(root, commit, path, text2) {
+  if (text2 === null || text2.length <= MAX_TEXT_KEPT) keepText(`${root}|${commit}|${path}`, Promise.resolve(text2));
 }
 var filtered = /* @__PURE__ */ new Map();
 async function checkedOutAt(root, commit, path) {
@@ -1247,7 +1253,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+f2efd16b8c" : "dev";
+var BUILD = true ? "1.5.0+1428e07c62" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4718,6 +4724,7 @@ var TRIAL_WAIT_MS = Number(process.env.COOP_TRIAL_WAIT_MS) || 1200;
 var FIRST_BOARD_MS = 500;
 var COMMAND_BOARD_MS = 3e3;
 var STALLED_MS = 5e3;
+var MAX_ASKED_AT_ONCE = 4;
 var QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
 var MAX_ASKED_AGAIN = 5;
 var TRIAL_DEBOUNCE_MS = 400;
@@ -7184,7 +7191,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       trial ? { peerId, path, merges: conflictCount(trial) === 0 } : void 0
     );
   };
-  const adoptionFile = async (commit, path) => {
+  const readAt = async (commit, path) => {
     const blob = await gitResult(repo.root, ["cat-file", "blob", `${commit}:${path}`]);
     if (blob.code === 0) return blob.stdout;
     const entry = await gitResult(repo.root, ["--literal-pathspecs", "ls-tree", "-z", commit, "--", path]);
@@ -7241,18 +7248,22 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
         return void 0;
       };
+      const noCommonBase = async () => fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who3);
       const got = /* @__PURE__ */ new Map();
       const skipped = [];
       const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: "", named: !all }));
-      for (let next = queue.shift(); next; next = queue.shift()) {
-        const { path, because, named: named3 } = next;
-        if (got.has(path) || skipped.some((item) => item.path === path)) continue;
-        if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who3);
+      const add = (needs, because) => queue.some((item) => item.path === needs) || queue.push({ path: needs, because, named: false });
+      const look2 = async ({ path }, i) => {
+        if (!theirs.has(path)) return {};
         const ignored = await isIgnored(repo.root, path);
         const away = !existsSync4(join9(repo.root, path)) && ((await hiddenFiles(repo.root, [path]))?.length || await outsideSparse(repo.root, path));
         const unsafe = unsafeToWrite(path);
         const other = unsafe ? void 0 : sameFile(path);
         const problem = unsafe ?? (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? (away ? "is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it" : null) ?? takenElsewhere(peer, path);
+        return problem ? { problem } : i < LIMITS.maxAdopted ? { asked: await askCode(peer, path, "", "adopt") } : {};
+      };
+      for await (const [{ path, because, named: named3 }, { problem, asked: asked2 }] of inTurn(queue, look2, MAX_ASKED_AT_ONCE)) {
+        if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who3);
         if (problem && named3) return fail(`${path} ${problem}`, who3);
         if (problem) {
           skipped.push({ path, why: problem });
@@ -7261,7 +7272,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (got.size >= LIMITS.maxAdopted) {
           return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who3);
         }
-        const reply2 = await askCode(peer, path, "", "adopt");
+        const reply2 = asked2 ?? await askCode(peer, path, "", "adopt");
         if (!reply2.ok && named3) return fail(`${path}: ${reply2.error}`, who3);
         if (!reply2.ok && lostLink) return fail("the relay link went down meanwhile: try again", who3);
         if (!reply2.ok && (unanswered.has(reply2) || /^(limit reached|that checkout is not connected)| is (writing|resolving merge conflicts in|in the middle of a merge:|taking a teammate's version at) /.test(reply2.error))) {
@@ -7272,13 +7283,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
           continue;
         }
         got.set(path, { reply: reply2, because });
+        if (got.size === 1) {
+          const start = await baseCommit(repo.root);
+          if (start && reply2.base && !await commonBase(repo.root, start, reply2.base)) return noCommonBase();
+        }
         if (!deps || all) continue;
         const byName = path.endsWith(".go") ? goNeeds(path, reply2.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply2.text, peer.lights) : path.endsWith(".rs") ? rustNeeds(path, reply2.text, /* @__PURE__ */ new Set([...known, ...theirs]), aliases, !known.includes(path)).filter((needs) => theirs.has(needs)) : null;
-        if (byName) queue.push(...byName.filter((needs) => !got.has(needs)).map((needs) => ({ path: needs, because: path, named: false })));
+        if (byName) for (const needs of byName) add(needs, path);
         else for (const specifier of importSpecifiers(reply2.text, path.endsWith(".py"))) {
           const adds = (file, name) => theirs.has(file) && peer.lights.some((light) => light.path === file && light.symbols?.includes(name));
           const needs = resolveAmong(path, specifier, theirs, aliases) ?? besideScript(path, specifier, (file) => theirs.has(file) || known.includes(file), adds);
-          if (needs && needs !== path && !got.has(needs)) queue.push({ path: needs, because: path, named: false });
+          if (needs) add(needs, path);
         }
       }
       const fork = await baseCommit(repo.root);
@@ -7287,11 +7302,26 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!fork || !peerFork) return fail("cannot determine where both branches started: nothing was taken", who3);
       if ([...got.values()].some(({ reply: reply2 }) => reply2.base !== peerFork)) return fail(`${peer.user}'s base changed during adoption: try again`, who3);
       const common = await commonBase(repo.root, fork, peerFork);
-      if (!common) return fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who3);
+      if (!common) return noCommonBase();
       const writes = [];
       let conflicts = [];
       const theirNewest = peers.get(peer.clientId)?.commits?.[0];
       const newest = theirNewest ? await resolveCommit(repo.root, theirNewest) : null;
+      const read = /* @__PURE__ */ new Map();
+      const adoptionFile = (commit, path) => {
+        const key3 = `${commit}:${path}`;
+        const text2 = read.get(key3) ?? readAt(commit, path);
+        read.set(key3, text2);
+        return text2;
+      };
+      const commits = [fork, common, sharedCommit(peer) ?? fork, common === fork ? peerFork : fork];
+      const readAhead = async (path) => {
+        await mergeAttribute(repo.root, path);
+        for (const commit of commits) await adoptionFile(commit, path);
+        const atFork = await adoptionFile(fork, path);
+        if (atFork !== void 0) knownAt(repo.root, fork, path, atFork);
+      };
+      for await (const _ of inTurn([...got.keys()], readAhead)) ;
       for (const [path, { reply: reply2, because }] of got) {
         const mine = readOwn(path);
         if ("error" in mine) return fail(`your ${path} is ${mine.error}`, who3);
