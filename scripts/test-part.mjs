@@ -6,9 +6,11 @@ import { spec } from 'node:test/reporters';
 
 // The slowest in CI on 2026-12-25, slowest first. An old list costs time, never a test.
 const SLOW = [
-  'restack-part', 'restack-keeps-2', 'imports', 'invite', 'adopt-undone', 'messages', 'restack-keeps-1', 'many-people',
-  'restack-keeps', 'adopt-undone-3', 'three-chain', 'restack-keeps-4', 'adopt-undone-2', 'restack-join', 'restack-keeps-3', 'false-stops',
-  'five-people-2', 'lock-files', 'five-more', 'added-by-a-teammate', 'adopt-base', 'many-files', 'opencode', 'adopt-restructure-fits',
+  'imports', 'restack-keeps-2', 'adopt-undone', 'restack-keeps-1', 'restack-part', 'messages', 'restack-keeps', 'restack-keeps-3',
+  'restack-own', 'many-people', 'restack-keeps-4', 'adopt-base', 'restack-part-2', 'invite', 'three-chain', 'five-more', 'five-people-2',
+  'restack-join', 'adopt-undone-3', 'adopt-undone-2', 'false-stops', 'lock-files', 'adopt-restructure-fits', 'three-chain-order', 'm9',
+  'added-by-a-teammate', 'three-landed', 'many-files', 'merge-order', 'opencode', 'five-people', 'deleted-by-a-teammate',
+  'three-two-teammates', 'three-refused', 'devin-junie-kiro', 'adopt-restructure',
 ];
 const [part, parts] = process.argv[2].split('/').map(Number);
 const rank = (file) => (SLOW.indexOf(file.replace('.test.mjs', '')) + 1 || Infinity);
