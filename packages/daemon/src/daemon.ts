@@ -2967,7 +2967,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       looked.add(key);
       const all = await mergeWith(peer);
       const lost = all ? await leadNowhere(graph, all, consumer, 'ours', peer) : [];
-      return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [''], movedTo: all?.moved.get(source) ?? movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...(at ? { at } : {}), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) }));
+      return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [''], movedTo: movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...(at ? { at } : {}), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) }));
     };
     for (const consumer of consumers) {
       if (!graph.isSupported(consumer) || unsafeToWrite(consumer)) continue;
@@ -3415,15 +3415,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /**
-   * Where the code of a file that teammate deleted probably lives now: a file
-   * of the same name they added elsewhere. Null when there is none, or several. One that is here was there all along, unless it was taken.
+   * Where the code of a file that teammate deleted probably lives now: a file of the same name they added in a folder below.
+   * Null when they changed another of that name, or have it elsewhere: `cart/api.ts` may be no place for `search/api.ts` (#335).
+   * One that is here was there all along, unless it was taken.
+   * shortcut: one written anew in a folder below passes for it; compare the texts if a wrong place is told.
    */
   const movedTo = (peer: Presence, path: string): string | null => {
     const name = path.slice(path.lastIndexOf('/') + 1);
     // Every folder may have one.
     if (/^(index\.|__init__\.py$)/.test(name)) return null;
-    const same = peer.lights.filter((light) => light.kind === 'edit' && light.path !== path && light.path.slice(light.path.lastIndexOf('/') + 1) === name && (!existsSync(join(repo.root, light.path)) || takenAt(light.path).length > 0));
-    return same.length === 1 ? (same[0] as Light).path : null;
+    const [at = '', ...others] = peer.lights.filter((light) => light.kind === 'edit' && light.path !== path && basename(light.path) === name).map((light) => light.path);
+    return !others.length && at.startsWith(`${dirname(path)}/`) && (!existsSync(join(repo.root, at)) || takenAt(at).length > 0) ? at : null;
   };
   const movedNote = (peer: Presence, path: string): string => {
     const place = movedTo(peer, path);

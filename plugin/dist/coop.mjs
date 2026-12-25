@@ -1169,7 +1169,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+50d8e25cc3" : "dev";
+var BUILD = true ? "1.5.0+d873e5df2a" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6401,7 +6401,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       looked.add(key3);
       const all = await mergeWith(peer);
       const lost = all ? await leadNowhere(graph2, all, consumer, "ours", peer) : [];
-      return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [""], movedTo: all?.moved.get(source) ?? movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...at ? { at } : {}, ...pathTo(peer.clientId, clientId) ? { follows: true } : {} }));
+      return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [""], movedTo: movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...at ? { at } : {}, ...pathTo(peer.clientId, clientId) ? { follows: true } : {} }));
     };
     for (const consumer of consumers) {
       if (!graph2.isSupported(consumer) || unsafeToWrite(consumer)) continue;
@@ -6775,8 +6775,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const movedTo = (peer, path) => {
     const name = path.slice(path.lastIndexOf("/") + 1);
     if (/^(index\.|__init__\.py$)/.test(name)) return null;
-    const same = peer.lights.filter((light) => light.kind === "edit" && light.path !== path && light.path.slice(light.path.lastIndexOf("/") + 1) === name && (!existsSync4(join9(repo.root, light.path)) || takenAt(light.path).length > 0));
-    return same.length === 1 ? same[0].path : null;
+    const [at = "", ...others] = peer.lights.filter((light) => light.kind === "edit" && light.path !== path && basename2(light.path) === name).map((light) => light.path);
+    return !others.length && at.startsWith(`${dirname3(path)}/`) && (!existsSync4(join9(repo.root, at)) || takenAt(at).length > 0) ? at : null;
   };
   const movedNote = (peer, path) => {
     const place2 = movedTo(peer, path);

@@ -1082,7 +1082,8 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
   assert.doesNotMatch(await propose('src/carried.ts', "import { kindLabel } from './lib';\n" + files['src/carried.ts'].replace('last = 1', 'last = kindLabel(1)')), /no longer has/);
 
   const told = await propose('src/new.ts', "import { kindLabel } from './lib';\nexport const x = kindLabel(1);\n");
-  assert.match(told, /src\/new\.ts uses src\/lib\.ts, which bob's unmerged version no longer has \(it has src\/core\/lib\.ts\)\. git will merge the two branches without a conflict, and the result will not build\..*coop show src\/core\/lib\.ts --from bob --diff.*`coop adopt --all --from bob`/);
+  // Not that it is in src/core: he changed another lib.ts too, and may have moved that one there.
+  assert.match(told, /src\/new\.ts uses src\/lib\.ts, which bob's unmerged version no longer has\. git will merge the two branches without a conflict, and the result will not build\..*coop show src\/lib\.ts --from bob --diff.*`coop adopt --all --from bob`/);
   const again = (session, file, content) => alice.hook('PreToolUse', { session, tool: 'Write', file, toolInput: { content } }).then((answer) => answer.stdout);
   const loud = {
     'src/alias.js': "import { kindLabel } from '@/lib';\n",

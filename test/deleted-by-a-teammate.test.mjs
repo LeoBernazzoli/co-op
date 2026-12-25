@@ -250,6 +250,28 @@ for (const took of ['src/lib/documents.ts', 'src/Long.tsx', 'src/list/Long.tsx']
   });
 }
 
+test("of a file he deleted, no place is named that can be another feature's (#335)", async (t) => {
+  // With the same exports in each, whoever follows a wrong place gets code that builds.
+  const api = (feature) => `const clean = (text: string) => text.trim().toLowerCase().replaceAll(' ', '-');\nexport const shown = 20;\nexport const list = (query: string) => fetch('/${feature}?q=' + clean(query));\n`;
+  const files = Object.fromEntries(['src/features/search/api.ts', 'src/features/cart/api.ts', 'src/search/parts/grid.ts', 'src/features/search/store.ts', 'src/chart.ts', 'src/sales/chart.ts', 'src/tile.ts', 'src/old/tile.ts', 'src/line.ts'].map((path) => [path, api(path.split('/').at(-2))]));
+  const { alice, bob, sees } = await setup(t, files);
+  // git takes his new one for the one she changed.
+  put(alice.clone, 'src/features/search/store.ts', `${files['src/features/search/store.ts']}\nexport const more = 1;\n`);
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  const [moved, added] = [{ 'src/features/cart/api.ts': 'src/modules/cart/api.ts', 'src/sales/chart.ts': 'src/sales/new/chart.ts', 'src/line.ts': 'src/line/line.ts' }, ['src/orders/parts/grid.ts', 'src/features/orders/store.ts', 'src/old/tile.ts']];
+  for (const path of Object.keys(files)) rmSync(join(bob.clone, path));
+  for (const [from, to] of Object.entries(moved)) put(bob.clone, to, files[from]);
+  for (const path of added) put(bob.clone, path, api('orders'));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, [...Object.keys(files), ...Object.values(moved), ...added]);
+
+  const uses = async (source) => (await alice.hook('PreToolUse', { tool: 'Write', file: 'src/use.ts', toolInput: { content: `import { list } from './${source.slice('src/'.length, -'.ts'.length)}';\nexport const use = list;\n` } })).json?.hookSpecificOutput?.additionalContext ?? '';
+  for (const source of ['src/features/search/api.ts', 'src/search/parts/grid.ts', 'src/features/search/store.ts', 'src/chart.ts', 'src/tile.ts']) assert.match(await uses(source), new RegExp(`src/use\\.ts uses ${source}, which bob's unmerged version no longer has\\. `), source);
+  assert.match(await uses('src/line.ts'), /src\/line\.ts, which bob's unmerged version no longer has \(it has src\/line\/line\.ts\)\. /);
+  const stop = denied(await alice.hook('PreToolUse', { tool: 'Write', file: 'src/features/search/api.ts', toolInput: { content: 'export const list = 1;\n' } }));
+  assert.match(stop, /bob \(branch feat\/bob\) deleted this file in their unmerged work\. This edit conflicts/);
+});
+
 test('he renamed a folder to which she adds a file: held once, for git leaves it to a person where that one goes (#297)', async (t) => {
   const { alice, bob, sees, adopt, land } = await setup(t);
   const [badge, moved] = ['src/components/Badge.tsx', { 'src/ui/Row.tsx': row, 'src/ui/List.tsx': list }];
