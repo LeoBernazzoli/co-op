@@ -218,7 +218,7 @@ function describe(hit: Hit, now: number, session?: SessionState, stop = false): 
 
 function who(peer: Presence, light: Light, now: number): string {
   const when = light.touchedAt > 0 ? `, edited ${ago(now - light.touchedAt)} ago` : '';
-  return `${peer.user} (branch ${peer.branch || 'unknown'}${when}${peer.online ? '' : ', offline now'})`;
+  return `${peer.user} (branch ${peer.branch || 'unknown'}${peer.left ? ', which this checkout left unmerged' : ''}${when}${peer.online ? '' : ', offline now'})`;
 }
 
 /** A file path as a shell argument for the commands suggested to the agent; `./-x` for one that would read as an option, `<file>` for one that cannot be written so that every shell reads it. */
@@ -920,7 +920,7 @@ const MAX_TEAM_FILES = 4;
 export function noteTeam(session: SessionState, peers: Iterable<Presence>, isBoth: (light: Light) => boolean = () => false): string | undefined {
   const isTried = (peer: Presence) => peer.online && peer.code;
   const rank = (peer: Presence) => (peer.lights.some((light) => light.kind === 'edit' && isBoth(light)) ? (isTried(peer) ? 1 : 0) : peer.online ? 2 : 3);
-  const there = [...peers].filter((peer) => peer.online || peer.lights.some((light) => light.kind === 'edit')).sort((a, b) => rank(a) - rank(b));
+  const there = [...peers].filter((peer) => !peer.left && (peer.online || peer.lights.some((light) => light.kind === 'edit'))).sort((a, b) => rank(a) - rank(b));
   if (there.length === 0) return undefined;
   const lines = there.slice(0, MAX_TEAM_SHOWN).map((peer) => {
     const pathsOf = (lights: Light[]) => [...new Set(lights.filter((light) => light.kind === 'edit').map((light) => light.path))];

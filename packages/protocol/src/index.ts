@@ -125,6 +125,8 @@ export interface Presence extends PresenceUpdate {
   updatedAt: number;
   /** `user:branch`, set by the checkout that shows it while another online checkout has the same user; never sent. */
   as?: string;
+  /** A branch the checkout that shows it has left with unmerged work, and still speaks for (#314); never sent. */
+  left?: true;
 }
 
 export interface PlanTask {

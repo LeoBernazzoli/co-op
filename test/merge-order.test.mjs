@@ -155,6 +155,9 @@ test('the owner starts another branch and changes the same file there: both side
   await w.commit(bob);
   await git(bob.clone, 'switch', '-qc', 'feat/next', 'origin/main');
   await w.write(bob, FLOW, FILES[FLOW].replace('load', 'loadNext'));
+  await onBranch('feat/next', [{ name: 'bob:fix-flow-' }, { name: 'alice' }]);
+  // It is on the board no more.
+  await git(bob.clone, 'branch', '-q', '-D', 'fix(flow)');
   await onBranch('feat/next', [{ name: 'bob:fix-flow-', unseen: true }, { name: 'alice' }]);
 });
 

@@ -1009,7 +1009,8 @@ export class LocalGraph {
     else this.graph.delete(path);
   }
 
-  private async baseVersion(base: string, path: string): Promise<FileInfo | null> {
+  /** What a file declares as it is in a commit. */
+  async baseVersion(base: string, path: string): Promise<FileInfo | null> {
     const key = `${base}:${path}`;
     const known = this.baseVersions.get(key);
     if (known !== undefined) return known;
@@ -1029,11 +1030,12 @@ export class LocalGraph {
    * The declarations a changed file's diff touches: on the current side, and on
    * the base side, so that a function that was removed or renamed is still
    * named. Undefined when nothing can be said and the whole file must be assumed.
+   * `at`: the commit whose version is the current side, instead of the file on disk.
    */
-  async changedSymbols(path: string, base: string | null, hunks: FileHunks | undefined): Promise<string[] | undefined> {
+  async changedSymbols(path: string, base: string | null, hunks: FileHunks | undefined, at?: string): Promise<string[] | undefined> {
     if (!this.supported(path)) return undefined;
-    this.refresh(path);
-    const current = this.graph.file(path);
+    if (!at) this.refresh(path);
+    const current = at ? await this.baseVersion(at, path) : this.graph.file(path);
     const names = new Set<string>();
     if (!hunks) {
       // New and untracked: everything it declares.

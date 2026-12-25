@@ -64,7 +64,7 @@ Build on a teammate's unmerged work (only from those who switched code sharing o
   coop merge-check [file] [--from <user>]
                                     A trial merge of your changed files with theirs: where the two
                                     would conflict today, with both sides of each conflict
-  --from <user>:<branch>            The same commands and coop adopt, when <user> has several checkouts
+  --from <user>:<branch>            The same commands and coop adopt, when <user> has several branches on the board
 
 When both changes rewrite the same lines (one signature, markup one re-indents), build yours on theirs:
   coop adopt <file>... --from <user> [--no-deps]
@@ -359,6 +359,9 @@ function lightLines(lights: Light[], now: number): string[] {
   return lines;
 }
 
+/** Why teammates still see a branch this checkout left, and what ends it. */
+const SHOWN_UNTIL = 'your team sees it until it is on main, or you rename or delete it here (git branch -m, -D)';
+
 async function who(args: string[]): Promise<void> {
   const { flags } = parseArgs(args, [], ['--json']);
   const r = await board();
@@ -367,14 +370,14 @@ async function who(args: string[]): Promise<void> {
     return;
   }
   const lines = [`coop: ${r.user} on ${r.branch}, ${await connection(r)}`];
-  const peers = [...r.peers].sort((a, b) => Number(b.online) - Number(a.online) || a.user.localeCompare(b.user));
+  const peers = r.peers.filter((peer) => peer.online || peer.lights.length).sort((a, b) => Number(b.online) - Number(a.online) || a.user.localeCompare(b.user));
   if (r.connected && peers.length === 0) lines.push('', 'Nobody else has unmerged work in this repository.');
   for (const peer of peers) {
     const task = peer.what ? `, task: ${quoted(peer.what)}` : '';
     const onTop = buildsOn(peer)
       .map((on) => `, builds on ${on.clientId === r.clientId ? 'your' : `${on.user}'s`} unmerged version of ${count(on.files.length, 'file')}`)
       .join('');
-    lines.push('', `${peer.user}, branch ${peer.branch || 'unknown'}, ${peer.online ? 'online' : 'offline'}${peer.code ? ', shares code' : ''}${onTop}${task}`);
+    lines.push('', `${peer.user}, branch ${peer.branch || 'unknown'}, ${peer.online ? 'online' : 'offline'}${peer.code ? ', shares code' : ''}${onTop}${task}${peer.left && peer.lights.length ? `, left by this checkout: ${SHOWN_UNTIL}` : ''}`);
     lines.push(...(peer.lights.length ? lightLines(peer.lights, r.now) : ['  (no unmerged changes on this branch)']));
   }
   lines.push('', 'you');
@@ -959,11 +962,14 @@ async function status(args: string[]): Promise<void> {
   parseArgs(args, []);
   const r = await board();
   const fork = await forkOf(r);
+  const left = r.peers.filter((peer) => peer.left && peer.lights.length).map((peer) => safeName(peer.branch));
+  const others = r.peers.filter((peer) => !peer.left);
   const option = agentHere() === 'Claude Code' ? 'the plugin option share_code (/plugin configure coop@coop)' : '"share_code": true in ~/.coop/config.json';
   console.log(
     [
       `user:    ${r.user}`,
       `branch:  ${r.branch}`,
+      ...(left.length ? [`left:    ${left.join(', ')}: ${SHOWN_UNTIL}`] : []),
       `relay:   ${await connection(r, fork)}`,
       // Undefined: from a daemon that does not know of it.
       ...(r.connected && r.relayVersion !== undefined && !serves(r.relayVersion ?? '')
@@ -971,7 +977,7 @@ async function status(args: string[]): Promise<void> {
         : []),
       `board:   ${boardName(r.key)}`,
       ...(fork ? [`fork:    ${fork}`] : []),
-      `lights:  ${r.own.length} of yours, ${r.peers.reduce((n, p) => n + p.lights.length, 0)} from ${r.peers.length} other checkout(s)`,
+      `lights:  ${r.own.length} of yours, ${others.reduce((n, p) => n + p.lights.length, 0)} from ${others.length} other checkout(s)`,
       `plans:   ${r.plans.length} shared by others${r.ownPlan ? ', yours is shared' : ''}`,
       `notes:   ${r.notes.filter((n) => !n.shown).length} not yet seen by an agent here`,
       `decided: ${r.decisions} decision(s) recorded for this repository`,

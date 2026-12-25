@@ -409,9 +409,10 @@ export function merging(root: string): string[] {
  * The main branch, or `develop` when this checkout forked from that. Which one is told by their first-parent
  * histories, where each one's own commits are: a branch forked from the one it has the later commit of. Work forked
  * from main and merged into develop to be tried there is not on that history, so it still counts against main.
- * Null when there is no commit at all. `knownHead`: HEAD, when it is being asked for already.
+ * Null when there is no commit at all. `knownHead`: HEAD, when it is being asked for already, or the commit of another
+ * branch; `incoming`: what is being merged into it.
  */
-export async function trunkOf(root: string, knownHead?: Promise<string | null>): Promise<Trunk | null> {
+export async function trunkOf(root: string, knownHead?: Promise<string | null>, incoming = merging(root)): Promise<Trunk | null> {
   // A fork's own main is as old as its last sync: what counts is the project's.
   const remote = (await projectOf(root))?.remote ?? 'origin';
   const remoteHead = `refs/remotes/${remote}/HEAD`;
@@ -423,7 +424,7 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>):
   if (!head) return null;
   const listed = refs ?? '';
   // What main brings in a merge that is not committed yet is not this checkout's change.
-  const heads = [head, ...merging(root)];
+  const heads = [head, ...incoming];
   const key = `${heads}\n${listed}`;
   if (lastTrunk?.key === key) return lastTrunk.trunk;
   const tips = new Map<string, string>();
@@ -504,6 +505,12 @@ export async function changedFiles(root: string, base: string, among: string[] =
   const now = binary.length ? (await gitResult(root, ['hash-object', '--stdin-paths'], { input: binary.map((path) => `${path}\n`).join('') })).stdout.split('\n') : [];
   const same = new Set(binary.filter((path, at) => now[at] === before(path)));
   return { files: files.filter((path) => !same.has(path)), gone: [...raw].filter(([, line]) => line.endsWith(' D')).map(([path]) => path) };
+}
+
+/** The files that differ between two commits; null when git cannot tell. */
+export async function filesBetween(root: string, from: string, to: string): Promise<string[] | null> {
+  const listed = await tryGit(root, ['diff', '--name-only', '--no-renames', '-z', from, to, '--']);
+  return listed === null ? null : splitNul(listed);
 }
 
 /** Whether git ignores `path` and does not have it in its index; null when git cannot tell. */
@@ -850,8 +857,8 @@ export async function headCommit(root: string): Promise<string | null> {
   return (await tryGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD']))?.trim() || null;
 }
 
-/** Where each file differs from `base`; `complete` is false when git could not tell of some, which are then left out. */
-export async function fileHunks(root: string, base: string, files: string[]): Promise<{ hunks: Map<string, FileHunks>; complete: boolean }> {
+/** Where each file differs from `base`, in the working tree or in the commit `to`; `complete` is false when git could not tell of some, which are then left out. */
+export async function fileHunks(root: string, base: string, files: string[], to: string[] = []): Promise<{ hunks: Map<string, FileHunks>; complete: boolean }> {
   const hunks = new Map<string, FileHunks>();
   let complete = true;
   for (let i = 0; i < files.length; i += MAX_FILES_PER_DIFF) {
@@ -865,6 +872,7 @@ export async function fileHunks(root: string, base: string, files: string[]): Pr
       '--src-prefix=a/',
       '--dst-prefix=b/',
       base,
+      ...to,
       '--',
       ...files.slice(i, i + MAX_FILES_PER_DIFF),
     ]);
@@ -880,8 +888,8 @@ export async function commitsSince(root: string, commit: string, path: string): 
   return count && /^\d+$/.test(count) ? Number(count) : null;
 }
 
-/** One file's diff against a commit, whatever this developer's git settings; null when git cannot tell. */
-export const fileDiff = (root: string, commit: string, path: string): Promise<string | null> => tryGit(root, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', commit, '--', path]);
+/** One file's diff against a commit, as it is on disk or in the commit `to`, whatever this developer's git settings; null when git cannot tell. */
+export const fileDiff = (root: string, commit: string, path: string, to: string[] = []): Promise<string | null> => tryGit(root, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', commit, ...to, '--', path]);
 
 /** The newest commit both `a` and `b` descend from, when both are known here. */
 export async function commonBase(root: string, a: string, b: string): Promise<string | null> {

@@ -70,6 +70,17 @@ for (const older of ['alice', 'bob']) {
     await alice.hook('PostToolUse', { tool: 'Write', file: FILE, toolInput: { content: ALICE } });
 
     for (const dev of [alice, bob]) await git(dev.clone, 'commit', '-qam', dev.name);
+    if (older === 'alice') {
+      // He is on the next branch while that one waits (#314): to 1.4.1 it is a checkout like any other, and the one she built on.
+      const said = async () => (await alice.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'true' } })).stdout + (await alice.hook('PreToolUse', { tool: 'Read', file: FILE })).stdout;
+      await said();
+      await git(bob.clone, 'switch', '-qc', 'feat/next', 'origin/main');
+      await waitFor(async () => (await bob.who()) && (await alice.who()).peers.length === 2, { what: 'both branches of bob' });
+      assert.match((await alice.coop('merge-check')).stdout, /src\/flow\.ts with bob's unmerged version: merges cleanly/);
+      assert.equal(await said(), '');
+      await git(bob.clone, 'switch', '-q', 'feat/bob');
+      await waitFor(async () => (await bob.who()).branch === 'feat/bob', { what: 'bob to be back' });
+    }
     await git(bob.clone, 'push', '-q', 'origin', 'HEAD:main');
     await git(alice.clone, 'fetch', '-q', 'origin');
     const restacked = await alice.coop('restack', '--json');

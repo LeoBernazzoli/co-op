@@ -56,10 +56,12 @@ export async function setup(t, names = ['alice', 'bob', 'carol']) {
     assert.equal(result.code, 0, result.stderr);
     // Everyone's board says so before the test goes on.
     const from = args.at(-1);
+    // Among the branches of `dev` on the board, the one it is on.
+    const { clientId } = await dev.who();
     for (const other of Object.values(devs)) {
       if (other === dev) continue;
       await waitFor(async () => {
-        const on = (await other.who()).peers.find((p) => p.user === dev.name)?.builtOn;
+        const on = (await other.who()).peers.find((p) => p.clientId === clientId)?.builtOn;
         return [on, ...(on?.also ?? [])].some((item) => item?.user === from);
       }, { what: `${other.name} to know ${dev.name} builds on ${from}` });
     }

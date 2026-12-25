@@ -96,6 +96,54 @@ test('the line git shows above a change never leaves the machine: at most a decl
   for (const row of rows) assert.doesNotMatch(row.lights, SECRETS, 'and nothing of the files in them');
 });
 
+test('of a branch left behind goes out what went while on it: its commits, never what was not committed, and no code once sharing is off (#314)', async (t) => {
+  const own = await makeWorld(FILES, ['alice', 'bob']);
+  const board = await startRelay(own.dir, TOKEN);
+  const home = mkdtempSync(join(own.dir, 'home-'));
+  mkdirSync(join(home, '.coop'));
+  const settings = (share_code) => writeFileSync(join(home, '.coop', 'config.json'), JSON.stringify({ server_url: board.url, team_token: TOKEN, share_code }));
+  settings(true);
+  const ann = developer('alice', own.clones.alice, board, TOKEN);
+  const ben = developer('bob', own.clones.bob, { url: '' }, '', { HOME: home, USERPROFILE: home });
+  t.after(async () => {
+    for (const dev of [ann, ben]) await dev.stop();
+    await board.stop();
+    own.cleanup();
+  });
+  for (const dev of [ann, ben]) await dev.hook('SessionStart');
+  await waitFor(async () => (await ben.who()).graph.available, { what: "bob's code graph", timeoutMs: 20_000 });
+  const write = (path, from, to) => writeFileSync(join(ben.clone, path), readFileSync(join(ben.clone, path), 'utf8').replace(from, to));
+  write('config.env', 'false', 'true');
+  write('src/db.py', 'TIMEOUT = 5', 'TIMEOUT = 10');
+  write('src/aws.ts', 'REGION = 1;', 'REGION = 2;\nexport const AKIAIOSFODNN7EXAMPLE = 1;');
+  write('src/secrets.ts', 'return 1', 'return 2');
+  await git(ben.clone, 'commit', '-qam', 'bob');
+  write('src/db.py', 'TIMEOUT = 10', 'TIMEOUT = 99');
+  writeFileSync(join(ben.clone, 'notes.txt'), 'never committed\n');
+  await waitFor(async () => (await ben.who()) && (await ann.who()).peers[0]?.lights.length === 5, { what: 'all of it on the board' });
+  // What is not committed stays on disk, and in the branch it is on by then.
+  await git(ben.clone, 'checkout', '-q', '-m', '-b', 'feat/next', 'origin/main');
+  const left = async () => (await ann.who()).peers.find((peer) => peer.branch === 'feat/bob');
+  const peer = await waitFor(async () => (await ben.who()) && (await ann.who()).peers.length === 2 && (await left()), { what: 'the branch bob left' });
+  assert.deepEqual(peer.lights.map((light) => light.path), ['config.env', 'src/aws.ts', 'src/db.py', 'src/secrets.ts']);
+  assert.deepEqual(peer.lights.map((light) => light.symbols), [undefined, ['REGION'], ['TIMEOUT'], undefined]);
+  assert.equal(peer.what, '');
+  assert.doesNotMatch(JSON.stringify(peer), SECRETS);
+  const show = (path, ...args) => ann.coop('show', path, '--from', 'bob:feat/bob', ...args);
+  for (const args of [[], ['--diff']]) {
+    const { stdout } = await show('src/db.py', ...args);
+    assert.match(stdout, /TIMEOUT = 10$/m);
+    assert.doesNotMatch(stdout, /TIMEOUT = 99/);
+  }
+  for (const path of ['config.env', 'src/secrets.ts']) assert.match((await show(path)).stderr, /looks like it holds secrets: coop never sends it/);
+  for (const path of ['notes.txt', 'src/many.ts']) assert.match((await show(path)).stderr, /has no unmerged change to/);
+
+  settings(false);
+  await ben.hook('SessionStart', { session: 'quiet' });
+  await waitFor(async () => (await left()).code !== true, { what: 'the code of the branch left to be shared no more' });
+  assert.match((await show('src/db.py')).stderr, /has not switched on code sharing/);
+});
+
 test('a plan shared before is taken back once a session starts with sharing plans off, and no new one goes out', async () => {
   await alice.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: '# Quiet plan\nchange src/db.py' } });
   await waitFor(async () => (await bob.who()).plans.some((plan) => /Quiet plan/.test(plan.text)), { what: "bob to get alice's plan" });
