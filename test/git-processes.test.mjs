@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileAt, fileSteps, findGit, gitResult, headMark, isClean, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
+import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileAt, fileSteps, findGit, gitResult, headMark, isClean, isUnmerged, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
 import { CLONE, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
@@ -76,7 +76,7 @@ test('an edit of a file that has nothing to do with one a teammate moved starts 
   const world = await makeWorld({ [FILE]: START, 'src/moved.ts': START.replaceAll('return', 'return 1 +'), 'src/user.ts': START }, ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'git-token');
   const trace = join(world.dir, 'trace');
-  const alice = developer('alice', world.clones.alice, relay, 'git-token', { GIT_TRACE2: trace, COOP_SHARE_CODE: 'true' });
+  const alice = developer('alice', world.clones.alice, relay, 'git-token', { GIT_TRACE2: trace, COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '20000' });
   const bob = developer('bob', world.clones.bob, relay, 'git-token', { COOP_SHARE_CODE: 'true' });
   t.after(async () => {
     await Promise.allSettled([alice.stop(), bob.stop()]);
@@ -101,6 +101,65 @@ test('an edit of a file that has nothing to do with one a teammate moved starts 
   assert.ok(before > 0);
   for (const to of [6, 7]) await edit(to);
   assert.equal(merges(), before);
+});
+
+test('an edit of a file that a teammate moved starts eight git processes after its Read, and he is asked nothing of git that a deleted file has not (#327)', async (t) => {
+  const names = ['a', 'b', 'c', 'd'].map((name) => `src/${name}.ts`);
+  const world = await makeWorld(Object.fromEntries(names.map((name) => [name, `// ${name}\n${START}`])), ['alice', 'bob']);
+  const relay = await startRelay(world.dir, 'git-token');
+  const people = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'git-token', { GIT_TRACE2: join(world.dir, `trace-${name}`), COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '20000' }));
+  const [alice, bob] = people;
+  t.after(async () => {
+    await Promise.allSettled(people.map((dev) => dev.stop()));
+    await relay.stop();
+    world.cleanup();
+  });
+  const started = ({ name }) => readFileSync(join(world.dir, `trace-${name}`), 'utf8').split('\n').filter((line) => / start /.test(line));
+  await Promise.all(people.map((dev) => dev.hook('SessionStart')));
+  mkdirSync(join(bob.clone, 'src/new'));
+  for (const name of names) renameSync(join(bob.clone, name), join(bob.clone, name.replace('src/', 'src/new/')));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await waitFor(async () => (await alice.who()).peers.some((peer) => peer.lights.length === 8), { what: 'what he moved' });
+  await alice.hook('PreToolUse', { tool: 'Read', file: FILE });
+  await waitFor(() => started(alice).some((line) => line.includes('cat-file')), { what: 'the merge that the Read asks for' });
+  // A scan of its own may come in the same moment: the fewest of four is what an edit takes.
+  const counts = [];
+  for (const to of [5, 6, 7, 8]) {
+    const before = started(alice).length;
+    const { stdout } = await alice.hook('PreToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: 'return 1', new_string: `return ${to}` } });
+    assert.doesNotMatch(stdout, /"deny"/);
+    counts.push(started(alice).length - before);
+  }
+  assert.ok(Math.min(...counts) <= 8, `${counts} git processes for an edit`);
+  const ignored = started(bob).filter((line) => line.includes('check-ignore'));
+  assert.equal(ignored.length, 4);
+  assert.ok(ignored.every((line) => line.includes('src/new/')));
+});
+
+test('git is asked once which files are in conflict for all who ask before it is, and again for who asks later (#327)', async (t) => {
+  const names = ['src/a b.ts', 'src/[c].ts', 'src/é.ts'];
+  const world = await makeWorld(Object.fromEntries(names.map((name) => [name, START])), ['alice']);
+  const { alice } = world.clones;
+  const trace = join(world.dir, 'trace');
+  t.after(() => {
+    delete process.env.GIT_TRACE2;
+    world.cleanup();
+  });
+  const commit = async (value) => {
+    for (const name of names) writeFileSync(join(alice, name), START.replace('return 1', `return ${value}`));
+    await git(alice, 'commit', '-qam', String(value));
+  };
+  await git(alice, 'checkout', '-qb', 'other');
+  await commit(5);
+  await git(alice, 'checkout', '-q', 'feat/alice');
+  await commit(6);
+  await gitResult(alice, ['merge', 'other']);
+  const ask = () => Promise.all([...names, 'src'].map((name) => isUnmerged(alice, name)));
+  process.env.GIT_TRACE2 = trace;
+  assert.deepEqual(await ask(), [true, true, true, false]);
+  assert.equal(readFileSync(trace, 'utf8').split('\n').filter((line) => / start .*ls-files/.test(line)).length, 1);
+  await git(alice, 'add', names[0]);
+  assert.deepEqual(await ask(), [false, true, true, false]);
 });
 
 test('a file is read once at a commit, and again at a name that moves or a commit that was not here yet (#325)', async (t) => {

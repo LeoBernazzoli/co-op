@@ -512,9 +512,14 @@ export async function isIgnored(root: string, path: string): Promise<boolean | n
   return code === 0 ? true : code === 1 ? false : null;
 }
 
-/** Whether a merge, rebase or cherry-pick left conflicts in `path` that are not resolved yet, by git's index. */
+let unmerged: Promise<string[]> | null = null;
+/** Whether a merge, rebase or cherry-pick left conflicts in `path` that are not resolved yet, by git's index: read once for all who ask before it is (#327). */
 export async function isUnmerged(root: string, path: string): Promise<boolean> {
-  return Boolean(await tryGit(root, ['--literal-pathspecs', 'ls-files', '--unmerged', '-z', '--', path]));
+  unmerged ??= new Promise(setImmediate).then(() => {
+    unmerged = null;
+    return tryGit(root, ['ls-files', '--unmerged', '-z']).then(splitNul);
+  });
+  return (await unmerged).some((line) => line.slice(line.indexOf('\t') + 1) === path);
 }
 
 /** Of files that are not on disk, those a sparse checkout keeps away: they are not deleted. Null when git does not answer. */

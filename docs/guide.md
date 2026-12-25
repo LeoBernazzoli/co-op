@@ -1316,7 +1316,7 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 
 - Whole files travel. Normally a file is sent again only when her copy of it has changed. A checkout may ask 3,000 times an hour ([what happens past that](#many-teammates-at-once)).
 - Her version of a file is asked for when an agent here reads that file, as well as when it edits it. So the trial is ready at the edit, also over a slow link.
-- A file she changed is not asked for while no agent here opens it or writes code that imports it. The exception is a file that one of you deleted and the other changes or imports. Where its code went can only be told from all that both of you changed, so all her changed files are asked for, up to 100.
+- A file she changed is not asked for while no agent here opens it or writes code that imports it. The exception is a file that one of you deleted and the other changes or imports, or that she deleted and an agent here reads. Where its code went can only be told from all that both of you changed, so all her changed files are asked for, up to 100.
 
 ## Building on a teammate's unmerged work
 
