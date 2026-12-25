@@ -175,6 +175,12 @@ test('that a file taken has moved on is told when it did so while the daemon was
   assert.doesNotMatch(await alice.said(), moved, 'this session heard it before');
   await git(alice.clone, 'switch', '-q', 'feat/newer');
   assert.doesNotMatch(await alice.said('PostToolUse', { session: 'third', tool: 'Bash' }), moved, 'it has that version');
+
+  await change(300);
+  await alice.heard(moved, { session: 'fourth' });
+  await offline(bob, alice);
+  await git(alice.clone, 'switch', '-q', '-c', 'feat/next');
+  assert.match(await alice.said(), moved, 'it cannot be looked for again while he is offline');
 });
 
 test('a teammate who changes many files that were taken from them is one line, with a command that works', async (t) => {
