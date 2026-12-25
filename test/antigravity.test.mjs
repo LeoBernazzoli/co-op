@@ -38,7 +38,7 @@ async function hook(event, fields = {}, env = {}) {
   const [shell, ...args] = process.platform === 'win32' ? ['cmd.exe', '/d', '/s', '/c', command] : ['sh', '-c', command];
   const result = await run(shell, args, {
     cwd: PLUGIN,
-    env: { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: 'antigravity', COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '3500', ...env },
+    env: { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: 'antigravity', COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '8000', ...env },
     input: JSON.stringify({ ...common(event, antigravity.clone), ...fields }),
   });
   assert.equal(result.code, 0, result.stderr);

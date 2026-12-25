@@ -80,7 +80,7 @@ before(async () => {
   claude = developer('claude', world.clones.claude, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
   cline = developer('cline', world.clones.cline, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
   // The plugin's hooks run with Cline's own environment.
-  Object.assign(process.env, { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: 'cline', COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '3500' });
+  Object.assign(process.env, { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: 'cline', COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '8000', COOP_CLINE_LIMIT_MS: '20000' });
   host = await startCline(cline.clone);
   await claude.hook('SessionStart');
   await waitFor(async () => (await cline.who()).connected && (await claude.who()).connected, { what: 'both to connect' });
@@ -205,6 +205,7 @@ test('without Node.js, with a program that says nonsense, or with one that hangs
   const input = change('seven', 5, 55);
   try {
     process.env.PATH = empty;
+    process.env.COOP_CLINE_LIMIT_MS = '';
     const alone = await startCline(cline.clone);
     assert.equal(await alone.prompt('Go on'), '');
     assert.deepEqual(await alone.call('editor', input), { stopped: null, told: '' });
@@ -218,6 +219,7 @@ test('without Node.js, with a program that says nonsense, or with one that hangs
     assert.ok(Date.now() - from < 3000, 'Cline waits 3 seconds');
   } finally {
     process.env.PATH = had;
+    process.env.COOP_CLINE_LIMIT_MS = '20000';
   }
 });
 

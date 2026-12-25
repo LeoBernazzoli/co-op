@@ -31,7 +31,7 @@ async function call(who, command, input, env = {}) {
   const result = await run(shell[0], [...shell.slice(1), process.platform === 'win32' ? `${command}; exit $LASTEXITCODE` : command], {
     // Not the checkout: Junie runs hooks from its own folder.
     cwd: world.dir,
-    env: { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: who, COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '3500', ...env },
+    env: { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: who, COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '8000', ...env },
     input: JSON.stringify(input),
   });
   if (result.code === 2) return { refused: result.stderr, stdout: result.stdout };

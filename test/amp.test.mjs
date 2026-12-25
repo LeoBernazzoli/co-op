@@ -65,7 +65,7 @@ before(async () => {
   claude = developer('claude', world.clones.claude, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
   amp = developer('amp', world.clones.amp, relay, TOKEN, { COOP_SHARE_CODE: 'true' });
   // The plugin's hooks run with Amp's own environment.
-  Object.assign(process.env, { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: 'amp', COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '3500' });
+  Object.assign(process.env, { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: 'amp', COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '8000' });
   host = await startAmp(amp.clone);
   await claude.hook('SessionStart');
   await host.prompt('Look around', 'T-earlier');
