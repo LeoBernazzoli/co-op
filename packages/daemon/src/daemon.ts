@@ -1335,17 +1335,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (back) missed.set(peer.clientId, new Map([...theirs].map(([path, touchedAt]) => [path, { touchedAt, again: 0 }])));
       heardFrom(peer.clientId, back);
     }
+    const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
     // What was said about a file they no longer have changes in no longer holds. On another branch, or in the middle of a rebase, that says nothing.
     for (const [key, told] of toldTrial) {
       const [id, ...rest] = key.split('|');
-      if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(rest.join('|'))) {
+      const path = rest.join('|');
+      if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
         toldTrial.delete(key);
         triedAt.delete(key);
+        const note = told.branch === peer.branch && mine.has(path) && noteTrial({ path, user: peer.user, conflicts: [] }, told.count);
+        // Taken back or landed: their board looks the same, and only the first is all good news.
+        if (note) addNotice(`trial|${key}|${++trialSeq}`, `${note} They have no unmerged change to it any more: if it went to main, your branch still has to merge with it there.`);
       }
     }
 
     // Someone now plans to change files this checkout already has unmerged work in: say so once.
-    const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
     // By file: a plan of theirs that is carried out, or grows, is not news again for the rest of it.
     const planned = peer.lights.filter((l) => l.kind === 'intent' && mine.has(l.path) && !noticeIds.has(`intent|${peer.clientId}|${l.path}`)).map((l) => l.path);
     if (planned.length > 0) {

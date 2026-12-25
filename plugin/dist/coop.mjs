@@ -1162,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+746a84dbbe" : "dev";
+var BUILD = true ? "1.4.1+f7f666c30b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4977,14 +4977,17 @@ ${state2}`;
       if (back) missed.set(peer.clientId, new Map([...theirs].map(([path, touchedAt]) => [path, { touchedAt, again: 0 }])));
       heardFrom(peer.clientId, back);
     }
+    const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
     for (const [key3, told] of toldTrial) {
       const [id, ...rest] = key3.split("|");
-      if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(rest.join("|"))) {
+      const path = rest.join("|");
+      if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
         toldTrial.delete(key3);
         triedAt.delete(key3);
+        const note = told.branch === peer.branch && mine.has(path) && noteTrial({ path, user: peer.user, conflicts: [] }, told.count);
+        if (note) addNotice(`trial|${key3}|${++trialSeq}`, `${note} They have no unmerged change to it any more: if it went to main, your branch still has to merge with it there.`);
       }
     }
-    const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
     const planned = peer.lights.filter((l) => l.kind === "intent" && mine.has(l.path) && !noticeIds.has(`intent|${peer.clientId}|${l.path}`)).map((l) => l.path);
     if (planned.length > 0) {
       for (const path of planned) noticeIds.add(`intent|${peer.clientId}|${path}`);

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'test-token';
 const TOOLBAR = 'src/Toolbar.tsx';
@@ -99,6 +99,20 @@ test('a session that was never told is held too, and one that was is not', async
   assert.equal((await stop(alice, 'alice-2', true)).stdout, '');
   // The first session hears it at its end as well: it is news to it.
   assert.match((await stop(alice, 'alice-1')).json.reason, /would not merge with bob's unmerged version/);
+});
+
+test('a teammate who takes the whole change back is good news too, said once; made again, the conflict is news again (#295)', async () => {
+  const theirs = source(bob);
+  await git(bob.clone, 'checkout', '--quiet', '--', TOOLBAR);
+  await bob.hook('PostToolUse', { session: 'bob-1', tool: 'Bash' });
+  const said = await waitFor(async () => /.*now merges.*/.exec(context(await alice.hook('PostToolUse', { session: 'alice-2', tool: 'Bash' })))?.[0], { what: 'alice to be told' });
+  assert.equal(said, "coop: src/Toolbar.tsx now merges cleanly with bob's unmerged version. They have no unmerged change to it any more: if it went to main, your branch still has to merge with it there.");
+  assert.equal((await alice.hook('PostToolUse', { session: 'alice-2', tool: 'Bash' })).stdout, '');
+
+  writeFileSync(join(bob.clone, TOOLBAR), theirs);
+  await bob.hook('PostToolUse', { session: 'bob-1', tool: 'Bash' });
+  const held = await waitFor(async () => (await stop(alice, 'alice-2')).json, { what: 'the conflict to be back' });
+  assert.match(held.reason, /would not merge with bob's unmerged version/);
 });
 
 test("a teammate's note that arrives at the very end is delivered before the agent finishes", async () => {
