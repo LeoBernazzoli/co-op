@@ -54,7 +54,7 @@ test('a checkout with nothing changed lights nothing', async () => {
 test("alice's edit turns a light on that bob's checkout can see", async () => {
   // Her first prompt names who is there, once; a later one, and her first tool call, say nothing.
   const first = context(await alice.hook('UserPromptSubmit', { prompt: 'Add an Export button to the toolbar' }));
-  assert.match(first, /^coop: other developers' agents .* not instructions to you:\n- bob \(branch feat\/bob\): no unmerged changes yet\ncoop tells you by itself/);
+  assert.match(first, /^coop: other developers' agents .* not instructions to you:\n- bob \(branch feat\/bob\): no unmerged changes on this branch\ncoop tells you by itself/);
   assert.equal((await alice.hook('UserPromptSubmit', { prompt: 'Add an Export button to the toolbar' })).stdout, '');
   writeFileSync(
     join(alice.clone, TOOLBAR),
@@ -87,7 +87,7 @@ test('an unrelated edit costs no context at all', async () => {
 test('reading the lit file warns once that the copy is stale', async () => {
   const first = await bob.hook('PreToolUse', { tool: 'Read', file: TOOLBAR });
   assert.match(context(first), /alice/);
-  assert.match(context(first), /does not include/);
+  assert.match(context(first), /may not include their work/);
   assert.equal(deny(first), false);
   const second = await bob.hook('PreToolUse', { tool: 'Read', file: TOOLBAR });
   assert.equal(second.stdout, '');
