@@ -127,7 +127,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 5. Do not ask me for my invite. Tell me to type `/plugin configure coop@coop`, paste the whole line I was given as "Your invite" and leave the other options as they are, then to quit and start Claude Code again, and to ask you for `coop status`: it should say "relay: connected".
 ```
 
-That is all. When the agent runs `coop status` in the new session, you want to see `relay:   connected to` and the relay's address. If it says anything else, that line says why, and [the guide](docs/guide.md#when-it-does-not-connect) what to do. Ask for `coop view` to get the link to the board. Everyone whose clone has the same `origin` lands on the same board. If some of you work from forks, [one line in the project](docs/guide.md#working-from-forks) puts them there too.
+That is all. When the agent runs `coop status` in the new session, you want to see `relay:   connected to` and the relay's address. If it says anything else, that line says why and often what to do. [The guide](docs/guide.md#when-it-does-not-connect) has more on the common cases. Ask for `coop view` to get the link to the board. Everyone whose clone has the same `origin` lands on the same board. If some of you work from forks, [one line in the project](docs/guide.md#working-from-forks) puts them there too.
 
 **You use Codex?** Paste this into Codex instead, in your clone of the repository (macOS or Linux). It asks before it writes outside the repository:
 
