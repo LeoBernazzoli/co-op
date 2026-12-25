@@ -146,16 +146,25 @@ export interface TreeStatus {
 }
 
 /** The branch that a rebase under way will move when it ends; null when there is none. */
-function rebasedBranch(root: string): string | null {
+function rebasedBranch(gitDir: string): string | null {
   for (const dir of ['rebase-merge', 'rebase-apply']) {
     try {
-      const name = /^refs\/heads\/(.+)$/m.exec(readFileSync(join(findRepo(root)?.gitDir ?? '', dir, 'head-name'), 'utf8'))?.[1];
+      const name = /^refs\/heads\/(.+)$/m.exec(readFileSync(join(gitDir, dir, 'head-name'), 'utf8'))?.[1];
       if (name) return name;
     } catch {
       // No such rebase.
     }
   }
   return null;
+}
+
+/** The branch that .git says is checked out at this moment, or being rebased, without asking git; '' when there is none. */
+export function branchOnDisk(gitDir: string): string {
+  try {
+    return rebasedBranch(gitDir) ?? /^ref: refs\/heads\/(.+)$/m.exec(readFileSync(join(gitDir, 'HEAD'), 'utf8'))?.[1] ?? '';
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -216,7 +225,7 @@ export async function treeStatus(root: string): Promise<TreeStatus> {
   if (branch === '(detached)') branch = head ? `detached@${(await tryGit(root, ['rev-parse', '--short', head]))?.trim() || head.slice(0, 7)}` : 'no-commits';
   let rebasing: string | null = null;
   if (branch.startsWith('detached@')) {
-    const rebased = rebasedBranch(root);
+    const rebased = rebasedBranch(findRepo(root)?.gitDir ?? '');
     if (rebased) [branch, rebasing] = [rebased, branch];
   }
   // status says that a file differs from the index, not what is in it: its size and times do, as they do for git.

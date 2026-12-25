@@ -39,15 +39,15 @@ async function setup(t, files, env = {}) {
   const room = roomFor(await repoKey(alice.clone));
   const base = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
   await alice.hook('SessionStart');
-  /** `answer`: what their checkout replies to a request for code instead of its version, null for never, or a function of the request that says so. */
+  /** `answer`: what their checkout replies to a request for code instead of its version, null for never, or a function of the request that says so, at once or later. */
   const teammate = (user, texts, { delay = 0, answer, touchedAt = Date.now() - 60 * 60_000 } = {}) => {
     const lights = Object.keys(texts).map((path) => ({ nodeId: path, path, kind: 'edit', areas: [], touchedAt }));
     const link = new Relay(relay.url, { t: 'hello', v: PROTOCOL_VERSION, room, token: TOKEN, clientId: `client-${user}`, user }, {
       log: () => {},
       onDown: () => {},
-      onMessage: (message) => {
+      onMessage: async (message) => {
         if (message.t === 'welcome') link.send({ t: 'presence', branch: `feat/${user}`, what: '', code: true, version: 1, lights });
-        const given = message.t === 'code-request' && (typeof answer === 'function' ? answer(message) : answer);
+        const given = message.t === 'code-request' && (await (typeof answer === 'function' ? answer(message) : answer));
         if (message.t === 'code-request' && given !== null) {
           const reply = { t: 'code-reply', to: message.from, id: message.id, ok: true, error: '', path: message.path, symbol: '', status: files[message.path] ? 'modified' : 'added', base, text: texts[message.path], lines: null, truncated: false, ...given };
           setTimeout(() => link.send(reply), delay);
@@ -419,6 +419,96 @@ test('on another branch, checked out since the last look, a file that is as on m
   await hears(/src\/new\.ts as you have it now would not merge/);
   said += await told(alice, { tool: 'Read' });
   assert.doesNotMatch(said, /src\/list\.ts/);
+});
+
+test('a branch on which the file merges does not end the conflict of the one that was left, and one made from there does when it is solved (#338)', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  const file = join(alice.clone, FILE);
+  const [mine, solved] = [START.replace('  row10,', '  mine,'), START.replace('  row30,', '  mine,')];
+  await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,') });
+  /** At the end of a turn every shared file is tried, and good news waits for the next step. */
+  const says = async () => JSON.stringify((await alice.hook('Stop')).json) + (await told(alice, { tool: 'Bash' }));
+  writeFileSync(file, mine);
+  assert.match(await says(), /src\/list\.ts as you have it now would not merge/);
+  await git(alice.clone, 'commit', '-qam', 'mine');
+  await git(alice.clone, 'checkout', '-q', '-b', 'feat/second', 'origin/main');
+  writeFileSync(file, solved);
+  assert.doesNotMatch(await says(), /as you have it now|now merges/);
+  await git(alice.clone, 'commit', '-qam', 'other work');
+  await git(alice.clone, 'checkout', '-q', 'feat/alice');
+  assert.match(await says(), /src\/list\.ts as you have it now would not merge/);
+  await git(alice.clone, 'checkout', '-q', '-b', 'feat/third');
+  writeFileSync(file, solved);
+  assert.match(await says(), /src\/list\.ts now merges cleanly/);
+});
+
+test('what was told of a conflict counts where the file came along as it was, and on a detached HEAD (#338)', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  const file = join(alice.clone, FILE);
+  const [mine, solved] = [START.replace('  row10,', '  mine,'), START.replace('  row30,', '  mine,')];
+  await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,') });
+  const says = async () => JSON.stringify((await alice.hook('Stop')).json) + (await told(alice, { tool: 'Bash' }));
+  writeFileSync(file, mine);
+  assert.match(await says(), /src\/list\.ts as you have it now would not merge/);
+  /** On another commit: the reflog does not say that the branch was made from the one that was left. */
+  const carry = async (branch) => {
+    const newer = (await git(alice.clone, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'newer')).trim();
+    await git(alice.clone, 'checkout', '-q', '-b', branch, newer);
+    return newer;
+  };
+  await carry('feat/x');
+  assert.doesNotMatch(await says(), /as you have it now/);
+  writeFileSync(file, solved);
+  assert.match(await says(), /src\/list\.ts now merges cleanly/);
+  writeFileSync(file, mine);
+  assert.match(await says(), /src\/list\.ts as you have it now would not merge/);
+  // With main there too, the file is tried again.
+  await git(alice.clone, 'update-ref', 'refs/remotes/origin/main', await carry('feat/y'));
+  assert.doesNotMatch(await says(), /as you have it now/);
+  await git(alice.clone, 'checkout', '-q', '--detach');
+  writeFileSync(file, solved);
+  assert.match(await says(), /src\/list\.ts now merges cleanly/);
+});
+
+test('a conflict that a session has not heard of is not told on another branch, where the file reads differently, and is back on its own (#338)', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  const file = join(alice.clone, FILE);
+  await git(alice.clone, 'checkout', '-q', '-b', 'feat/second');
+  writeFileSync(file, START.replace('  row30,', '  mine,'));
+  await git(alice.clone, 'commit', '-qam', 'other work');
+  await git(alice.clone, 'checkout', '-q', 'feat/alice');
+  await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,') });
+  writeFileSync(file, START.replace('  row10,', '  mine,'));
+  assert.match(JSON.stringify((await alice.hook('Stop')).json), /src\/list\.ts as you have it now would not merge/);
+  await git(alice.clone, 'commit', '-qam', 'mine');
+  await git(alice.clone, 'checkout', '-q', 'feat/second');
+  assert.doesNotMatch(await told(alice, { tool: 'Read', session: 'two' }), /as you have it now/);
+  await git(alice.clone, 'checkout', '-q', 'feat/alice');
+  assert.match(JSON.stringify((await alice.hook('Stop', { session: 'two' })).json), /src\/list\.ts as you have it now would not merge/);
+});
+
+test('a trial that began before another branch was checked out is made again, and tells the conflict of this one (#338)', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  const file = join(alice.clone, FILE);
+  await git(alice.clone, 'checkout', '-q', '-b', 'feat/second');
+  writeFileSync(file, START.replace('  row30,', '  mine,'));
+  await git(alice.clone, 'commit', '-qam', 'other work');
+  await git(alice.clone, 'checkout', '-q', 'feat/alice');
+  writeFileSync(file, START.replace('  row10,', '  mine,'));
+  await waitFor(async () => (await alice.who()).own.some((light) => light.path === FILE), { what: 'her change on the board' });
+  let asked = false;
+  let answer;
+  const answered = new Promise((resolve) => (answer = resolve));
+  await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,').replace('  row30,', '  theirs,') }, { answer: () => ((asked = true), answered) });
+  await waitFor(() => asked, { what: 'the trial to begin' });
+  await git(alice.clone, 'commit', '-qam', 'mine');
+  await git(alice.clone, 'checkout', '-q', 'feat/second');
+  answer({});
+  // After a Read the daemon does not look at the working tree again.
+  let said = '';
+  await waitFor(async () => /src\/list\.ts as you have it now/.test((said += await told(alice, { tool: 'Read' }))), { what: 'what the trial found' });
+  assert.match(said, /src\/list\.ts as you have it now would not merge[^.]*\(your line 32\)/);
+  assert.doesNotMatch(said, /your line 12/);
 });
 
 test('of many notes an agent reads the newest five, those to its own user first, and how many more there are', () => {
