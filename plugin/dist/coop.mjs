@@ -188,7 +188,7 @@ import { homedir, userInfo } from "node:os";
 import { join as join3 } from "node:path";
 
 // packages/daemon/src/git.ts
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync as existsSync2, readFileSync as readFileSync2, rmSync, statSync as statSync2 } from "node:fs";
 import { isIP } from "node:net";
@@ -298,6 +298,10 @@ function startGit(args, options, done, input = "") {
     }
     done(error, stdout, stderr);
   });
+  if (process.platform === "win32") {
+    const kill = child.kill.bind(child);
+    child.kill = (signal) => spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true }).status === 0 || kill(signal);
+  }
   if (options.timeout === 0) {
     child.once("exit", () => setTimeout(() => {
       child.stdout?.destroy();
@@ -1165,7 +1169,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+db5e3d9b8c" : "dev";
+var BUILD = true ? "1.5.0+68e2360899" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
