@@ -202,6 +202,80 @@ test('after her last turn he imports files she moved, and she one he deleted: re
   assert.doesNotMatch(said.restack, / uses |fits\./);
 });
 
+test('she moved, renamed and deleted files that his new ones import: adopt names each import that leads nowhere here, and corrected there it merges (#326)', async (t) => {
+  const code = (name) => `export const ${name} = (title: string) => {\n  const text = title.trim();\n  return '${name} ' + text;\n};\n`;
+  const py = (name) => `def ${name}(title):\n    text = title.strip()\n    return "${name} " + text\n`;
+  const { alice, bob, sees, adopt, land } = await setup(t, {
+    'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }\n',
+    'src/widgets/Header.ts': code('Header'),
+    ...Object.fromEntries(['old', 'dropped', 'docs', 'folder', 'client', 'jsx', 'made', 'his', 'both'].map((name) => [`src/lib/${name}.ts`, code(name)])),
+    ...Object.fromEntries(['app/__init__.py', 'app/widgets/__init__.py', 'backend/shop/__init__.py', 'backend/orders/__init__.py'].map((path) => [path, ''])),
+    'app/widgets/header.py': py('header'),
+    'backend/shop/lib.py': py('price'),
+    'utils/__init__.py': '',
+    'utils/date_utils.py': py('today'),
+  });
+  const move = (from, to) => {
+    put(alice.clone, to, readFileSync(join(alice.clone, from), 'utf8'));
+    rmSync(join(alice.clone, from));
+  };
+  move('src/widgets/Header.ts', 'src/ui/widgets/Header.ts');
+  move('src/lib/old.ts', 'src/lib/newer.ts');
+  move('app/widgets/header.py', 'app/ui/widgets/header.py');
+  for (const name of ['dropped', 'made', 'his', 'both']) rmSync(join(alice.clone, `src/lib/${name}.ts`));
+  // Another file answers the same import, the build makes it, or the folder that holds the package is another one.
+  move('src/lib/folder.ts', 'src/lib/folder/index.ts');
+  move('src/lib/jsx.ts', 'src/lib/jsx.tsx');
+  put(alice.clone, '.gitignore', 'src/lib/made.ts\nsrc/lib/client/\n');
+  move('src/lib/client.ts', 'src/lib/client/index.ts');
+  move('backend/shop/lib.py', 'libs/shop/lib.py');
+  for (const name of ['__init__', 'date_utils']) move(`utils/${name}.py`, `libs/utils/${name}.py`);
+  // A folder of its name without an index answers nothing.
+  move('src/lib/docs.ts', 'src/lib/docs/create.ts');
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+
+  const his = {
+    'src/pages/report.ts': "import { Header } from '../widgets/Header';\nimport React from 'react';\nimport { never } from './never';\nexport const report = [Header('report'), React, never];\n",
+    'src/pages/alias.ts': "import { Header } from '@/widgets/Header';\nexport const alias = Header('alias');\n",
+    'src/pages/old.ts': "import { old } from '../lib/old';\nexport const page = old('page');\n",
+    'src/pages/dropped.js': "const { dropped } = require('../lib/dropped');\nmodule.exports = dropped('page');\n",
+    'src/pages/fits.ts': "import { extra } from './extra';\nimport { folder } from '../lib/folder';\nimport { jsx } from '../lib/jsx';\nimport { made } from '../lib/made';\nimport { his } from '../lib/his';\nimport { client } from '../lib/client';\nexport const fits = [extra, folder, jsx, made, his, client];\n",
+    'src/pages/extra.ts': "import { both } from '../lib/both';\nexport const extra = both('extra');\n",
+    'src/lib/both.tsx': code('both'),
+    'app/report.py': 'from app.widgets.header import header\n\nprint(header("report"))\n',
+    'backend/orders/a.py': 'from shop.lib import price\n\nprint(price("a"))\n',
+    'jobs/report.py': 'from utils import date_utils\n\nprint(date_utils.today("a"))\n',
+    'src/pages/docs.ts': "import { docs } from '../lib/docs';\nexport const page = docs('page');\n",
+  };
+  for (const [path, text] of Object.entries(his)) put(bob.clone, path, text);
+  // Gone on his side too: that import is his to correct.
+  rmSync(join(bob.clone, 'src/lib/his.ts'));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, [...Object.keys(his), 'src/lib/his.ts']);
+
+  // What --no-deps leaves out is not something she moved.
+  const some = await adopt(alice, 'src/pages/report.ts', 'src/pages/fits.ts', '--no-deps', '--from', 'bob');
+  assert.equal(some.code, 0, JSON.stringify(some));
+  assert.deepEqual(some.lost, [{ path: 'src/pages/report.ts', source: 'src/widgets/Header.ts' }]);
+
+  const said = (await alice.coop('adopt', '--all', '--from', 'bob')).stdout;
+  assert.deepEqual(said.split('\n').filter((line) => / imports .*, which /.test(line)).sort(), [
+    '  app/report.py imports app/widgets/header.py, which your branch no longer has',
+    '  src/pages/alias.ts imports src/widgets/Header.ts, which your branch no longer has',
+    '  src/pages/docs.ts imports src/lib/docs.ts, which your branch no longer has',
+    '  src/pages/dropped.js imports src/lib/dropped.ts, which your branch no longer has',
+    '  src/pages/old.ts imports src/lib/old.ts, which your branch no longer has',
+    '  src/pages/report.ts imports src/widgets/Header.ts, which your branch no longer has',
+  ], said);
+  assert.match(said, /\nCorrect those imports here before you finish: bob's branch is merged first and cannot follow yours\.\n/);
+
+  const corrected = { 'src/pages/report.ts': ['../widgets', '../ui/widgets'], 'src/pages/alias.ts': ['@/widgets', '@/ui/widgets'], 'src/pages/old.ts': ['lib/old', 'lib/newer'], 'src/pages/dropped.js': ["require('../lib/dropped')", '{ dropped: String }'], 'app/report.py': ['app.widgets', 'app.ui.widgets'], 'src/pages/docs.ts': ['lib/docs', 'lib/docs/create'] };
+  for (const [path, [from, to]] of Object.entries(corrected)) put(alice.clone, path, his[path].replace(from, to));
+  assert.deepEqual((await adopt(alice, '--all', '--from', 'bob')).lost, []);
+  await land();
+  for (const [path, [from, to]] of Object.entries(corrected)) assert.equal(readFileSync(join(alice.clone, path), 'utf8'), his[path].replace(from, to));
+});
+
 test('Go: restack names what no file of the package has any more, not what moved to the one next to it (#114)', async (t) => {
   const { alice, bob, sees, adopt, land, said } = await setup(t, {
     'go.mod': 'module example.com/shed\n',

@@ -480,6 +480,8 @@ export interface AdoptResult {
   skipped: { path: string; why: string }[];
   /** Files taken that use names of a file that is here from another teammate, and has not those names. */
   lacking: { path: string; source: string; names: string[] }[];
+  /** Files taken that import a file which this branch deleted or moved. */
+  lost: { path: string; source: string }[];
   /**
    * Why nothing was taken: this checkout's version of these does not merge with theirs. `count` 0: git finds no conflict, and has lines twice.
    * `unfetched`: main has lines of theirs, and the newest commit of their branch is not in this repository to tell whether a pull request of theirs brought them.
@@ -3685,7 +3687,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * with their declarations and its own old callers does not build.
    */
   const adopt = async (wanted: string[], from: string, deps: boolean, all = false): Promise<AdoptResult> => {
-    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], conflicts: [], related: [], below: [] };
+    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], lost: [], conflicts: [], related: [], below: [] };
     const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error });
     if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)");
     if (!relay?.connected) return fail('not connected to the relay');
@@ -3961,6 +3963,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         files: writes.map(({ path, state, added, because }) => ({ path, state, added, because })),
         skipped,
         lacking: await lackingIn(peer, writes.map((write) => write.path), skipped.map((item) => item.path)),
+        lost: await lostIn(peer, writes.map((write) => write.path)).catch((error) => {
+          log(`could not check the imports of what was taken: ${String(error)}`);
+          return [];
+        }),
         conflicts: [],
         related,
         below: below.map((on) => ({ user: fromName(peers.get(on.clientId) ?? on), missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
@@ -3992,6 +3998,32 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
     }
     return lacking;
+  };
+
+  /** What the files `taken` from that teammate import of those that this branch deleted or moved (#326). Not what they deleted too: that is theirs to correct. */
+  const lostIn = async (peer: Presence, taken: string[]): Promise<AdoptResult['lost']> => {
+    const graph = code;
+    const lost: AdoptResult['lost'] = [];
+    const mine = own.lights.filter((light) => light.kind === 'edit').map((light) => light.path);
+    const gone = new Set(mine.filter((path) => {
+      const here = readOwn(path);
+      return 'text' in here && here.text === null;
+    }));
+    if (!graph || !gone.size) return lost;
+    for (const path of taken) {
+      const file = readOwn(path);
+      if ('error' in file || file.text === null || !graph.isSupported(path)) continue;
+      for (const source of graph.lost(path, file.text, gone, [...mine, ...taken])) {
+        const light = peer.lights.find((one) => one.kind === 'edit' && one.path === source);
+        if (light && (await theirVersion(peer, light)).status === 'deleted') continue;
+        // One that git ignores from now on, in the index still or not, is made by the build here.
+        if ((await gitResult(repo.root, ['check-ignore', '--no-index', '-q', '--', source])).code === 0) continue;
+        // Or a folder with an index that git ignores stands in for it.
+        if (['index.ts', 'index.tsx', 'index.js', '__init__.py'].some((name) => existsSync(join(repo.root, source.replace(/\.\w+$/, ''), name)))) continue;
+        lost.push({ path, source });
+      }
+    }
+    return lost;
   };
 
   /** Stop treating files as a teammate's: from here on they count as this branch's own changes. */
