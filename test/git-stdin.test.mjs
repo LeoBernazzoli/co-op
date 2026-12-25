@@ -45,3 +45,12 @@ test('gitResult ends in time when the signing program hangs', async (t) => {
   assert.equal(result.code, -1, result.stderr);
   assert.ok(Date.now() - started < 4000);
 });
+
+// As on Windows, where a program that is ended leaves the exit code 1: to a merge that is a conflict.
+test('a git that was stopped gave no answer, whatever its exit code (#330)', { skip: process.platform === 'win32' && 'the test above' }, async (t) => {
+  const { gitResult } = await import(GIT_TS);
+  const dir = mkdtempSync(join(tmpdir(), 'coop-stopped-'));
+  t.after(() => removeTree(dir));
+  writeFileSync(join(dir, 'git'), "#!/bin/sh\ntrap 'exit 1' TERM\nsleep 5 &\nwait\n", { mode: 0o755 });
+  assert.equal((await gitResult(ROOT, ['merge-tree'], { timeoutMs: 500, env: { PATH: `${dir}:${process.env.PATH}` } })).code, -1);
+});
