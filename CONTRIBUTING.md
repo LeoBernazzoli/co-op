@@ -21,4 +21,4 @@ Problems, questions and ideas are welcome as [issues](https://github.com/LeoBern
 
 - Hooks run at every tool call: they must stay fast, and when the relay or the daemon is down the call goes through as if co-op were not installed.
 - The [security model](docs/guide.md#security-model) is a promise to users. A change to what leaves the machine, or to what reaches an agent, updates that section and comes with a test.
-- A change to what agents are told is measured with the [benchmark](bench/README.md) before it is merged. It costs money to run: the maintainer runs it, you do not have to.
+- A change to what agents are told comes with a test, and is tried by hand in real git repositories: say in the pull request what you tried. The [benchmark](bench/README.md) costs money, so the maintainer runs it, and only for what nothing but real agents can show.
