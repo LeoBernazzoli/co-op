@@ -240,7 +240,7 @@ If the relay or co-op is down, every tool call goes through as if co-op were not
 
 ## Status
 
-This is co-op 1.4, tested end to end. Beyond the pairs above, it was [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and a TypeScript repository of over a thousand files. With five agents at once we made three runs: four of five branches merged without a conflict in the first two, and all five in the third, after corrections. Known limits are in the [open issues](https://github.com/LeoBernazzoli/co-op/issues) and **[the full guide](docs/guide.md)**, with everything else. Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
+This is co-op 1.5, tested end to end. Beyond the pairs above, it was [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and a TypeScript repository of over a thousand files. With five agents at once we made three runs: four of five branches merged without a conflict in the first two, and all five in the third, after corrections. Known limits are in the [open issues](https://github.com/LeoBernazzoli/co-op/issues) and **[the full guide](docs/guide.md)**, with everything else. Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
