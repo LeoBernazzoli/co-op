@@ -82,11 +82,12 @@ import {
   treeStatus,
   trunkOf,
   untrackedFiles,
+  writtenSince,
   type FileHunks,
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
 import { collision, joinTouching, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, type Adopted, asFile, cameBack, carries, goNeeds, importSpecifiers, holds, landedAlone, landedShare, landedScore, lacks, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, onNewerMain, putTwice, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, type Adopted, asFile, cameBack, carries, goNeeds, importSpecifiers, holds, landedAlone, landedShare, landedScore, landedWhole, lacks, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, onNewerMain, putTwice, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   branchName,
@@ -474,8 +475,11 @@ export interface AdoptResult {
   skipped: { path: string; why: string }[];
   /** Files taken that use names of a file that is here from another teammate, and has not those names. */
   lacking: { path: string; source: string; names: string[] }[];
-  /** Why nothing was taken: this checkout's version of these does not merge with theirs. `count` 0: git finds no conflict, and has lines twice. */
-  conflicts: { path: string; count: number; upstream?: boolean }[];
+  /**
+   * Why nothing was taken: this checkout's version of these does not merge with theirs. `count` 0: git finds no conflict, and has lines twice.
+   * `unfetched`: main has lines of theirs, and the newest commit of their branch is not in this repository to tell whether a pull request of theirs brought them.
+   */
+  conflicts: { path: string; count: number; upstream?: boolean; unfetched?: boolean }[];
   /** Files they changed that go with the files taken by name, and were not taken. */
   related: string[];
   /** Whose unmerged work their branch is itself built on, and how many files of it are not in this tree. */
@@ -3583,6 +3587,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
       const writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[]; beside?: boolean })[] = [];
       const conflicts: AdoptResult['conflicts'] = [];
+      // In this repository once they have pushed it and a fetch brought it. Without it, one that was handed in can be missing too.
+      const theirNewest = peers.get(peer.clientId)?.commits?.[0];
+      const newest = theirNewest ? await resolveCommit(repo.root, theirNewest) : null;
       for (const [path, { reply, because }] of got) {
         const mine = readOwn(path);
         if ('error' in mine) return fail(`your ${path} is ${mine.error}`, who);
@@ -3599,7 +3606,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const atShared = shared ? await adoptionFile(shared, path) : atFork;
         if (atShared === undefined) return fail(`cannot read ${path} at ${(shared as string).slice(0, 10)}, a commit both branches have: nothing was taken`, who);
         let base = before ? asFile(previous as string) : atShared;
-        if (shared && atFork !== ancestor && atFork !== null && ancestor !== null && atShared !== null) {
+        // What they share left the file as it was: what is new in it on main is no change of this checkout.
+        if (shared && atShared === ancestor) base = atFork;
+        else if (shared && atFork !== ancestor && atFork !== null && ancestor !== null && atShared !== null) {
           const aligned = await mergeFile(atFork, ancestor, atShared);
           if (!aligned.conflicts) base = aligned.merged;
         }
@@ -3645,13 +3654,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // The board should attribute only the edits made on top of that result.
         let onFork = reply.text;
         if (atFork !== ancestor && atFork !== reply.text) {
-          if (atFork === null || ancestor === null) {
+          if (atFork === null || (ancestor === null && under.length)) {
             conflicts.push({ path, count: 1, upstream: true });
             continue;
           }
-          const aligned = await onNewerMain(ancestor, atFork, reply.text, flags);
+          let unfetched = false;
+          const aligned = await onNewerMain(ancestor, atFork, reply.text, flags, async () => {
+            unfetched = !!theirNewest && !newest && landedScore(ancestor, reply.text, atFork) > 0;
+            if (!newest) return null;
+            const most = Math.min(50, Math.max(1, Math.floor(MAX_STEPS_BYTES / (atFork.length + 1)) - 1));
+            const landed = await landedWhole(ancestor, atFork, reply.text, await fileSteps(repo.root, common, newest, path, most), await fileSteps(repo.root, common, fork, path, most));
+            return landed && (await writtenSince(repo.root, common, (await mainRef(repo.root)) ?? fork, newest, landed.commit, path)) ? landed.after : null;
+          });
           if (aligned.conflicts || aligned.twice) {
-            conflicts.push({ path, count: aligned.conflicts, upstream: true });
+            conflicts.push({ path, count: aligned.conflicts, upstream: true, ...(unfetched ? { unfetched } : {}) });
             continue;
           }
           onFork = aligned.merged;

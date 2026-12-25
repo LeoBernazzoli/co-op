@@ -628,10 +628,35 @@ export function putTwice(fork: string | null, main: string, result: string, diff
   });
 }
 
-/** A teammate's `version` on `fork`, a newer main. An earlier part of it can be there under another commit: `twice` when git puts that in again, and calls it no conflict (#270). */
-export async function onNewerMain(ancestor: string, fork: string, version: string, flags: string[]): Promise<{ conflicts: number; merged: string; twice: boolean }> {
-  const result = await mergeFile(fork, ancestor, version, flags);
-  return { ...result, twice: !result.conflicts && putTwice(ancestor, fork, result.merged, await diffTexts(version, result.merged)) };
+/**
+ * A teammate's `version` on `fork`, a newer main. An earlier part of it can be there under another commit: `twice` when git puts that in again, and calls it no conflict (#270).
+ * `landed`, asked for when git refuses or does that: what of theirs is on `fork` for sure (`landedWhole`), and so the base. Null when that is not known.
+ */
+export async function onNewerMain(ancestor: string | null, fork: string, version: string, flags: string[], landed: () => Promise<string | null> = async () => null): Promise<{ conflicts: number; merged: string; twice: boolean }> {
+  const from = async (base: string): Promise<{ conflicts: number; merged: string; twice: boolean }> => {
+    const result = await mergeFile(fork, base, version, flags);
+    return { ...result, twice: !result.conflicts && putTwice(ancestor, fork, result.merged, await diffTexts(version, result.merged)) };
+  };
+  const result = ancestor === null ? { conflicts: 1, merged: '', twice: false } : await from(ancestor);
+  const base = result.conflicts || result.twice ? await landed() : null;
+  return base === null ? result : from(base);
+}
+
+/**
+ * The newest of a teammate's `own` commits of a file (the oldest first) whose text main's commits (`steps`) brought there and nothing else: an earlier pull
+ * request of theirs, and what `version` was made from (#277). Null when that cannot be told: a review changed it on its way, or it is not whole on `fork` any more.
+ */
+export async function landedWhole<T extends { after: string | null }>(ancestor: string | null, fork: string, version: string, own: readonly T[], steps: readonly { before: string | null; after: string | null }[]): Promise<T | null> {
+  let [text, at] = [ancestor, -1];
+  for (const { before, after } of steps) {
+    // The same commit on the main they started from: without what others changed there meanwhile.
+    const alone = after === null ? null : await mergeFile(text ?? '', before ?? '', after).catch(() => null);
+    const next = alone && !alone.conflicts ? own.findIndex((step, i) => i > at && step.after === alone.merged) : -1;
+    if (next >= 0) [text, at] = [own[next]?.after ?? null, next];
+  }
+  if (text === null || at < 0 || landedScore(ancestor, text, fork) < 1 || landedScore(text, version, fork) > 0) return null;
+  // With most of it gone from theirs, that may be of another branch: as the base it would go from main too.
+  return landedScore(ancestor, text, version) < LANDED ? null : (own[at] ?? null);
 }
 
 /** Whether every line that `target` added to `fork`, or removed from it, is one that some of `versions` added or removed. */
