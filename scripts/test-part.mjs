@@ -4,10 +4,11 @@ import { readdirSync } from 'node:fs';
 import { run } from 'node:test';
 import { spec } from 'node:test/reporters';
 
-// The slowest in CI on 2026-12-24, slowest first. An old list costs time, never a test.
+// The slowest in CI on 2026-12-25, slowest first. An old list costs time, never a test.
 const SLOW = [
-  'five-people', 'invite', 'many-people', 'messages', 'restack-keeps-2', 'restack-keeps', 'restack-keeps-1', 'imports', 'adopt-undone-2',
-  'five-people-2', 'five-more', 'adopt-undone', 'adopt-undone-3', 'three-chain', 'restack-join', 'daemon-ownership', 'restack-keeps-4', 'false-stops',
+  'restack-part', 'restack-keeps-2', 'imports', 'invite', 'adopt-undone', 'messages', 'restack-keeps-1', 'many-people',
+  'restack-keeps', 'adopt-undone-3', 'three-chain', 'restack-keeps-4', 'adopt-undone-2', 'restack-join', 'restack-keeps-3', 'false-stops',
+  'five-people-2', 'lock-files', 'five-more', 'added-by-a-teammate', 'adopt-base', 'many-files', 'opencode', 'adopt-restructure-fits',
 ];
 const [part, parts] = process.argv[2].split('/').map(Number);
 const rank = (file) => (SLOW.indexOf(file.replace('.test.mjs', '')) + 1 || Infinity);
