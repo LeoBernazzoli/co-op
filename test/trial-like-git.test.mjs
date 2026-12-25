@@ -67,6 +67,31 @@ test('-merge: any two changes are a conflict', async () => {
   assert.match(await check(SNAP), /1 conflict\n +1\. your lines 1-12\n/);
 });
 
+test('-merge: coop adopt takes a file only they changed, and mixes no two versions of one that both did (#295)', async () => {
+  const refused = async (reason) => {
+    const mine = get(alice, SNAP);
+    const adopted = await alice.coop('adopt', SNAP, '--from', 'bob');
+    assert.equal(adopted.code, 1, adopted.stdout);
+    assert.match(adopted.stderr, /nothing was taken: your version of ui\.snap does not merge cleanly with bob's\n +ui\.snap: 1 conflict\n/);
+    assert.match(adopted.stderr, reason);
+    assert.equal(get(alice, SNAP), mine);
+  };
+  put(alice, SNAP, numbered({ 2: 'alice' }));
+  await refused(/Make your version merge first/);
+
+  put(alice, SNAP, numbered());
+  const adopted = await alice.coop('adopt', SNAP, '--from', 'bob');
+  assert.equal(adopted.code, 0, adopted.stderr);
+  assert.equal(get(alice, SNAP), numbered({ 10: 'bob' }));
+
+  // Built on, and changed on both sides since.
+  put(alice, SNAP, numbered({ 2: 'alice', 10: 'bob' }));
+  put(bob, SNAP, numbered({ 6: 'bob', 10: 'bob' }));
+  await waitFor(async () => /1 conflict/.test((await bob.who()) && (await check(SNAP))), { what: "bob's next change" });
+  await refused(/Make your version merge first/);
+  assert.match((await alice.hook('Stop', { session: 'end' })).json?.reason ?? '', /your ui\.snap does not merge with bob's unmerged version \(1 conflict\)/);
+});
+
 test('a .gitattributes that changes counts from the next trial', async () => {
   put(alice, NOTES, `${numbered()}alice's\n`);
   assert.match(await check(NOTES), /1 conflict/);

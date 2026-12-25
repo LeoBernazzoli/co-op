@@ -1162,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+a2ea08628b" : "dev";
+var BUILD = true ? "1.4.1+5df9626426" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1613,7 +1613,8 @@ function alike(texts, mine) {
 async function mergeFile(mine, base, theirs, flags = []) {
   const same = alike([mine, base, theirs], mine);
   const [a, b, c] = same.texts;
-  const { conflicts, merged } = await mergeTexts(a, b, c, flags);
+  if (!flags && a !== b && c !== b && a !== c) return { conflicts: 1, merged: mine };
+  const { conflicts, merged } = await mergeTexts(a, b, c, flags ?? []);
   return { conflicts, merged: same.back(merged) };
 }
 var underWay = /* @__PURE__ */ new Set();
@@ -4552,6 +4553,8 @@ async function runDaemon(repo, origin) {
   let relay = null;
   let key2 = null;
   let relayVersion = null;
+  let knownAs = "";
+  const ownName = () => knownAs || config?.user;
   let clockOffset = 0;
   let own = { branch: "", rebasing: null, lights: [] };
   const stack = new Stack(repo, log);
@@ -4974,14 +4977,18 @@ ${state2}`;
       if (back) missed.set(peer.clientId, new Map([...theirs].map(([path, touchedAt]) => [path, { touchedAt, again: 0 }])));
       heardFrom(peer.clientId, back);
     }
+    const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
     for (const [key3, told] of toldTrial) {
       const [id, ...rest] = key3.split("|");
-      if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(rest.join("|"))) {
+      const path = rest.join("|");
+      if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
         toldTrial.delete(key3);
         triedAt.delete(key3);
+        if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
+          addNotice(`trial|${key3}|${++trialSeq}`, `coop: ${peer.user} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.`);
+        }
       }
     }
-    const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
     const planned = peer.lights.filter((l) => l.kind === "intent" && mine.has(l.path) && !noticeIds.has(`intent|${peer.clientId}|${l.path}`)).map((l) => l.path);
     if (planned.length > 0) {
       for (const path of planned) noticeIds.add(`intent|${peer.clientId}|${path}`);
@@ -5107,6 +5114,7 @@ ${state2}`;
       }
       case "welcome": {
         relayVersion = typeof message.build === "string" ? /^\d{1,5}\.\d{1,5}\.\d{1,5}(?=\+|$)/.exec(message.build)?.[0] ?? null : null;
+        knownAs = person(message.user);
         decisions.clear();
         for (const decision of message.decisions ?? []) acceptDecision(decision);
         const offset = (Number(message.now) || Date.now()) - Date.now();
@@ -5641,7 +5649,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       relay?.send({ t: "code-reply", to: from, ...blank, ...answer });
       if (answer.ok) log(`code: sent ${request2.path}${request2.symbol ? `#${request2.symbol}` : ""} (${request2.want}) to ${user}`);
     };
-    const me = config?.user ?? "that developer";
+    const me = ownName() ?? "that developer";
     if (!isOurs()) return send({ error: `${me}'s checkout is no longer where it was` });
     if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
     if (!own.lights.some((light) => light.kind === "edit" && light.path === request2.path)) return send({ error: `${me} has no unmerged change to ${request2.path}` });
@@ -6214,7 +6222,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
             const here = readOwn(light.path);
             const shared2 = await sharedBase(light.path, reply2, peer);
             if (!item && sameText(shared2, reply2)) return;
-            const trial = "error" in here ? null : await trialMerge(here.text, shared2, reply2.status === "deleted" ? null : reply2.text);
+            const trial = "error" in here ? null : await trialMerge(here.text, shared2, reply2.status === "deleted" ? null : reply2.text, await mergeAttribute(repo.root, light.path));
             isNew = !apart && shared2 === null && !("error" in here) && here.text === null;
             text2 = trial?.merged ?? text2;
             if (trial && conflictCount(trial) > 0 && apart) return;
@@ -6761,7 +6769,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       for (const [path, { reply: reply2, because }] of got) {
         const mine = readOwn(path);
         if ("error" in mine) return fail(`your ${path} is ${mine.error}`, who3);
-        const flags = await mergeAttribute(repo.root, path) === "union" ? ["--union"] : [];
+        const driver = await mergeAttribute(repo.root, path);
+        const flags = driver === "union" ? ["--union"] : driver === "unset" || driver === "binary" ? null : [];
         const atFork = await adoptionFile(fork, path);
         const ancestor = common === fork ? atFork : await adoptionFile(common, path);
         if (atFork === void 0 || ancestor === void 0) return fail(`cannot read the base of ${path}: ${await fetchMain(repo.root)} and try again`, who3);
@@ -7333,12 +7342,12 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     if (!relay?.connected) return [];
     const builtOn = ownBuiltOn();
     const branch = branchName(text(own.rebasing ?? own.branch, LIMITS.maxBranchLength));
-    return mergeOrder([{ clientId, user: person(config?.user), branch, lights: own.lights, ...builtOn ? { builtOn: named(builtOn) } : {} }, ...peers.values()]);
+    return mergeOrder([{ clientId, user: person(ownName()), branch, lights: own.lights, ...builtOn ? { builtOn: named(builtOn) } : {} }, ...peers.values()]);
   };
   const board2 = () => ({
     build: BUILD,
     clientId,
-    user: config?.user ?? "",
+    user: ownName() ?? "",
     branch: own.branch,
     ...link(),
     relayVersion,
@@ -7362,7 +7371,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
       if (symbol && light.symbols?.length && !light.symbols.some((name) => symbolsOverlap(name, symbol))) return;
       found.push({ ...who3, kind: light.kind, touchedAt: light.touchedAt, symbols: light.symbols ?? [] });
     };
-    for (const light of own.lights) add(light, { user: config?.user ?? "you", branch: own.branch, online: true, own: true });
+    for (const light of own.lights) add(light, { user: ownName() ?? "you", branch: own.branch, online: true, own: true });
     for (const peer of peers.values()) for (const light of peer.lights) add(light, { user: peer.user, branch: peer.branch, online: peer.online, own: false });
     return found;
   };

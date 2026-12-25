@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { collision, joinTouching, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
+import { onNewerMain } from '../packages/daemon/src/stack.ts';
 import { MAX_MEASURED_STOPS, codeLines, gateEdit, hitsOn, newSessionState, noteRead, noteTrial, shellPath } from '../packages/daemon/src/policy.ts';
 import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizeDecisionFields, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 import { run } from './helpers.mjs';
@@ -323,6 +324,7 @@ test('merge=union keeps the lines of both, and a file git may not merge is one c
     assert.deepEqual((await trialMerge(...apart, driver)).conflicts, [{ lines: [1, 5], ours: ['A', 'b', 'c', 'd', 'e'], theirs: ['a', 'b', 'c', 'd', 'E'] }]);
     assert.deepEqual(await trialMerge(BASE, BASE, theirs, driver), { conflicts: [] }, 'changed on one side only');
   }
+  assert.equal((await onNewerMain(BASE, apart[0], apart[2], null)).conflicts, 1, 'coop adopt, with one of the two on main (#295)');
   assert.deepEqual((await trialMerge(...apart, 'ours-driver')).conflicts, [], 'a driver of their own: as text');
   assert.equal(await collision(...apart), 'mine', 'no conflict in the lines: no placement helps');
 });

@@ -256,8 +256,11 @@ export type ClientMessage =
   | { t: 'ping' };
 
 export type ServerMessage =
-  /** `now` is the server clock, so clients can translate timestamps between machines. `build`: the relay's own; one up to 1.4.1 does not say. */
-  | { t: 'welcome'; peers: Presence[]; plans: PeerPlan[]; notes: Note[]; decisions: Decision[]; now: number; build?: string }
+  /**
+   * `now` is the server clock, so clients can translate timestamps between machines. `build`: the relay's own; `user`: the name
+   * teammates see this checkout by, an invite's when there is one. One up to 1.4.1 says neither.
+   */
+  | { t: 'welcome'; peers: Presence[]; plans: PeerPlan[]; notes: Note[]; decisions: Decision[]; now: number; build?: string; user?: string }
   /** With `without`, only to a checkout that takes `changes`: the lights are the new and changed ones, and those of these node ids are out. */
   | { t: 'presence'; peer: Presence; without?: string[] }
   /** A peer's lights expired and were dropped. */
