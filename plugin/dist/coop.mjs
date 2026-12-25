@@ -1162,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+5f5e589af5" : "dev";
+var BUILD = true ? "1.4.1+d51c7ca15c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1352,6 +1352,7 @@ function spawnDaemon(repo, script, origin) {
 var MAX_RESPAWNS = 2;
 async function ensureDaemon(repo, options) {
   const starting = options.settings !== void 0;
+  const before = readState(repo)?.pid;
   let running2 = await ping(repo, 300);
   for (let wait = 0; starting && running2?.build === BUILD && !running2.settings && wait < 25; wait++) {
     await sleep(40);
@@ -1375,7 +1376,7 @@ async function ensureDaemon(repo, options) {
     if (found && fits(found)) return found.state;
     if (failed && !found) return null;
     if (!starting) continue;
-    if (found?.origin === "start" && found.build === BUILD && found.settings) return found.state;
+    if (found?.origin === "start" && found.build === BUILD && found.settings && found.state.pid !== before) return found.state;
     const settled = found ? found.build !== BUILD || found.settings !== "" : Date.now() - spawnedAt > 1e3;
     if (!settled || respawns >= MAX_RESPAWNS) continue;
     if (found) await request(found.state, "POST", "/stop", void 0, 300).catch(() => null);
