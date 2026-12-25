@@ -8,6 +8,7 @@
  */
 import { TOP_LEVEL, splitNodeId, symbolsOverlap } from '@coop/graph/model';
 import { LIMITS, visible, type BuiltOn, type Decision, type Light, type Note, type Presence } from '@coop/protocol';
+import { secretFile } from './git.ts';
 
 /** A teammate's words, in quotes that nothing in them closes. */
 export const quoted = (words: string): string => `"${words.replace(/["\u201c-\u201f\uff02]/g, "'")}"`;
@@ -221,9 +222,9 @@ function who(peer: Presence, light: Light, now: number): string {
 /** A file path as a shell argument for the commands suggested to the agent; `./-x` for one that would read as an option, `<file>` for one that cannot be written so that every shell reads it. */
 export const shellPath = (path: string): string => shellQuoted(path.replace(/^-/, './-'), /^[A-Za-z0-9_./+-][A-Za-z0-9_./@+#-]*$/) ?? '<file>';
 
-/** The command that shows what `hit`'s owner has there, when their checkout answers such requests. */
+/** The command that shows what `hit`'s owner has there, when their checkout answers such requests: never for a file whose name says it holds secrets. */
 function seeTheirs(path: string, targets: string[] | null, hit: Hit): string | null {
-  if (!hit.peer.code || !hit.peer.online || hit.light.kind !== 'edit') return null;
+  if (!hit.peer.code || !hit.peer.online || hit.light.kind !== 'edit' || secretFile(path)) return null;
   const theirs = hit.light.symbols ?? [];
   const symbol = targets?.find((target) => target !== TOP_LEVEL && theirs.some((name) => symbolsOverlap(target, name)));
   return `coop show ${shellPath(symbol ? `${path}#${symbol}` : path)} --from ${shellName(fromName(hit.peer))}`;
@@ -614,7 +615,9 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
   for (const { peer, hits: those, source, adoptable, follows } of groups.values()) {
     const reasons = misfits(those, '', `${peer.user}'s unmerged`);
     if (follows) {
-      lines.push(`coop: ${reasons.join(' ')} Their branch is built on yours, so this is theirs to bring up to date: keep your names, and go on as you were.`);
+      // An older co-op does not say whose branch it took from, and may not know this kind of break.
+      const old = buildsOn(peer).some((on) => !on.branch);
+      lines.push(`coop: ${reasons.join(' ')} Their branch is built on yours, so this is theirs to bring up to date: keep your names, and go on as you were.${old ? ` Say this in your final answer too: ${peer.user}'s co-op may be too old to tell their agent.` : ''}`);
       continue;
     }
     const told = `import-how|${peer.clientId}`;

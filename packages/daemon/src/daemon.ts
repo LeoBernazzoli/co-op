@@ -87,7 +87,7 @@ import {
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
 import { collision, inMerge, joinTouching, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
-import { GONE, GONE_HASH, LANDED, Stack, type Adopted, asFile, cameBack, carries, goNeeds, importSpecifiers, holds, landedAlone, landedShare, landedScore, landedWhole, lacks, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, onNewerMain, putTwice, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
+import { GONE, GONE_HASH, LANDED, Stack, type Adopted, type Served, asFile, cameBack, carries, goNeeds, importSpecifiers, holds, landedAlone, landedShare, landedScore, landedWhole, lacks, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, onNewerMain, putTwice, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   branchName,
@@ -446,8 +446,8 @@ export interface MergeCheckReport {
   /** Why nothing could be tried: there is no connection, or nobody of that name. */
   error?: string;
   files: MergeCheckFile[];
-  /** Files that merge cleanly and are not in `files`, because there are too many. */
-  left?: number;
+  /** Files that merge cleanly and are not in `files`, because there are too many. Not `left`, which up to 1.4 meant files not tried. */
+  clean?: number;
 }
 
 export interface SendResult {
@@ -508,7 +508,8 @@ export interface StackReport {
   builtOn: { clientId: string; user: string; branch: string; online: boolean; files: { path: string; hash: string; at: number; added: boolean; changed: boolean }[]; on: string[] } | null;
   /** The same for the other teammates it is built on. */
   also: NonNullable<StackReport['builtOn']>[];
-  builders: { clientId: string; user: string; files: { path: string; hash: string }[] }[];
+  /** `over`: it was, and their board no longer says so. They restacked, or theirs was merged first, which only a restack here makes merge. */
+  builders: { clientId: string; user: string; over: boolean; files: { path: string; hash: string }[] }[];
 }
 
 export interface RestackResult {
@@ -1426,8 +1427,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const noteBuilder = (peer: Presence): void => {
     const mine = buildsOn(peer).find((on) => on.clientId === clientId);
     if (!mine || !own.branch) return;
-    const news = stack.confirm(own.branch, peer.clientId, mine.files, peer.branch);
+    let news = stack.confirm(own.branch, peer.clientId, mine.files, peer.branch);
+    // Confirmed in an earlier run of the daemon does not mean that an agent heard it: the first time in this run, all of it is said.
+    const told = `builder|${peer.clientId}`;
+    if (!noticeIds.has(told)) news = stack.builders(own.branch).filter((item) => item.to === peer.clientId && mine.files.some((file) => file.path === item.path)).map((item) => item.path);
     if (news.length === 0) return;
+    noticeIds.add(told);
     const shown = news.slice(0, 4).map(safeName).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
     const order = stack.adopted(own.branch).length ? `merged before ${peer.user}'s, and after the one it is built on` : `merged before ${peer.user}'s`;
     addNotice(
@@ -1747,8 +1752,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return toldTrial.has(key) && changedIn(peers.get(key.slice(0, key.indexOf('|')))?.lights) && (n.at >= scannedAt || changedIn(own.lights));
   };
 
-  /** News of a file taken from a teammate counts while this branch is built on it: a restack, a merge of main, a drop or a stash ends that. */
-  const isBuiltOn = (n: Notice): boolean => !n.id.startsWith('taken|') || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
+  /** Whether the teammate's branch that took this is still built on it. On another branch now, their board says nothing of that one: then it is. */
+  const buildsHere = ({ to, branch }: Served): boolean => {
+    const peer = peers.get(to);
+    return !peer || peer.branch !== branch || buildsOn(peer).some((on) => on.clientId === clientId);
+  };
+
+  /** News of a file taken from a teammate counts while this branch is built on it: a restack, a merge of main, a drop or a stash ends that. That theirs is built on this one, while it is. */
+  const isBuiltOn = (n: Notice): boolean =>
+    n.id.startsWith('builder|')
+      ? stack.builders(own.branch).some((item) => n.id.startsWith(`builder|${item.to}|`) && buildsHere(item))
+      : !n.id.startsWith('taken|') || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
 
   /**
    * Everything waiting for an agent in this checkout: notices from other
@@ -2313,6 +2327,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     };
     if (!peer.code) return Promise.resolve(failed(`${peer.user} has not switched on code sharing for their checkout`));
     if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
+    // Never asked for, whatever version of co-op they run.
+    if (secretFile(path)) return Promise.resolve(failed(`${path} looks like it holds secrets: coop never sends it`));
     if ((quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
     if (!relay?.send({ t: 'code-request', to: peer.clientId, id, path, symbol, want, ...(want === 'adopt' ? { gone: true, stack: true } : {}), ...(have ? { have } : {}) })) return Promise.resolve(failed('not connected to the relay'));
     const read = async (answer: CodeReply): Promise<CodeReply> => (have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer);
@@ -3273,7 +3289,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       files.push(...(await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check))));
     }
     const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
-    if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...(unlisted.size ? { left: unlisted.size } : {}) };
+    if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...(unlisted.size ? { clean: unlisted.size } : {}) };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : 'you have no unmerged changes', files };
     const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === 'edit' && paths.includes(light.path)));
     return {
@@ -3682,7 +3698,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
 
       const fork = await baseCommit(repo.root);
-      if (got.size === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who, skipped });
+      // They may have built on this branch since the look above, and refused every file for it.
+      if (got.size === 0) return fail(ring() ?? `${peer.user} has no unmerged change that can be taken`, { ...who, skipped });
       const peerFork = got.values().next().value?.reply.base;
       if (!fork || !peerFork) return fail('cannot determine where both branches started: nothing was taken', who);
       if ([...got.values()].some(({ reply }) => reply.base !== peerFork)) return fail(`${peer.user}'s base changed during adoption: try again`, who);
@@ -3919,8 +3936,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const changed = new Set(own.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
     const builders = new Map<string, StackReport['builders'][number]>();
     for (const item of stack.builders(own.branch)) {
-      let entry = builders.get(item.to);
-      if (!entry) builders.set(item.to, (entry = { clientId: item.to, user: item.user, files: [] }));
+      const over = !buildsHere(item);
+      let entry = builders.get(`${item.to}|${over}`);
+      if (!entry) builders.set(`${item.to}|${over}`, (entry = { clientId: item.to, user: item.user, over, files: [] }));
       entry.files.push({ path: item.path, hash: item.hash });
     }
     const [builtOn = null, ...also] = [...new Set(taken.map((item) => item.from))].map((from) => {
@@ -4383,7 +4401,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!relay?.connected) return [];
     const builtOn = ownBuiltOn();
     const branch = branchName(cleanText(own.rebasing ?? own.branch, LIMITS.maxBranchLength));
-    return mergeOrder([{ clientId, user: person(ownName()), branch, lights: own.lights, ...(builtOn ? { builtOn: named(builtOn) } : {}) }, ...peers.values()]);
+    // An older relay does not say what name the others see: the one set here may be nobody to them.
+    return mergeOrder([{ clientId, user: person(knownAs || 'you'), branch, lights: own.lights, ...(builtOn ? { builtOn: named(builtOn) } : {}) }, ...peers.values()]);
   };
 
   const board = (): BoardReport => ({

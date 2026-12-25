@@ -428,6 +428,8 @@ test('the other order: the branch built on top is merged first, and the one it w
   await git(dave.clone, 'fetch', '--quiet', 'origin');
   assert.deepEqual((await stackOf(dave)).builtOn, null);
   await waitFor(async () => (await peerOf(carol, 'dave'))?.builtOn === undefined, { what: 'the board to say dave builds on nobody' });
+  // That can also mean that he restacked after hers: she is told what to do if it does not.
+  assert.match((await carol.coop('stack')).stdout, /^coop: dave's branch was built on your unmerged version of 2 files, and is not any more:[\s\S]*^If theirs is merged before yours: commit, git fetch, coop restack, here\. If not, there is nothing to do\.$/m);
 
   // Carol went on meanwhile, and now has to take main in. What she gave dave is remembered in her checkout.
   await applied(carol, 'carol-2', 'export function Button({\n', '// A button.\nexport function Button({\n', BUTTON);

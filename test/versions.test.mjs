@@ -52,10 +52,18 @@ for (const older of ['alice', 'bob']) {
       const before = daemon();
       assert.match(denied(await editing(as('alice', old), 'older-session')), /bob/);
       assert.deepEqual(daemon(), before, 'the same daemon answered');
+      // `coop show` and `coop adopt` agree on which files they never take, whoever is asked.
+      writeFileSync(join(bob.clone, 'passwords.prod.txt'), 'not-a-real-password\n');
+      await bob.hook('PostToolUse', { tool: 'Bash' });
+      await waitFor(async () => (await alice.who()).peers[0]?.lights.some((light) => light.path === 'passwords.prod.txt'), { what: "bob's new file" });
+      const shown = await alice.coop('show', 'passwords.prod.txt', '--from', 'bob');
+      assert.match(shown.stderr, /passwords\.prod\.txt looks like it holds secrets: coop never sends it/);
+      assert.equal(shown.stdout, '');
     }
 
     const adopted = await alice.coop('adopt', '--all', '--from', 'bob');
     assert.equal(adopted.code, 0, adopted.stderr);
+    if (older === 'bob') assert.match(adopted.stdout, /not taken: passwords\.prod\.txt \(looks like it holds secrets/);
     assert.equal(readFileSync(join(alice.clone, FILE), 'utf8'), BOB);
     await waitFor(async () => (await bob.who()).peers[0]?.builtOn?.user === 'bob', { what: 'bob to know that alice builds on him' });
     writeFileSync(join(alice.clone, FILE), ALICE);
