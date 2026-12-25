@@ -376,6 +376,8 @@ test('a real checkout gets in with an address and a secret given apart, and coop
   const status = async (dev) => /^relay: +(.*)$/m.exec((await dev.coop('status')).stdout)?.[1] ?? '';
   const says = (dev, pattern) => waitFor(async () => pattern.test(await status(dev)), { what: `${pattern}` });
   await says(alice, /^connected/);
+  assert.match((await alice.coop('status')).stdout, /^user: +Alice$/m, 'the name teammates see, not the one set here');
+  assert.match((await alice.coop('who')).stdout, /^coop: Alice on feat\/alice, /);
   await says(bob, /your invite does not open this repository \(retrying; ask whoever runs the relay to add \S+origin to your access with coop-server allow: this checkout then gets in by itself\)/);
   await command('remove', 'alice');
   await says(alice, /your invite was removed \(retrying; ask whoever runs the relay for a new invite, set it/);

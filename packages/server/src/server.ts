@@ -560,6 +560,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         decisions: store.listDecisions(member.room),
         now,
         build: BUILD,
+        user,
       });
       log(`join ${user} room=${member.room.slice(0, 8)} client=${member.clientId.slice(0, 8)}`);
     };

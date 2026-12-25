@@ -767,6 +767,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** What names this repository's board: see BoardReport. */
   let key: string | null = null;
   let relayVersion: string | null = null;
+  /** The name teammates see this checkout by, once the relay said it: with an invite, not the one in the settings. */
+  let knownAs = '';
+  const ownName = (): string | undefined => knownAs || config?.user;
   /** serverClock - localClock, learnt at each welcome. */
   let clockOffset = 0;
   /** `rebasing`: see TreeStatus. Teammates are told that name, for what it changed is not all there until the rebase ends. */
@@ -1497,6 +1500,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       case 'welcome': {
         // Digits and dots only: agents read `coop status`, and a relay's own words must not reach it.
         relayVersion = typeof message.build === 'string' ? /^\d{1,5}\.\d{1,5}\.\d{1,5}(?=\+|$)/.exec(message.build)?.[0] ?? null : null;
+        knownAs = person(message.user);
         decisions.clear();
         for (const decision of message.decisions ?? []) acceptDecision(decision);
         // It includes the message's own delay: a shift of that size would make every shared file look changed to teammates.
@@ -2179,7 +2183,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       relay?.send({ t: 'code-reply', to: from, ...blank, ...answer });
       if (answer.ok) log(`code: sent ${request.path}${request.symbol ? `#${request.symbol}` : ''} (${request.want}) to ${user}`);
     };
-    const me = config?.user ?? 'that developer';
+    const me = ownName() ?? 'that developer';
     // Its files are gone, or another branch's: they would pass for changes of this one.
     if (!isOurs()) return send({ error: `${me}'s checkout is no longer where it was` });
     if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
@@ -4278,13 +4282,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!relay?.connected) return [];
     const builtOn = ownBuiltOn();
     const branch = branchName(cleanText(own.rebasing ?? own.branch, LIMITS.maxBranchLength));
-    return mergeOrder([{ clientId, user: person(config?.user), branch, lights: own.lights, ...(builtOn ? { builtOn: named(builtOn) } : {}) }, ...peers.values()]);
+    return mergeOrder([{ clientId, user: person(ownName()), branch, lights: own.lights, ...(builtOn ? { builtOn: named(builtOn) } : {}) }, ...peers.values()]);
   };
 
   const board = (): BoardReport => ({
     build: BUILD,
     clientId,
-    user: config?.user ?? '',
+    user: ownName() ?? '',
     branch: own.branch,
     ...link(),
     relayVersion,
@@ -4310,7 +4314,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (symbol && light.symbols?.length && !light.symbols.some((name) => symbolsOverlap(name, symbol))) return;
       found.push({ ...who, kind: light.kind, touchedAt: light.touchedAt, symbols: light.symbols ?? [] });
     };
-    for (const light of own.lights) add(light, { user: config?.user ?? 'you', branch: own.branch, online: true, own: true });
+    for (const light of own.lights) add(light, { user: ownName() ?? 'you', branch: own.branch, online: true, own: true });
     for (const peer of peers.values()) for (const light of peer.lights) add(light, { user: peer.user, branch: peer.branch, online: peer.online, own: false });
     return found;
   };
