@@ -2839,7 +2839,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const onTop = report.whole !== 'deleted-there' && count > 0 && canAdoptFrom(peer, path);
       const after = report.whole !== undefined && pathTo(peer.clientId, clientId) !== null;
       const said = restructure ? toldRestructure : toldOnTop;
-      const note = noteTrial(report, before, { between, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
+      // Built on their deletion, a file that is still here holds a change that is still to be moved: that it merges is no news (#327).
+      const note = shared === null && theirs.status === 'deleted' ? undefined : noteTrial(report, before, { between, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
       if (note && (restructure || (onTop && !report.whole && !isLockFile(path)))) said.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, between: between !== undefined && (note !== undefined || told?.between === true), text });
@@ -2970,9 +2971,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     let asked = 0;
     let next: { path: string; text: string } | undefined;
     const [mergeAfter, mergeNow] = [togetherOnce(deadline, () => next), togetherOnce(deadline)];
-    // An edit of a file that is here, and that they have not touched, decides nothing about the others: those are looked for in the merge without it, which may be there already (#325).
-    const mergeFor = (consumer: string, peer: Presence) =>
-      (consumer === edit?.path || (edit && (!existsSync(join(repo.root, edit.path)) || peer.lights.some((light) => light.path === edit.path))) ? mergeAfter : mergeNow)(peer);
+    // Any other edit decides nothing about what the rest imports: that is looked for in the merge without it, which may be there already (#325).
+    const gives = (peer: Presence): boolean =>
+      edit !== undefined && (!existsSync(join(repo.root, edit.path)) || !graph.knows(edit.path) || basename(edit.path) === '__init__.py' || peer.lights.some((light) => light.path === edit.path));
+    const mergeFor = (consumer: string, peer: Presence) => (consumer === edit?.path || gives(peer) ? mergeAfter : mergeNow)(peer);
     const looked = new Set<string>();
     /** Once for each file and teammate: what the file imports and the merge does not have. */
     const lookFor = async (consumer: string, peer: Presence): Promise<BrokenImport[]> => {

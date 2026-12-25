@@ -1214,7 +1214,22 @@ test('what an edit does to the files that there are counts for what the others i
   };
   assert.deepEqual(await lost('src/other.ts', def('another')), ['util', 'size']);
   assert.deepEqual(await lost('src/util/index.ts', def('util')), ['size'], 'the new file stands in for the one he deleted');
+  // Written, and edited again before the working tree is looked at.
+  mkdirSync(join(alice.clone, 'src/util'));
+  writeFileSync(join(alice.clone, 'src/util/index.ts'), def('util'));
+  assert.deepEqual(await lost('src/util/index.ts', def('util') + def('more')), [], 'it still does, and the other was told');
+  rmSync(join(alice.clone, 'src/util'), { recursive: true });
   // Stopped first: the way out it names is in the stop.
   assert.deepEqual(await lost('src/util.ts', def('util') + def('more')), []);
   assert.deepEqual(await lost('src/util.ts', def('util') + def('more')), ['size'], 'changed here, the other is a conflict');
+});
+
+test('an edit of an __init__.py that gives the name of a module the teammate deleted is not told that it is lost (#325)', async (t) => {
+  const { alice, bob, put, sees } = await goSetup(t, {}, { 'pkg/__init__.py': 'VERSION = 1\n', 'pkg/util.py': 'def f():\n    return 1\n', 'pkg/other.py': 'def g():\n    return 1\n', 'pkg/helpers.py': 'class util:\n    @staticmethod\n    def f():\n        return 1\n' });
+  await put(alice, { 'use.py': 'from pkg import util\nprint(util.f())\n' });
+  await put(bob, { 'pkg/util.py': null });
+  await sees(alice, { 'pkg/util.py': null });
+  const edit = async (file, old_string, new_string) => (await alice.hook('PreToolUse', { tool: 'Edit', file, session: file, toolInput: { old_string, new_string } })).stdout;
+  assert.doesNotMatch(await edit('pkg/__init__.py', 'VERSION = 1\n', 'VERSION = 1\nfrom pkg.helpers import util\n'), /use\.py uses/);
+  assert.match(await edit('pkg/other.py', 'return 1', 'return 2'), /use\.py uses pkg\/util\.py, which bob's unmerged version no longer has/);
 });

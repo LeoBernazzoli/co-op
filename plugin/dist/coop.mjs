@@ -1186,7 +1186,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+29f5a8c58e" : "dev";
+var BUILD = true ? "1.5.0+644593dc62" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2130,6 +2130,10 @@ var LocalGraph = class _LocalGraph {
   }
   get code() {
     return this.graph;
+  }
+  /** Whether git listed the file at the last look: not one that was made since. */
+  knows(path) {
+    return this.known.includes(path);
   }
   isSupported(path) {
     return this.supported(path);
@@ -6332,7 +6336,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const onTop = report.whole !== "deleted-there" && count2 > 0 && canAdoptFrom(peer, path);
       const after = report.whole !== void 0 && pathTo(peer.clientId, clientId) !== null;
       const said = restructure ? toldRestructure : toldOnTop;
-      const note = noteTrial(report, before, { between, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, adopt: restructure || onTop ? said.has(peer.clientId) ? "again" : "first" : "no", after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
+      const note = shared2 === null && theirs.status === "deleted" ? void 0 : noteTrial(report, before, { between, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, adopt: restructure || onTop ? said.has(peer.clientId) ? "again" : "first" : "no", after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
       if (note && (restructure || onTop && !report.whole && !isLockFile(path))) said.add(peer.clientId);
       if (count2 === 0) toldTrial.delete(key3);
       else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, between: between !== void 0 && (note !== void 0 || told?.between === true), text: text2 });
@@ -6431,7 +6435,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     let asked2 = 0;
     let next;
     const [mergeAfter, mergeNow] = [togetherOnce(deadline2, () => next), togetherOnce(deadline2)];
-    const mergeFor = (consumer, peer) => (consumer === edit?.path || edit && (!existsSync4(join9(repo.root, edit.path)) || peer.lights.some((light) => light.path === edit.path)) ? mergeAfter : mergeNow)(peer);
+    const gives = (peer) => edit !== void 0 && (!existsSync4(join9(repo.root, edit.path)) || !graph2.knows(edit.path) || basename2(edit.path) === "__init__.py" || peer.lights.some((light) => light.path === edit.path));
+    const mergeFor = (consumer, peer) => (consumer === edit?.path || gives(peer) ? mergeAfter : mergeNow)(peer);
     const looked = /* @__PURE__ */ new Set();
     const lookFor = async (consumer, peer) => {
       const key3 = `${peer.clientId}|${consumer}`;
