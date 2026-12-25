@@ -32,14 +32,19 @@ export async function diffTexts(before: string, after: string): Promise<string> 
   }
 }
 
+/** What `diffTexts` says, by lines counted from 0: `removed` lines at `at` of the first text are the `added` lines at `from` of the second. */
+export const hunksOf = (diff: string): { at: number; removed: number; from: number; added: number }[] =>
+  [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(([, at, removed = '1', from, added = '1']) => ({
+    // Of no lines at all, git names the one before.
+    at: Number(at) - (removed === '0' ? 0 : 1),
+    removed: Number(removed),
+    from: Number(from) - (added === '0' ? 0 : 1),
+    added: Number(added),
+  }));
+
 async function changesBetween(before: string, after: string): Promise<Change[]> {
   const lines = linesOf(after);
-  return [...(await diffTexts(before, after)).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(([, at, removed = '1', from, added = '1']) => [
-    // Of nothing removed, git names the line before.
-    Number(at) - (removed === '0' ? 0 : 1),
-    Number(removed),
-    added === '0' ? '' : lines.slice(Number(from) - 1, Number(from) - 1 + Number(added)).join(''),
-  ]);
+  return hunksOf(await diffTexts(before, after)).map(({ at, removed, from, added }) => [at, removed, lines.slice(from, from + added).join('')]);
 }
 
 /** Several versions of a file, each as what changed since the one before it, the first since `base`. */

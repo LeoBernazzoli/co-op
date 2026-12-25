@@ -6,6 +6,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { diffTexts, hunksOf } from './delta.ts';
 import { runGit } from './git.ts';
 
 export interface TrialConflict {
@@ -28,48 +29,36 @@ const MARKER = 15;
 const OURS = `${'<'.repeat(MARKER)} `;
 const SPLIT = '='.repeat(MARKER);
 const THEIRS = `${'>'.repeat(MARKER)} `;
-/** How far ahead a line the other side deleted is looked for, when following the merged text through this file. */
-const LOOKAHEAD = 80;
 
-/** The conflicts in `git merge-file` output, placed on the lines of `mine` where that can be told. */
-export function parseMerged(merged: string, mine: string): TrialConflict[] {
+/** The conflicts in `git merge-file` output, on the lines of `mine` where git's own comparison of the two has them (#308). */
+export async function parseMerged(merged: string, mine: string): Promise<TrialConflict[]> {
   const own = mine.split('\n');
-  const conflicts: TrialConflict[] = [];
+  const conflicts: (TrialConflict & { at: number })[] = [];
+  /** The merge, with this side's lines alone where the two conflict. */
+  const kept: string[] = [];
   let side: 'none' | 'ours' | 'theirs' = 'none';
-  let current: TrialConflict = { lines: null, ours: [], theirs: [] };
-  // Where in this checkout's file the merged text has got to.
-  let cursor = 0;
-
-  const place = (block: string[]): [number, number] | null => {
-    if (block.length === 0) return cursor > 0 ? [cursor, cursor] : [1, 1];
-    for (let at = cursor; at + block.length <= own.length; at++) {
-      if (block.every((line, i) => own[at + i] === line)) {
-        cursor = at + block.length;
-        return [at + 1, at + block.length];
-      }
-    }
-    return null;
-  };
-
   for (const line of merged.split('\n')) {
+    const current = conflicts.at(-1);
     if (side === 'none' && line.startsWith(OURS)) {
       side = 'ours';
-      current = { lines: null, ours: [], theirs: [] };
+      conflicts.push({ lines: null, ours: [], theirs: [], at: kept.length });
     } else if (side === 'ours' && line === SPLIT) side = 'theirs';
-    else if (side === 'theirs' && line.startsWith(THEIRS)) {
-      current.lines = place(current.ours);
-      conflicts.push(current);
-      side = 'none';
-    } else if (side === 'ours') current.ours.push(line);
-    else if (side === 'theirs') current.theirs.push(line);
-    else if (own[cursor] === line) cursor++;
+    else if (side === 'theirs' && line.startsWith(THEIRS)) side = 'none';
+    else if (side === 'theirs') current?.theirs.push(line);
     else {
-      // A merged line is one of this file's, in order, or one only the other side has.
-      const ahead = own.slice(cursor, cursor + LOOKAHEAD).indexOf(line);
-      if (ahead >= 0) cursor += ahead + 1;
+      kept.push(line);
+      if (side === 'ours') current?.ours.push(line);
     }
   }
-  return conflicts;
+  if (!conflicts.length) return [];
+  const text = kept.join('\n');
+  const changes = text === mine ? [] : hunksOf(await diffTexts(mine, text));
+  return conflicts.map(({ at, ours, theirs }) => {
+    let start = at;
+    for (const { from, added, removed } of changes) if (from + added <= at) start += removed - added;
+    const placed = ours.every((line, i) => own[start + i] === line);
+    return { lines: !placed ? null : ours.length ? [start + 1, start + ours.length] : [Math.max(start, 1), Math.max(start, 1)], ours, theirs };
+  });
 }
 
 /** How a text ends its lines: every line with CRLF, every line with LF, or a mix (no line end at all counts as either). */
@@ -167,7 +156,7 @@ export async function trialMerge(mine: string | null, base: string | null, their
     return { conflicts: [{ lines: [1, ours.length], ours, theirs: other }] };
   }
   const { conflicts, merged } = await mergeTexts(mine, base ?? '', theirs, driver === 'union' ? ['--union'] : []);
-  return conflicts === 0 ? { conflicts: [], merged } : { conflicts: parseMerged(merged, mine) };
+  return conflicts === 0 ? { conflicts: [], merged } : { conflicts: await parseMerged(merged, mine) };
 }
 
 /**

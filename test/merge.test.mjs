@@ -109,7 +109,16 @@ test('each conflict is placed on the lines of this checkout\'s file, with both s
   const marked = text('<<<<<<< HEAD', 'a', '=======', 'b', '>>>>>>> other');
   const inside = await trialMerge(text('<<<<<<< HEAD', 'MINE', '=======', 'b', '>>>>>>> other'), marked, text('<<<<<<< HEAD', 'THEIRS', '=======', 'b', '>>>>>>> other'));
   assert.deepEqual(inside.conflicts, [{ lines: [2, 2], ours: ['MINE'], theirs: ['THEIRS'] }]);
-  assert.deepEqual(parseMerged('a\nb\n', 'a\nb\n'), []);
+  assert.deepEqual(await parseMerged('a\nb\n', 'a\nb\n'), []);
+});
+
+test('a conflict is placed on its lines when the other side added a function above it (#308)', async () => {
+  const f = (n, body = `  return ${n};`) => [`function f${n}() {`, ...(body ? [body] : []), '}', ''];
+  const base = text(...f(1), ...f(2), ...f(3), ...f(4));
+  const theirs = text(...f(0), ...f(1), ...f(2), ...f(3, '  return 30;'), ...f(4));
+  assert.deepEqual((await trialMerge(text(...f(1), ...f(2), ...f(3, '  return 33;'), ...f(4)), base, theirs)).conflicts, [{ lines: [10, 10], ours: ['  return 33;'], theirs: ['  return 30;'] }]);
+  // With no line of one's own left there, it is where the line was.
+  assert.deepEqual((await trialMerge(text(...f(1), ...f(2), ...f(3, ''), ...f(4)), base, theirs)).conflicts, [{ lines: [9, 9], ours: [], theirs: ['  return 30;'] }]);
 });
 
 test('with a measured forecast, an edit is stopped only when it would add a conflict', () => {
