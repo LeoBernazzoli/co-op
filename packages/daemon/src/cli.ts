@@ -318,7 +318,7 @@ async function connection(r: Link, fork?: string | null): Promise<string> {
   if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
   if (r.relayProblem === INVITE_NOT_WHOLE) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
   if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
-  // A checkout that could be on the project's board needs no other invite; one that is on it already does.
+  // A checkout that could be on the project's board needs no other invite; one that is on it already has to be let in there.
   if (/does not open/.test(r.relayProblem) && /start a new session/.test((fork === undefined ? await forkOf(r) : fork) ?? '')) {
     return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? 'below' : 'of coop status'})`;
   }
@@ -326,9 +326,11 @@ async function connection(r: Link, fork?: string | null): Promise<string> {
     ? `; set ${set}, ${then}`
     : /wrong team token/.test(r.relayProblem)
       ? `; ask whoever runs the relay for the team token, set ${set}, ${then}`
-      : /your invite (was removed|does not open)|know your invite/.test(r.relayProblem)
-        ? `; ask whoever runs the relay for a new invite${/open/.test(r.relayProblem) ? ` with ${r.key} in it` : ''}, set ${set}, ${then}`
-        : '';
+      : /your invite was removed|know your invite/.test(r.relayProblem)
+        ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}`
+        : /does not open/.test(r.relayProblem)
+          ? `; ask whoever runs the relay to add ${r.key} to your access with coop-server allow: this checkout then gets in by itself`
+          : '';
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
 

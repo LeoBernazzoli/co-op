@@ -89,6 +89,7 @@ test('invite prints one line, people shows no secret, and the database keeps onl
     assert.match(refused.stderr, /name/);
   }
   for (const repo of ['shop', './shop', 'acme/shop', 'https://github.com']) assert.match((await command('invite', 'bob', '--repo', repo, '--address', ADDRESS)).stderr, /not the address of a repository/, repo);
+  assert.match((await command('invite', 'bob', '--repo', 'root:f2d3bdcf62cc', '--address', ADDRESS)).stderr, /the whole hash of the first commit/);
   assert.match((await command('invite', 'bob', '--address', ADDRESS)).stderr, /--repo/);
   assert.match((await command('invite', 'bob', '--repo', SHOP)).stderr, /--address/);
   assert.match((await command('remove', 'bob')).stderr, /nobody called bob/);
@@ -375,7 +376,7 @@ test('a real checkout gets in with an address and a secret given apart, and coop
   const status = async (dev) => /^relay: +(.*)$/m.exec((await dev.coop('status')).stdout)?.[1] ?? '';
   const says = (dev, pattern) => waitFor(async () => pattern.test(await status(dev)), { what: `${pattern}` });
   await says(alice, /^connected/);
-  await says(bob, /your invite does not open this repository \(retrying; ask whoever runs the relay for a new invite with \S+origin in it, set it with \/plugin configure/);
+  await says(bob, /your invite does not open this repository \(retrying; ask whoever runs the relay to add \S+origin to your access with coop-server allow: this checkout then gets in by itself\)/);
   await command('remove', 'alice');
   await says(alice, /your invite was removed \(retrying; ask whoever runs the relay for a new invite, set it/);
 });

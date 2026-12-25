@@ -35,6 +35,7 @@ function personName(raw: string): string {
 function boardOf(repo: string): string {
   const url = repo.trim();
   if (/^root:[0-9a-f]{40,64}$/.test(url)) return url;
+  if (url.startsWith('root:')) throw new Error('--repo root: takes the whole hash of the first commit, as `git rev-list --max-parents=0 HEAD` prints it');
   const board = writtenAddress(url);
   const local = /^(\/|\\\\|[a-z]:[\\/])/i.test(board);
   if (!local && !((bareAddress(url) || url.includes(':')) && /^[^/]+\/./.test(board))) {

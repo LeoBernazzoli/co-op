@@ -31,10 +31,11 @@ test('a path says whether the file holds secrets; source code in a folder named 
     'serviceAccountKey.json', 'service-account.json', 'keys/service-account-prod.json', 'service_account.json', 'app-firebase-adminsdk-x1.json',
     'kubeconfig', 'kubeconfig.yaml', 'prod.kubeconfig', '.kube/config', '.htpasswd', '.npmrc', '.pypirc', '.dockerconfigjson', '.docker/config.json', '.yarnrc.yml',
     'key.ppk', 'app.p8', 'tls/server.key', 'server.pem', 'id_rsa', '.aws/credentials', '.aws/config', 'passwords.txt', 'db-passwords.csv', 'password.txt',
+    'password.prod.yaml', 'conf/passwords.old.txt', 'db-passwords.prod.txt', 'id_ed25519', 'keys/id_rsa_work', 'id_rsa.bak', 'id_ed25519_sk',
     'src/secrets.ts', 'src/credentialStore.py',
   ];
   const ordinary = [
-    'src/credentials/index.ts', 'src/secrets/client.py', 'app/credentials/page.module.css', 'modules/secrets/main.tf', 'PasswordInput.tsx', 'password_reset.html', 'src/password.ts', 'reset-password.txt',
+    'src/credentials/index.ts', 'src/secrets/client.py', 'app/credentials/page.module.css', 'modules/secrets/main.tf', 'PasswordInput.tsx', 'password_reset.html', 'src/password.ts', 'reset-password.txt', 'id_rsa.pub', 'id_ed25519_sk.pub', 'src/id_rsa_parser.go', 'src/password.test.ts',
     'src/app.env.ts', 'src/env.ts', 'src/environment.json', 'vite-env.d.ts', 'pkg/kubeconfig.go', 'src/ServiceAccount.tsx', 'docker/config.json', 'config.json', 'main.tf', 'src/keys.ts', 'src/keyboard.json', 'README.md',
   ];
   assert.deepEqual(secret.filter((path) => !secretFile(path)), [], 'held back');
