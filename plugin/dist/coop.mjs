@@ -610,7 +610,25 @@ async function changedFiles(root, base, among = []) {
   const same = new Set(binary.filter((path, at) => now[at] === before(path)));
   return { files: files.filter((path) => !same.has(path)), gone: [...raw].filter(([, line]) => line.endsWith(" D")).map(([path]) => path) };
 }
+var nextIgnored = null;
+var lastIgnored = Promise.resolve();
 async function isIgnored(root, path) {
+  if (Buffer.from(path.normalize("NFC")).toString() === path) {
+    if (!nextIgnored) {
+      const paths = [];
+      const answer = lastIgnored.then(() => {
+        nextIgnored = null;
+        return gitResult(root, ["check-ignore", "-z", "--stdin"], { input: paths.map((one) => `${one}\0`).join("") });
+      });
+      nextIgnored = { paths, answer };
+      lastIgnored = answer.catch(() => {
+      });
+    }
+    nextIgnored.paths.push(path);
+    const { code: code2, stdout } = await nextIgnored.answer;
+    if (code2 === 0 || code2 === 1) return splitNul(stdout).includes(path);
+    if (code2 !== 128) return null;
+  }
   const { code } = await gitResult(root, ["check-ignore", "-q", "--", path]);
   return code === 0 ? true : code === 1 ? false : null;
 }
@@ -1196,7 +1214,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+85c0d24d52" : "dev";
+var BUILD = true ? "1.5.0+fd24ab840e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();

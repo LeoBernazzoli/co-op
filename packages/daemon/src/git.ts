@@ -527,8 +527,29 @@ export async function changedFiles(root: string, base: string, among: string[] =
   return { files: files.filter((path) => !same.has(path)), gone: [...raw].filter(([, line]) => line.endsWith(' D')).map(([path]) => path) };
 }
 
+/** The `git check-ignore` that starts when the last one has ended, for all who ask until then: who takes a moved folder asks for each of its files (#353). */
+let nextIgnored: { paths: string[]; answer: Promise<GitResult> } | null = null;
+let lastIgnored: Promise<unknown> = Promise.resolve();
+
 /** Whether git ignores `path` and does not have it in its index; null when git cannot tell. */
 export async function isIgnored(root: string, path: string): Promise<boolean | null> {
+  // Not with the others a name that git on macOS composes when it is an argument, or that does not come back as it was sent.
+  if (Buffer.from(path.normalize('NFC')).toString() === path) {
+    if (!nextIgnored) {
+      const paths: string[] = [];
+      const answer = lastIgnored.then(() => {
+        nextIgnored = null;
+        return gitResult(root, ['check-ignore', '-z', '--stdin'], { input: paths.map((one) => `${one}\0`).join('') });
+      });
+      nextIgnored = { paths, answer };
+      lastIgnored = answer.catch(() => {});
+    }
+    nextIgnored.paths.push(path);
+    const { code, stdout } = await nextIgnored.answer;
+    if (code === 0 || code === 1) return splitNul(stdout).includes(path);
+    // At one path that it refuses, as behind a link or in a submodule, git ends without a word on the others: each is asked for alone then.
+    if (code !== 128) return null;
+  }
   const { code } = await gitResult(root, ['check-ignore', '-q', '--', path]);
   return code === 0 ? true : code === 1 ? false : null;
 }

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileAt, fileSteps, findGit, gitResult, headMark, isClean, isUnmerged, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
+import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileAt, fileSteps, findGit, gitResult, headMark, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
 import { CLONE, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
@@ -180,8 +180,70 @@ test('an edit of a file that a teammate moved starts eight git processes after i
   }
   assert.ok(Math.min(...counts) <= 8, `${counts} git processes for an edit`);
   const ignored = started(bob).filter((line) => line.includes('check-ignore'));
-  assert.equal(ignored.length, 4);
-  assert.ok(ignored.every((line) => line.includes('src/new/')));
+  assert.ok(ignored.length <= 4, `${ignored.length} for four new files and four deleted`);
+});
+
+test('git is asked once which files it ignores for all who ask at once, and says of each what it says of it alone (#353)', async (t) => {
+  const world = await makeWorld({ [FILE]: START, '.gitignore': '*.log\n!kept.log\n/build/\n' }, ['alice']);
+  const { alice } = world.clones;
+  const trace = join(world.dir, 'trace');
+  t.after(() => {
+    delete process.env.GIT_TRACE2;
+    world.cleanup();
+  });
+  await git(world.dir, ...CLONE, join(world.dir, 'origin.git'), join(alice, 'vendor'));
+  writeFileSync(join(alice, 'src/tracked.log'), 'x\n');
+  await git(alice, 'add', '-f', 'src/tracked.log', 'vendor');
+  if (process.platform !== 'win32') symlinkSync(world.dir, join(alice, 'linked'));
+  const good = [FILE, 'src/a.log', 'kept.log', 'src/tracked.log', 'build/a.ts', '!src/a.log', '"q".log', 'a b.log', 'é.log', 'new\nline.log', 'src/a.log\n', ':odd.log', ':/top.log', 'e\u0301.log', '\ud800.log'];
+  // In a submodule, outside the repository, a name that git reads as something else, none, behind a link.
+  const bad = ['vendor/src/a.log', '../outside.log', ':!a.log', ':(odd)a.log', '', ...(process.platform === 'win32' ? [] : ['linked/a.log'])];
+  const expected = [];
+  for (const path of [...good, ...bad]) expected.push({ 0: true, 1: false }[(await gitResult(alice, ['check-ignore', '-q', '--', path])).code] ?? null);
+  assert.deepEqual(expected.slice(0, 5), [false, true, false, false, true]);
+  const answers = expected.slice(0, good.length);
+  assert.ok(!answers.includes(null));
+  assert.deepEqual(expected.slice(good.length), bad.map(() => null));
+
+  const ask = (paths) => Promise.all(paths.map((path) => isIgnored(alice, path)));
+  process.env.GIT_TRACE2 = trace;
+  assert.deepEqual(await ask(good), answers);
+  // The last two do not come back from git as they are sent: each is asked for alone.
+  assert.equal(readFileSync(trace, 'utf8').split('\n').filter((line) => / start .*check-ignore/.test(line)).length, 3);
+  for (const path of bad) assert.deepEqual(await ask([...good, path, ...good]), [...answers, null, ...answers], `beside ${JSON.stringify(path)}`);
+});
+
+test('whether a file is ignored is told by a git that started after the question, and by none that was ended (#353)', { skip: process.platform === 'win32' && 'its git stands in as a shell script' }, async (t) => {
+  const world = await makeWorld({ [FILE]: START, '.gitignore': '*.log\n' }, ['alice']);
+  const { alice } = world.clones;
+  const [bin, log, hold, end] = ['bin', 'log', 'hold', 'end'].map((name) => join(world.dir, name));
+  const before = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = before;
+    rmSync(hold, { force: true });
+    world.cleanup();
+  });
+  // A git that has its answer and keeps it while `hold` is there, or is killed while `end` is.
+  const real = (await run('sh', ['-c', 'command -v git'])).stdout.trim();
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\n'${real}' "$@"; code=$?\ncase " $* " in *check-ignore*) echo asked >> '${log}'; [ -e '${end}' ] && kill -9 $$; while [ -e '${hold}' ]; do sleep 0.05; done;; esac\nexit $code\n`, { mode: 0o755 });
+  const asked = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').length - 1 : 0);
+  process.env.PATH = `${bin}${delimiter}${before}`;
+  writeFileSync(hold, '');
+  const first = isIgnored(alice, FILE);
+  await waitFor(() => asked() === 1, { what: 'git to have an answer' });
+  writeFileSync(join(alice, '.gitignore'), '*.ts\n');
+  const later = Promise.all([FILE, 'src/b.ts', 'src/a.log'].map((path) => isIgnored(alice, path)));
+  rmSync(hold);
+  assert.equal(await first, false);
+  // As git says of each now: the first is in its index.
+  assert.deepEqual(await later, [false, true, false]);
+  assert.equal(asked(), 2);
+  writeFileSync(end, '');
+  assert.deepEqual(await Promise.all([FILE, 'src/b.ts'].map((path) => isIgnored(alice, path))), [null, null]);
+  assert.equal(asked(), 3, 'none is asked for again');
+  rmSync(end);
+  assert.equal(await isIgnored(alice, 'src/b.ts'), true);
 });
 
 test('git is asked once which files are in conflict for all who ask before it is, and again for who asks later (#327)', async (t) => {
