@@ -2,7 +2,7 @@
 // and what one agent reads does not grow with the number of people.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -303,7 +303,8 @@ test('the Read of a file that he moved asks for all that he changed, once, and t
 });
 
 test('where he moved a file is looked for again when he did not answer in time (#297)', async (t) => {
-  const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_CODE_TIMEOUT_MS: '100' });
+  const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_CODE_TIMEOUT_MS: '500' });
+  // What git needs to look again has to fit in that time too, and co-op leaves him alone for six times as long.
   let asked = 0;
   await teammate('bob', { 'src/Moved.ts': '', 'src/list/Moved.ts': LINES }, { answer: ({ path }) => (path === 'src/Moved.ts' ? GONE : asked++ ? {} : null) });
   writeFileSync(join(alice.clone, 'src/Moved.ts'), LINES.replace("'six'", "'6'"));
@@ -369,6 +370,55 @@ test('the hook of an earlier edit does not use up what a stop said, and a comman
   assert.ok(await stopped(alice, { old_string: '  row10,', new_string: '  again,' }));
   writeFileSync(join(alice.clone, FILE), first.replace('  row10,', '  by a command,'));
   await waitFor(async () => /would not merge/.test(await told(alice, { tool: 'Bash' })), { what: 'the conflict made by a command' });
+});
+
+test('a file that is emptied before it is written is not tried in between, and one that stays empty is (#322)', async (t) => {
+  const [other, last] = ['src/other.ts', 'src/last.ts'];
+  const { alice, teammate } = await setup(t, { [FILE]: START, [other]: START, [last]: START });
+  const theirs = START.replace('  row10,', '  theirs,');
+  await teammate('bob', { [FILE]: theirs, [other]: theirs, [last]: theirs });
+  assert.ok(await stopped(alice, mineAt(10)));
+  assert.ok(!(await stopped(alice, mineAt(10))), 'the retry goes through');
+  // Emptied at a time to come: that moment lasts as long as the test needs.
+  const later = Date.now() + 60 * 60_000;
+  for (const [path, at] of [[FILE, later], [last, later], [other, Date.now() - 60 * 60_000]]) {
+    writeFileSync(join(alice.clone, path), '');
+    utimesSync(join(alice.clone, path), at / 1000, at / 1000);
+  }
+  await alice.who();
+  let said = '';
+  await waitFor(async () => /src\/other\.ts as you have it now would not merge/.test((said += await told(alice, { tool: 'Bash' }))), { what: 'the trials of the scan' });
+  writeFileSync(join(alice.clone, FILE), START.replace('  row10,', '  mine10,'));
+  said += await told(alice, { tool: 'Edit', file: FILE, toolInput: mineAt(10) });
+  assert.doesNotMatch(said, /src\/(list|last)\.ts as you have it now would not merge/);
+  // At the end of a turn there is no later.
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /src\/last\.ts as you have it now would not merge/);
+});
+
+test('on another branch, checked out since the last look, a file that is as on main is not said to merge now (#322)', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  const both = 'src/new.ts';
+  const theirs = { [FILE]: START.replace('  row10,', '  theirs,'), [both]: 'both()\n' };
+  const asked = new Set();
+  const bob = await teammate('bob', theirs, { answer: ({ path }) => void asked.add(path) });
+  writeFileSync(join(alice.clone, both), theirs[both]);
+  writeFileSync(join(alice.clone, FILE), START.replace('  row10,', '  mine,'));
+  await alice.who();
+  // After a Read the daemon does not look at the working tree again.
+  let said = '';
+  const hears = (pattern) => waitFor(async () => pattern.test((said += await told(alice, { tool: 'Read' }))), { what: `alice to hear ${pattern}` });
+  await hears(/src\/list\.ts as you have it now would not merge/);
+
+  await git(alice.clone, 'commit', '-qam', 'mine');
+  await git(alice.clone, 'checkout', '-q', '-b', 'feat/second', 'origin/main');
+  said = '';
+  asked.clear();
+  theirs[both] = 'theirs()\n';
+  bob.send({ t: 'presence', branch: 'feat/bob', what: '', code: true, version: 2, lights: Object.keys(theirs).map((path) => ({ nodeId: path, path, kind: 'edit', areas: [], touchedAt: Date.now() })) });
+  await waitFor(() => asked.has(both), { what: 'his versions to be asked for' });
+  await hears(/src\/new\.ts as you have it now would not merge/);
+  said += await told(alice, { tool: 'Read' });
+  assert.doesNotMatch(said, /src\/list\.ts/);
 });
 
 test('of many notes an agent reads the newest five, those to its own user first, and how many more there are', () => {
@@ -628,7 +678,7 @@ test('coop adopt takes nothing when a teammate stops answering partway or cannot
   const { alice, teammate } = await setup(t, files, { COOP_CODE_TIMEOUT_MS: '500' });
   const theirs = Object.fromEntries(Object.entries(files).map(([path, text]) => [path, text.replace('one', 'uno')]));
   await teammate('bob', theirs, { answer: ({ path, want }) => (want === 'adopt' && path === 'src/z.ts' ? null : {}) });
-  const busy = { carol: 'is resolving merge conflicts in src/z.ts: there is no version of it', erin: 'is in the middle of a merge: try again when it is done', frank: "is taking a teammate's version at this very moment: only one" };
+  const busy = { gina: 'is writing src/z.ts, or has just emptied it: try again in a moment', carol: 'is resolving merge conflicts in src/z.ts: there is no version of it', erin: 'is in the middle of a merge: try again when it is done', frank: "is taking a teammate's version at this very moment: only one" };
   for (const [user, why] of Object.entries(busy)) await teammate(user, theirs, { answer: ({ path, want }) => (want === 'adopt' && path === 'src/z.ts' ? { ok: false, error: `${user} ${why}`, text: '' } : {}) });
   await teammate('dave', theirs, { answer: ({ want }) => (want === 'adopt' && execFileSync('git', ['checkout', '-q', '-B', 'other'], { cwd: alice.clone }), {}) });
   for (const [user, why] of [['bob', /src\/z\.ts: bob's checkout did not answer in time\. Nothing was taken/], ...Object.keys(busy).map((user) => [user, /src\/z\.ts: .*\. Nothing was taken/]), ['dave', /feat\/alice is not checked out any more: nothing was taken/]]) {

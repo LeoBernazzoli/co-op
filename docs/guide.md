@@ -1338,6 +1338,8 @@ If a file of his conflicts with what is already on `main`, only he can solve tha
 
 To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come.
 
+A file you took can import one that your branch deleted or moved. In TypeScript, JavaScript and Python the command names each such import. Your agent is told to correct it, because his branch is merged first. An import that leads nowhere on his side too is not named: that one is his to correct.
+
 #### When your agent is told to build on a teammate
 
 An agent is offered this only where it applies, and then as the thing to do. The reason can be that it uses [a name that is gone](#a-merge-that-is-clean-and-does-not-build) or changes [a file that is gone](#a-teammate-deleted-or-moved-the-file-you-are-changing). Or one of its edits is stopped, because it would conflict with a teammate's version. For a stopped edit, co-op looks at how the two changes collide:

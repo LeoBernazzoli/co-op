@@ -3,7 +3,7 @@
 import { here, hook } from './hook.js';
 
 /** Cline gives a hook 3 seconds, and turns a plugin off after five that took longer. */
-const LIMIT_MS = 2_500;
+const LIMIT_MS = Number(process.env.COOP_CLINE_LIMIT_MS) || 2_500;
 const EDITS = ['editor', 'apply_patch'];
 
 let cwd = process.cwd();

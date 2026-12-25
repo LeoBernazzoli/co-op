@@ -5,8 +5,11 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
-import { deleted, helpers, list, put, restructured, row, setup } from './restructure.mjs';
+import { deleted, helpers, list, put, restructured, row, setup as start } from './restructure.mjs';
 
+/** What git makes of a move takes many processes, each of them slow on some machines: these tests are about what it says, not how soon (#328). */
+const PATIENT = { COOP_TRIAL_WAIT_MS: '10000' };
+const setup = (t, more, env = PATIENT) => start(t, more, env);
 const ROW = 'src/components/Row.tsx';
 const RENAME = { old_string: '<button>Delete</button>', new_string: '<button>Rename</button><button>Delete</button>' };
 const long = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map((name) => `export const ${name} = '${name}';\n`).join('\n');
@@ -204,7 +207,7 @@ test('a conflict with a file he deleted is neither ended nor told again by a whi
 
 test('of a restructure with more files than are asked for, one that keeps its name is followed all the same, and no import is told (#297)', async (t) => {
   const files = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`src/part${i}.ts`, `export const one${i} = 'one';\n// ${'x'.repeat(200)}\nexport const two${i} = 'two';\n`]));
-  const { alice, bob, sees } = await setup(t, files);
+  const { alice, bob, sees } = await setup(t, files, { COOP_TRIAL_WAIT_MS: '40000', COOP_CODE_TIMEOUT_MS: '20000' });
   for (const [path, text] of Object.entries(files)) {
     put(bob.clone, path.replace('src/', 'src/parts/'), text);
     rmSync(join(bob.clone, path));
@@ -273,7 +276,7 @@ test('he renamed a folder to which she adds a file: held once, for git leaves it
 const three = async (t, files) => {
   const world = await makeWorld(files, ['alice', 'bob', 'carol']);
   const relay = await startRelay(world.dir, 'three');
-  const [alice, bob, carol] = ['alice', 'bob', 'carol'].map((name) => developer(name, world.clones[name], relay, 'three', { COOP_SHARE_CODE: 'true' }));
+  const [alice, bob, carol] = ['alice', 'bob', 'carol'].map((name) => developer(name, world.clones[name], relay, 'three', { COOP_SHARE_CODE: 'true', ...PATIENT }));
   t.after(async () => {
     await Promise.allSettled([alice, bob, carol].map((dev) => dev.stop()));
     await relay.stop();

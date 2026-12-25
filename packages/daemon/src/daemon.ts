@@ -185,6 +185,8 @@ const QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
 /** How often a version that was not given is asked for again while their file stays as it is: after REFUSAL_MS, then twice as long each time. */
 const MAX_ASKED_AGAIN = 5;
 const TRIAL_DEBOUNCE_MS = 400;
+/** An empty file counts as one that is being written for this long after it was emptied. */
+const EMPTIED_MS = 3_000;
 /** What a stop said about an edit counts as said for the edit that follows it within this long. */
 const FOREWARNED_MS = 2 * 60_000;
 /** How long the end of a turn may wait for a look at the working tree and trial merges against teammates' versions as they are then: less than the hook does (STOP_REQUEST_MS), or what it takes from the mail is lost. */
@@ -478,6 +480,8 @@ export interface AdoptResult {
   skipped: { path: string; why: string }[];
   /** Files taken that use names of a file that is here from another teammate, and has not those names. */
   lacking: { path: string; source: string; names: string[] }[];
+  /** Files taken that import a file which this branch deleted or moved. */
+  lost: { path: string; source: string }[];
   /**
    * Why nothing was taken: this checkout's version of these does not merge with theirs. `count` 0: git finds no conflict, and has lines twice.
    * `unfetched`: main has lines of theirs, and the newest commit of their branch is not in this repository to tell whether a pull request of theirs brought them.
@@ -2064,7 +2068,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         await Promise.race([rescan(), deadline]);
         const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const [, broken, above, clashes] = await Promise.all([
-          Promise.race([Promise.all(shared.map((light) => trialsFor(light.path))), deadline]),
+          Promise.race([Promise.all(shared.map((light) => trialsFor(light.path, false, true))), deadline]),
           checkImports(deadline),
           checkAbove(deadline).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
@@ -2236,6 +2240,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
   /** What tells two of its versions apart. */
   const textOf = (file: ReturnType<typeof readOwn>): string => digest('error' in file ? file.error : (file.text ?? '\0'));
+  /** Most programs empty a file and then write it: what is read in between is nobody's version (#322). */
+  const justEmptied = (path: string, file: ReturnType<typeof readOwn>): boolean =>
+    'text' in file && file.text === '' && Date.now() - (statSync(join(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0) < EMPTIED_MS;
 
   /**
    * A teammate's checkout asks for this checkout's version of something. It is
@@ -2257,6 +2264,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
     const onDisk = readOwn(request.path);
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
+    if (justEmptied(request.path, onDisk)) return send({ error: `${me} is writing ${request.path}, or has just emptied it: try again in a moment` });
     // What is built on needs the base of this very moment. Of a file that is not on disk git has nothing to say but whether it is in conflict (#327).
     const [ignored, unmerged, fork] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits()]);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored` });
@@ -2762,8 +2770,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * told: that it stopped merging, that it conflicts in more places, that it
    * merges again.
    */
-  const runTrials = async (path: string, afterOwnEdit = false): Promise<void> => {
+  const runTrials = async (path: string, afterOwnEdit = false, atOnce = afterOwnEdit): Promise<void> => {
     const mine = readOwn(path);
+    // One that stays empty is tried a little later, or at once when a hook waits for it: its agent has written it.
+    if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
     const start = startOf(path);
     /** Not compared because of what the file is: said once, instead of passing for a file that merges. */
     const untried = (peer: Presence, why: string): void => {
@@ -2788,6 +2798,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${takenAt(path)[0]?.baseHash ?? ''}|${ownFork}|${sharedCommit(peer) ?? ''}|${mine.text !== null && theirs.status === 'modified' ? '' : digest(JSON.stringify(lights))}`;
       if (triedAt.get(key) === state) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
+      // As this branch started from it: undone, or another branch was checked out since the last scan. That does not end the conflict (#322).
+      if (toldTrial.has(key) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === undefined) moving.delete(key);
       else moving.set(key, trial.at ?? '');
       // Tried again at the next look when that was not known in time.
@@ -2841,9 +2853,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** One trial of a file at a time, in the order they were asked for. */
-  const trialsFor = (path: string, afterOwnEdit = false): Promise<void> => {
+  const trialsFor = (path: string, afterOwnEdit = false, atOnce = afterOwnEdit): Promise<void> => {
     const run = (trialQueues.get(path) ?? Promise.resolve())
-      .then(() => runTrials(path, afterOwnEdit))
+      .then(() => runTrials(path, afterOwnEdit, atOnce))
       .catch((error) => log(`trial merge of ${path} failed: ${String(error)}`))
       .finally(() => {
         if (trialQueues.get(path) === run) trialQueues.delete(path);
@@ -3686,7 +3698,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * with their declarations and its own old callers does not build.
    */
   const adopt = async (wanted: string[], from: string, deps: boolean, all = false): Promise<AdoptResult> => {
-    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], conflicts: [], related: [], below: [] };
+    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], lost: [], conflicts: [], related: [], below: [] };
     const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error });
     if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)");
     if (!relay?.connected) return fail('not connected to the relay');
@@ -3775,7 +3787,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!reply.ok && named) return fail(`${path}: ${reply.error}`, who);
         if (!reply.ok && lostLink) return fail('the relay link went down meanwhile: try again', who);
         // Refused for the moment, not for what the file is: without it the others would be half of a change.
-        if (!reply.ok && (unanswered.has(reply) || /^(limit reached|that checkout is not connected)| is (resolving merge conflicts in|in the middle of a merge:|taking a teammate's version at) /.test(reply.error))) {
+        if (!reply.ok && (unanswered.has(reply) || /^(limit reached|that checkout is not connected)| is (writing|resolving merge conflicts in|in the middle of a merge:|taking a teammate's version at) /.test(reply.error))) {
           return fail(`${path}: ${reply.error}. Nothing was taken: try again later, or name the files you need (--no-deps leaves out what they import)`, who);
         }
         if (!reply.ok) {
@@ -3962,6 +3974,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         files: writes.map(({ path, state, added, because }) => ({ path, state, added, because })),
         skipped,
         lacking: await lackingIn(peer, writes.map((write) => write.path), skipped.map((item) => item.path)),
+        lost: await lostIn(peer, writes.map((write) => write.path)).catch((error) => {
+          log(`could not check the imports of what was taken: ${String(error)}`);
+          return [];
+        }),
         conflicts: [],
         related,
         below: below.map((on) => ({ user: fromName(peers.get(on.clientId) ?? on), missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
@@ -3993,6 +4009,32 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
     }
     return lacking;
+  };
+
+  /** What the files `taken` from that teammate import of those that this branch deleted or moved (#326). Not what they deleted too: that is theirs to correct. */
+  const lostIn = async (peer: Presence, taken: string[]): Promise<AdoptResult['lost']> => {
+    const graph = code;
+    const lost: AdoptResult['lost'] = [];
+    const mine = own.lights.filter((light) => light.kind === 'edit').map((light) => light.path);
+    const gone = new Set(mine.filter((path) => {
+      const here = readOwn(path);
+      return 'text' in here && here.text === null;
+    }));
+    if (!graph || !gone.size) return lost;
+    for (const path of taken) {
+      const file = readOwn(path);
+      if ('error' in file || file.text === null || !graph.isSupported(path)) continue;
+      for (const source of graph.lost(path, file.text, gone, [...mine, ...taken])) {
+        const light = peer.lights.find((one) => one.kind === 'edit' && one.path === source);
+        if (light && (await theirVersion(peer, light)).status === 'deleted') continue;
+        // One that git ignores from now on, in the index still or not, is made by the build here.
+        if ((await gitResult(repo.root, ['check-ignore', '--no-index', '-q', '--', source])).code === 0) continue;
+        // Or a folder with an index that git ignores stands in for it.
+        if (['index.ts', 'index.tsx', 'index.js', '__init__.py'].some((name) => existsSync(join(repo.root, source.replace(/\.\w+$/, ''), name)))) continue;
+        lost.push({ path, source });
+      }
+    }
+    return lost;
   };
 
   /** Stop treating files as a teammate's: from here on they count as this branch's own changes. */
