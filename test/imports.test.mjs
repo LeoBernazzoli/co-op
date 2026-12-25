@@ -910,3 +910,56 @@ test('Go: a struct whose fields are given without their names has to get them al
   await put(bob, less);
   await waitFor(async () => /`Level\.Reserved`/.test(await said(`less${Date.now()}`, 'var a = stock.Level{1, 2}')));
 });
+
+// #297: both changed the file, and git keeps the import line of the one who renamed.
+for (const [language, ext, code] of [
+  ['TypeScript', 'ts', {
+    model: 'export const kindLabel = String;\nexport const URL = String;\nexport const Row = String;\n',
+    use: "import { kindLabel } from './model';\nimport { URL } from './model';\nimport { Row } from './model';\n",
+    call: (name, n) => `export const v${n} = ${name}(${n});\n`,
+    gap: '\n// one\n// two\n// three\n\n',
+    other: "import { kindLabel } from './labels';\n",
+    own: 'const kindLabel = (n: number) => n;\n',
+    fits: ["export const c = 'kindLabel(2)'; // kindLabel(2)\n", 'export const c = (kindLabel: number) => kindLabel + 1;\n', 'export const c = { kindLabel: 1 }.kindLabel;\n', "export const c = new URL('a:b');\n"],
+  }],
+  ['Python', 'py', {
+    model: 'def kindLabel(x):\n    return x\n\n\ndef URL(x):\n    return x\n\n\nclass Row:\n    pass\n',
+    use: 'from .model import kindLabel\nfrom .model import URL\nfrom .model import Row\n',
+    call: (name, n) => `v${n} = ${name}(${n})\n`,
+    gap: '\n# one\n# two\n# three\n\n',
+    other: 'from .labels import *\n',
+    own: 'type kindLabel = int\n',
+    fits: ['c = "kindLabel(2)"  # kindLabel(2)\n', 'def c(kindLabel: int, *URL):\n    return kindLabel + 1, URL\n', 'c = dict(kindLabel=1).kindLabel\n', 'c = [kindLabel for kindLabel in (1, 2)]\n', 'def c(rows):\n    with rows as kindLabel:\n        for i, URL in rows:\n            print(kindLabel, URL)\n'],
+  }],
+]) {
+  test(`${language}: a name that the merge of a file both changed still uses, and does not import any more, is told (#297)`, async (t) => {
+    const at = (name) => `app/${name}.${ext}`;
+    const [first, second] = code.use.split(/(?<=\n)/);
+    const [base, short] = [code.use, first].map((imports) => imports + '\n' + code.call('kindLabel', 1) + code.gap);
+    const files = { 'app/__init__.py': '', [at('model')]: code.model, [at('use')]: base, [at('other')]: short, [at('own')]: short };
+    const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+    const his = {
+      [at('model')]: code.model.replace('kindLabel', 'typeLabel').replace('URL', 'Link'),
+      [at('use')]: base.replaceAll('kindLabel', 'typeLabel').replace(second, ''),
+      [at('labels')]: code.model,
+      [at('other')]: short.replace(first, code.other),
+      [at('own')]: short.replace(first, code.own),
+    };
+    await put(bob, his);
+    await sees(alice, his);
+    const more = code.call('kindLabel', 2);
+    for (const fits of [...code.fits, code.call('Row', 2)]) assert.doesNotMatch(await propose(at('use'), base + fits), /no longer has/, fits);
+    for (const name of ['other', 'own']) assert.doesNotMatch(await propose(at(name), short + more), /no longer has/, `the merge has it another way: ${name}`);
+    const told = await propose(at('use'), base + more);
+    assert.match(told, new RegExp(`app/use\\.${ext} uses \`kindLabel\`, which bob's unmerged app/model\\.${ext} no longer has\\. git will merge the two branches without a conflict, and the result will not build`));
+    await put(alice, { [at('use')]: base + more });
+    const held = (await alice.hook('Stop')).json;
+    assert.equal(held?.decision, 'block');
+    assert.match(held.reason, /you are about to finish, and app\/use\.\w+ uses `kindLabel`, which bob's unmerged/);
+
+    // She is done, and he is the last to finish.
+    await put(alice, { [at('use')]: base + more }, 90);
+    await sees(bob, { [at('use')]: '' }, 80);
+    assert.match((await bob.hook('Stop')).json?.reason ?? '', /alice's unmerged app\/use\.\w+ uses `kindLabel`, which your app\/model\.\w+ no longer has/);
+  });
+}

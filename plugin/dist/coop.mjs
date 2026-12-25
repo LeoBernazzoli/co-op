@@ -1162,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+5df9626426" : "dev";
+var BUILD = true ? "1.4.1+7390c5f01e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2398,11 +2398,23 @@ var LocalGraph = class _LocalGraph {
       const declared = (name) => [path, ...this.graph.filesOf(packageFolder(path))].some((file) => this.graph.symbol(nodeId(file, name))) || now.symbols.some((symbol) => symbol.name === name);
       return [...new Set(before.flatMap(imports).map(nameOf))].filter((name) => used.has(name) && !names.has(name) && !declared(name));
     }
-    if (!/\.[cm]?[jt]sx?$/.test(path)) return [];
+    const python = path.endsWith(".py");
+    if (!python && !/\.[cm]?[jt]sx?$/.test(path)) return [];
     const has = (info, name) => imports(info).some((item) => item.local === name);
-    const lost = [...new Set(before.flatMap(imports).map((item) => item.local))].filter((name) => !has(now, name) && !(name in globalThis));
+    let lost = [...new Set(before.flatMap(imports).map((item) => item.local))].filter((name) => !has(now, name) && (python || !(name in globalThis)));
+    const bound = python && lost.length ? this.inspect(path, merged, "exports")?.namedExports : null;
+    if (bound) lost = lost.filter((name) => !bound.has(name) && !bound.has("*"));
     const free = lost.length ? this.inspect(path, merged, "names")?.free : null;
     return lost.filter((name) => free?.includes(name) && !sides.some((side, i) => !has(before[i] ?? null, name) && this.inspect(path, side, "names")?.free?.includes(name)));
+  }
+  /** `imports` of what a merge made of a file, with those of the `sides` it was made from that it lost and still uses (#297). */
+  mergedImports(path, merged, sides, also = []) {
+    const found = this.imports(path, merged, also);
+    const lost = this.unimported(path, merged, sides);
+    for (const side of lost.length ? sides : []) {
+      for (const [source, items] of this.imports(path, side, also)) found.set(source, [...found.get(source) ?? [], ...items.filter((item) => lost.includes(item.local))]);
+    }
+    return found;
   }
   /** Go: what this file declares at the top level of its package and no file of the package does here. */
   adds(path, text2) {
@@ -6160,7 +6172,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
               const theirs = await Promise.race([theirVersion(peer, both), deadline2]);
               if (!theirs?.ok || theirs.truncated) return [];
               const { merged } = await tryMerge(consumer, text2, theirs, peer);
-              return merged === void 0 ? hits : against(graph2.imports(consumer, merged).get(source) ?? [], merged);
+              return merged === void 0 ? hits : against(graph2.mergedImports(consumer, merged, [text2, theirs.text]).get(source) ?? [], merged);
             })
           );
         }
@@ -6217,6 +6229,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           if (!reply2?.ok || reply2.truncated || reply2.path !== light.path) return;
           const item = taken2.find((entry) => entry.path === light.path && entry.from === peer.clientId);
           let text2 = reply2.text;
+          let sides = [text2];
           let isNew = false;
           if (item?.hash !== (reply2.status === "deleted" ? GONE_HASH : snapshotHash(reply2.text))) {
             const here = readOwn(light.path);
@@ -6225,6 +6238,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
             const trial = "error" in here ? null : await trialMerge(here.text, shared2, reply2.status === "deleted" ? null : reply2.text, await mergeAttribute(repo.root, light.path));
             isNew = !apart && shared2 === null && !("error" in here) && here.text === null;
             text2 = trial?.merged ?? text2;
+            if (trial?.merged !== void 0 && "text" in here) sides = [here.text ?? "", reply2.text];
             if (trial && conflictCount(trial) > 0 && apart) return;
             if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...trial.whole ? { whole: trial.whole } : {} });
           }
@@ -6238,7 +6252,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
             }
             if (uses.length && !await isMoved(peer, light.path, reply2.text, deadline2)) found.added.push(...uses);
           }
-          for (const [source, imports] of graph2.imports(light.path, text2, mine)) {
+          for (const [source, imports] of graph2.mergedImports(light.path, text2, sides, mine)) {
             if (!mine.has(source)) continue;
             const here = readOwn(source);
             if ("error" in here || here.text === null && !movesFreely(source)) continue;

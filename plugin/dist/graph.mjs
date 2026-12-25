@@ -4077,6 +4077,7 @@ function repeated(root) {
   }
   return [...new Set([...count].filter(([, times]) => times > 1).map(([key]) => key.slice(key.indexOf(" ") + 1)))];
 }
+var BINDS = /_pattern$|^(infer_type|parameters|lambda_parameters|typed_parameter|pattern_list|as_pattern_target|dotted_name|aliased_import|global_statement|nonlocal_statement)$/;
 function freeNames(root) {
   const used = /* @__PURE__ */ new Set();
   const bound = /* @__PURE__ */ new Set();
@@ -4085,7 +4086,8 @@ function freeNames(root) {
     if (!node || !parent || /^(import_specifier|import_clause|namespace_import|nested_type_identifier)$/.test(parent.type)) continue;
     if (/^jsx_.*_element$/.test(parent.type) && /^[a-z]/.test(node.text)) continue;
     const is = (field2) => parent.childForFieldName(field2)?.id === node.id;
-    const binds = node.type.endsWith("_pattern") || /_pattern$|^infer_type$/.test(parent.type) || is("pattern") || is("parameter") || is("name") && !parent.type.startsWith("jsx_") || parent.type === "for_in_statement" && is("left");
+    if (parent.type === "keyword_argument" && is("name") || is("attribute")) continue;
+    const binds = node.type.endsWith("_pattern") || BINDS.test(parent.type) || is("pattern") || is("parameter") || is("name") && !parent.type.startsWith("jsx_") || /^(for_(in_)?statement|for_in_clause|(augmented_)?assignment)$/.test(parent.type) && is("left");
     (binds ? bound : used).add(node.text);
   }
   return [...used].filter((name2) => !bound.has(name2));
@@ -5778,7 +5780,7 @@ function loadExtractor() {
       if (!tree) return null;
       try {
         if (check && tree.rootNode.hasError) return null;
-        if (check === "names") return /^(go|java|c_sharp|rust|python)$/.test(grammar ?? "") ? null : extract(tree.rootNode, check);
+        if (check === "names") return grammar === "python" ? extractPython(tree.rootNode, check) : /^(go|java|c_sharp|rust)$/.test(grammar ?? "") ? null : extract(tree.rootNode, check);
         if (grammar === "go") return extractGo(tree.rootNode, check);
         if (grammar === "java" || grammar === "c_sharp") return extractTypes(tree.rootNode, grammar, check);
         if (grammar === "rust") return extractRust(tree.rootNode, check);
@@ -6140,6 +6142,7 @@ function extractPython(root, check) {
     importedPythonFields(root, info2.imports);
     for (const item of handled) item.indirect = true;
   }
+  if (check === "names") info2.free = freeNames(root);
   return info2;
 }
 

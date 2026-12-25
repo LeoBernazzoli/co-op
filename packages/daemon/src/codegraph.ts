@@ -795,12 +795,26 @@ export class LocalGraph {
       const declared = (name: string) => [path, ...this.graph.filesOf(packageFolder(path))].some((file) => this.graph.symbol(nodeId(file, name))) || now.symbols.some((symbol) => symbol.name === name);
       return [...new Set(before.flatMap(imports).map(nameOf))].filter((name) => used.has(name) && !names.has(name) && !declared(name));
     }
-    if (!/\.[cm]?[jt]sx?$/.test(path)) return [];
+    const python = path.endsWith('.py');
+    if (!python && !/\.[cm]?[jt]sx?$/.test(path)) return [];
     const has = (info: FileInfo | null, name: string) => imports(info).some((item) => item.local === name);
-    const lost = [...new Set(before.flatMap(imports).map((item) => item.local))].filter((name) => !has(now, name) && !(name in globalThis));
+    let lost = [...new Set(before.flatMap(imports).map((item) => item.local))].filter((name) => !has(now, name) && (python || !(name in globalThis)));
+    // Python: `from x import *` may bring any name.
+    const bound = python && lost.length ? this.inspect(path, merged, 'exports')?.namedExports : null;
+    if (bound) lost = lost.filter((name) => !bound.has(name) && !bound.has('*'));
     const free = lost.length ? this.inspect(path, merged, 'names')?.free : null;
     // A side that used it without the import had it from elsewhere.
     return lost.filter((name) => free?.includes(name) && !sides.some((side, i) => !has(before[i] ?? null, name) && this.inspect(path, side, 'names')?.free?.includes(name)));
+  }
+
+  /** `imports` of what a merge made of a file, with those of the `sides` it was made from that it lost and still uses (#297). */
+  mergedImports(path: string, merged: string, sides: string[], also: Iterable<string> = []): Map<string, ImportInfo[]> {
+    const found = this.imports(path, merged, also);
+    const lost = this.unimported(path, merged, sides);
+    for (const side of lost.length ? sides : []) {
+      for (const [source, items] of this.imports(path, side, also)) found.set(source, [...(found.get(source) ?? []), ...items.filter((item) => lost.includes(item.local))]);
+    }
+    return found;
   }
 
   /** Go: what this file declares at the top level of its package and no file of the package does here. */

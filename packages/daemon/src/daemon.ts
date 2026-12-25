@@ -2841,7 +2841,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               const theirs = await Promise.race([theirVersion(peer, both), deadline]);
               if (!theirs?.ok || theirs.truncated) return [];
               const { merged } = await tryMerge(consumer, text, theirs, peer);
-              return merged === undefined ? hits : against(graph.imports(consumer, merged).get(source) ?? [], merged);
+              return merged === undefined ? hits : against(graph.mergedImports(consumer, merged, [text, theirs.text]).get(source) ?? [], merged);
             }),
           );
         }
@@ -2919,6 +2919,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (!reply?.ok || reply.truncated || reply.path !== light.path) return;
           const item = taken.find((entry) => entry.path === light.path && entry.from === peer.clientId);
           let text = reply.text;
+          let sides = [text];
           let isNew = false;
           if (item?.hash !== (reply.status === 'deleted' ? GONE_HASH : snapshotHash(reply.text))) {
             const here = readOwn(light.path);
@@ -2929,6 +2930,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             isNew = !apart && shared === null && !('error' in here) && here.text === null;
             // Changed on both sides: what counts is what the merge makes of it.
             text = trial?.merged ?? text;
+            if (trial?.merged !== undefined && 'text' in here) sides = [here.text ?? '', reply.text];
             if (trial && conflictCount(trial) > 0 && apart) return;
             if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...(trial.whole ? { whole: trial.whole } : {}) });
           }
@@ -2942,7 +2944,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             }
             if (uses.length && !(await isMoved(peer, light.path, reply.text, deadline))) found.added.push(...uses);
           }
-          for (const [source, imports] of graph.imports(light.path, text, mine)) {
+          for (const [source, imports] of graph.mergedImports(light.path, text, sides, mine)) {
             if (!mine.has(source)) continue;
             const here = readOwn(source);
             if ('error' in here || (here.text === null && !movesFreely(source))) continue;

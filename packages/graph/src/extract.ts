@@ -102,7 +102,7 @@ export function loadExtractor(): Promise<Extractor> {
       try {
         // A half-written declaration is not evidence that an export is gone.
         if (check && tree.rootNode.hasError) return null;
-        if (check === 'names') return /^(go|java|c_sharp|rust|python)$/.test(grammar ?? '') ? null : extract(tree.rootNode, check);
+        if (check === 'names') return grammar === 'python' ? extractPython(tree.rootNode, check) : /^(go|java|c_sharp|rust)$/.test(grammar ?? '') ? null : extract(tree.rootNode, check);
         if (grammar === 'go') return extractGo(tree.rootNode, check);
         if (grammar === 'java' || grammar === 'c_sharp') return extractTypes(tree.rootNode, grammar, check);
         if (grammar === 'rust') return extractRust(tree.rootNode, check);
@@ -431,7 +431,7 @@ function isHandled(node: Node): boolean {
  * A Python module: every top-level function, class and assignment is a declaration,
  * and every name bound at module level, imports included, can be imported from it.
  */
-function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
+function extractPython(root: Node, check?: Check): FileInfo {
   const info: FileInfo = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
   if (check === 'exports') {
     info.namedExports = new Map();
@@ -525,5 +525,6 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
     importedPythonFields(root, info.imports);
     for (const item of handled) item.indirect = true;
   }
+  if (check === 'names') info.free = freeNames(root);
   return info;
 }
