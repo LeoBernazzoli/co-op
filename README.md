@@ -36,7 +36,7 @@ co-op never locks a file and never approves anything for you. It stops an edit a
 
 ![The co-op board: three teammates, what each agent is changing, where they overlap, decisions and notes](docs/images/board.png)
 
-*The three pictures are one scripted demo on a tiny app, made just before 1.0: a few words of the answers have changed since. For real agents: the [live check](docs/guide.md#what-was-checked-live).*
+*The three pictures are one scripted demo on a tiny app. For real agents: the [live check](docs/guide.md#what-was-checked-live).*
 
 ## How is it different?
 
