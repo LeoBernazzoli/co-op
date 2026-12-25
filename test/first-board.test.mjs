@@ -113,7 +113,7 @@ test('before the first scan is over, a file built on a teammate\'s version is ta
   const after = await alice.hook('PostToolUse', { tool: 'Write', file: FILE, toolInput: { content: mine } });
   assert.doesNotMatch(after.stdout, /would not merge/);
   const read = await alice.hook('PreToolUse', { tool: 'Read', file: FILE });
-  assert.doesNotMatch(read.stdout, /does not include/);
+  assert.doesNotMatch(read.stdout, /not include their work/);
   await alice.stop();
   // Taken again, as bob went on: what git puts back is the file as it was before the first time.
   slowGit(0);

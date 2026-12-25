@@ -49,7 +49,7 @@ test('two formatters run over many files: a few conflicts in full, all the other
   // Each time a new session. A daemon that a busy machine holds up for a second gives a hook no answer, and may be replaced by one that tries the files again.
   let later = '';
   let asked = 0;
-  const all = /about alice: 26 more files here would not merge.*coop merge-check --from alice/;
+  const all = /about alice: 26 more files here would not merge with their unmerged versions[.;].*coop merge-check --from alice/;
   await waitFor(async () => all.test((later = context(await bob.hook('UserPromptSubmit', { session: `next ${++asked}`, prompt: 'go on' })))), { timeoutMs: 30_000, what: 'a later session to be told' }).catch(() => {});
   assert.match(later, all);
   assert.ok(later.length < 5000, `${later.length} characters`);
@@ -60,6 +60,13 @@ test('two formatters run over many files: a few conflicts in full, all the other
   await waitFor(async () => (await seesOf(bob, 'alice')()).includes('src/new.ts'), { what: 'her new file' });
   writeFileSync(join(bob.clone, 'src/new.ts'), 'export const his = 1;\n');
   await waitFor(async () => /src\/new\.ts as you have it now would not merge/.test(context(await bob.hook('PostToolUse', { tool: 'Write', file: 'src/new.ts', toolInput: { content: '' } }))), { what: 'the file just edited' });
+
+  // One that a command changed is counted, and named.
+  writeFileSync(join(alice.clone, 'src/by-hand.ts'), 'export const hers = 1;\n');
+  await alice.who();
+  await waitFor(async () => (await seesOf(bob, 'alice')()).includes('src/by-hand.ts'), { what: 'her other new file' });
+  writeFileSync(join(bob.clone, 'src/by-hand.ts'), 'export const his = 1;\n');
+  await waitFor(async () => /about alice: 1 more file here would not merge with their unmerged versions \(src\/by-hand\.ts\)\. See: /.test(context(await bob.hook('PostToolUse', { tool: 'Bash' }))), { what: 'the name of one more' });
 });
 
 test('an edit is stopped under any name the disk takes for the file', { skip: process.platform === 'linux' }, async (t) => {

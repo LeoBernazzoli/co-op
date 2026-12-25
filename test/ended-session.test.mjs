@@ -104,7 +104,7 @@ test('the daemon has stopped too: bob is told she is offline, and the next sessi
   await aliceDaemonStops();
   const first = await bobEdits();
   assert.equal(denied(first), '', 'nothing to try the edit against');
-  assert.match(context(first), /alice \(branch feat\/alice, .*offline now\); changing: `Toolbar`\. Your copy does not include their work; keep this edit narrow/);
+  assert.match(context(first), /alice \(branch feat\/alice, .*offline now\); changing: `Toolbar`\. Your copy may not include their work; keep this edit narrow/);
 
   const atPrompt = await aliceReturns('alice-2');
   assert.doesNotMatch(atPrompt, /your branch changes/, 'bob is there: the trial merge will tell');
@@ -119,6 +119,6 @@ test('both have gone by the time the next session starts: it is told which file 
   await bob.stop();
   assert.match(
     await aliceReturns('alice-2'),
-    /- bob \(branch feat\/bob\), offline now: unmerged changes in src\/Toolbar\.tsx; your branch changes src\/Toolbar\.tsx too, and coop cannot try now whether the two merge: say so in your final answer\n/,
+    /- bob \(branch feat\/bob\): unmerged changes in src\/Toolbar\.tsx when they went offline; your branch changes src\/Toolbar\.tsx too, and coop cannot try now whether the two merge: say so in your final answer\n/,
   );
 });

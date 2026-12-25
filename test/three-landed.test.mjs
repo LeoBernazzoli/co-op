@@ -59,7 +59,7 @@ test('a version that landed is not tried again after a restack, though its owner
 
   await assertQuiet(alice, 'bob');
   const read = await alice.hook('PreToolUse', { session: 'later', tool: 'Read', file: FLOW });
-  assert.doesNotMatch(read.stdout, /does not include/);
+  assert.doesNotMatch(read.stdout, /not include their work/);
   await w.write(alice, FLOW, `${TOP + ALICE}// alice's\n`);
   await assertQuiet(alice, 'bob');
   // Bob's checkout knows neither that main nor that alice's branch is no longer built on his.
