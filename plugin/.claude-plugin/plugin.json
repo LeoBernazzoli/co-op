@@ -1,6 +1,6 @@
 {
   "name": "coop",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "A shared board between the coding agents of different developers on the same repository: each agent is told, inside the tool call, when someone else's agent is working on the same code.",
   "author": {
     "name": "The co-op contributors"
