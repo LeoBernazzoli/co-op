@@ -62,6 +62,12 @@ test('the other side deleted the file: the stop and the note offer its restructu
   const text = (await alice.coop('adopt', '--all', '--from', 'bob')).stdout;
   assert.match(text, /src\/lib\/documents\.ts: deleted on their side, changed on yours, so still here/);
 
+  // Her change to it is still to be moved: what she took is no news that it merges (#297).
+  for (const wait of [1500, 0]) {
+    assert.doesNotMatch((await alice.hook('PostToolUse', { tool: 'Bash' })).stdout, /merges? cleanly/);
+    await new Promise((done) => setTimeout(done, wait));
+  }
+
   // Her change, in the new place: the button in his Actions, the helper alone at the path her task names.
   const actions = { old_string: '<button>Delete</button>', new_string: '<><button>Rename</button><button>Delete</button></>' };
   const go = (await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/components/list/Actions.tsx', toolInput: actions })).json?.hookSpecificOutput;

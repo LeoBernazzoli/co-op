@@ -1220,6 +1220,8 @@ test('what a file has twice, and the names it uses without binding them (#202)',
   assert.deepEqual(free.sort(), ['B', 'M', 'P', 'g', 'h', 'i', 'k', 'o', 'p', 'w']);
   assert.deepEqual(extract('a.tsx', 'const a = <label><form.Bar /><Foo /><input x={title} /></label>;\n', 'names').free, ['form', 'Foo', 'title'], 'a tag of HTML is no name');
   assert.equal(extract('a.go', 'package a\n', 'names'), null);
+  const python = extract('a.py', 'from b import c\n\n@d\ndef e(f: g, h=i, *j, k: l = m):\n    n, (o, p) = q\n    r += s.t(u=v)\n    for w in x:\n        with y() as z:\n            global aa\n    return [bb for bb in cc if (dd := f"{ee}")]\n\nmatch ff:\n    case {"a": gg}:\n        lambda hh: hh\n', 'names').free;
+  assert.deepEqual(python.sort(), ['cc', 'd', 'ee', 'ff', 'g', 'i', 'l', 'm', 'q', 's', 'v', 'x', 'y']);
 });
 
 test("Python: an absolute import of a standard module is Python's own, and any other name still the repository's (#217)", () => {
