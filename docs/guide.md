@@ -1338,7 +1338,7 @@ If a file of his conflicts with what is already on `main`, only he can solve tha
 
 To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come.
 
-A file you took can import one that your branch deleted or moved. In TypeScript, JavaScript and Python the command names each such import, and where the file is now when git can tell. Your agent is told to correct it, because his branch is merged first. An import that leads nowhere on his side too is not named: that one is his to correct.
+A file you took can import one that your branch deleted or moved. In TypeScript, JavaScript and Python the command names each such import. Your agent is told to correct it, because his branch is merged first. An import that leads nowhere on his side too is not named: that one is his to correct.
 
 #### When your agent is told to build on a teammate
 

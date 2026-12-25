@@ -855,7 +855,7 @@ export class LocalGraph {
     // `./data` may lead to data.json, data.vue or data.ios.tsx, as a bundler is set, and `.data` to what data.pyx builds.
     const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, posix.extname(path))])) : undefined;
     /** Where a path that is not relative starts may be set anew, or have moved with the file: what the path says of it is then at the end of another. */
-    const elsewhere = (file: string, from: string) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || (other !== file && other.endsWith(`/${file.slice(Math.max(0, file.lastIndexOf(from)))}`)));
+    const elsewhere = (file: string, from: string) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|[^/]*configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || (other !== file && other.endsWith(`/${file}`.slice(Math.max(0, `/${file}`.lastIndexOf(`/${from}`))))));
     const isPackage = (file: string) => file.endsWith('/__init__.py') && [...(among ?? [])].some((other) => other.startsWith(file.slice(0, -'__init__.py'.length)));
     for (const { from, names } of this.inspect(path, text, 'imports')?.modules ?? []) {
       const add = (file: string) => (from.startsWith('.') || !elsewhere(file, from)) && found.add(file);

@@ -1169,7 +1169,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+77b6c0fc05" : "dev";
+var BUILD = true ? "1.5.0+50d8e25cc3" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2570,7 +2570,7 @@ var LocalGraph = class _LocalGraph {
     if (!gone.size && was === path) return found;
     const before = was === path ? gone : /* @__PURE__ */ new Set([...this.known, ...changed]);
     const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, posix2.extname(path))])) : void 0;
-    const elsewhere = (file, from) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || other !== file && other.endsWith(`/${file.slice(Math.max(0, file.lastIndexOf(from)))}`));
+    const elsewhere = (file, from) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|[^/]*configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || other !== file && other.endsWith(`/${file}`.slice(Math.max(0, `/${file}`.lastIndexOf(`/${from}`)))));
     const isPackage = (file) => file.endsWith("/__init__.py") && [...among ?? []].some((other) => other.startsWith(file.slice(0, -"__init__.py".length)));
     for (const { from, names } of this.inspect(path, text2, "imports")?.modules ?? []) {
       const add = (file) => (from.startsWith(".") || !elsewhere(file, from)) && found.add(file);
@@ -7248,27 +7248,24 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const lostIn = async (peer, taken2) => {
     const graph2 = code;
     const lost = [];
-    const ours = new Map(own.lights.filter((light) => light.kind === "edit" && !secretFile(light.path)).flatMap(({ path }) => {
+    const mine = own.lights.filter((light) => light.kind === "edit").map((light) => light.path);
+    const gone = new Set(mine.filter((path) => {
       const here = readOwn(path);
-      return "error" in here ? [] : [[path, here.text]];
+      return "text" in here && here.text === null;
     }));
-    const gone = new Set([...ours.keys()].filter((path) => ours.get(path) === null));
-    if (!graph2 || !ownBase || !gone.size) return lost;
+    if (!graph2 || !gone.size) return lost;
     for (const path of taken2) {
       const file = readOwn(path);
       if ("error" in file || file.text === null || !graph2.isSupported(path)) continue;
-      for (const source of graph2.lost(path, file.text, gone, [...ours.keys(), ...taken2])) {
+      for (const source of graph2.lost(path, file.text, gone, [...mine, ...taken2])) {
         const light = peer.lights.find((one) => one.kind === "edit" && one.path === source);
         if (light && (await theirVersion(peer, light)).status === "deleted") continue;
         if ((await gitResult(repo.root, ["check-ignore", "--no-index", "-q", "--", source])).code === 0) continue;
+        if (["index.ts", "index.tsx", "index.js", "__init__.py"].some((name) => existsSync4(join9(repo.root, source.replace(/\.\w+$/, ""), name)))) continue;
         lost.push({ path, source });
       }
     }
-    if (!lost.length) return lost;
-    const sources = /* @__PURE__ */ new Map();
-    for (const { source } of lost) sources.set(source, await fileAt(repo.root, ownBase, source));
-    const all = await mergeBranches(repo.root, { parents: [ownBase], files: ours }, { parents: [ownBase], files: sources });
-    return lost.map((one) => ({ ...one, at: all?.moved.get(one.source) }));
+    return lost;
   };
   const dropAdopted = async (paths, all) => {
     await rescan();
@@ -8938,7 +8935,7 @@ async function adopt(args) {
   }
   if (r.lost.length) {
     lines.push(
-      ...r.lost.slice(0, MAX_FILES_SHOWN).map(({ path, source, at }) => `  ${safeName(path)} imports ${safeName(source)}, which your branch no longer has${at ? ` (it has ${safeName(at)})` : ""}`),
+      ...r.lost.slice(0, MAX_FILES_SHOWN).map(({ path, source }) => `  ${safeName(path)} imports ${safeName(source)}, which your branch no longer has`),
       ...r.lost.length > MAX_FILES_SHOWN ? [`  and ${r.lost.length - MAX_FILES_SHOWN} more like these`] : [],
       `Correct ${r.lost.length === 1 ? "that import" : "those imports"} here before you finish: ${r.user}'s branch is merged first and cannot follow yours.`
     );

@@ -761,7 +761,7 @@ async function adopt(args: string[]): Promise<void> {
   }
   if (r.lost.length) {
     lines.push(
-      ...r.lost.slice(0, MAX_FILES_SHOWN).map(({ path, source, at }) => `  ${safeName(path)} imports ${safeName(source)}, which your branch no longer has${at ? ` (it has ${safeName(at)})` : ''}`),
+      ...r.lost.slice(0, MAX_FILES_SHOWN).map(({ path, source }) => `  ${safeName(path)} imports ${safeName(source)}, which your branch no longer has`),
       ...(r.lost.length > MAX_FILES_SHOWN ? [`  and ${r.lost.length - MAX_FILES_SHOWN} more like these`] : []),
       `Correct ${r.lost.length === 1 ? 'that import' : 'those imports'} here before you finish: ${r.user}'s branch is merged first and cannot follow yours.`,
     );

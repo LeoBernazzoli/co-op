@@ -480,8 +480,8 @@ export interface AdoptResult {
   skipped: { path: string; why: string }[];
   /** Files taken that use names of a file that is here from another teammate, and has not those names. */
   lacking: { path: string; source: string; names: string[] }[];
-  /** Files taken that import a file which this branch deleted, or moved, to `at` when git can tell. */
-  lost: { path: string; source: string; at?: string }[];
+  /** Files taken that import a file which this branch deleted or moved. */
+  lost: { path: string; source: string }[];
   /**
    * Why nothing was taken: this checkout's version of these does not merge with theirs. `count` 0: git finds no conflict, and has lines twice.
    * `unfetched`: main has lines of theirs, and the newest commit of their branch is not in this repository to tell whether a pull request of theirs brought them.
@@ -4004,29 +4004,26 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const lostIn = async (peer: Presence, taken: string[]): Promise<AdoptResult['lost']> => {
     const graph = code;
     const lost: AdoptResult['lost'] = [];
-    const ours = new Map(own.lights.filter((light) => light.kind === 'edit' && !secretFile(light.path)).flatMap(({ path }) => {
+    const mine = own.lights.filter((light) => light.kind === 'edit').map((light) => light.path);
+    const gone = new Set(mine.filter((path) => {
       const here = readOwn(path);
-      return 'error' in here ? [] : [[path, here.text] as const];
+      return 'text' in here && here.text === null;
     }));
-    const gone = new Set([...ours.keys()].filter((path) => ours.get(path) === null));
-    if (!graph || !ownBase || !gone.size) return lost;
+    if (!graph || !gone.size) return lost;
     for (const path of taken) {
       const file = readOwn(path);
       if ('error' in file || file.text === null || !graph.isSupported(path)) continue;
-      for (const source of graph.lost(path, file.text, gone, [...ours.keys(), ...taken])) {
+      for (const source of graph.lost(path, file.text, gone, [...mine, ...taken])) {
         const light = peer.lights.find((one) => one.kind === 'edit' && one.path === source);
         if (light && (await theirVersion(peer, light)).status === 'deleted') continue;
         // One that git ignores from now on, in the index still or not, is made by the build here.
         if ((await gitResult(repo.root, ['check-ignore', '--no-index', '-q', '--', source])).code === 0) continue;
+        // Or a folder with an index that git ignores stands in for it.
+        if (['index.ts', 'index.tsx', 'index.js', '__init__.py'].some((name) => existsSync(join(repo.root, source.replace(/\.\w+$/, ''), name)))) continue;
         lost.push({ path, source });
       }
     }
-    if (!lost.length) return lost;
-    // Where git would put a change to each of them.
-    const sources = new Map<string, string | null>();
-    for (const { source } of lost) sources.set(source, await fileAt(repo.root, ownBase, source));
-    const all = await mergeBranches(repo.root, { parents: [ownBase], files: ours }, { parents: [ownBase], files: sources });
-    return lost.map((one) => ({ ...one, at: all?.moved.get(one.source) }));
+    return lost;
   };
 
   /** Stop treating files as a teammate's: from here on they count as this branch's own changes. */
