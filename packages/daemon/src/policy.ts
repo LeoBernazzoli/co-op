@@ -389,7 +389,7 @@ export function gateEdit(
       return {
         deny:
           `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; their branch has ${safeName(place)}` : ''}. ` +
-          `A change to it here conflicts at merge time, however it is written.\n` +
+          `This edit conflicts at merge time.\n` +
           (adoptable.has(peer.clientId)
             ? buildOnRestructure(fromName(peer)) + ONLY_IF_NOT
             : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.` +
@@ -563,8 +563,13 @@ export interface BrokenImport {
   consumer: string;
   source: string;
   peer: Presence;
+  /** An empty name is the file itself, which is gone (#297). */
   missing: string[];
   adoptable: boolean;
+  /** With a file that is gone: where it is on their branch, when that can be told. */
+  movedTo?: string | null;
+  /** Set when the file is there and the import leads to it no more, as the other side has `consumer` here now (#297). */
+  at?: string;
   /** Set when `missing` is what the source now requires of the users of this function, not names it removed (#85). */
   of?: string;
   /** Set when their code does not fit this checkout's and neither branch is built on the other. */
@@ -576,8 +581,8 @@ export interface BrokenImport {
 /** What files on one side use of a source on the other that is not there or not as it was: the files are listed once for each set of names. `whose` and `where`: the owner of the files and of the source. */
 const misfits = (hits: BrokenImport[], whose: string, where: string): string[] => {
   const files = new Map<string, Set<string>>();
-  for (const { consumer, of, source, missing } of hits) {
-    const what = of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
+  for (const { consumer, of, source, missing, movedTo, at } of hits) {
+    const what = at ? `${safeName(source)} by a path that leads nowhere from ${safeName(at)}, where ${where} version has it.` : missing.includes('') ? `${safeName(source)}, which ${where} version no longer has${movedTo ? ` (it has ${safeName(movedTo)})` : ''}.` : of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
     files.set(what, (files.get(what) ?? new Set()).add(safeName(consumer)));
   }
   return [...files].map(([what, those]) => `${whose}${[...those].sort().join(', ')} ${those.size === 1 ? 'uses' : 'use'} ${what}`);
@@ -592,7 +597,7 @@ const misfits = (hits: BrokenImport[], whose: string, where: string): string[] =
 export function noteImports(session: SessionState, hits: BrokenImport[]): string | undefined {
   const groups = new Map<string, { peer: Presence; hits: BrokenImport[]; source: string; adoptable: boolean; follows?: true }>();
   for (const hit of hits) {
-    const { source, peer, missing, adoptable, of, follows } = hit;
+    const { source, peer, missing, adoptable, of, follows, movedTo, at } = hit;
     const fresh = missing.filter((name) => {
       const key = `import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`;
       if (session.seen.has(key)) return false;
@@ -603,7 +608,7 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
     if (!fresh.length) continue;
     let group = groups.get(peer.clientId);
     if (!group) {
-      group = { peer, hits: [], source, adoptable, follows };
+      group = { peer, hits: [], source: at ?? movedTo ?? source, adoptable, follows };
       groups.set(peer.clientId, group);
     }
     group.hits.push({ ...hit, missing: fresh });
@@ -646,11 +651,11 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
 export function holdImports(session: SessionState, hits: BrokenImport[]): string | undefined {
   const groups = new Map<string, { peer: Presence; hits: BrokenImport[]; source: string }>();
   for (const hit of hits) {
-    const { source, peer, missing, adoptable, of } = hit;
+    const { source, peer, missing, adoptable, of, movedTo, at } = hit;
     if (!adoptable || session.seen.has(`import-stop|${peer.clientId}`)) continue;
     for (const name of missing) session.seen.add(`import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`);
     let group = groups.get(peer.clientId);
-    if (!group) groups.set(peer.clientId, (group = { peer, hits: [], source }));
+    if (!group) groups.set(peer.clientId, (group = { peer, hits: [], source: at ?? movedTo ?? source }));
     group.hits.push(hit);
   }
   const lines: string[] = [];
@@ -675,6 +680,8 @@ export interface Unfit {
   count: number;
   /** Set on a file they deleted when neither branch is built on the other (#224). */
   apart?: true;
+  /** Set on a file added here to a folder they renamed: where git suggests it goes (#297). */
+  to?: string;
 }
 
 /**
@@ -700,9 +707,11 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
     const from = `--from ${shellName(fromName(peer))}`;
     const paths = (whole: Unfit['whole']) => files.filter((file) => file.whole === whole).map((file) => safeName(file.path)).sort();
     const [gone, theirs, clash] = [paths('deleted-here'), paths('deleted-there'), files.filter((file) => !file.whole)];
+    const changed = files.filter((file) => file.whole === 'deleted-there' && !file.to).map((file) => safeName(file.path)).sort();
     const reasons = [
       gone.length ? `you deleted or moved ${gone.join(', ')}, which ${peer.user} changed.` : '',
-      theirs.length ? `${peer.user} deleted or moved ${theirs.join(', ')}, which you changed.` : '',
+      changed.length ? `${peer.user} deleted or moved ${changed.join(', ')}, which you changed.` : '',
+      ...files.flatMap(({ path, to }) => (to ? [`${peer.user} renamed the folder of your new ${safeName(path)} (it would be ${safeName(to)}).`] : [])),
       ...clash.map((file) => `your ${safeName(file.path)} does not merge with ${peer.user}'s unmerged version (${file.count} conflict${file.count === 1 ? '' : 's'}).`),
       ...misfits(names, `${peer.user}'s unmerged `, 'your'),
     ].filter(Boolean);
@@ -724,7 +733,7 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
         (theirs.length ? `Then move what you changed in ${theirs.join(', ')} to where that code lives now in their files, and delete the old file (one your task needs at that very path can stay, with your own additions only). ` : '') +
         (gone.length ? `Then make what they changed in each file you deleted (coop show <file> ${from} --diff) where that code lives now in your files. ` : '') +
         `If it says a file of yours does not merge with theirs, make yours fit (coop merge-check <file> shows both sides) and run it again. ` +
-        `Then ${names.length ? `change their files to ${hits.some((hit) => hit.of) ? 'fit yours' : 'your names'}, ` : ''}build and test. ` +
+        `Then ${names.length ? `change their files to ${hits.some((hit) => hit.of || hit.missing.includes('')) ? 'fit yours' : 'your names'}, ` : ''}build and test. ` +
         `If the build fails inside their files for another reason, ${MID_CHANGE} Say in your final answer what you did; the command says what to tell your user.`,
     );
   }

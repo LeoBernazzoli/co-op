@@ -118,7 +118,7 @@ The same edit sent again passes, and the other side is told: by its own trial me
 
 With a teammate who shares their code, co-op also looks for [code that git would merge and that would not build](#a-merge-that-is-clean-and-does-not-build):
 
-- it uses something that a file no longer has in their unmerged version: a name it imports, a field of an imported type, or in Python a parameter given by name;
+- it uses something that a file no longer has in their unmerged version: a name it imports or the file itself, a field of an imported type, or in Python a parameter given by name;
 - it leaves out a parameter, or a prop of a component, that their version now requires.
 
 As it writes or edits such code, the agent is told which names, and in which file of theirs. It is told that the merge will not build, and the way out (`coop adopt --all`), once per name and teammate.
@@ -1323,7 +1323,7 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 - **A branch counts while a checkout is on it**, and a pushed one also [after its developer went on to the next](#a-branch-left-for-the-next-one). Of any other, such as one whose worktree was removed or one that was on a checkout only while the relay was out of reach, nobody is told of a conflict before it is on `main` and merged into their branch.
 - **Your branches share commits that are not on `main` yet.** Both checkouts and the relay need 1.4.1 or later. With an older one the trial starts from `main`, and may report a conflict that git does not have.
 - **With git older than 2.44** a trial cannot line up two versions exactly as `git merge` does. Where both sides moved or rewrote whole functions, it may miss a conflict.
-- **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. A merge driver of your own is not run: the file is tried as text.
+- **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. For a file she moved, the new path counts, and with git older than 2.41 such a file is tried as text. A merge driver of your own is not run: the file is tried as text.
 
 **Files that cannot be compared, and lock files**
 
@@ -1342,7 +1342,7 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 
 - Whole files travel. Normally a file is sent again only when her copy of it has changed. A checkout may ask 3,000 times an hour ([what happens past that](#many-teammates-at-once)).
 - Her version of a file is asked for when an agent here reads that file, as well as when it edits it. So the trial is ready at the edit, also over a slow link.
-- A file she changed is not asked for while no agent here opens it or writes code that imports it.
+- A file she changed is not asked for while no agent here opens it or writes code that imports it. The exception is a file that one of you deleted and the other changes or imports. Where its code went can only be told from all that both of you changed, so all her changed files are asked for, up to 100.
 
 ## Building on a teammate's unmerged work
 
@@ -1450,7 +1450,7 @@ It comes once per name and teammate. It never stops an edit and never takes a fi
 
 - **His change comes after your code was written.** Your agent hears of it at its next edit, or is kept from finishing once: co-op holds the end of its turn and says it then.
 - **Your agent has finished by then.** Then bob's agent is kept from finishing instead, if your checkout has changed no file for a minute. co-op compares the names and signatures (what a function takes) that he changed with your unmerged files, in the same way. His agent is told to run the same command for your branch, and then to bring your new code up to date.
-- **Both of you changed the file that uses the name.** What counts is the file as git merges it.
+- **Both of you changed the file that uses the name, or one of you moved it.** What counts is the file as git merges it, at the path where git puts it. That includes a name whose import he took out and your lines still use (TypeScript, JavaScript, Python).
 
 #### The same name twice
 
@@ -1471,6 +1471,8 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 **TypeScript, JavaScript and Python**
 
 - Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`.
+- A file they import that he deleted or moved, when nothing else is at that path after the merge.
+- An import of theirs that leads nowhere from where he moved the file it is in: your agent adds `import { size } from './format'` to `src/Row.tsx`, which on his branch is `src/list/Row.tsx`.
 
 **TypeScript**
 
@@ -1517,13 +1519,14 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A type or a result that changed under the same name. The compiler tells you that.
 - What is on `main` already. co-op compares with work that is not merged yet, so on a branch that stays open for days, merge `main` often and build.
 - A teammate's file that does not parse at that moment, or that re-exports with `export *`.
-- A declaring file that both sides changed. There the [trial merge](#unmerged-code-on-request) speaks.
+- A declaring file that both sides changed, unless he moved or deleted it. The [trial merge](#unmerged-code-on-request) speaks only when the two changes collide. If they merge, your agent may hear nothing of a name that is gone.
 - A declaring file that a teammate changed on a newer `main` than your clone has: the version their change starts from is not here. `git fetch` brings it.
 - A declaring file where a teammate's change conflicts with the `main` your branch is on. That is theirs to resolve when they merge `main`, and it is compared from then on.
 - What is past the reading limits. They keep co-op's hooks short, the checks that your agent waits for:
   - Of the files this checkout changed, co-op looks at the one being edited and at most 12 more: those changed last, among those that use a file a teammate changed.
   - At an edit, co-op reads teammates' versions of at most three of the files that the edited file imports.
   - At the end of a turn, it reads at most 12 changed files of teammates for each check, here and in the [next section](#a-teammate-deleted-or-moved-the-file-you-are-changing). Those you changed too, or that use what you changed, come first.
+  - When bob has changed more than 100 files, or you 500, no import is told of a file that one of you deleted or moved.
 
 **TypeScript, JavaScript and Python**
 
@@ -1532,7 +1535,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **TypeScript and JavaScript**
 
-- What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`.
+- What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`. Only when the whole file is gone does co-op tell, at the end of the turn.
 
 **TypeScript**
 
@@ -1577,7 +1580,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 ### A teammate deleted or moved the file you are changing
 
-Bob's branch restructures: it moves a component into a folder of its own, splits a module, deletes the old files. Yours edits those old files. git cannot merge a change into a file that is gone, wherever the change sits. So here too the way out is to build on his work:
+Bob's branch restructures: it moves a component into a folder of its own, splits a module, deletes the old files. Yours edits those old files. git cannot merge a change into a file that is gone. (When he moved it, and git takes the new file for the old one, it carries your change over. co-op does not guess that: it has git merge everything the two of you changed, in a temporary folder. If your change merges in the new file, nothing is said of it.) So here too the way out is to build on his work:
 
 ```
 coop adopt --all --from bob
@@ -1590,21 +1593,24 @@ Besides every file bob added or changed, this takes his deletions:
 
 Your agent is told this at three moments:
 
-- **Before an edit to a file bob deleted.** The stop says so and gives the command. It names the file of the same name on his branch, when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`). The same edit sent again goes through, and leaves the conflict for the merge.
-- **When bob deletes a file you have already changed.** The note that arrives says the same.
+- **Before an edit to a file bob deleted**, unless git carries the edit over to where he moved the file. The stop says so and gives the command. It names the file of the same name on his branch, when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`), except for `index.*` and `__init__.py`, which any folder may have. The same edit sent again goes through, and leaves the conflict for the merge.
+- **When bob deletes a file you have already changed**, with the same exception. The note that arrives says the same.
 - **At the end of a turn, with your change still in the old file.** The agent is kept from finishing, once, and given the command again, unless it has moved the change.
 
 Rarer cases:
 
 - **Your task needs a file at that very path.** Keep it, or write it again later. From here on it counts as a new file of yours, and merges.
 - **You want one deletion only.** `coop adopt <file> --from bob` takes it in the same way.
+- **You have taken the file from him already**, by its old or its new name. An edit of the old one is stopped even where git would carry it over.
+- **A third teammate built on his move, and changed the same lines there.** The edit is stopped, although it merges with bob's version.
+- **He renamed a folder, and you added a file to it.** git stops at that file, and leaves it to a person where it goes. Your agent is kept from finishing, once, and told so. When you changed no other file that he moved or deleted, co-op says nothing of it.
 - **His branch is built on yours.** Yours is merged first, so your agent is not held at the end of its turn: his carries the change over.
 
 co-op never takes a deletion on its own: only `coop adopt` does, when you or your agent runs it. It never takes the deletion of a file that co-op does not write (see the [security model](#security-model)).
 
 #### You deleted or moved a file he is changing
 
-Your agent then gets a note with the command to run: `coop adopt --all --from bob`. The file stays deleted, and co-op records his version of it as what your branch is built on. So `coop restack` merges the deletion without a conflict once his branch is on `main`. What he changed in the file is yours to make where that code lives now: `coop show <file> --from bob --diff` shows it.
+If git carries his change over to where you moved the file, co-op says nothing of it. Otherwise your agent gets a note with the command to run: `coop adopt --all --from bob`. The file stays deleted, and co-op records his version of it as what your branch is built on. So `coop restack` merges the deletion without a conflict once his branch is on `main`. What he changed in the file is yours to make where that code lives now: `coop show <file> --from bob --diff` shows it.
 
 **Check that his changes were carried over.** Nothing can tell whether they were, and a clean merge without them would lose his work silently. So both commands say it:
 

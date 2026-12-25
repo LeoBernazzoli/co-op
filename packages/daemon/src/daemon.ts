@@ -89,7 +89,7 @@ import {
   type FileHunks,
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
-import { collision, joinTouching, lineEnds, mergeFile, trialMerge, type Trial, type TrialConflict } from './merge.ts';
+import { collision, inMerge, joinTouching, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
 import { GONE, GONE_HASH, LANDED, Stack, type Adopted, type Served, asFile, cameBack, carries, goNeeds, importSpecifiers, holds, landedAlone, landedShare, landedScore, landedWhole, lacks, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, onNewerMain, putTwice, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
@@ -220,9 +220,11 @@ const OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 const isDetached = (branch: string): boolean => branch.startsWith('detached@');
 const duringRebase = (branch: string): string => `a rebase of ${branch} is under way: finish it (git rebase --continue) or give it up (git rebase --abort) first`;
 const duringMerge = (branch: string): string => `a merge into ${branch} is under way: finish it (git commit) or give it up (git merge --abort) first`;
-/** Everyone else in a team of five, on 50 files each. */
-const MAX_THEIR_VERSIONS = 200;
-/** And this much text in all, which 200 files of `maxCodeBytes` never reach. */
+/** How many files of a teammate's are asked for when git is asked what a merge makes of all that both changed (#297). */
+const MAX_TOGETHER = 100;
+/** Why a file is not sent, as long as it stays as it is. Their checkout's own words come in quotes. */
+const NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
+/** How much text of teammates' versions is kept in all. */
 const MAX_THEIR_BYTES = 40 * 1024 * 1024;
 const MAX_FILE_STEPS = 40;
 /** Of more changed files than the board holds, how many are asked when they were changed: about 50 ms. */
@@ -792,6 +794,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const askingAgain = new Set<string>();
   /** How many conflicts the agents here were last told about, by `clientId|path`. `between`: they were told that these are not theirs. `text`: the file here that was tried. */
   const toldTrial = new Map<string, { count: number; branch: string; between?: boolean; text?: string }>();
+  /** The trials that hang on what git takes for moved, by `clientId|path`: where the merge has the file, '' when git does not carry it over or could not be asked. */
+  const moving = new Map<string, string>();
   /** What a stop said an edit would lead to, by `clientId|path`: not repeated when that edit lands. `from` and `to`: the file here before and after it. */
   const forewarned = new Map<string, { count: number; at: number; from: string; to: string }>();
   /** Both sides' state at the last trial, by `clientId|path`: the same state is not tried twice. */
@@ -1370,6 +1374,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (ownTouched.get(light.path) !== light.touchedAt) queueTrial(light.path);
         ownTouched.set(light.path, light.touchedAt);
       }
+      queueMoved();
       for (const path of ownTouched.keys()) {
         if (files.includes(path)) continue;
         ownTouched.delete(path);
@@ -1515,6 +1520,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const before = previous?.lights.find((l) => l.kind === 'edit' && l.path === light.path)?.touchedAt;
         if (before !== theirs.get(light.path) || !previous?.code) queueTrial(light.path, true);
       }
+      queueMoved();
     }
     if (peer.online) {
       // Back: what changed here while they were away was not tried.
@@ -2654,14 +2660,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const key = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key);
     // A refusal holds for a while only: `git add` ends a merge conflict and leaves the file, and its light, as they were.
-    if (kept?.touchedAt === light.touchedAt && (kept.reply.ok || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
+    if (kept?.touchedAt === light.touchedAt && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     // The edit that follows a read joins the request the read started, instead of asking again.
     const flight = `${key}|${light.touchedAt}`;
     const asked = fetching.get(flight);
     if (asked) return asked;
     const keep = (reply: CodeReply): void => {
       theirVersions.delete(key);
-      if (theirVersions.size >= MAX_THEIR_VERSIONS) theirVersions.delete(theirVersions.keys().next().value as string);
       theirVersions.set(key, { touchedAt: light.touchedAt, reply, at: Date.now() });
       let bytes = [...theirVersions.values()].reduce((sum, { reply }) => sum + reply.text.length, 0);
       for (const [old, { reply }] of theirVersions) {
@@ -2676,6 +2681,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       keep(answer);
       missed.get(peer.clientId)?.delete(light.path);
       void tryMissed(peer.clientId, light.path);
+      queueMoved();
     };
     const asking = askCode(peer, light.path, '', 'text', true, late).then((answer) => {
       fetching.delete(flight);
@@ -2775,6 +2781,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const toLf = <T extends string | null>(text: T): T => (text?.replace(/\r\n/g, '\n') ?? null) as T;
   const sameText = (base: string | null, theirs: CodeReply): boolean => toLf(base) === (theirs.status === 'deleted' ? null : toLf(theirs.text));
 
+  /** A file that one side deleted may be one it moved: whether it is, and still merges, shows in the new one, which has another name. Not one taken by either, see `tryMerge`. */
+  const queueMoved = (): void => {
+    for (const key of moving.keys()) {
+      const [path, peer] = [key.slice(key.indexOf('|') + 1), peers.get(key.slice(0, key.indexOf('|')))];
+      if (peer && sharedSnapshot(path, peer) === undefined) queueTrial(path);
+    }
+  };
+
   /** Where this checkout's work on `path` started: git is asked when it is first needed, once for all the teammates on the file. */
   const startOf = (path: string) => {
     let asked: Promise<{ ours: string | null; text: string | null }> | undefined;
@@ -2869,9 +2883,77 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return both.conflicts ? { base, theirs: text } : { base: below, theirs: both.merged };
   };
 
-  const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path)): Promise<Trial> => {
+  /**
+   * What git makes of everything that this checkout, with `edit` in it, and `peer` changed (#297). Asked where one side deleted a file,
+   * which git may take for one it moved. Undefined when that is not known by the `deadline`, or not every file can be had: with `some`,
+   * those of the name of the one in `edit` are enough, and one that is not given and that this checkout has too is left out.
+   */
+  const together = (peer: Presence, deadline: Promise<void>, edit?: { path: string; text: string | null }, some = false): Promise<Together | undefined> => {
+    const [mine, all] = [own.lights, peer.lights].map((lights) => lights.filter((light) => light.kind === 'edit' && !secretFile(light.path))) as [Light[], Light[]];
+    const named = (light: Light): number => Number(basename(light.path) === basename(edit?.path ?? ''));
+    // shortcut: of more than MAX_TOGETHER files, those of the same name first: past these, one moved and renamed is stopped and held for once, and no lost import is told.
+    const lights = all.length > MAX_TOGETHER ? all.sort((a, b) => named(b) - named(a)).slice(0, MAX_TOGETHER) : all;
+    const look = async () => {
+      // A list as long as it can be has lost some.
+      if (!some && (lights !== all || own.lights.length >= LIMITS.maxLights)) return undefined;
+      const [start, replies] = await Promise.all([freshCommits(), Promise.all(lights.map((light) => theirVersion(peer, light)))]);
+      // A file that is never sent is no news to git. Any other without an answer may be the very one that was moved, unless it is here.
+      if (!start || replies.some((reply, i) => !reply.ok && !NEVER_SENT.test(reply.error) && !(some && existsSync(join(repo.root, lights[i]?.path ?? ''))))) return undefined;
+      const ours = new Map(mine.flatMap(({ path }) => {
+        const here = readOwn(path);
+        return 'error' in here ? [] : [[path, here.text] as const];
+      }));
+      if (edit) ours.set(edit.path, edit.text);
+      const theirs = new Map(replies.flatMap((reply, i) => (reply.ok ? [[lights[i]?.path ?? '', reply.status === 'deleted' ? null : reply.text] as const] : [])));
+      const base = replies.find((reply) => reply.ok)?.base;
+      const shared = sharedCommit(peer) ?? [];
+      // Their main may have a commit that this checkout has not fetched: its own is then the best guess.
+      const from = base && base !== start && (await commonBase(repo.root, start, base)) ? base : start;
+      return mergeBranches(repo.root, { parents: [start].concat(shared), files: ours }, { parents: [from].concat(shared), files: theirs });
+    };
+    return Promise.race([look(), deadline.then(() => undefined)]).catch((error) => {
+      log(`could not merge this branch with ${peer.user}'s: ${String(error)}`);
+      return undefined;
+    });
+  };
+
+  /** `together`, once for each teammate in one look: every call reads all that this checkout changed. */
+  const togetherOnce = (deadline: Promise<void>, edit?: () => { path: string; text: string } | undefined) => {
+    const asked = new Map<Presence, Promise<Together | undefined>>();
+    return (peer: Presence): Promise<Together | undefined> => {
+      const all = asked.get(peer) ?? together(peer, deadline, edit?.());
+      asked.set(peer, all);
+      return all;
+    };
+  };
+
+  /** Whether one side deleted a file that the other changed: what a side has at a path may then be at another in the merge. */
+  const crossed = async (peer: Presence, deadline: Promise<void>): Promise<boolean> => {
+    const mine = new Set(own.lights.filter((light) => light.kind === 'edit').map((light) => light.path));
+    const both = peer.lights.filter((light) => light.kind === 'edit' && mine.has(light.path));
+    return (await Promise.all(both.map(async (light) => !existsSync(join(repo.root, light.path)) || (await Promise.race([theirVersion(peer, light), deadline]))?.status === 'deleted'))).includes(true);
+  };
+
+  /** `deadline`: how long to wait for what git makes of a file that one side deleted, when a hook waits for it: else as long as an answer may take. */
+  const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path), deadline?: Promise<void>): Promise<Trial> => {
     const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
-    return trialMerge(mine, sides.base, sides.theirs, driver);
+    const trial = await trialMerge(mine, sides.base, sides.theirs, driver);
+    // One that both have and the base has not may be the same file moved by both. Of one taken by either, `coop restack` looks for its name.
+    if (!(trial.whole || (sides.base === null && trial.conflicts.length)) || sharedSnapshot(path, peer) !== undefined) return trial;
+    const wait = deadline ?? sleep(CODE_TIMEOUT_MS);
+    const all = await together(peer, wait, { path, text: mine }, true);
+    const placed = all && inMerge(all, path);
+    if (!placed || sharedSnapshot(placed.at, peer) !== undefined) return { ...trial, at: all ? (placed?.at ?? '') : null };
+    // Who built on the move and changed the file there has no change to it here on their board: no other trial sees them.
+    for (const { peer: other, light } of mine === null ? [] : sharingOn(placed.at)) {
+      if (other.lights.some((one) => one.kind === 'edit' && one.path === path)) continue;
+      const reply = await Promise.race([theirVersion(other, light), wait]);
+      if (!reply?.ok) return { ...trial, at: null };
+      if (conflictCount(await trialMerge(placed.text, all.theirs.get(placed.at) ?? null, reply.status === 'deleted' ? null : reply.text, driver))) return { ...trial, at: placed.at };
+    }
+    // Each side as it has the file, there or here.
+    const each = [all.ours, all.theirs].map((side) => side.get(placed.at) ?? side.get(path) ?? '');
+    return { conflicts: [], merged: placed.text, moved: { to: placed.at, sides: each }, at: placed.at };
   };
 
   const conflictCount = (trial: Trial): number => (trial.whole ? 1 : trial.conflicts.length);
@@ -2909,10 +2991,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? 'theirs is a binary file' : theirs.error.includes('too large') ? 'theirs is too large' : '');
       const shared = sharedSnapshot(path, peer);
       const text = textOf(mine);
-      const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${takenAt(path)[0]?.baseHash ?? ''}|${ownFork}|${sharedCommit(peer) ?? ''}`;
+      // Of one that git carries over, only a change to it where it is now is news.
+      const to = moving.get(key);
+      const lights = to ? [own, ...peers.values()].flatMap((one) => one.lights.filter((light) => light.path === to)) : [own.lights, peer.lights];
+      const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${takenAt(path)[0]?.baseHash ?? ''}|${ownFork}|${sharedCommit(peer) ?? ''}|${mine.text !== null && theirs.status === 'modified' ? '' : digest(JSON.stringify(lights))}`;
       if (triedAt.get(key) === state) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
-      triedAt.set(key, state);
+      if (trial.at === undefined) moving.delete(key);
+      else moving.set(key, trial.at ?? '');
+      // Tried again at the next look when that was not known in time.
+      if (trial.at !== null) triedAt.set(key, state);
       const report: TrialReport = {
         path,
         user: peer.user,
@@ -2986,7 +3074,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       timer,
       setTimeout(() => {
         trialTimers.delete(timer);
-        void trialsFor(path);
+        // Not one that is as on main here now, as on another branch or in a stopped rebase: that says nothing of the conflict.
+        if (own.lights.some((light) => light.kind === 'edit' && light.path === path)) void trialsFor(path);
       }, crowd ? Math.max(TRIAL_DEBOUNCE_MS, (turns.get(path)?.at ?? 0) + TURN_MS - Date.now()) : TRIAL_DEBOUNCE_MS),
     );
   };
@@ -3061,24 +3150,43 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
       for (const light of peer.lights) {
-        // When both branches edit the provider, neither copy alone tells us its merged exports.
-        if (light.kind === 'edit' && !mine.has(light.path) && light.path !== edit?.path) sources.add(light.path);
+        if (light.kind === 'edit' && light.path !== edit?.path) sources.add(light.path);
       }
     }
     if (!sources.size) return [];
     const recent = own.lights.filter((l) => l.kind === 'edit' && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
-    const near = ({ path }: Light) => graph.code.reaches(path, sources) || graph.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
+    // `sources` has the files here that a teammate moved: from their new place, what they import may be elsewhere.
+    const near = ({ path }: Light) => sources.has(path) || graph.code.reaches(path, sources) || graph.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
     const consumers = recent.filter(near).slice(0, MAX_STOP_TRIALS).map((l) => l.path);
     if (edit) consumers.unshift(edit.path);
     const checks: Promise<BrokenImport[]>[] = [];
     const pending = new Map<string, Promise<{ was: string; reply: CodeReply } | null>>();
+    let asked = 0;
+    let next: { path: string; text: string } | undefined;
+    const mergeWith = togetherOnce(deadline, () => next);
+    const looked = new Set<string>();
+    /** Once for each file and teammate: what the file imports and the merge does not have. */
+    const lookFor = async (consumer: string, peer: Presence): Promise<BrokenImport[]> => {
+      const key = `${peer.clientId}|${consumer}`;
+      if (movesFreely(consumer) || looked.has(key)) return [];
+      looked.add(key);
+      const all = await mergeWith(peer);
+      const lost = all ? await leadNowhere(graph, all, consumer, 'ours', peer) : [];
+      return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [''], movedTo: all?.moved.get(source) ?? movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...(at ? { at } : {}), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) }));
+    };
     for (const consumer of consumers) {
       if (!graph.isSupported(consumer) || unsafeToWrite(consumer)) continue;
+      // One they moved: from where it is on their branch, what it imports may be elsewhere.
+      for (const { peer, light } of sharingOn(consumer)) checks.push(Promise.race([theirVersion(peer, light), deadline]).then((reply) => (reply?.status === 'deleted' ? lookFor(consumer, peer) : [])));
       const disk = readOwn(consumer);
       if ('error' in disk) continue;
       const text = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
       if (!text || Buffer.byteLength(text) > LIMITS.maxCodeBytes) continue;
-      for (const [source, imports] of graph.imports(consumer, text)) {
+      if (consumer === edit?.path) next = { path: consumer, text };
+      const uses = graph.imports(consumer, text);
+      // One it takes no name of matters only if they deleted it: during an edit nobody is asked for that.
+      if (!edit) for (const source of graph.lost(consumer, text, new Set(sources.keys()), [consumer])) if (!uses.has(source) && !movesFreely(source)) uses.set(source, []);
+      for (const [source, imports] of uses) {
         if (!sources.has(source) || unsafeToWrite(source)) continue;
         const here = readOwn(source);
         if ('error' in here || here.text === null) continue;
@@ -3088,10 +3196,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           const key = `${peer.clientId}|${source}`;
           let version = pending.get(key);
           if (!version) {
-            if (pending.size >= (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
+            // Of one that this checkout changed too, the trials have asked for theirs already.
+            if (!mine.has(source) && ++asked > (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
             version = theirVersion(peer, light).then(async (reply) => {
-              // Another file may have what a deleted one had: `settled` looks.
-              if (!reply.ok || reply.truncated || !(reply.status === 'modified' || (reply.status === 'deleted' && movesFreely(source))) || reply.path !== source) return null;
+              if (!reply.ok || reply.truncated || reply.status === 'added' || reply.path !== source) return null;
+              if (reply.status === 'deleted' && !movesFreely(source)) return { was: local, reply };
+              // When both branches edit the provider, neither copy alone tells us its merged exports.
+              if (mine.has(source)) return null;
               // An older branch may simply never have had a name introduced on main: what counts is the file where theirs started.
               const was = reply.base === ownBase ? local : reply.base ? await fileAt(repo.root, reply.base, source) : null;
               return was === null ? null : { was, reply };
@@ -3105,8 +3216,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               let [was, there] = [found.was, reply.text];
               const told = (names: string[]) => names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) };
-              const against = async (uses: ImportInfo[], as: string): Promise<BrokenImport[]> => {
-                const { missing, gained } = await misfit(graph, { path: consumer, text: as }, source, was, there, uses, peer, deadline);
+              // Where a name is free to be in another file, `settled` looks for it.
+              if (reply.status === 'deleted' && !movesFreely(source)) return lookFor(consumer, peer);
+              const against = async (uses: ImportInfo[], as: string, path = consumer): Promise<BrokenImport[]> => {
+                const { missing, gained } = await misfit(graph, { path, text: as }, source, was, there, uses, peer, deadline);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
               let hits = await against(imports, text);
@@ -3117,19 +3230,32 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
                 [was, there] = [local, trial.merged ?? there];
                 hits = await against(imports, text);
               }
-              const both = hits.length ? peer.lights.find((l) => l.kind === 'edit' && l.path === consumer) : undefined;
+              // Changed here too a moment ago, which this checkout's own lights do not say yet.
+              if (!hits.length || (reply.base === ownBase && toLf(await checkedOutAt(repo.root, reply.base, source)) !== toLf(local))) return [];
+              const all = (await crossed(peer, deadline)) ? await mergeWith(peer) : undefined;
+              const placed = all && inMerge(all, consumer);
+              if (placed) return against(graph.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at);
+              const both = peer.lights.find((l) => l.kind === 'edit' && l.path === consumer);
               if (!both) return hits;
               // They changed the consumer too, and may have brought these very lines up to date: what counts is what the merge makes of it.
               const theirs = await Promise.race([theirVersion(peer, both), deadline]);
               if (!theirs?.ok || theirs.truncated) return [];
-              const { merged } = await tryMerge(consumer, text, theirs, peer);
-              return merged === undefined ? hits : against(graph.imports(consumer, merged).get(source) ?? [], merged);
+              const { merged } = await tryMerge(consumer, text, theirs, peer, undefined, deadline);
+              return merged === undefined ? hits : against(graph.mergedImports(consumer, merged, [text, theirs.text]).get(source) ?? [], merged);
             }),
           );
         }
       }
     }
     return (await Promise.all(checks)).flat();
+  };
+
+  /** `LocalGraph.nowhere`, but for the files that either branch is built on: `coop restack` looks for those by their name. */
+  const leadNowhere = async (graph: LocalGraph, all: Together, consumer: string, whose: 'ours' | 'theirs', peer: Presence): Promise<{ source: string; at?: string }[]> => {
+    const changed = [...peer.lights, ...own.lights].map((light) => light.path);
+    if (!graph.nowhere(all, consumer, whose, changed, null).length) return [];
+    const base = ownBase && (await fileAt(repo.root, ownBase, consumer));
+    return graph.nowhere(all, consumer, whose, changed, base).filter(({ source }) => sharedSnapshot(source, peer) === undefined);
   };
 
   /** An extra look that must never cost the agent its tool call: any failure is "nothing to say". */
@@ -3159,6 +3285,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
     const before = new Map<string, Promise<string | null>>();
     const checks: Promise<void>[] = [];
+    const deleted = new Set([...mine].filter((path) => !movesFreely(path) && !existsSync(join(repo.root, path))));
+    const mergeWith = togetherOnce(deadline);
     const isApart = (peer: Presence) => !taken.some((item) => item.from === peer.clientId);
     /** A file changed here too, or one that uses here what changed here. */
     const matters = (path: string): boolean => mine.has(path) || graph?.code.reaches(path, mine) === true;
@@ -3176,10 +3304,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const reply = await Promise.race([theirVersion(peer, light), deadline]);
         const here = readOwn(path);
         if (!reply?.ok || reply.status !== 'deleted' || reply.path !== path || 'error' in here) return;
-        if ((await tryMerge(path, here.text, reply, peer)).whole !== 'deleted-there' || (await gitFollows(peer, path, here.text ?? '', reply, deadline))) return;
+        if ((await tryMerge(path, here.text, reply, peer, undefined, deadline)).whole !== 'deleted-there') return;
         found.unfit.push({ peer, path, whole: 'deleted-there', count: 1, apart: true });
       }),
     );
+    // A file added here to a folder that they renamed: git stops, and leaves it to a person to say where it goes.
+    const stranded = [...peers.values()].filter((peer) => peer.online && peer.code && isApart(peer)).map(async (peer) => {
+      const all = (await crossed(peer, deadline)) ? await mergeWith(peer) : undefined;
+      for (const [path, to] of all?.moved ?? []) if (all?.conflicts.has(to) && all.ours.get(path) != null && !all.theirs.has(path) && canAdoptFrom(peer, path)) found.unfit.push({ peer, path, to, whole: 'deleted-there', count: 1, apart: true });
+    });
     // Only so many files are read: those of the branch this one is built on first, and of each side those that matter, then those that may.
     const files: { peer: Presence; light: Light; apart: boolean; rank: number }[] = [];
     for (const peer of peers.values()) {
@@ -3201,16 +3334,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (!reply?.ok || reply.truncated || reply.path !== light.path) return;
           const item = taken.find((entry) => entry.path === light.path && entry.from === peer.clientId);
           let text = reply.text;
+          let sides = [text];
           let isNew = false;
           if (item?.hash !== (reply.status === 'deleted' ? GONE_HASH : snapshotHash(reply.text))) {
             const here = readOwn(light.path);
             const shared = await sharedBase(light.path, reply, peer);
             // On the main this branch is on: nothing of it is unmerged, and its callers here are main's.
             if (!item && sameText(shared, reply)) return;
-            const trial = 'error' in here ? null : await trialMerge(here.text, shared, reply.status === 'deleted' ? null : reply.text, await mergeAttribute(repo.root, light.path));
+            const trial = 'error' in here ? null : await tryMerge(light.path, here.text, reply, peer, undefined, deadline);
             isNew = !apart && shared === null && !('error' in here) && here.text === null;
             // Changed on both sides: what counts is what the merge makes of it.
             text = trial?.merged ?? text;
+            if (trial?.merged !== undefined && 'text' in here) sides = [here.text ?? '', reply.text];
             if (trial && conflictCount(trial) > 0 && apart) return;
             if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...(trial.whole ? { whole: trial.whole } : {}) });
           }
@@ -3224,14 +3359,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             }
             if (uses.length && !(await isMoved(peer, light.path, reply.text, deadline))) found.added.push(...uses);
           }
-          for (const [source, imports] of graph.imports(light.path, text, mine)) {
+          const moves = await crossed(peer, deadline);
+          const all = moves || graph.lost(light.path, text, deleted, [...mine]).size ? await mergeWith(peer) : undefined;
+          for (const { source, at } of all ? await leadNowhere(graph, all, light.path, 'theirs', peer) : []) hits.push({ consumer: light.path, source, peer, missing: [''], adoptable: true, ...(at ? { at } : {}), ...(apart ? { apart } : {}) });
+          const placed = moves && all ? inMerge(all, light.path) : undefined;
+          if (placed) ({ text, sides } = placed);
+          const at = placed?.at ?? light.path;
+          for (const [source, imports] of graph.mergedImports(at, text, sides, mine)) {
             if (!mine.has(source)) continue;
             const here = readOwn(source);
             if ('error' in here || (here.text === null && !movesFreely(source))) continue;
             if (!before.has(source)) before.set(source, fileAt(repo.root, base, source));
             const was = await before.get(source);
             if (was == null) continue;
-            const fits = await misfit(graph, { path: light.path, text }, source, was, here.text ?? '', imports, peer, deadline);
+            const fits = await misfit(graph, { path: at, text }, source, was, here.text ?? '', imports, peer, deadline);
             const missing = fits.missing.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
             const how = { adoptable: true, ...(apart ? { apart } : {}) };
             if (missing.length) hits.push({ consumer: light.path, source, peer, missing, ...how });
@@ -3243,7 +3384,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }),
       );
     }
-    await Promise.all([...checks, ...gone]);
+    await Promise.all([...checks, ...gone, ...stranded]);
     return found;
   };
 
@@ -3268,23 +3409,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return false;
   };
 
-  /** Whether git takes a file they deleted for renamed, to one they added that is mostly the same, and merges this checkout's change into it there. */
-  const gitFollows = async (peer: Presence, path: string, mine: string, gone: CodeReply, deadline: Promise<void>): Promise<boolean> => {
-    const base = await sharedBase(path, gone, peer);
-    if (base === null) return false;
-    const added = peer.lights.filter((light) => light.kind === 'edit' && extname(light.path) === extname(path) && !existsSync(join(repo.root, light.path)));
-    // shortcut: git compares other kinds of files and all of them too; past these, a move that would merge is held for once.
-    const found = await Promise.all(added.slice(0, MAX_STOP_TRIALS).map(async (light) => {
-      const there = await Promise.race([theirVersion(peer, light), deadline]);
-      if (!there?.ok || there.status === 'deleted' || !mostlySame(base, there.text)) return false;
-      return conflictCount(await trialMerge(mine, base, there.text)) === 0;
-    }));
-    return found.includes(true);
-  };
-
   /** What a clean merge of the two versions has twice. */
   const twiceIn = (path: string, trial: Trial, mine: string | null, theirs: CodeReply): { twice?: string[] } => {
-    const twice = code?.isSupported(path) && trial.merged != null && !conflictCount(trial) ? code.doubled(path, trial.merged, [mine ?? '', theirs.text]) : [];
+    const twice = code?.isSupported(path) && trial.merged != null && !conflictCount(trial) ? code.doubled(trial.moved?.to ?? path, trial.merged, trial.moved?.sides ?? [mine ?? '', theirs.text]) : [];
     return twice.length ? { twice } : {};
   };
 
@@ -3349,7 +3476,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const same = sharingOn(path).filter(({ light }) => light.touchedAt <= touchedAt).map(async ({ peer, light }) => {
           const theirs = await Promise.race([theirVersion(peer, light), deadline]);
           if (!theirs?.ok || theirs.truncated || 'error' in mine) return [];
-          return clashIn(path, path, peer, twiceIn(path, await tryMerge(path, mine.text, theirs, peer), mine.text, theirs).twice ?? []);
+          return clashIn(path, path, peer, twiceIn(path, await tryMerge(path, mine.text, theirs, peer, undefined, deadline), mine.text, theirs).twice ?? []);
         });
         return [...(await Promise.all(same)).flat(), ...(await checkPackage(path, deadline, undefined, touchedAt))];
       }),
@@ -3371,11 +3498,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const next = afterEdit(tool, input, mine.text);
     if (next === undefined || Buffer.byteLength(next ?? '') > LIMITS.maxCodeBytes) return forecasts;
     const start = startOf(path);
+    // What git makes of a file that was moved is worth half the wait: past it the hook would be left without the rest.
+    const half = sleep(TRIAL_WAIT_MS / 2);
     await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
         if (!theirs.ok) return;
-        const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer, start), tryMerge(path, next, theirs, peer, start)]);
+        const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer, start, half), tryMerge(path, next, theirs, peer, start, half)]);
         // Their side of the conflicts that were not there before the edit.
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join('\n')));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join('\n')));
@@ -3492,11 +3621,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /**
    * Where the code of a file that teammate deleted probably lives now: a file
-   * of the same name they are changing elsewhere. Null when there is none, or several.
+   * of the same name they added elsewhere. Null when there is none, or several. One that is here was there all along, unless it was taken.
    */
   const movedTo = (peer: Presence, path: string): string | null => {
     const name = path.slice(path.lastIndexOf('/') + 1);
-    const same = peer.lights.filter((light) => light.kind === 'edit' && light.path !== path && light.path.slice(light.path.lastIndexOf('/') + 1) === name);
+    // Every folder may have one.
+    if (/^(index\.|__init__\.py$)/.test(name)) return null;
+    const same = peer.lights.filter((light) => light.kind === 'edit' && light.path !== path && light.path.slice(light.path.lastIndexOf('/') + 1) === name && (!existsSync(join(repo.root, light.path)) || takenAt(light.path).length > 0));
     return same.length === 1 ? (same[0] as Light).path : null;
   };
   const movedNote = (peer: Presence, path: string): string => {

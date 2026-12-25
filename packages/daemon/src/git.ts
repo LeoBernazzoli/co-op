@@ -106,14 +106,14 @@ export interface GitResult {
 
 /**
  * Run git and report rather than throw. `input` goes to its stdin; `env` is
- * added to the environment (an index of its own, a fixed identity).
+ * added to the environment (an index of its own, a fixed identity). `signal`: kills it.
  */
-export async function gitResult(root: string, args: string[], options: { input?: string; env?: Record<string, string>; timeoutMs?: number } = {}): Promise<GitResult> {
+export async function gitResult(root: string, args: string[], options: { input?: string; env?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal } = {}): Promise<GitResult> {
   const before = await settings(root);
   return new Promise((resolve) => {
     runGit(
       [...before, ...args],
-      { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 30_000, env: { ...process.env, ...options.env } },
+      { maxBuffer: 32 * 1024 * 1024, timeout: options.timeoutMs ?? 30_000, env: { ...process.env, ...options.env }, ...(options.signal ? { signal: options.signal, killSignal: 'SIGKILL' } : {}) },
       (error, stdout, stderr) => resolve({ code: error ? (typeof error.code === 'number' ? error.code : -1) : 0, stdout, stderr }),
       options.input,
     );
@@ -792,9 +792,9 @@ export async function mergeAttribute(root: string, path: string): Promise<string
 }
 
 /** The files that these `<commit>:<path>` name, null for one that is not there, by one git process. Null when it cannot be told. */
-async function filesAt(root: string, names: string[]): Promise<(string | null)[] | null> {
+export async function filesAt(root: string, names: string[], env: Record<string, string> = {}): Promise<(string | null)[] | null> {
   if (!names.length) return [];
-  const batch = await gitResult(root, ['cat-file', '--batch'], { input: names.map((name) => `${name}\n`).join('') });
+  const batch = await gitResult(root, ['cat-file', '--batch'], { input: names.map((name) => `${name}\n`).join(''), env });
   const out = Buffer.from(batch.stdout);
   const texts: (string | null)[] = [];
   for (let at = 0; batch.code === 0 && at < out.length; ) {

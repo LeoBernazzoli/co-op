@@ -4077,6 +4077,7 @@ function repeated(root) {
   }
   return [...new Set([...count].filter(([, times]) => times > 1).map(([key]) => key.slice(key.indexOf(" ") + 1)))];
 }
+var BINDS = /_pattern$|^(infer_type|parameters|lambda_parameters|typed_parameter|pattern_list|as_pattern_target|dotted_name|aliased_import|global_statement|nonlocal_statement)$/;
 function freeNames(root) {
   const used = /* @__PURE__ */ new Set();
   const bound = /* @__PURE__ */ new Set();
@@ -4085,7 +4086,11 @@ function freeNames(root) {
     if (!node || !parent || /^(import_specifier|import_clause|namespace_import|nested_type_identifier)$/.test(parent.type)) continue;
     if (/^jsx_.*_element$/.test(parent.type) && /^[a-z]/.test(node.text)) continue;
     const is = (field2) => parent.childForFieldName(field2)?.id === node.id;
-    const binds = node.type.endsWith("_pattern") || /_pattern$|^infer_type$/.test(parent.type) || is("pattern") || is("parameter") || is("name") && !parent.type.startsWith("jsx_") || parent.type === "for_in_statement" && is("left");
+    if (parent.type === "keyword_argument" && is("name") || is("attribute")) continue;
+    let target = parent;
+    while (/^(tuple|list)$/.test(target.type) && target.parent) target = target.parent;
+    const isParameter = parent.type === "type" && parent.parent?.type === "type_parameter" && parent.parent.parent?.type.endsWith("_definition") === true;
+    const binds = isParameter || target.type === "as_pattern_target" || node.type.endsWith("_pattern") || BINDS.test(parent.type) || is("pattern") || is("parameter") || is("name") && !parent.type.startsWith("jsx_") || /^(for_(in_)?statement|for_in_clause|(augmented_)?assignment)$/.test(parent.type) && is("left");
     (binds ? bound : used).add(node.text);
   }
   return [...used].filter((name2) => !bound.has(name2));
@@ -5778,7 +5783,7 @@ function loadExtractor() {
       if (!tree) return null;
       try {
         if (check && tree.rootNode.hasError) return null;
-        if (check === "names") return /^(go|java|c_sharp|rust|python)$/.test(grammar ?? "") ? null : extract(tree.rootNode, check);
+        if (check === "names") return grammar === "python" ? extractPython(tree.rootNode, check) : /^(go|java|c_sharp|rust)$/.test(grammar ?? "") ? null : extract(tree.rootNode, check);
         if (grammar === "go") return extractGo(tree.rootNode, check);
         if (grammar === "java" || grammar === "c_sharp") return extractTypes(tree.rootNode, grammar, check);
         if (grammar === "rust") return extractRust(tree.rootNode, check);
@@ -6041,9 +6046,10 @@ function pythonTargets(assignment) {
   for (let node = assignment; node?.type === "assignment"; node = node.childForFieldName("right")) names.push(...targetNames(node.childForFieldName("left")));
   return names;
 }
-function isHandled(node) {
+function isHandled(node, then = false) {
   let child = node;
   for (let at = node.parent; at && at.type !== "function_definition"; child = at, at = at.parent) {
+    if (then && at.type === "except_clause" && /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text)) return true;
     if (at.type !== "try_statement" || at.childForFieldName("body")?.id !== child.id) continue;
     for (const clause of named2(at)) {
       if (clause.type !== "except_clause") continue;
@@ -6131,7 +6137,7 @@ function extractPython(root, check) {
   if (check === "imports") {
     info2.modules = [];
     for (const node of root.descendantsOfType(["import_statement", "import_from_statement"])) {
-      if (!node || isHandled(node)) continue;
+      if (!node || isHandled(node, true)) continue;
       const module2 = node.childForFieldName("module_name");
       const names = node.childrenForFieldName("name").flatMap((item) => item ? [item.childForFieldName("name")?.text ?? item.text] : []);
       if (module2) info2.modules.push({ from: pythonModule(module2.text), names });
@@ -6140,6 +6146,7 @@ function extractPython(root, check) {
     importedPythonFields(root, info2.imports);
     for (const item of handled) item.indirect = true;
   }
+  if (check === "names") info2.free = freeNames(root);
   return info2;
 }
 
@@ -6457,7 +6464,7 @@ ${name2}`;
       const spaces = /* @__PURE__ */ new Set([...info2.sees, ...this.globals(path), ...info2.imports.map((item) => item.from)]);
       return [...sources].some((source) => languageOf(source) === languageOf(path) && (this.file(source)?.symbols.some((symbol) => spaces.has(symbol.namespace ?? "")) ?? true));
     }
-    const targets = new Set(info2.imports.map((item) => this.resolveImport(path, item)));
+    const targets = new Set([...info2.imports, ...info2.reexports].map((item) => this.resolveImport(path, item)));
     if (info2.package) targets.add(packageFolder(path));
     return [...sources].some((source) => targets.has(source) || source.endsWith(".go") && targets.has(packageFolder(source)));
   }

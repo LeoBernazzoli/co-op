@@ -264,6 +264,35 @@ test('a teammate whose answers all come late is heard on every file, and not ask
   assert.ok(asked < 12, `${asked} requests`);
 });
 
+const LINES = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map((name) => `export const ${name} = '${name}';\n`).join('\n');
+const GONE = { status: 'deleted', text: '' };
+
+test('beside a file that he moved, one that he never sends is asked for once, and one that he cannot send for now is left out when it is here too (#297)', async (t) => {
+  const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES, 'src/stuck.ts': START }, { COOP_REFUSAL_MS: '1' });
+  const never = { 'img/a.png': 'a binary file', 'img/b.svg': 'too large (900 KB)', 'img/c.ts': 'behind a linked folder', 'img/d.ts': 'not a regular file' };
+  const asked = [];
+  const answer = ({ path }) => {
+    if (path in never) asked.push(path);
+    if (path in never) return { ok: false, error: `bob's ${path} is ${never[path]}`, text: '' };
+    if (path === 'src/stuck.ts') return { ok: false, error: 'bob is resolving merge conflicts in src/stuck.ts', text: '' };
+    return path === 'src/Moved.ts' ? GONE : {};
+  };
+  await teammate('bob', { ...never, 'src/stuck.ts': '', 'src/Moved.ts': '', 'src/list/Moved.ts': LINES }, { answer });
+  for (const name of ['two', 'six', 'eight']) {
+    const said = (await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/Moved.ts', toolInput: { old_string: `'${name}'`, new_string: "'new'" } })).json?.hookSpecificOutput;
+    assert.equal(said?.permissionDecision, undefined, said?.permissionDecisionReason);
+  }
+  assert.deepEqual(asked.sort(), Object.keys(never));
+});
+
+test('where he moved a file is looked for again when he did not answer in time (#297)', async (t) => {
+  const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_CODE_TIMEOUT_MS: '100' });
+  let asked = 0;
+  await teammate('bob', { 'src/Moved.ts': '', 'src/list/Moved.ts': LINES }, { answer: ({ path }) => (path === 'src/Moved.ts' ? GONE : asked++ ? {} : null) });
+  writeFileSync(join(alice.clone, 'src/Moved.ts'), LINES.replace("'six'", "'6'"));
+  for (const word of [/bob deleted src\/Moved\.ts/, /src\/Moved\.ts now merges cleanly with bob's/]) await waitFor(async () => word.test(await told(alice, { tool: 'Bash' })), { what: String(word) });
+});
+
 test('what changed here while a teammate was offline is tried when they are back', async (t) => {
   const { alice, teammate } = await setup(t, { [FILE]: START });
   const theirs = { [FILE]: START.replace('  row10,', '  theirs,') };

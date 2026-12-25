@@ -59,6 +59,9 @@ export function repeated(root: Node): string[] {
   return [...new Set([...count].filter(([, times]) => times > 1).map(([key]) => key.slice(key.indexOf(' ') + 1)))];
 }
 
+/** What a name directly in one of these is bound by: patterns, and Python's parameters, targets and imports. */
+const BINDS = /_pattern$|^(infer_type|parameters|lambda_parameters|typed_parameter|pattern_list|as_pattern_target|dotted_name|aliased_import|global_statement|nonlocal_statement)$/;
+
 /** The names a file uses and binds in none of its scopes, its imports aside. One that is bound anywhere is left out, wherever it is used. */
 export function freeNames(root: Node): string[] {
   const used = new Set<string>();
@@ -70,7 +73,14 @@ export function freeNames(root: Node): string[] {
     // `<label>` is a tag of HTML, whatever is named so.
     if (/^jsx_.*_element$/.test(parent.type) && /^[a-z]/.test(node.text)) continue;
     const is = (field: string) => parent.childForFieldName(field)?.id === node.id;
-    const binds = node.type.endsWith('_pattern') || /_pattern$|^infer_type$/.test(parent.type) || is('pattern') || is('parameter') || (is('name') && !parent.type.startsWith('jsx_')) || (parent.type === 'for_in_statement' && is('left'));
+    // Python: `f(name=1)`, `a.name`.
+    if ((parent.type === 'keyword_argument' && is('name')) || is('attribute')) continue;
+    // Python: `with x as (a, b)`, `def f[T]`.
+    let target = parent;
+    while (/^(tuple|list)$/.test(target.type) && target.parent) target = target.parent;
+    const isParameter = parent.type === 'type' && parent.parent?.type === 'type_parameter' && parent.parent.parent?.type.endsWith('_definition') === true;
+    const binds =
+      isParameter || target.type === 'as_pattern_target' || node.type.endsWith('_pattern') || BINDS.test(parent.type) || is('pattern') || is('parameter') || (is('name') && !parent.type.startsWith('jsx_')) || (/^(for_(in_)?statement|for_in_clause|(augmented_)?assignment)$/.test(parent.type) && is('left'));
     (binds ? bound : used).add(node.text);
   }
   return [...used].filter((name) => !bound.has(name));

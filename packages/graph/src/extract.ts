@@ -102,7 +102,7 @@ export function loadExtractor(): Promise<Extractor> {
       try {
         // A half-written declaration is not evidence that an export is gone.
         if (check && tree.rootNode.hasError) return null;
-        if (check === 'names') return /^(go|java|c_sharp|rust|python)$/.test(grammar ?? '') ? null : extract(tree.rootNode, check);
+        if (check === 'names') return grammar === 'python' ? extractPython(tree.rootNode, check) : /^(go|java|c_sharp|rust)$/.test(grammar ?? '') ? null : extract(tree.rootNode, check);
         if (grammar === 'go') return extractGo(tree.rootNode, check);
         if (grammar === 'java' || grammar === 'c_sharp') return extractTypes(tree.rootNode, grammar, check);
         if (grammar === 'rust') return extractRust(tree.rootNode, check);
@@ -413,10 +413,11 @@ function pythonTargets(assignment: Node): string[] {
   return names;
 }
 
-/** Whether an import is in a `try` that goes on without it: `except ImportError:`. */
-function isHandled(node: Node): boolean {
+/** Whether an import is in a `try` that goes on without it: `except ImportError:`. With `then`, also whether it is what is done instead. */
+function isHandled(node: Node, then = false): boolean {
   let child = node;
   for (let at = node.parent; at && at.type !== 'function_definition'; child = at, at = at.parent) {
+    if (then && at.type === 'except_clause' && /^except[^:]*\b(ImportError|ModuleNotFoundError)\b/.test(at.text)) return true;
     if (at.type !== 'try_statement' || at.childForFieldName('body')?.id !== child.id) continue;
     for (const clause of named(at)) {
       if (clause.type !== 'except_clause') continue;
@@ -431,7 +432,7 @@ function isHandled(node: Node): boolean {
  * A Python module: every top-level function, class and assignment is a declaration,
  * and every name bound at module level, imports included, can be imported from it.
  */
-function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
+function extractPython(root: Node, check?: Check): FileInfo {
   const info: FileInfo = { symbols: [], imports: [], reexports: [], defaultExport: null, exportAliases: {} };
   if (check === 'exports') {
     info.namedExports = new Map();
@@ -516,7 +517,7 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
   if (check === 'imports') {
     info.modules = [];
     for (const node of root.descendantsOfType(['import_statement', 'import_from_statement'])) {
-      if (!node || isHandled(node)) continue;
+      if (!node || isHandled(node, true)) continue;
       const module = node.childForFieldName('module_name');
       const names = node.childrenForFieldName('name').flatMap((item) => (item ? [item.childForFieldName('name')?.text ?? item.text] : []));
       if (module) info.modules.push({ from: pythonModule(module.text), names });
@@ -525,5 +526,6 @@ function extractPython(root: Node, check?: 'imports' | 'exports'): FileInfo {
     importedPythonFields(root, info.imports);
     for (const item of handled) item.indirect = true;
   }
+  if (check === 'names') info.free = freeNames(root);
   return info;
 }
