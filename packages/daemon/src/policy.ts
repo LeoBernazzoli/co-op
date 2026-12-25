@@ -41,7 +41,7 @@ export interface SessionState {
 
 export const newSessionState = (): SessionState => ({ seen: new Set(), pendingAck: new Set(), stops: new Map() });
 
-/** After this many stops on one file and one teammate, edits there go through: the agent is told the outcome instead. */
+/** After this many stops on one file and one teammate, edits there go through. The teammate is told; the agent only when the file then conflicts in more places than its last stop said. */
 export const MAX_MEASURED_STOPS = 3;
 
 export interface Hit {
