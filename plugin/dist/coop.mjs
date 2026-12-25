@@ -1186,7 +1186,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+93081b9c80" : "dev";
+var BUILD = true ? "1.5.0+8036742a36" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4937,10 +4937,13 @@ async function runDaemon(repo, origin) {
   };
   let hidden = /* @__PURE__ */ new Map();
   let hiddenKey = "";
+  const indexStamp = () => {
+    const index = statSync4(join9(repo.gitDir, "index"), { throwIfNoEntry: false });
+    return [index?.ino, index?.mtimeMs, index?.size].join();
+  };
   const findHidden = async (paths) => {
     const missing = [...new Set(paths)].filter((path) => !existsSync4(join9(repo.root, path))).sort();
-    const index = missing.length ? statSync4(join9(repo.gitDir, "index"), { throwIfNoEntry: false }) : void 0;
-    const key3 = [head, index?.ino, index?.mtimeMs, index?.size, ...missing].join("\0");
+    const key3 = [head, missing.length ? indexStamp() : "", ...missing].join("\0");
     if (key3 === hiddenKey) return;
     const away = await hiddenFiles(repo.root, missing);
     if (!away) return;
@@ -4970,6 +4973,7 @@ async function runDaemon(repo, origin) {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
+      const index = indexStamp();
       const asked2 = treeStatus(repo.root);
       const [{ branch, rebasing, head: at, untracked, state: state2 }, trunk] = await Promise.all([asked2, trunkOf(repo.root, asked2.then((status3) => status3.head))]);
       const fork = trunk?.base ?? null;
@@ -5009,7 +5013,7 @@ ${state2}`;
       wasCut = cut;
       const { hunks: read, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
-      diffed = tracked && complete && !cut ? { key: key3, files, gone, hunks: read } : null;
+      diffed = tracked && complete && !cut && !existsSync4(join9(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, hunks: read } : null;
       const hunks = new Map(read);
       if (taken2.length > 0) {
         const loose = new Set(untracked);
