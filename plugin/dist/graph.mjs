@@ -6464,7 +6464,7 @@ ${name2}`;
       const spaces = /* @__PURE__ */ new Set([...info2.sees, ...this.globals(path), ...info2.imports.map((item) => item.from)]);
       return [...sources].some((source) => languageOf(source) === languageOf(path) && (this.file(source)?.symbols.some((symbol) => spaces.has(symbol.namespace ?? "")) ?? true));
     }
-    const targets = new Set(info2.imports.map((item) => this.resolveImport(path, item)));
+    const targets = new Set([...info2.imports, ...info2.reexports].map((item) => this.resolveImport(path, item)));
     if (info2.package) targets.add(packageFolder(path));
     return [...sources].some((source) => targets.has(source) || source.endsWith(".go") && targets.has(packageFolder(source)));
   }

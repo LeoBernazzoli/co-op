@@ -1297,7 +1297,7 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 - **Only the branch a checkout is on counts.** Your teammate opens a pull request and starts the next branch: the first one is no longer on the board, and nobody is told of a conflict with it before it is on `main` and merged into their branch.
 - **Your branches share commits that are not on `main` yet.** Both checkouts and the relay need 1.4.1 or later. With an older one the trial starts from `main`, and may report a conflict that git does not have.
 - **With git older than 2.44** a trial cannot line up two versions exactly as `git merge` does. Where both sides moved or rewrote whole functions, it may miss a conflict.
-- **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. For a file she moved, the new path counts. A merge driver of your own is not run: the file is tried as text.
+- **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. For a file she moved, the new path counts, and with git older than 2.41 such a file is tried as text. A merge driver of your own is not run: the file is tried as text.
 
 **Files that cannot be compared, and lock files**
 
@@ -1567,7 +1567,7 @@ Besides every file bob added or changed, this takes his deletions:
 
 Your agent is told this at three moments:
 
-- **Before an edit to a file bob deleted**, unless git carries the edit over to where he moved the file. The stop says so and gives the command. It names the file of the same name on his branch, when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`). The same edit sent again goes through, and leaves the conflict for the merge.
+- **Before an edit to a file bob deleted**, unless git carries the edit over to where he moved the file. The stop says so and gives the command. It names the file of the same name on his branch, when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`), except for `index.*` and `__init__.py`, which any folder may have. The same edit sent again goes through, and leaves the conflict for the merge.
 - **When bob deletes a file you have already changed**, with the same exception. The note that arrives says the same.
 - **At the end of a turn, with your change still in the old file.** The agent is kept from finishing, once, and given the command again, unless it has moved the change.
 
@@ -1575,6 +1575,9 @@ Rarer cases:
 
 - **Your task needs a file at that very path.** Keep it, or write it again later. From here on it counts as a new file of yours, and merges.
 - **You want one deletion only.** `coop adopt <file> --from bob` takes it in the same way.
+- **You have taken the file from him already**, by its old or its new name. An edit of the old one is stopped even where git would carry it over.
+- **A third teammate built on his move, and changed the same lines there.** The edit is stopped, although it merges with bob's version.
+- **He renamed a folder, and you added a file to it.** git stops at that file, and leaves it to a person where it goes. Your agent is kept from finishing, once, and told so. When you changed no other file that he moved or deleted, co-op says nothing of it.
 - **His branch is built on yours.** Yours is merged first, so your agent is not held at the end of its turn: his carries the change over.
 
 co-op never takes a deletion on its own: only `coop adopt` does, when you or your agent runs it. It never takes the deletion of a file that co-op does not write (see the [security model](#security-model)).

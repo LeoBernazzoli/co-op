@@ -5,10 +5,11 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
-import { deleted, helpers, put, restructured, row, setup } from './restructure.mjs';
+import { deleted, helpers, list, put, restructured, row, setup } from './restructure.mjs';
 
 const ROW = 'src/components/Row.tsx';
 const RENAME = { old_string: '<button>Delete</button>', new_string: '<button>Rename</button><button>Delete</button>' };
+const long = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map((name) => `export const ${name} = '${name}';\n`).join('\n');
 const renamed = (text) => text.replace(RENAME.old_string, RENAME.new_string);
 const edit = (dev, session) => dev.hook('PreToolUse', { tool: 'Edit', file: ROW, toolInput: RENAME, session });
 const denied = (answer) => answer.json?.hookSpecificOutput?.permissionDecisionReason ?? '';
@@ -50,7 +51,6 @@ test('stopped, retried, and about to finish: held once, though told before and h
 });
 
 test('no hold when the change is out of the old file, when git follows the move, nor when he builds on this branch', async (t) => {
-  const long = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map((name) => `export const ${name} = '${name}';\n`).join('\n');
   const { alice, bob, sees, heard, adopt } = await setup(t, { 'src/Long.tsx': long });
   await restructure(bob);
   await sees(alice, bob, deleted);
@@ -83,18 +83,18 @@ test('no hold when the change is out of the old file, when git follows the move,
 });
 
 test('an edit of a file he only moved is not stopped when git carries it over; one that conflicts there, or that cannot be told in time, is (#297)', async (t) => {
-  const lines = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map((name) => `export const ${name} = '${name}';\n`).join('\n');
-  const text = `import { a } from './a';\n\n${lines}`;
-  const split = lines.replaceAll('export const', 'const');
-  const { alice, bob, sees } = await setup(t, { 'src/Moved.tsx': text, 'src/Late.tsx': text.replaceAll('one', 'uno'), 'src/Split.tsx': split });
+  const text = `import { a } from './a';\n\n${long}`;
+  const split = long.replaceAll('export const', 'const');
+  const { alice, bob, sees } = await setup(t, { 'src/Moved.tsx': text, 'src/Late.tsx': text.replaceAll('one', 'uno'), 'src/Split.tsx': split, 'src/pages/index.ts': 'export const pages = 1;\n' });
   const moved = text.replace('./a', '../a').replace("'two'", "'2'");
   put(bob.clone, 'src/list/Moved.tsx', moved);
   put(bob.clone, 'src/list/Late.tsx', text.replace('./a', '../a').replaceAll('one', 'uno'));
   put(bob.clone, 'src/list/Split.tsx', split.slice(0, split.length / 3));
-  const gone = ['src/Moved.tsx', 'src/Late.tsx', 'src/Split.tsx'];
+  put(bob.clone, 'src/forms/index.ts', 'export const forms = {};\n');
+  const gone = ['src/Moved.tsx', 'src/Late.tsx', 'src/Split.tsx', 'src/pages/index.ts'];
   for (const path of gone) rmSync(join(bob.clone, path));
   await bob.hook('PostToolUse', { tool: 'Bash' });
-  await sees(alice, bob, [...gone, 'src/list/Moved.tsx', 'src/list/Late.tsx', 'src/list/Split.tsx']);
+  await sees(alice, bob, [...gone, 'src/list/Moved.tsx', 'src/list/Late.tsx', 'src/list/Split.tsx', 'src/forms/index.ts']);
   const change = (file, from, to) => alice.hook('PreToolUse', { tool: 'Edit', file, toolInput: { old_string: `'${from}'`, new_string: `'${to}'` } });
 
   const carried = (await change('src/Moved.tsx', 'six', '6')).json?.hookSpecificOutput;
@@ -114,6 +114,8 @@ test('an edit of a file he only moved is not stopped when git carries it over; o
 
   assert.match(denied(await change('src/Moved.tsx', 'two', 'II')), /deleted this file/, 'he changed that line where it is now');
   assert.match(denied(await change('src/Split.tsx', 'six', '6')), /deleted this file/, 'most of it is not there');
+  const index = await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/pages/index.ts', toolInput: { old_string: '1', new_string: '2' } });
+  assert.match(denied(index), /deleted this file in their unmerged work\. This edit conflicts at merge time\./, 'every folder has an index: another one is not where it went');
   await alice.hook('PreToolUse', { tool: 'Read', file: 'src/Late.tsx' });
   await alice.coop('show', 'src/Late.tsx', '--from', 'bob');
   put(bob.clone, 'src/list/Another.tsx', 'export const another = 1;\n');
@@ -161,6 +163,11 @@ test('who moves a file that a teammate is changing is told of no conflict once g
     assert.deepEqual(files.map(({ path, whole, conflicts }) => [path, whole, conflicts]).sort(), [['src/Moved.tsx', undefined, []], ['src/Same.tsx', undefined, []], ['src/list/Same.tsx', undefined, []]]);
     assert.doesNotMatch((await dev.hook('Stop')).stdout, /conflict/);
   }
+
+  // Later he rewrites, where it is now, the line that she changed.
+  put(bob.clone, 'src/far/Other.tsx', text('moved').replace("'six'", "'VI'"));
+  await heard(bob, /you deleted src\/Moved\.tsx, which alice is changing: that is a conflict at merge time/);
+  await heard(alice, /bob deleted src\/Moved\.tsx, which you are changing/);
 });
 
 test('of a restructure with more files than are asked for, one that keeps its name is followed all the same, and no import is told (#297)', async (t) => {
@@ -181,22 +188,24 @@ test('of a restructure with more files than are asked for, one that keeps its na
   assert.doesNotMatch(stdout, /no longer has/);
 });
 
-for (const took of ['src/lib/documents.ts', 'src/Long.tsx']) {
-  test(`built on his ${took}, and he moves src/Long.tsx: ${took === 'src/Long.tsx' ? 'a stop, for restack looks for it by its name' : 'no stop and no hold, for restack follows it'} (#297)`, async (t) => {
-    const long = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map((name) => `export const ${name} = '${name}';\n`).join('\n');
+for (const took of ['src/lib/documents.ts', 'src/Long.tsx', 'src/list/Long.tsx']) {
+  const itself = took.endsWith('Long.tsx');
+  test(`built on his ${took}, and he moves src/Long.tsx: ${itself ? 'a stop, for restack looks for it by its name' : 'no stop and no hold, for restack follows it'} (#297)`, async (t) => {
     const { alice, bob, sees, adopt, land } = await setup(t, { 'src/Long.tsx': long });
     put(bob.clone, 'src/lib/documents.ts', helpers.replace('=> id;', '=> id.trim();'));
     const his = long.replace("'one'", "'1'");
     put(bob.clone, 'src/Long.tsx', his);
     await bob.hook('PostToolUse', { tool: 'Bash' });
     await sees(alice, bob, ['src/lib/documents.ts', 'src/Long.tsx']);
-    assert.equal((await adopt(alice, took, '--from', 'bob')).code, 0);
+    const take = async () => assert.equal((await adopt(alice, took, '--from', 'bob')).code, 0);
+    if (took !== 'src/list/Long.tsx') await take();
     put(bob.clone, 'src/list/Long.tsx', his);
     rmSync(join(bob.clone, 'src/Long.tsx'));
     await bob.hook('PostToolUse', { tool: 'Bash' });
     await sees(alice, bob, ['src/list/Long.tsx']);
+    if (took === 'src/list/Long.tsx') await take();
     const stop = denied(await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/Long.tsx', toolInput: { old_string: "'six'", new_string: "'6'" } }));
-    if (took === 'src/Long.tsx') return assert.match(stop, /deleted this file/);
+    if (itself) return assert.match(stop, /deleted this file/);
     assert.equal(stop, '');
     put(alice.clone, 'src/Long.tsx', long.replace("'six'", "'6'"));
     await alice.hook('PostToolUse', { tool: 'Edit', file: 'src/Long.tsx' });
@@ -206,8 +215,31 @@ for (const took of ['src/lib/documents.ts', 'src/Long.tsx']) {
   });
 }
 
-test('a third one builds on both: that does not take the hold away, and restack names the file for who ignores it', async (t) => {
-  const world = await makeWorld({ [ROW]: row, 'src/a.ts': 'export const a = 1;\n' }, ['alice', 'bob', 'carol']);
+test('he renamed a folder to which she adds a file: held once, for git leaves it to a person where that one goes (#297)', async (t) => {
+  const { alice, bob, sees, adopt, land } = await setup(t);
+  const [badge, moved] = ['src/components/Badge.tsx', { 'src/ui/Row.tsx': row, 'src/ui/List.tsx': list }];
+  for (const [path, text] of Object.entries(moved)) put(bob.clone, path, text);
+  rmSync(join(bob.clone, 'src/components'), { recursive: true });
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, [ROW, ...Object.keys(moved)]);
+  assert.equal(denied(await edit(alice)), '', 'git carries that over');
+  put(alice.clone, ROW, renamed(row));
+  put(alice.clone, badge, 'export const Badge = () => <b />;\n');
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  const { reason } = (await alice.hook('Stop')).json ?? {};
+  assert.match(reason ?? '', /^coop: you are about to finish, and bob renamed the folder of your new src\/components\/Badge\.tsx \(it would be src\/ui\/Badge\.tsx\)\. .*`coop adopt --all --from bob`/);
+  assert.equal((await alice.hook('Stop')).json, null, 'a session can always end');
+  assert.equal((await adopt(alice, '--all', '--from', 'bob')).code, 0);
+  put(alice.clone, 'src/ui/Badge.tsx', readFileSync(join(alice.clone, badge), 'utf8'));
+  put(alice.clone, 'src/ui/Row.tsx', renamed(row));
+  rmSync(join(alice.clone, 'src/components'), { recursive: true });
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  assert.equal((await alice.hook('Stop', { session: 'later' })).json, null);
+  assert.ok((await land()).includes('src/ui/Badge.tsx'));
+});
+
+const three = async (t, files) => {
+  const world = await makeWorld(files, ['alice', 'bob', 'carol']);
   const relay = await startRelay(world.dir, 'three');
   const [alice, bob, carol] = ['alice', 'bob', 'carol'].map((name) => developer(name, world.clones[name], relay, 'three', { COOP_SHARE_CODE: 'true' }));
   t.after(async () => {
@@ -217,6 +249,26 @@ test('a third one builds on both: that does not take the hold away, and restack 
   });
   for (const dev of [alice, bob, carol]) await dev.hook('SessionStart');
   const sees = (who, other, path) => waitFor(async () => (await who.who()).peers.some((p) => p.user === other.name && p.lights.some((l) => l.path === path)), { what: `${who.name} to see ${path}` });
+  return { alice, bob, carol, sees };
+};
+
+test('git carries her edit to where he moved the file, and a third one who built on that changed the same line there: a stop (#297)', async (t) => {
+  const { alice, bob, carol, sees } = await three(t, { 'src/Long.ts': long });
+  put(bob.clone, 'src/list/Long.ts', long);
+  rmSync(join(bob.clone, 'src/Long.ts'));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(carol, bob, 'src/list/Long.ts');
+  assert.equal((await carol.coop('adopt', '--all', '--from', 'bob')).code, 0);
+  put(carol.clone, 'src/list/Long.ts', long.replace("'six'", "'VI'"));
+  await carol.hook('PostToolUse', { tool: 'Bash' });
+  for (const other of [bob, carol]) await sees(alice, other, 'src/list/Long.ts');
+  const change = async (from, to) => denied(await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/Long.ts', toolInput: { old_string: `'${from}'`, new_string: `'${to}'` } }));
+  assert.equal(await change('two', '2'), '', 'another line');
+  assert.match(await change('six', '6'), /bob \(branch feat\/bob\) deleted this file/);
+});
+
+test('a third one builds on both: that does not take the hold away, and restack names the file for who ignores it', async (t) => {
+  const { alice, bob, carol, sees } = await three(t, { [ROW]: row, 'src/a.ts': 'export const a = 1;\n' });
   put(alice.clone, 'src/a.ts', 'export const a = 2;\n');
   await alice.hook('PostToolUse', { tool: 'Edit', file: 'src/a.ts' });
   put(bob.clone, 'src/list/cells.tsx', 'export const Actions = () => <button>Delete</button>;\n');

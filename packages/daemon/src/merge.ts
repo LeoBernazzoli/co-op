@@ -24,6 +24,8 @@ export interface Trial {
   merged?: string;
   /** Set when git takes the file for one that a side moved: where the merge has it, and what each side has there. */
   moved?: { to: string; sides: string[] };
+  /** Set when git was asked where the merge has the file: there, or null when that was not known in time. */
+  at?: string | null;
 }
 
 /** Longer than any marker a source file is likely to contain on its own. */
@@ -378,6 +380,8 @@ export function mergeBranches(root: string, ours: Branch, theirs: Branch): Promi
   const asked = joined.get(key) ?? joinBranches(root, ours, theirs);
   joined.delete(key);
   joined.set(key, asked);
+  // One that failed, as on a full disk, may work the next time.
+  asked.then((all) => all || joined.delete(key), () => joined.delete(key));
   if (joined.size > MAX_JOINED) joined.delete(joined.keys().next().value as string);
   return asked;
 }
@@ -391,16 +395,18 @@ async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise
   const dir = workFolder();
   const signal = underWay.get(dir)?.signal;
   try {
-    const [objects, drivers] = await Promise.all([
-      gitResult(root, ['rev-parse', '--path-format=absolute', '--git-path', 'objects']),
+    const [folders, drivers] = await Promise.all([
+      gitResult(root, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-path', 'objects']),
       gitResult(root, ['config', '--name-only', '--get-regexp', '^merge\\..*\\.driver$']),
     ]);
     // As in a trial of one file, no program of the developer's is run: neither a merge driver nor a hook.
-    const asText = drivers.stdout.split('\n').filter(Boolean).flatMap((name) => ['-c', `${name}=git merge-file --marker-size=%L %A %O %B`]);
+    const asText = drivers.stdout.split('\n').filter(Boolean).map((name) => `--config-env=${name}=COOP_AS_TEXT`);
+    const [gitDir = '', objects = ''] = folders.stdout.split('\n');
     mkdirSync(join(dir, 'refs'));
     mkdirSync(join(dir, 'objects', 'info'), { recursive: true });
     writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/ours\n');
-    writeFileSync(join(dir, 'objects', 'info', 'alternates'), objects.stdout);
+    writeFileSync(join(dir, 'objects', 'info', 'alternates'), `${objects}\n`);
+    if (ours.parents[0]?.length === 64) writeFileSync(join(dir, 'config'), '[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n');
     // A second merge, of the same files with a line more in each that the other side deleted, says where git put them.
     const mark = randomUUID();
     const marked: string[] = [];
@@ -416,8 +422,11 @@ async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise
     const written = await gitResult(root, ['-c', 'fastimport.unpackLimit=0', '-c', 'core.fsync=none', '-c', `core.hooksPath=${dir}`, 'fast-import', '--quiet'], { signal, env: { GIT_DIR: dir }, input: Object.entries(commits).map(([name, branch]) => commit(name, branch)).join('') });
     if (written.code !== 0) return undefined;
     const env = { GIT_OBJECT_DIRECTORY: join(dir, 'objects') };
+    const hash = (name: string): string => readFileSync(join(dir, 'refs', 'heads', name), 'utf8').trim();
+    // In that folder, since a driver's files are written to the current one. git has the attributes from the commit then, from 2.41 on.
+    const there = { ...env, GIT_DIR: gitDir, GIT_ATTR_SOURCE: hash('ours'), COOP_AS_TEXT: 'git merge-file --marker-size=%L %A %O %B' };
     const merge = async (...names: string[]): Promise<string[]> =>
-      (await gitResult(root, ['-c', 'merge.conflictStyle=merge', ...asText, 'merge-tree', '--write-tree', '-z', '--name-only', '--messages', ...names.map((name) => readFileSync(join(dir, 'refs', 'heads', name), 'utf8').trim())], { signal, env })).stdout.split('\0');
+      (await gitResult(root, ['-C', dir, '-c', 'merge.conflictStyle=merge', ...asText, 'merge-tree', '--write-tree', '-z', '--name-only', '--messages', ...names.map(hash)], { signal, env: there })).stdout.split('\0');
     const [[tree, ...said] = [], [treeMarked] = []] = await Promise.all([merge('ours', 'theirs'), ...(marked.length ? [merge('oursMarked', 'theirsMarked')] : [])]);
     if (!tree) return undefined;
     const end = said.indexOf('');

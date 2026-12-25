@@ -388,7 +388,7 @@ export class CodeGraph {
       // One that is gone, or cannot be read, may have been in any.
       return [...sources].some((source) => languageOf(source) === languageOf(path) && (this.file(source)?.symbols.some((symbol) => spaces.has(symbol.namespace ?? '')) ?? true));
     }
-    const targets = new Set(info.imports.map((item) => this.resolveImport(path, item)));
+    const targets = new Set([...info.imports, ...info.reexports].map((item) => this.resolveImport(path, item)));
     if (info.package) targets.add(packageFolder(path));
     return [...sources].some((source) => targets.has(source) || (source.endsWith('.go') && targets.has(packageFolder(source))));
   }

@@ -389,7 +389,7 @@ export function gateEdit(
       return {
         deny:
           `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; their branch has ${safeName(place)}` : ''}. ` +
-          `A change to it here conflicts at merge time, however it is written.\n` +
+          `This edit conflicts at merge time.\n` +
           (adoptable.has(peer.clientId)
             ? buildOnRestructure(fromName(peer)) + ONLY_IF_NOT
             : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.` +
@@ -617,8 +617,8 @@ export function noteImports(session: SessionState, hits: BrokenImport[]): string
   for (const { peer, hits: those, source, adoptable, follows } of groups.values()) {
     const reasons = misfits(those, '', `${peer.user}'s unmerged`);
     if (follows) {
-      // An older co-op does not say whose branch it took from, and may not know this kind of break.
-      const old = buildsOn(peer).some((on) => !on.branch);
+      // An older co-op does not say whose branch it took from, and may not know this kind of break. None before this one looks for a file that is gone (#297).
+      const old = buildsOn(peer).some((on) => !on.branch) || those.some((hit) => hit.at || hit.missing.includes(''));
       lines.push(`coop: ${reasons.join(' ')} Their branch is built on yours, so this is theirs to bring up to date: keep your names, and go on as you were.${old ? ` Say this in your final answer too: ${peer.user}'s co-op may be too old to tell their agent.` : ''}`);
       continue;
     }
@@ -680,6 +680,8 @@ export interface Unfit {
   count: number;
   /** Set on a file they deleted when neither branch is built on the other (#224). */
   apart?: true;
+  /** Set on a file added here to a folder they renamed: where git suggests it goes (#297). */
+  to?: string;
 }
 
 /**
@@ -705,9 +707,11 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
     const from = `--from ${shellName(fromName(peer))}`;
     const paths = (whole: Unfit['whole']) => files.filter((file) => file.whole === whole).map((file) => safeName(file.path)).sort();
     const [gone, theirs, clash] = [paths('deleted-here'), paths('deleted-there'), files.filter((file) => !file.whole)];
+    const changed = files.filter((file) => file.whole === 'deleted-there' && !file.to).map((file) => safeName(file.path)).sort();
     const reasons = [
       gone.length ? `you deleted or moved ${gone.join(', ')}, which ${peer.user} changed.` : '',
-      theirs.length ? `${peer.user} deleted or moved ${theirs.join(', ')}, which you changed.` : '',
+      changed.length ? `${peer.user} deleted or moved ${changed.join(', ')}, which you changed.` : '',
+      ...files.flatMap(({ path, to }) => (to ? [`${peer.user} renamed the folder of your new ${safeName(path)} (it would be ${safeName(to)}).`] : [])),
       ...clash.map((file) => `your ${safeName(file.path)} does not merge with ${peer.user}'s unmerged version (${file.count} conflict${file.count === 1 ? '' : 's'}).`),
       ...misfits(names, `${peer.user}'s unmerged `, 'your'),
     ].filter(Boolean);

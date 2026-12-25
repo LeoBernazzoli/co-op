@@ -1091,12 +1091,12 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
   for (const [file, text] of Object.entries(loud)) assert.match(await again(`for ${file}`, file, text), new RegExp(`${file} uses \\w+/lib\\.\\w+, which bob's unmerged version no longer has`), file);
 
   // What takes no name of the file is looked at when the turn ends.
-  const whole = { 'src/whole.tsx': "import lib from './lib';\nexport const x = lib(1);\n", 'tools/whole.py': 'from . import lib\n\nprint(lib.kind_label(1))\n', 'app/fine.py': 'from . import inlined\nfrom tools import plug\nimport tools.plug\n\nprint(inlined(1), plug, tools.plug)\n', ...Object.fromEntries(['folder', 'phone', 'hers'].map((to) => [`src/fine-${to}.ts`, `import lib from './${to}';\nexport const x = lib(1);\n`])) };
+  const whole = { 'src/again.ts': "export { kindLabel } from './lib';\n", 'src/whole.tsx': "import lib from './lib';\nexport const x = lib(1);\n", 'tools/whole.py': 'from . import lib\n\nprint(lib.kind_label(1))\n', 'app/fine.py': 'from . import inlined\nfrom tools import plug\nimport tools.plug\n\nprint(inlined(1), plug, tools.plug)\n', ...Object.fromEntries(['folder', 'phone', 'hers'].map((to) => [`src/fine-${to}.ts`, `import lib from './${to}';\nexport const x = lib(1);\n`])) };
   await put(alice, whole);
   await waitFor(async () => (await alice.who()).own.some((light) => light.path === 'src/whole.tsx'));
   const held = (await alice.hook('Stop')).json;
   assert.equal(held?.decision, 'block');
-  assert.match(held.reason, /src\/whole\.tsx uses src\/lib\.ts, which bob's unmerged version no longer has/);
+  assert.match(held.reason, /src\/again\.ts, src\/whole\.tsx use src\/lib\.ts, which bob's unmerged version no longer has/);
   assert.match(held.reason, /tools\/whole\.py uses tools\/lib\.py, which bob's/);
   assert.doesNotMatch(held.reason, /fine|hers/);
 
@@ -1122,7 +1122,7 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
   await put(alice, { ...whole, ...kept, 'src/hers/index.ts': ts }, 90);
   await sees(bob, { ...whole, ...kept }, 80);
   const last = (await bob.hook('Stop')).json?.reason ?? '';
-  assert.match(last, /alice's unmerged src\/whole\.tsx uses src\/lib\.ts, which your version no longer has\./);
+  assert.match(last, /alice's unmerged src\/again\.ts, src\/whole\.tsx use src\/lib\.ts, which your version no longer has\./);
   assert.match(last, /alice's unmerged tools\/whole\.py uses tools\/lib\.py, which your version no longer has\./);
   assert.match(last, /change their files to fit yours, build and test/);
   assert.doesNotMatch(last, /fine|src\/hers|kept-too|stale/, 'a file changed there is a conflict, told as one, and what his own copy still imports fails in his build');

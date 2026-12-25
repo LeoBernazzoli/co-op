@@ -1165,7 +1165,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+5541223ead" : "dev";
+var BUILD = true ? "1.5.0+ac7e862bae" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1796,6 +1796,7 @@ function mergeBranches(root, ours, theirs) {
   const asked2 = joined.get(key2) ?? joinBranches(root, ours, theirs);
   joined.delete(key2);
   joined.set(key2, asked2);
+  asked2.then((all) => all || joined.delete(key2), () => joined.delete(key2));
   if (joined.size > MAX_JOINED) joined.delete(joined.keys().next().value);
   return asked2;
 }
@@ -1807,15 +1808,18 @@ async function joinBranches(root, ours, theirs) {
   const dir = workFolder();
   const signal = underWay.get(dir)?.signal;
   try {
-    const [objects, drivers] = await Promise.all([
-      gitResult(root, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]),
+    const [folders, drivers] = await Promise.all([
+      gitResult(root, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-path", "objects"]),
       gitResult(root, ["config", "--name-only", "--get-regexp", "^merge\\..*\\.driver$"])
     ]);
-    const asText = drivers.stdout.split("\n").filter(Boolean).flatMap((name) => ["-c", `${name}=git merge-file --marker-size=%L %A %O %B`]);
+    const asText = drivers.stdout.split("\n").filter(Boolean).map((name) => `--config-env=${name}=COOP_AS_TEXT`);
+    const [gitDir = "", objects = ""] = folders.stdout.split("\n");
     mkdirSync2(join4(dir, "refs"));
     mkdirSync2(join4(dir, "objects", "info"), { recursive: true });
     writeFileSync(join4(dir, "HEAD"), "ref: refs/heads/ours\n");
-    writeFileSync(join4(dir, "objects", "info", "alternates"), objects.stdout);
+    writeFileSync(join4(dir, "objects", "info", "alternates"), `${objects}
+`);
+    if (ours.parents[0]?.length === 64) writeFileSync(join4(dir, "config"), "[core]\n	repositoryformatversion = 1\n[extensions]\n	objectformat = sha256\n");
     const mark = randomUUID();
     const marked = [];
     const withMark = (branch, other) => ({ ...branch, files: new Map([...branch.files].map(([path, text2]) => [path, text2 !== null && other.files.get(path) === null ? `${text2}
@@ -1836,7 +1840,9 @@ ${text2}
     const written = await gitResult(root, ["-c", "fastimport.unpackLimit=0", "-c", "core.fsync=none", "-c", `core.hooksPath=${dir}`, "fast-import", "--quiet"], { signal, env: { GIT_DIR: dir }, input: Object.entries(commits).map(([name, branch]) => commit(name, branch)).join("") });
     if (written.code !== 0) return void 0;
     const env2 = { GIT_OBJECT_DIRECTORY: join4(dir, "objects") };
-    const merge = async (...names) => (await gitResult(root, ["-c", "merge.conflictStyle=merge", ...asText, "merge-tree", "--write-tree", "-z", "--name-only", "--messages", ...names.map((name) => readFileSync5(join4(dir, "refs", "heads", name), "utf8").trim())], { signal, env: env2 })).stdout.split("\0");
+    const hash = (name) => readFileSync5(join4(dir, "refs", "heads", name), "utf8").trim();
+    const there = { ...env2, GIT_DIR: gitDir, GIT_ATTR_SOURCE: hash("ours"), COOP_AS_TEXT: "git merge-file --marker-size=%L %A %O %B" };
+    const merge = async (...names) => (await gitResult(root, ["-C", dir, "-c", "merge.conflictStyle=merge", ...asText, "merge-tree", "--write-tree", "-z", "--name-only", "--messages", ...names.map(hash)], { signal, env: there })).stdout.split("\0");
     const [[tree, ...said] = [], [treeMarked] = []] = await Promise.all([merge("ours", "theirs"), ...marked.length ? [merge("oursMarked", "theirsMarked")] : []]);
     if (!tree) return void 0;
     const end = said.indexOf("");
@@ -3206,7 +3212,7 @@ Also changing this file: ${more2} more teammates.` : "");
       const { peer } = gone;
       const place = forecast(gone)?.movedTo;
       return {
-        deny: `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; their branch has ${safeName(place)}` : ""}. A change to it here conflicts at merge time, however it is written.
+        deny: `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; their branch has ${safeName(place)}` : ""}. This edit conflicts at merge time.
 ` + (adoptable.has(peer.clientId) ? buildOnRestructure(fromName(peer)) + ONLY_IF_NOT : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.
 If this edit is still needed as it is, retry it: it will go through and they will be notified.`) + also([gone]),
         overlapWith: []
@@ -3344,7 +3350,7 @@ function noteImports(session, hits) {
   for (const { peer, hits: those, source, adoptable, follows } of groups.values()) {
     const reasons = misfits(those, "", `${peer.user}'s unmerged`);
     if (follows) {
-      const old = buildsOn(peer).some((on) => !on.branch);
+      const old = buildsOn(peer).some((on) => !on.branch) || those.some((hit) => hit.at || hit.missing.includes(""));
       lines.push(`coop: ${reasons.join(" ")} Their branch is built on yours, so this is theirs to bring up to date: keep your names, and go on as you were.${old ? ` Say this in your final answer too: ${peer.user}'s co-op may be too old to tell their agent.` : ""}`);
       continue;
     }
@@ -3399,9 +3405,11 @@ function holdAbove(session, hits, unfit2 = []) {
     const from = `--from ${shellName(fromName(peer))}`;
     const paths = (whole) => files.filter((file) => file.whole === whole).map((file) => safeName(file.path)).sort();
     const [gone, theirs, clash] = [paths("deleted-here"), paths("deleted-there"), files.filter((file) => !file.whole)];
+    const changed = files.filter((file) => file.whole === "deleted-there" && !file.to).map((file) => safeName(file.path)).sort();
     const reasons = [
       gone.length ? `you deleted or moved ${gone.join(", ")}, which ${peer.user} changed.` : "",
-      theirs.length ? `${peer.user} deleted or moved ${theirs.join(", ")}, which you changed.` : "",
+      changed.length ? `${peer.user} deleted or moved ${changed.join(", ")}, which you changed.` : "",
+      ...files.flatMap(({ path, to }) => to ? [`${peer.user} renamed the folder of your new ${safeName(path)} (it would be ${safeName(to)}).`] : []),
       ...clash.map((file) => `your ${safeName(file.path)} does not merge with ${peer.user}'s unmerged version (${file.count} conflict${file.count === 1 ? "" : "s"}).`),
       ...misfits(names, `${peer.user}'s unmerged `, "your")
     ].filter(Boolean);
@@ -4562,8 +4570,9 @@ var OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 var isDetached = (branch) => branch.startsWith("detached@");
 var duringRebase = (branch) => `a rebase of ${branch} is under way: finish it (git rebase --continue) or give it up (git rebase --abort) first`;
 var duringMerge = (branch) => `a merge into ${branch} is under way: finish it (git commit) or give it up (git merge --abort) first`;
-var MAX_THEIR_VERSIONS = 200;
+var MAX_THEIR_VERSIONS = 500;
 var MAX_TOGETHER = 100;
+var NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
 var MAX_THEIR_BYTES = 40 * 1024 * 1024;
 var MAX_FILE_STEPS = 40;
 var MAX_TIMED = 1e4;
@@ -4697,6 +4706,8 @@ async function runDaemon(repo, origin) {
   const askAgainTimers = /* @__PURE__ */ new Map();
   const askingAgain = /* @__PURE__ */ new Set();
   const toldTrial = /* @__PURE__ */ new Map();
+  const moving = /* @__PURE__ */ new Map();
+  const looks = /* @__PURE__ */ new WeakMap();
   const forewarned = /* @__PURE__ */ new Map();
   const triedAt = /* @__PURE__ */ new Map();
   const trialTimers = /* @__PURE__ */ new Map();
@@ -5994,7 +6005,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const theirVersion = async (peer, light) => {
     const key3 = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key3);
-    if (kept?.touchedAt === light.touchedAt && (kept.reply.ok || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
+    if (kept?.touchedAt === light.touchedAt && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     const flight = `${key3}|${light.touchedAt}`;
     const asked2 = fetching.get(flight);
     if (asked2) return asked2;
@@ -6014,6 +6025,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       keep(answer);
       missed.get(peer.clientId)?.delete(light.path);
       void tryMissed(peer.clientId, light.path);
+      queueMoved();
     };
     const asking = askCode(peer, light.path, "", "text", true, late).then((answer) => {
       fetching.delete(flight);
@@ -6095,9 +6107,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const toLf = (text2) => text2?.replace(/\r\n/g, "\n") ?? null;
   const sameText = (base, theirs) => toLf(base) === (theirs.status === "deleted" ? null : toLf(theirs.text));
   const queueMoved = () => {
-    for (const [key3, told] of toldTrial) {
+    for (const key3 of moving.keys()) {
       const [path, peer] = [key3.slice(key3.indexOf("|") + 1), peers.get(key3.slice(0, key3.indexOf("|")))];
-      if (told.whole && peer && sharedSnapshot(path, peer) === void 0) queueTrial(path);
+      if (peer && sharedSnapshot(path, peer) === void 0) queueTrial(path);
     }
   };
   const startOf = (path) => {
@@ -6171,22 +6183,33 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const [mine, all] = [own.lights, peer.lights].map((lights2) => lights2.filter((light) => light.kind === "edit" && !secretFile(light.path)));
     const named3 = (light) => Number(basename2(light.path) === basename2(edit?.path ?? ""));
     const lights = all.length > MAX_TOGETHER ? all.sort((a, b) => named3(b) - named3(a)).slice(0, MAX_TOGETHER) : all;
-    const look = async () => {
-      if (!some && (lights !== all || own.lights.length >= LIMITS.maxLights)) return void 0;
+    if (!some && (lights !== all || own.lights.length >= LIMITS.maxLights)) return Promise.resolve(void 0);
+    const look = async (ours) => {
       const [start, replies] = await Promise.all([freshCommits(), Promise.all(lights.map((light) => theirVersion(peer, light)))]);
-      if (!start || replies.some((reply2) => !reply2.ok && !/a binary file|not a regular file|too large/.test(reply2.error))) return void 0;
-      const ours = new Map(mine.flatMap(({ path }) => {
-        const here = readOwn(path);
-        return "error" in here ? [] : [[path, here.text]];
-      }));
-      if (edit) ours.set(edit.path, edit.text);
+      const missing = lights.filter((_, i) => !replies[i]?.ok && !NEVER_SENT.test(replies[i]?.error ?? ""));
+      if (!start || missing.some(({ path }) => !existsSync4(join9(repo.root, path)))) return void 0;
       const theirs = new Map(replies.flatMap((reply2, i) => reply2.ok ? [[lights[i]?.path ?? "", reply2.status === "deleted" ? null : reply2.text]] : []));
       const base = replies.find((reply2) => reply2.ok)?.base;
       const shared2 = sharedCommit(peer) ?? [];
       const from = base && base !== start && await commonBase(repo.root, start, base) ? base : start;
-      return mergeBranches(repo.root, { parents: [start].concat(shared2), files: ours }, { parents: [from].concat(shared2), files: theirs });
+      const merged = await mergeBranches(repo.root, { parents: [start].concat(shared2), files: ours }, { parents: [from].concat(shared2), files: theirs });
+      return merged && { all: merged, every: !missing.length };
     };
-    return Promise.race([look(), deadline2.then(() => void 0)]).catch((error) => {
+    const of = lights === all ? "" : basename2(edit?.path ?? "");
+    let kept = looks.get(peer);
+    if (kept?.lights !== own.lights || kept.of !== of || (kept.edit ?? edit?.path) !== edit?.path || edit && kept.ours.get(edit.path) !== edit.text) {
+      const ours = new Map(mine.flatMap(({ path }) => {
+        const here = readOwn(path);
+        return "error" in here ? [] : [[path, here.text]];
+      }));
+      const isNew = edit && ours.get(edit.path) !== edit.text;
+      if (edit) ours.set(edit.path, edit.text);
+      const next = { lights: own.lights, of, ...isNew ? { edit: edit.path } : {}, ours, all: look(ours) };
+      looks.set(peer, kept = next);
+      const drop = () => looks.get(peer) === next && looks.delete(peer);
+      next.all.then((found) => found?.every || drop(), drop);
+    }
+    return Promise.race([kept.all.then((found) => some || found?.every ? found?.all : void 0), deadline2.then(() => void 0)]).catch((error) => {
       log(`could not merge this branch with ${peer.user}'s: ${String(error)}`);
       return void 0;
     });
@@ -6200,11 +6223,18 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
     const trial = await trialMerge(mine, sides.base, sides.theirs, driver);
     if (!(trial.whole || sides.base === null && trial.conflicts.length) || sharedSnapshot(path, peer) !== void 0) return trial;
-    const all = await together(peer, deadline2 ?? sleep2(TRIAL_WAIT_MS / 2), { path, text: mine }, true);
+    const wait = deadline2 ?? sleep2(TRIAL_WAIT_MS / 2);
+    const all = await together(peer, wait, { path, text: mine }, true);
     const placed = all && inMerge(all, path);
-    if (!placed) return trial;
+    if (!placed || sharedSnapshot(placed.at, peer) !== void 0) return { ...trial, at: all ? placed?.at ?? path : null };
+    for (const { peer: other, light } of mine === null ? [] : sharingOn(placed.at)) {
+      if (other.lights.some((one) => one.kind === "edit" && one.path === path)) continue;
+      const reply2 = await Promise.race([theirVersion(other, light), wait]);
+      if (!reply2?.ok) return { ...trial, at: null };
+      if (conflictCount(await trialMerge(placed.text, all.theirs.get(placed.at) ?? null, reply2.status === "deleted" ? null : reply2.text, driver))) return { ...trial, at: placed.at };
+    }
     const each = [all.ours, all.theirs].map((side) => side.get(placed.at) ?? side.get(path) ?? "");
-    return { conflicts: [], merged: placed.text, moved: { to: placed.at, sides: each } };
+    return { conflicts: [], merged: placed.text, moved: { to: placed.at, sides: each }, at: placed.at };
   };
   const conflictCount = (trial) => trial.whole ? 1 : trial.conflicts.length;
   const located = (path, conflicts) => {
@@ -6229,10 +6259,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? "theirs is a binary file" : theirs.error.includes("too large") ? "theirs is too large" : "");
       const shared2 = sharedSnapshot(path, peer);
       const text2 = textOf(mine);
-      const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${takenAt(path)[0]?.baseHash ?? ""}|${ownFork}|${sharedCommit(peer) ?? ""}|${mine.text !== null && theirs.status === "modified" ? "" : digest(JSON.stringify([own.lights, peer.lights]))}`;
+      const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${takenAt(path)[0]?.baseHash ?? ""}|${ownFork}|${sharedCommit(peer) ?? ""}|${mine.text !== null && theirs.status === "modified" ? "" : digest(JSON.stringify([own.lights, peer.lights, sharingOn(moving.get(key3) ?? "", Infinity).map((other) => other.light)]))}`;
       if (triedAt.get(key3) === state2) return;
-      const trial = await tryMerge(path, mine.text, theirs, peer, start);
-      triedAt.set(key3, state2);
+      const trial = await tryMerge(path, mine.text, theirs, peer, start, sleep2(CODE_TIMEOUT_MS));
+      if (trial.at === void 0) moving.delete(key3);
+      else moving.set(key3, trial.at ?? "");
+      if (trial.at !== null) triedAt.set(key3, state2);
       const report = {
         path,
         user: peer.user,
@@ -6261,7 +6293,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const note = noteTrial(report, before, { between, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, adopt: restructure || onTop ? said.has(peer.clientId) ? "again" : "first" : "no", after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
       if (note && (restructure || onTop && !report.whole && !isLockFile(path))) said.add(peer.clientId);
       if (count2 === 0) toldTrial.delete(key3);
-      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, between: between !== void 0 && (note !== void 0 || told?.between === true), whole: report.whole !== void 0, text: text2 });
+      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, between: between !== void 0 && (note !== void 0 || told?.between === true), text: text2 });
       if (note) {
         const prefix = `trial|${key3}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
@@ -6470,6 +6502,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
         found.unfit.push({ peer, path, whole: "deleted-there", count: 1, apart: true });
       })
     );
+    const stranded = [...peers.values()].filter((peer) => peer.online && peer.code && isApart(peer)).map(async (peer) => {
+      const all = await crossed(peer, deadline2) ? await together(peer, deadline2) : void 0;
+      for (const [path, to] of all?.moved ?? []) if (all?.conflicts.has(to) && all.ours.get(path) != null && !all.theirs.has(path) && canAdoptFrom(peer, path)) found.unfit.push({ peer, path, to, whole: "deleted-there", count: 1, apart: true });
+    });
     const files = [];
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
@@ -6537,7 +6573,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         })
       );
     }
-    await Promise.all([...checks, ...gone]);
+    await Promise.all([...checks, ...gone, ...stranded]);
     return found;
   };
   const mostlySame = (one, other) => Math.min(landedScore(null, one, other), landedScore(null, other, one)) >= LANDED;
@@ -6731,6 +6767,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const movedTo = (peer, path) => {
     const name = path.slice(path.lastIndexOf("/") + 1);
+    if (/^(index\.|__init__\.py$)/.test(name)) return null;
     const same = peer.lights.filter((light) => light.kind === "edit" && light.path !== path && light.path.slice(light.path.lastIndexOf("/") + 1) === name && (!existsSync4(join9(repo.root, light.path)) || takenAt(light.path).length > 0));
     return same.length === 1 ? same[0].path : null;
   };

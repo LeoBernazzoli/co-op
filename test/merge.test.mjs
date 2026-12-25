@@ -1,6 +1,6 @@
 // Unit tests for the trial merge and for the rules that speak about it.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
@@ -443,7 +443,7 @@ test('two whole branches: a change goes where git takes it, whichever side moved
     'old/one.ts': lines('p'),
     'old/two.ts': lines('q'),
   };
-  const world = await makeWorld(base, ['alice']);
+  const world = await makeWorld(base, ['alice', 'bob']);
   t.after(world.cleanup);
   const root = world.clones.alice;
   const start = (await git(root, 'rev-parse', 'HEAD')).trim();
@@ -488,13 +488,16 @@ test('two whole branches: a change goes where git takes it, whichever side moved
   const hooks = join(world.dir, 'hooks');
   mkdirSync(hooks);
   writeFileSync(join(hooks, 'reference-transaction'), `#!/bin/sh\necho hook >> '${ran}'\n`, { mode: 0o755 });
-  await git(root, 'config', 'merge.own.driver', `echo driver >> '${ran}'; false`);
+  await git(root, 'config', 'merge.o=wn.driver', `echo driver >> '${ran}'; false`);
   await git(root, 'config', 'merge.renames', 'true');
-  writeFileSync(join(root, '.gitattributes'), '*.ts merge=own\n');
+  const attributes = { '.gitattributes': '*.ts merge=o=wn\n' };
   process.env.GIT_CONFIG_COUNT = '1';
   process.env.GIT_CONFIG_KEY_0 = 'core.hooksPath';
   process.env.GIT_CONFIG_VALUE_0 = hooks;
-  const plain = await mergeBranches(root, side({ ...hers, 'src/more.ts': '' }), side(his)).finally(() => {
+  // git gives a driver its files in the current folder: not in hers, which cannot be written to here.
+  chmodSync(root, 0o555);
+  const plain = await mergeBranches(root, side({ ...hers, ...attributes }), side(his)).finally(() => {
+    chmodSync(root, 0o755);
     for (const name of ['COUNT', 'KEY_0', 'VALUE_0']) delete process.env[`GIT_CONFIG_${name}`];
   });
   assert.equal(plain.files.get('src/far.ts'), all.files.get('src/far.ts'));
@@ -506,4 +509,21 @@ test('two whole branches: a change goes where git takes it, whichever side moved
   assert.equal(await mergeBranches(root, side(hers), side(his, '0'.repeat(39) + '1')), undefined, 'a commit that git does not have');
   assert.equal(await git(root, 'count-objects', '-v'), before);
   assert.equal(await git(root, 'for-each-ref', '--format=%(refname)', 'refs/heads'), 'refs/heads/feat/alice\nrefs/heads/main\n');
+
+  // One that could not be made is made once it can: here, when the commit has been fetched.
+  await git(world.clones.bob, 'commit', '-q', '--allow-empty', '-m', 'later');
+  const later = (await git(world.clones.bob, 'rev-parse', 'HEAD')).trim();
+  assert.equal(await mergeBranches(root, side(hers), side(his, later)), undefined);
+  await git(root, 'fetch', '-q', world.clones.bob, 'HEAD');
+  assert.deepEqual([...(await mergeBranches(root, side(hers), side(his, later))).files], [...all.files]);
+
+  // A repository with the longer hashes.
+  const long = join(world.dir, 'sha256');
+  await git(world.dir, 'init', '-q', '--object-format=sha256', long);
+  writeFileSync(join(long, 'a.ts'), base['src/mine.ts']);
+  await git(long, 'add', '-A');
+  await git(long, '-c', 'user.name=a', '-c', 'user.email=a@example.invalid', 'commit', '-qm', 'start');
+  const first = (await git(long, 'rev-parse', 'HEAD')).trim();
+  const there = await mergeBranches(long, side({ 'a.ts': `${base['src/mine.ts']}// hers\n` }, first), side({ 'a.ts': null, 'lib/a.ts': base['src/mine.ts'] }, first));
+  assert.equal(there?.files.get('lib/a.ts'), `${base['src/mine.ts']}// hers\n`);
 });

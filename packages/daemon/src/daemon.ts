@@ -218,10 +218,12 @@ const OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 const isDetached = (branch: string): boolean => branch.startsWith('detached@');
 const duringRebase = (branch: string): string => `a rebase of ${branch} is under way: finish it (git rebase --continue) or give it up (git rebase --abort) first`;
 const duringMerge = (branch: string): string => `a merge into ${branch} is under way: finish it (git commit) or give it up (git merge --abort) first`;
-/** Everyone else in a team of five, on 50 files each. */
-const MAX_THEIR_VERSIONS = 200;
+/** Everyone else in a team of five, on MAX_TOGETHER files each, and some more. */
+const MAX_THEIR_VERSIONS = 500;
 /** How many files of a teammate's are asked for when git is asked what a merge makes of all that both changed (#297). */
 const MAX_TOGETHER = 100;
+/** Why a file is not sent, as long as it stays as it is. Their checkout's own words come in quotes. */
+const NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
 /** And this much text in all, which 200 files of `maxCodeBytes` never reach. */
 const MAX_THEIR_BYTES = 40 * 1024 * 1024;
 const MAX_FILE_STEPS = 40;
@@ -752,7 +754,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const askAgainTimers = new Map<string, NodeJS.Timeout>();
   const askingAgain = new Set<string>();
   /** How many conflicts the agents here were last told about, by `clientId|path`. `between`: they were told that these are not theirs. `text`: the file here that was tried. */
-  const toldTrial = new Map<string, { count: number; branch: string; between?: boolean; whole?: boolean; text?: string }>();
+  const toldTrial = new Map<string, { count: number; branch: string; between?: boolean; text?: string }>();
+  /** The trials that hang on what git takes for moved, and so on every file of both sides, by `clientId|path`: where the merge has the file. */
+  const moving = new Map<string, string>();
+  /** The last look at all that both changed, by teammate: every file of a hook asks for the same. `edit`: when it is not on disk. */
+  const looks = new WeakMap<Presence, { lights: Light[]; of: string; edit?: string; ours: Map<string, string | null>; all: Promise<{ all: Together; every: boolean } | undefined> }>();
   /** What a stop said an edit would lead to, by `clientId|path`: not repeated when that edit lands. `from` and `to`: the file here before and after it. */
   const forewarned = new Map<string, { count: number; at: number; from: string; to: string }>();
   /** Both sides' state at the last trial, by `clientId|path`: the same state is not tried twice. */
@@ -2441,7 +2447,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const key = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key);
     // A refusal holds for a while only: `git add` ends a merge conflict and leaves the file, and its light, as they were.
-    if (kept?.touchedAt === light.touchedAt && (kept.reply.ok || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
+    if (kept?.touchedAt === light.touchedAt && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     // The edit that follows a read joins the request the read started, instead of asking again.
     const flight = `${key}|${light.touchedAt}`;
     const asked = fetching.get(flight);
@@ -2463,6 +2469,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       keep(answer);
       missed.get(peer.clientId)?.delete(light.path);
       void tryMissed(peer.clientId, light.path);
+      queueMoved();
     };
     const asking = askCode(peer, light.path, '', 'text', true, late).then((answer) => {
       fetching.delete(flight);
@@ -2562,11 +2569,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const toLf = <T extends string | null>(text: T): T => (text?.replace(/\r\n/g, '\n') ?? null) as T;
   const sameText = (base: string | null, theirs: CodeReply): boolean => toLf(base) === (theirs.status === 'deleted' ? null : toLf(theirs.text));
 
-  /** A file that one side deleted may be one it moved: whether it is shows once the new one is there, and that one has another name. Not one taken by either, see `tryMerge`. */
+  /** A file that one side deleted may be one it moved: whether it is, and still merges, shows in the new one, which has another name. Not one taken by either, see `tryMerge`. */
   const queueMoved = (): void => {
-    for (const [key, told] of toldTrial) {
+    for (const key of moving.keys()) {
       const [path, peer] = [key.slice(key.indexOf('|') + 1), peers.get(key.slice(0, key.indexOf('|')))];
-      if (told.whole && peer && sharedSnapshot(path, peer) === undefined) queueTrial(path);
+      if (peer && sharedSnapshot(path, peer) === undefined) queueTrial(path);
     }
   };
 
@@ -2666,33 +2673,44 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /**
    * What git makes of everything that this checkout, with `edit` in it, and `peer` changed (#297). Asked where one side deleted a file,
-   * which git may take for one it moved. Undefined when that is not known by the `deadline`, or not every file can be asked for: with `some`,
-   * those of the name of the one in `edit` are enough.
+   * which git may take for one it moved. Undefined when that is not known by the `deadline`, or not every file can be had: with `some`,
+   * those of the name of the one in `edit` are enough, and one that is not given and that this checkout has too is left out.
    */
   const together = (peer: Presence, deadline: Promise<void>, edit?: { path: string; text: string | null }, some = false): Promise<Together | undefined> => {
     const [mine, all] = [own.lights, peer.lights].map((lights) => lights.filter((light) => light.kind === 'edit' && !secretFile(light.path))) as [Light[], Light[]];
     const named = (light: Light): number => Number(basename(light.path) === basename(edit?.path ?? ''));
     // shortcut: of more than MAX_TOGETHER files, those of the same name first: past these, one moved and renamed is stopped and held for once, and no lost import is told.
     const lights = all.length > MAX_TOGETHER ? all.sort((a, b) => named(b) - named(a)).slice(0, MAX_TOGETHER) : all;
-    const look = async () => {
-      // A list as long as it can be has lost some.
-      if (!some && (lights !== all || own.lights.length >= LIMITS.maxLights)) return undefined;
+    // A list as long as it can be has lost some.
+    if (!some && (lights !== all || own.lights.length >= LIMITS.maxLights)) return Promise.resolve(undefined);
+    const look = async (ours: Map<string, string | null>) => {
       const [start, replies] = await Promise.all([freshCommits(), Promise.all(lights.map((light) => theirVersion(peer, light)))]);
-      // A file that is never sent is no news to git. Any other without an answer may be the very one that was moved.
-      if (!start || replies.some((reply) => !reply.ok && !/a binary file|not a regular file|too large/.test(reply.error))) return undefined;
-      const ours = new Map(mine.flatMap(({ path }) => {
-        const here = readOwn(path);
-        return 'error' in here ? [] : [[path, here.text] as const];
-      }));
-      if (edit) ours.set(edit.path, edit.text);
+      // A file that is never sent is no news to git. Any other without an answer may be the very one that was moved, unless it is here.
+      const missing = lights.filter((_, i) => !replies[i]?.ok && !NEVER_SENT.test(replies[i]?.error ?? ''));
+      if (!start || missing.some(({ path }) => !existsSync(join(repo.root, path)))) return undefined;
       const theirs = new Map(replies.flatMap((reply, i) => (reply.ok ? [[lights[i]?.path ?? '', reply.status === 'deleted' ? null : reply.text] as const] : [])));
       const base = replies.find((reply) => reply.ok)?.base;
       const shared = sharedCommit(peer) ?? [];
       // Their main may have a commit that this checkout has not fetched: its own is then the best guess.
       const from = base && base !== start && (await commonBase(repo.root, start, base)) ? base : start;
-      return mergeBranches(repo.root, { parents: [start].concat(shared), files: ours }, { parents: [from].concat(shared), files: theirs });
+      const merged = await mergeBranches(repo.root, { parents: [start].concat(shared), files: ours }, { parents: [from].concat(shared), files: theirs });
+      return merged && { all: merged, every: !missing.length };
     };
-    return Promise.race([look(), deadline.then(() => undefined)]).catch((error) => {
+    const of = lights === all ? '' : basename(edit?.path ?? '');
+    let kept = looks.get(peer);
+    if (kept?.lights !== own.lights || kept.of !== of || (kept.edit ?? edit?.path) !== edit?.path || (edit && kept.ours.get(edit.path) !== edit.text)) {
+      const ours = new Map(mine.flatMap(({ path }) => {
+        const here = readOwn(path);
+        return 'error' in here ? [] : [[path, here.text] as const];
+      }));
+      const isNew = edit && ours.get(edit.path) !== edit.text;
+      if (edit) ours.set(edit.path, edit.text);
+      const next = { lights: own.lights, of, ...(isNew ? { edit: edit.path } : {}), ours, all: look(ours) };
+      looks.set(peer, (kept = next));
+      const drop = () => looks.get(peer) === next && looks.delete(peer);
+      next.all.then((found) => found?.every || drop(), drop);
+    }
+    return Promise.race([kept.all.then((found) => (some || found?.every ? found?.all : undefined)), deadline.then(() => undefined)]).catch((error) => {
       log(`could not merge this branch with ${peer.user}'s: ${String(error)}`);
       return undefined;
     });
@@ -2711,12 +2729,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const trial = await trialMerge(mine, sides.base, sides.theirs, driver);
     // One that both have and the base has not may be the same file moved by both. Of one taken by either, `coop restack` looks for its name.
     if (!(trial.whole || (sides.base === null && trial.conflicts.length)) || sharedSnapshot(path, peer) !== undefined) return trial;
-    const all = await together(peer, deadline ?? sleep(TRIAL_WAIT_MS / 2), { path, text: mine }, true);
+    const wait = deadline ?? sleep(TRIAL_WAIT_MS / 2);
+    const all = await together(peer, wait, { path, text: mine }, true);
     const placed = all && inMerge(all, path);
-    if (!placed) return trial;
+    if (!placed || sharedSnapshot(placed.at, peer) !== undefined) return { ...trial, at: all ? (placed?.at ?? path) : null };
+    // Who built on the move and changed the file there has no change to it here on their board: no other trial sees them.
+    for (const { peer: other, light } of mine === null ? [] : sharingOn(placed.at)) {
+      if (other.lights.some((one) => one.kind === 'edit' && one.path === path)) continue;
+      const reply = await Promise.race([theirVersion(other, light), wait]);
+      if (!reply?.ok) return { ...trial, at: null };
+      if (conflictCount(await trialMerge(placed.text, all.theirs.get(placed.at) ?? null, reply.status === 'deleted' ? null : reply.text, driver))) return { ...trial, at: placed.at };
+    }
     // Each side as it has the file, there or here.
     const each = [all.ours, all.theirs].map((side) => side.get(placed.at) ?? side.get(path) ?? '');
-    return { conflicts: [], merged: placed.text, moved: { to: placed.at, sides: each } };
+    return { conflicts: [], merged: placed.text, moved: { to: placed.at, sides: each }, at: placed.at };
   };
 
   const conflictCount = (trial: Trial): number => (trial.whole ? 1 : trial.conflicts.length);
@@ -2754,10 +2780,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? 'theirs is a binary file' : theirs.error.includes('too large') ? 'theirs is too large' : '');
       const shared = sharedSnapshot(path, peer);
       const text = textOf(mine);
-      const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${takenAt(path)[0]?.baseHash ?? ''}|${ownFork}|${sharedCommit(peer) ?? ''}|${mine.text !== null && theirs.status === 'modified' ? '' : digest(JSON.stringify([own.lights, peer.lights]))}`;
+      const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${takenAt(path)[0]?.baseHash ?? ''}|${ownFork}|${sharedCommit(peer) ?? ''}|${mine.text !== null && theirs.status === 'modified' ? '' : digest(JSON.stringify([own.lights, peer.lights, sharingOn(moving.get(key) ?? '', Infinity).map((other) => other.light)]))}`;
       if (triedAt.get(key) === state) return;
-      const trial = await tryMerge(path, mine.text, theirs, peer, start);
-      triedAt.set(key, state);
+      const trial = await tryMerge(path, mine.text, theirs, peer, start, sleep(CODE_TIMEOUT_MS));
+      if (trial.at === undefined) moving.delete(key);
+      else moving.set(key, trial.at ?? '');
+      // Tried again at the next look when that was not known in time.
+      if (trial.at !== null) triedAt.set(key, state);
       const report: TrialReport = {
         path,
         user: peer.user,
@@ -2793,7 +2822,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const note = noteTrial(report, before, { between, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
       if (note && (restructure || (onTop && !report.whole && !isLockFile(path)))) said.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
-      else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, between: between !== undefined && (note !== undefined || told?.between === true), whole: report.whole !== undefined, text });
+      else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, between: between !== undefined && (note !== undefined || told?.between === true), text });
       if (note) {
         // Only the latest word about a file and a teammate is worth an agent's attention.
         const prefix = `trial|${key}|`;
@@ -3062,6 +3091,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         found.unfit.push({ peer, path, whole: 'deleted-there', count: 1, apart: true });
       }),
     );
+    // A file added here to a folder that they renamed: git stops, and leaves it to a person to say where it goes.
+    const stranded = [...peers.values()].filter((peer) => peer.online && peer.code && isApart(peer)).map(async (peer) => {
+      const all = (await crossed(peer, deadline)) ? await together(peer, deadline) : undefined;
+      for (const [path, to] of all?.moved ?? []) if (all?.conflicts.has(to) && all.ours.get(path) != null && !all.theirs.has(path) && canAdoptFrom(peer, path)) found.unfit.push({ peer, path, to, whole: 'deleted-there', count: 1, apart: true });
+    });
     // Only so many files are read: those of the branch this one is built on first, and of each side those that matter, then those that may.
     const files: { peer: Presence; light: Light; apart: boolean; rank: number }[] = [];
     for (const peer of peers.values()) {
@@ -3133,7 +3167,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }),
       );
     }
-    await Promise.all([...checks, ...gone]);
+    await Promise.all([...checks, ...gone, ...stranded]);
     return found;
   };
 
@@ -3374,6 +3408,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    */
   const movedTo = (peer: Presence, path: string): string | null => {
     const name = path.slice(path.lastIndexOf('/') + 1);
+    // Every folder may have one.
+    if (/^(index\.|__init__\.py$)/.test(name)) return null;
     const same = peer.lights.filter((light) => light.kind === 'edit' && light.path !== path && light.path.slice(light.path.lastIndexOf('/') + 1) === name && (!existsSync(join(repo.root, light.path)) || takenAt(light.path).length > 0));
     return same.length === 1 ? (same[0] as Light).path : null;
   };
