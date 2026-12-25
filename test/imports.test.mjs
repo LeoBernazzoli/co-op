@@ -1035,7 +1035,7 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
     'src/carried.ts': 'export const first = 1;\nexport const second = 2;\nexport const third = 3;\n' + spaced,
     'tools/plug/one.py': py,
     ...all(['app/__init__.py', 'tools/__init__.py', 'tools/plug/__init__.py', 'backend/shop/__init__.py', 'backend/orders/__init__.py'], ''),
-    ...all(['app/lib.py', 'app/pack.py', 'app/built.py', 'app/inlined.py', 'tools/lib.py', 'backend/shop/lib.py'], py),
+    ...all(['app/lib.py', 'app/pack.py', 'app/built.py', 'app/inlined.py', 'tools/lib.py', 'backend/shop/lib.py', 'utils/__init__.py', 'utils/date_utils.py'], py),
   };
   const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
   const his = {
@@ -1056,8 +1056,9 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
     'app/core/lib.py': py,
     'tools/core/lib.py': py,
     'libs/shop/lib.py': py,
+    ...all(['libs/utils/__init__.py', 'libs/utils/date_utils.py'], py),
     ...all(['src/lib.ts', 'src/folder.ts', 'src/phone.ts', 'src/jsx.ts', 'src/data.js', 'src/both.ts', 'src/hers.ts', 'src/carried.ts', 'src/kept.ts'], null),
-    ...all(['app/lib.py', 'app/pack.py', 'app/built.py', 'app/inlined.py', 'tools/lib.py', 'tools/plug/__init__.py', 'backend/shop/lib.py'], null),
+    ...all(['app/lib.py', 'app/pack.py', 'app/built.py', 'app/inlined.py', 'tools/lib.py', 'tools/plug/__init__.py', 'backend/shop/lib.py', 'utils/__init__.py', 'utils/date_utils.py'], null),
   };
   // A file of her own stands in for one of his.
   await put(alice, { 'src/hers/index.ts': ts });
@@ -1074,6 +1075,7 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
     'app/tried.py': 'try:\n    from .lib import kind_label\nexcept ImportError:\n    kind_label = str\n',
     'app/instead.py': 'try:\n    from fast import kind_label\nexcept ImportError:\n    from .lib import kind_label\n',
     'backend/orders/a.py': 'from shop.lib import kind_label\n\nprint(kind_label(1))\n',
+    'jobs/a.py': 'from utils import date_utils\n\nprint(date_utils.kind_label(1))\n',
   };
   for (const [file, text] of Object.entries(quiet)) assert.doesNotMatch(await propose(file, text), /no longer has/, file);
   // git carries it to src/core, where the path is right.
@@ -1101,7 +1103,7 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
   assert.doesNotMatch(held.reason, /fine|hers/);
 
   // Where a package's name leads may be set anew.
-  for (const [settings, file] of [['config/base.json', 'src/alias.js'], ['pyproject.toml', 'app/absolute.py']]) {
+  for (const [settings, file] of [['config/base.json', 'src/alias.js'], ['tsconfig/web.json', 'src/alias.js'], ['pyproject.toml', 'app/absolute.py']]) {
     await put(bob, { [settings]: '{}\n' });
     await sees(alice, { [settings]: '' });
     assert.doesNotMatch(await again(`${settings} for ${file}`, file, loud[file]), new RegExp(`${file} uses`), file);
