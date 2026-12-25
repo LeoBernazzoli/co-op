@@ -122,25 +122,29 @@ test('five people on one file: the edit is tried against all four others, and me
 });
 
 test('a command about more files than fit says so, and merge-check tries them all', async (t) => {
-  const names = Array.from({ length: 45 }, (_, i) => `f${String(i).padStart(2, '0')}.ts`);
-  const files = Object.fromEntries(names.map((path) => [path, 'one()\ntwo()\nthree()\nfour()\n']));
+  const many = Array.from({ length: LIMITS.maxAdopted + 1 }, (_, i) => `f${String(i).padStart(2, '0')}.ts`);
+  const names = many.slice(0, 45);
+  const files = Object.fromEntries(many.map((path) => [path, 'one()\ntwo()\nthree()\nfour()\n']));
   const { alice, teammate } = await setup(t, files);
-  await teammate('bob', Object.fromEntries(names.map((path) => [path, files[path].replace('four()', 'theirs()')])));
+  const changed = (paths) => Object.fromEntries(paths.map((path) => [path, files[path].replace('four()', 'theirs()')]));
+  await teammate('bob', changed(names));
+  await teammate('carol', changed(many));
 
-  const all = await alice.coop('adopt', '--all', '--from', 'bob');
+  const all = await alice.coop('adopt', '--all', '--from', 'carol');
   assert.equal(all.code, 1);
-  assert.match(all.stderr, /bob changed more than 40 files: take the ones you need by name, up to 40 at a time.*coop adopt <file>\.\.\. --from bob /);
-  const named = await alice.coop('adopt', ...names, '--from', 'bob');
+  assert.match(all.stderr, /carol changed more than 200 files: take the ones you need by name, up to 200 at a time.*coop adopt <file>\.\.\. --from carol /);
+  const named = await alice.coop('adopt', ...many, '--from', 'carol');
   assert.equal(named.code, 1);
-  assert.match(named.stderr, /that is more than 40 files: name fewer/);
+  assert.match(named.stderr, /that is more than 200 files: name fewer/);
   assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
-  assert.equal((await alice.coop('adopt', ...names.slice(0, 40), '--from', 'bob')).code, 0);
-  assert.equal((await alice.coop('adopt', ...names.slice(40), '--from', 'bob')).code, 0);
+  // More than the 40 it took at a time up to 1.5.0 (#311).
+  const taken = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(taken.code, 0, taken.stderr);
   assert.match((await alice.coop('adopt', '--drop', ...names)).stdout, /f00\.ts.*f44\.ts: no longer/);
 
   for (const path of names) writeFileSync(join(alice.clone, path), files[path].replace('one()', 'mine()'));
   writeFileSync(join(alice.clone, 'f44.ts'), files['f44.ts'].replace('four()', 'mine()'));
-  const { stdout } = await alice.coop('merge-check');
+  const { stdout } = await alice.coop('merge-check', '--from', 'bob');
   assert.match(stdout, /^f44\.ts with bob's unmerged version: 1 conflict$/m);
   assert.equal(stdout.match(/merges cleanly$/gm).length, 40);
   assert.match(stdout, /^and 4 more merge cleanly$/m);

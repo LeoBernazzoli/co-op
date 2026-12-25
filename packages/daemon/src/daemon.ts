@@ -918,8 +918,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** What the others are told of whose unmerged work this branch is built on. */
   const ownBuiltOn = (): BuiltOn | undefined => {
     const taken = stack.told(own.branch);
+    const changed = new Set(own.lights.map((light) => light.path));
     const [first, ...also] = [...new Set(taken.map((item) => item.from))].map((from) => {
-      const files = taken.filter((item) => item.from === from);
+      // Those changed here first: a relay or a teammate up to 1.5.0 reads no more than 40, and only of these does it try a merge.
+      const files = taken.filter((item) => item.from === from).sort((a, b) => Number(changed.has(b.path)) - Number(changed.has(a.path)));
       const newest = [...files].sort((a, b) => b.at - a.at)[0];
       // Changes made on main itself: their owner has yet to make the branch that will be merged.
       const branch = ownMain?.endsWith(`/${newest?.branch}`) ? '' : (newest?.branch ?? '');
@@ -1985,7 +1987,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const hits = hitsOf(path, now);
     await noteLanded([path], deadline, (id) => builtOn.add(id));
     const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
-    const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path)).map((hit) => hit.peer.clientId));
+    // In conflict already, and not changed here: main did that, and `coop adopt` leaves such a file out.
+    const unchanged = !own.lights.some((light) => light.kind === 'edit' && light.path === path);
+    const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path) && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
     const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
     if (decision.deny) {
       // What the stop just said is not said again when the edit goes through as it is.
@@ -2065,9 +2069,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             return [];
           }),
         ]);
-        const onTop = holdAbove(s, above.hits, above.unfit);
+        // One not changed here conflicts with main: theirs to solve, when they merge it.
+        const unfit = above.unfit.filter(({ path }) => own.lights.some((light) => light.kind === 'edit' && light.path === path));
+        const onTop = holdAbove(s, above.hits, unfit);
         // What the hold says in full is not said again as "tell your user".
-        if (onTop) notices = notices.filter((n) => !above.unfit.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
+        if (onTop) notices = notices.filter((n) => !unfit.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
         // Names a teammate removed and this checkout can build on: held for, new or not (#69), once per teammate. The rest, and what they removed since: only when new.
         const told = [holdImports(s, broken), onTop].filter(Boolean).join('\n');
         const stale = [told, holdAdded(s, above.added, told)].filter(Boolean).join('\n');
@@ -3647,7 +3653,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!common) return fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who);
 
       const writes: (AdoptResult['files'][number] & { original: string | null; text: string | null; remove?: boolean; snapshot: string; onFork: string; under: string[]; beside?: boolean })[] = [];
-      const conflicts: AdoptResult['conflicts'] = [];
+      let conflicts: AdoptResult['conflicts'] = [];
       // In this repository once they have pushed it and a fetch brought it. Without it, one that was handed in can be missing too.
       const theirNewest = peers.get(peer.clientId)?.commits?.[0];
       const newest = theirNewest ? await resolveCommit(repo.root, theirNewest) : null;
@@ -3755,6 +3761,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
       }
       if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who, skipped });
+      // As above: left out when it was not named (#311). It waits for them to merge main, and the others do not have to.
+      const late = conflicts.filter((conflict) => conflict.upstream && !paths.includes(conflict.path));
+      if (writes.length || late.length < conflicts.length) {
+        for (const { path, unfetched } of late) {
+          skipped.push({ path, why: `does not fit main yet: ${unfetched ? `${await fetchMain(repo.root)} and run this again, or ` : ''}${peer.user} has to merge main first, and until then the build here may fail for lack of it` });
+        }
+        conflicts = conflicts.filter((conflict) => !late.includes(conflict));
+      }
       if (conflicts.length > 0) {
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(', ')} does not merge cleanly with ${peer.user}'s`, { ...who, conflicts, skipped });
       }
@@ -3791,7 +3805,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       lastPublished = '';
       await rescan();
       const taken = new Set(stack.adopted(branch).map((item) => item.path));
-      const related = [...new Set(writes.flatMap((write) => siblingsOf(write.path, theirs)))].filter((path) => !taken.has(path) && !unsafeToWrite(path)).slice(0, 8);
+      const related = [...new Set(writes.flatMap((write) => siblingsOf(write.path, theirs)))].filter((path) => !taken.has(path) && !unsafeToWrite(path) && !skipped.some((item) => item.path === path)).slice(0, 8);
       return {
         ok: true,
         ...who,
@@ -3812,7 +3826,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const lackingIn = async (peer: Presence, taken: string[], left: string[]): Promise<AdoptResult['lacking']> => {
     const graph = code;
     const lacking: AdoptResult['lacking'] = [];
-    const sources = new Set(left.filter((path) => graph?.isSupported(path) && takenElsewhere(peer, path)).slice(0, MAX_STOP_TRIALS));
+    const sources = new Set(left.filter((path) => graph?.isSupported(path)).slice(0, MAX_STOP_TRIALS));
     if (!graph || !sources.size) return lacking;
     for (const path of taken) {
       const file = readOwn(path);

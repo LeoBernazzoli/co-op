@@ -109,7 +109,7 @@ interface BranchStack {
 /** How many versions of one file given to one teammate are remembered. */
 const MAX_SERVED_VERSIONS = 16;
 const MAX_REPLACED = 16;
-const MAX_SERVED = 400;
+const MAX_SERVED = 10 * LIMITS.maxAdopted;
 /** How many times that main came in can be taken back. */
 const MAX_PAST = 8;
 const SERVED_TTL_MS = 60 * 24 * 3_600_000;
