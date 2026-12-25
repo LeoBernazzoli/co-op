@@ -1832,7 +1832,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const id of new Set([...counted].map((n) => n.id.split('|')[1] ?? ''))) {
       const theirs = [...counted].filter((n) => n.id.split('|')[1] === id);
       lines.push(noteMoreFiles(fromName(peers.get(id) ?? { user: 'a teammate' }), {
-        conflicts: theirs.filter((n) => n.id.startsWith('trial|') && n.hold).length,
+        conflicts: theirs.flatMap((n) => trialKey(n)?.slice(id.length + 1) ?? []),
         merged: theirs.filter((n) => n.id.startsWith('trial|') && !n.hold).length,
         untried: theirs.filter((n) => n.id.startsWith('untried|')).length,
         taken: theirs.filter((n) => n.id.startsWith('taken|')).reduce((sum, n) => sum + (n.files ?? 1), 0),
@@ -2003,7 +2003,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         decision.note,
         noteClashes(s, [...sharingOn(path).flatMap(({ peer }) => clashIn(path, path, peer, forecasts.get(peer.clientId)?.twice ?? [])), ...clashes]),
         noteImports(s, broken),
-        noteNear(s, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
+        noteNear(s, path, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
         noteDecisions(s, await decisionHits(s, path, targets, true), now),
       ],
       overlapWith: decision.overlapWith,

@@ -208,12 +208,12 @@ test('a related change is one line, once per changed declaration', () => {
     { peer: alice, light: { ...alice.lights[0], path: 'src/App.tsx' }, mine: 'Toolbar', theirs: 'App', relation: 'usedBy' },
   ];
   const s = newSessionState();
-  const note = noteNear(s, near, NOW);
+  const note = noteNear(s, 'src/shared.ts', near, NOW);
   assert.match(note, /`Toolbar`, which you are editing, uses `Button` in src\/Button\.tsx, which alice \(branch feat\/export, edited 1 min ago\) is changing/);
   assert.match(note, /`Toolbar`, which you are editing, is used by `App` in src\/App\.tsx/);
   assert.equal(note.split('\n').length, 2);
-  assert.equal(noteNear(s, near, NOW), undefined);
-  assert.equal(noteNear(newSessionState(), [], NOW), undefined);
+  assert.equal(noteNear(s, 'src/shared.ts', near, NOW), undefined);
+  assert.equal(noteNear(newSessionState(), 'src/shared.ts', [], NOW), undefined);
 });
 
 test('many callers a teammate is changing are one line, once; of more than three files the rest is pointed to (#218)', () => {
@@ -221,17 +221,17 @@ test('many callers a teammate is changing are one line, once; of more than three
   const near = (path, theirs, relation = 'usedBy') => ({ peer: alice, light: { ...alice.lights[0], path }, mine: 'makeLoan', theirs, relation });
   const s = newSessionState();
   const callers = Array.from({ length: 15 }, (_, i) => near('tests/loans.ts', `test${i}`));
-  const note = noteNear(s, callers, NOW);
+  const note = noteNear(s, 'src/shared.ts', callers, NOW);
   assert.equal(note.split('\n').length, 1);
   assert.match(note, /is used by `test0`, `test1`, .*`test7` and 7 more in tests\/loans\.ts, which alice .* is changing\. Their copy will not have your change: keep how `makeLoan` is used compatible/);
-  assert.equal(noteNear(s, callers, NOW), undefined, 'and nothing at the next edits');
-  assert.match(noteNear(s, [near('src/a.ts', 'one', 'uses'), near('src/a.ts', 'two', 'uses')], NOW), /uses `one`, `two` in src\/a\.ts, .* Your copy has them as they were before their change\.$/);
+  assert.equal(noteNear(s, 'src/shared.ts', callers, NOW), undefined, 'and nothing at the next edits');
+  assert.match(noteNear(s, 'src/shared.ts', [near('src/a.ts', 'one', 'uses'), near('src/a.ts', 'two', 'uses')], NOW), /uses `one`, `two` in src\/a\.ts, .* Your copy has them as they were before their change\.$/);
 
   const files = ['b', 'c', 'd', 'e', 'f'].map((name) => near(`src/${name}.ts`, 'run'));
-  const first = noteNear(s, files, NOW).split('\n');
+  const first = noteNear(s, 'src/shared.ts', files, NOW).split('\n');
   assert.equal(first.length, 4);
-  assert.equal(first[3], 'coop: more related changes exist; see them with: coop graph src/e.ts');
-  assert.match(noteNear(s, files, NOW), /src\/e\.ts.*\n.*src\/f\.ts/, 'what was left out comes at the next edit');
+  assert.equal(first[3], 'coop: more related changes exist; see them with: coop graph src/shared.ts');
+  assert.match(noteNear(s, 'src/shared.ts', files, NOW), /src\/e\.ts.*\n.*src\/f\.ts/, 'what was left out comes at the next edit');
 });
 
 test('symbols survive the wire, clamped like every other text from a peer', () => {

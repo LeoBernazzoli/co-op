@@ -58,7 +58,7 @@ Each message takes little of its context, the text its model reads: one line, or
 | It reads a file with someone's unmerged work | one line: "What you are reading may not include their work" |
 | It edits a declaration that someone online edited in the last 15 minutes | the edit is stopped once |
 | It edits code that uses, or is used by, declarations someone is changing | one line for all of those in one file, once |
-| It edits another declaration of a file someone is changing, or a file with older unmerged work or that of someone offline, or one that someone plans to change | one line, once |
+| It edits another declaration of a file someone is changing, or a file with older unmerged work or that of someone offline, or one that someone plans to change | one line, once; after a read that named them, only what a trial merge says of the edit |
 | Its file stops merging with the version of a teammate who shares code, by its change or theirs | one line: how many conflicts and in which declarations; one more when it merges again |
 | It writes or edits code that needs a name which a teammate who shares code has removed | which names, and the way out |
 | It reads or edits a file with a [decision](#decisions), or edits code one step away from it in the graph | the decision, with who recorded it and when, once per session |
@@ -70,6 +70,8 @@ That is enough to start with. The rarer cases follow.
 #### When a session starts
 
 The block names up to three teammates, each with the branch, up to four changed files and their task in their words. It is given as information from their side.
+
+First come those who changed a file that this branch changed too and with whom no [trial merge](#when-an-edit-is-stopped) can be made. Then come the others who share a file with it, then who is online.
 
 - **When it comes:** at the first prompt. If the session started that very moment and the board had not arrived, at the first tool call.
 - **Its own branch changes one of those files too**, and the teammate is offline or does not share code. No [trial merge](#when-an-edit-is-stopped) can be made then. The block says so, for the agent to repeat in its final answer.
@@ -1274,7 +1276,7 @@ A stop is still never a lock: the same edit sent again goes through and she is t
 co-op tries the merge again after every change, on either side, made by any means. An agent is told when its file stops merging with hers and where, when it conflicts in more places, and when it merges again.
 
 - **To look for yourself**, run `coop merge-check` at any time. It shows both sides of each conflict.
-- **Many files stop merging, or merge again, at once**, for example after two formatters ran over the repository. The agent is told of a few one by one, and of the others how many there are, by teammate.
+- **Many files stop merging, or merge again, at once**, for example after two formatters ran over the repository. The agent is told of a few one by one, and of the others how many there are, by teammate, with their names when no more than three stop merging.
 
 #### The trial at the end of a turn
 

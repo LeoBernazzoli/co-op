@@ -227,6 +227,22 @@ test('reading warns once, and does not spend the stop that an edit would get', (
   assert.equal(noteRead(session, 'a.ts', hits, NOW).note, undefined);
 });
 
+test('an edit after a read says what the read did not', () => {
+  const alice = (symbols, more) => hitsOn('a.ts', [peer({ code: true, ...more }, { symbols })], NOW);
+  const after = (read, edited, targets, forecasts = new Map()) => {
+    const session = newSessionState();
+    noteRead(session, 'a.ts', read, NOW);
+    return gateEdit(session, 'a.ts', edited, NOW, targets, { forecasts, editKey: 'k' });
+  };
+  const merges = new Map([['client-alice', { before: 0, after: 0, theirs: [] }]]);
+  assert.equal(after(alice(['a']), alice(['a']), ['b'], merges).note, 'coop: about a.ts: alice. A trial merge says this edit, as written, merges with their version.');
+  assert.match(after(alice(['a']), alice(['a', 'c']), ['b'], merges).note, /alice \(branch .*changing: `a`, `c`/, 'she has gone on since');
+  // Nothing can be tried with one who shares no code: only the stop is left to say.
+  const unshared = alice(['a'], { code: false });
+  assert.equal(after(unshared, unshared, ['b']).note, undefined);
+  assert.match(after(unshared, unshared, ['a']).deny, /alice/);
+});
+
 test('nothing to say means nothing said', () => {
   const session = newSessionState();
   assert.deepEqual(gateEdit(session, 'a.ts', [], NOW), { note: undefined, overlapWith: [] });
@@ -409,6 +425,13 @@ test('the team note names who is there once, capped and attributed, and its task
   assert.match(note, /- and 1 more: coop who\n/);
   assert.doesNotMatch(note, /old/, 'online teammates come first, and the fourth is only counted');
   assert.equal(note.split('\n').length, 6);
+
+  // Whom this branch may conflict with comes before all others: first those with whom no merge can be tried.
+  const on = (user, path, more) => peer({ clientId: `c-${user}`, user, what: '', code: true, ...more }, { path });
+  const crowd = [on('ada', 'x.ts'), on('ben', 'x.ts'), on('cleo', 'x.ts'), on('dora', 'mine.ts'), on('eve', 'mine.ts', { code: false }), on('zoe', 'mine.ts', { online: false })];
+  const lines = noteTeam(newSessionState(), crowd, (light) => light.path === 'mine.ts').split('\n');
+  assert.deepEqual(lines.slice(1, 5).map((line) => /^- (and 3 more|\w+)/.exec(line)[1]), ['eve', 'zoe', 'dora', 'and 3 more']);
+  assert.match(lines[2], /your branch changes mine\.ts too, and coop cannot try now whether the two merge/);
 
   // The task it named is not said again by the heads-up at a read of their file.
   const read = noteRead(session, 'a.ts', hitsOn('a.ts', [team[1]], NOW), NOW).note;
