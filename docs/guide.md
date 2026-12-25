@@ -1251,7 +1251,7 @@ Source code (`.ts`, `.py`, `.go`, `.html`, `.css`, `.tf` and so on) is held back
 - `coop show src/Toolbar.tsx#Toolbar` prints one declaration;
 - `--diff` prints what she changed.
 
-The text is printed as her code, as data. The notes that tell an agent someone is on a file carry the command.
+The text is printed as her code, as data. The notes that tell an agent someone is on a file carry the command, except for a file [whose name says it holds secrets](#files-whose-name-says-they-hold-secrets).
 
 **When alice works in two checkouts at once**, the notes name the one they mean: `--from alice:feat/export`. `coop adopt` and `coop merge-check` take that form too. If both changed what is asked for, `coop show` and `coop adopt` refuse `--from alice` alone, with the forms to choose from. `coop merge-check` tries both.
 
@@ -1291,6 +1291,7 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 
 - **It is a textual merge**, the one git does. Two changes can merge and still break each other. co-op catches only [some of these cases](#a-merge-that-is-clean-and-does-not-build). Examples are a name that one side removed or renamed, a parameter or a prop that is now required, and the same name added twice.
 - **It is between working trees**, including what is not committed yet. If her branch left `main` at a commit your clone has not fetched, your own base is used. It may then report a conflict that a fetch would dissolve.
+- **Your branches share commits that are not on `main` yet.** Both checkouts and the relay need 1.4.1 or later. With an older one the trial starts from `main`, and may report a conflict that git does not have.
 - **With git older than 2.44** a trial cannot line up two versions exactly as `git merge` does. Where both sides moved or rewrote whole functions, it may miss a conflict.
 - **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. A merge driver of your own is not run: the file is tried as text.
 
@@ -1354,7 +1355,7 @@ co-op remembers the exact text it took. From then on:
 - **An edit inside his lines is no longer stopped**, unless it collides with what he wrote since.
 - **Your own change can still be reviewed alone.** `git diff` shows his work and yours together. `coop diff` shows what your branch changes without his (`--stat` for the summary). It also lists your new files that git does not track yet.
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. Your agent is told to say in its final answer that the branch now depends on his.
-- **His agent is told, once,** that his branch is merged before yours. It is told too that this says nothing about other teammates. A stop about somebody else still counts, and he can still build on another branch.
+- **His agent is told, once,** that his branch is merged before yours, and once more if co-op's background process started again since. It is told too that this says nothing about other teammates. A stop about somebody else still counts, and he can still build on another branch.
 - **When his version moves**, your agent is told whether it still merges, several files in one line. `coop adopt` again takes the new version, merged with what you changed since. Nothing is said of a version you have taken by then, or of his work once it is on `main` and in your branch.
 - **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back.
 - **When you rename your branch** (`git branch -m`) or start a new one from it (`git checkout -b`), the dependency goes along. During a rebase the branch stays built on his work.
@@ -1733,6 +1734,7 @@ With `--json` it is `mergeOrder`. In that line:
 
 - **`bob (if not merged yet)`** means that the board no longer shows the work the others took from bob. His branch is on `main`, or he is on another branch, has renamed that one, or has left the board. The name stays until those built on it have restacked.
 - **`bob:feat/search`** is how a person with several branches is named.
+- **`you`** is your own branch, when the relay is an older one that does not say what name the others see.
 - **A ring**, where each branch waits for the next, is [refused](#when-a-second-or-third-branch-is-refused). Should the board show one all the same, the line names who is in it, for them to agree who goes first.
 - **Not in it**: branches that only overlap. The line is made of what the board says is built on what. While the checkout is not connected, it says nothing.
 

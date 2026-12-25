@@ -1162,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+95f37abe81" : "dev";
+var BUILD = true ? "1.5.0+595241a7df" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2990,7 +2990,7 @@ function who(peer, light, now) {
 }
 var shellPath = (path) => shellQuoted(path.replace(/^-/, "./-"), /^[A-Za-z0-9_./+-][A-Za-z0-9_./@+#-]*$/) ?? "<file>";
 function seeTheirs(path, targets, hit) {
-  if (!hit.peer.code || !hit.peer.online || hit.light.kind !== "edit") return null;
+  if (!hit.peer.code || !hit.peer.online || hit.light.kind !== "edit" || secretFile(path)) return null;
   const theirs = hit.light.symbols ?? [];
   const symbol = targets?.find((target) => target !== TOP_LEVEL && theirs.some((name) => symbolsOverlap(target, name)));
   return `coop show ${shellPath(symbol ? `${path}#${symbol}` : path)} --from ${shellName(fromName(hit.peer))}`;
@@ -3193,7 +3193,8 @@ function noteImports(session, hits) {
   for (const { peer, hits: those, source, adoptable, follows } of groups.values()) {
     const reasons = misfits(those, "", `${peer.user}'s unmerged`);
     if (follows) {
-      lines.push(`coop: ${reasons.join(" ")} Their branch is built on yours, so this is theirs to bring up to date: keep your names, and go on as you were.`);
+      const old = buildsOn(peer).some((on) => !on.branch);
+      lines.push(`coop: ${reasons.join(" ")} Their branch is built on yours, so this is theirs to bring up to date: keep your names, and go on as you were.${old ? ` Say this in your final answer too: ${peer.user}'s co-op may be too old to tell their agent.` : ""}`);
       continue;
     }
     const told = `import-how|${peer.clientId}`;
@@ -5043,8 +5044,11 @@ ${state2}`;
   const noteBuilder = (peer) => {
     const mine = buildsOn(peer).find((on) => on.clientId === clientId);
     if (!mine || !own.branch) return;
-    const news = stack.confirm(own.branch, peer.clientId, mine.files, peer.branch);
+    let news = stack.confirm(own.branch, peer.clientId, mine.files, peer.branch);
+    const told = `builder|${peer.clientId}`;
+    if (!noticeIds.has(told)) news = stack.builders(own.branch).filter((item) => item.to === peer.clientId && mine.files.some((file) => file.path === item.path)).map((item) => item.path);
     if (news.length === 0) return;
+    noticeIds.add(told);
     const shown = news.slice(0, 4).map(safeName).join(", ") + (news.length > 4 ? ` and ${news.length - 4} more` : "");
     const order = stack.adopted(own.branch).length ? `merged before ${peer.user}'s, and after the one it is built on` : `merged before ${peer.user}'s`;
     addNotice(
@@ -5313,7 +5317,11 @@ ${state2}`;
     const changedIn = (lights = []) => lights.some((l) => l.kind === "edit" && key3.endsWith(`|${l.path}`));
     return toldTrial.has(key3) && changedIn(peers.get(key3.slice(0, key3.indexOf("|")))?.lights) && (n.at >= scannedAt || changedIn(own.lights));
   };
-  const isBuiltOn = (n) => !n.id.startsWith("taken|") || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
+  const buildsHere = ({ to, branch }) => {
+    const peer = peers.get(to);
+    return !peer || peer.branch !== branch || buildsOn(peer).some((on) => on.clientId === clientId);
+  };
+  const isBuiltOn = (n) => n.id.startsWith("builder|") ? stack.builders(own.branch).some((item) => n.id.startsWith(`builder|${item.to}|`) && buildsHere(item)) : !n.id.startsWith("taken|") || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
   const takeMail = (s, edited = []) => {
     notices = notices.filter((n) => {
       const key3 = trialKey(n);
@@ -5745,6 +5753,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
     if (!peer.code) return Promise.resolve(failed(`${peer.user} has not switched on code sharing for their checkout`));
     if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
+    if (secretFile(path)) return Promise.resolve(failed(`${path} looks like it holds secrets: coop never sends it`));
     if ((quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
     if (!relay?.send({ t: "code-request", to: peer.clientId, id, path, symbol, want, ...want === "adopt" ? { gone: true, stack: true } : {}, ...have ? { have } : {} })) return Promise.resolve(failed("not connected to the relay"));
     const read = async (answer) => have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer;
@@ -6756,7 +6765,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
       }
       const fork = await baseCommit(repo.root);
-      if (got.size === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who3, skipped });
+      if (got.size === 0) return fail(ring() ?? `${peer.user} has no unmerged change that can be taken`, { ...who3, skipped });
       const peerFork = got.values().next().value?.reply.base;
       if (!fork || !peerFork) return fail("cannot determine where both branches started: nothing was taken", who3);
       if ([...got.values()].some(({ reply: reply2 }) => reply2.base !== peerFork)) return fail(`${peer.user}'s base changed during adoption: try again`, who3);
@@ -6958,8 +6967,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const changed = new Set(own.lights.filter((light) => light.kind === "edit").map((light) => light.path));
     const builders = /* @__PURE__ */ new Map();
     for (const item of stack.builders(own.branch)) {
-      let entry = builders.get(item.to);
-      if (!entry) builders.set(item.to, entry = { clientId: item.to, user: item.user, files: [] });
+      const over = !buildsHere(item);
+      let entry = builders.get(`${item.to}|${over}`);
+      if (!entry) builders.set(`${item.to}|${over}`, entry = { clientId: item.to, user: item.user, over, files: [] });
       entry.files.push({ path: item.path, hash: item.hash });
     }
     const [builtOn = null, ...also] = [...new Set(taken2.map((item) => item.from))].map((from) => {
@@ -7342,7 +7352,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     if (!relay?.connected) return [];
     const builtOn = ownBuiltOn();
     const branch = branchName(text(own.rebasing ?? own.branch, LIMITS.maxBranchLength));
-    return mergeOrder([{ clientId, user: person(ownName()), branch, lights: own.lights, ...builtOn ? { builtOn: named(builtOn) } : {} }, ...peers.values()]);
+    return mergeOrder([{ clientId, user: person(knownAs || "you"), branch, lights: own.lights, ...builtOn ? { builtOn: named(builtOn) } : {} }, ...peers.values()]);
   };
   const board2 = () => ({
     build: BUILD,
@@ -8642,9 +8652,9 @@ async function stackShow(args) {
   }
   for (const builder of r.builders) {
     if (lines.length) lines.push("");
-    lines.push(`${lines.length ? "" : "coop: "}${builder.user}'s branch is built on your unmerged version of ${count(builder.files.length, "file")}:`);
+    lines.push(`${lines.length ? "" : "coop: "}${builder.user}'s branch ${builder.over ? "was" : "is"} built on your unmerged version of ${count(builder.files.length, "file")}${builder.over ? ", and is not any more" : ""}:`);
     for (const file of builder.files) lines.push(`  ${file.path}`);
-    lines.push(`Your branch is merged first. If theirs was merged first after all: ${await afterTheirs()}, here.`);
+    lines.push(builder.over ? `If theirs is merged before yours: ${await afterTheirs()}, here. If not, there is nothing to do.` : `Your branch is merged first. If theirs was merged first after all: ${await afterTheirs()}, here.`);
   }
   if (lines.length === 0) {
     lines.push(

@@ -174,6 +174,33 @@ test('the one whose work is taken file after file is told in full once, and agai
   assert.match(await give('src/d.ts'), /unmerged version of src\/d\.ts: their branch contains.*merged before alice's, and after the one it is built on/);
 });
 
+test('who builds on this branch is told after a restart of the daemon, and no more once they do not', async (t) => {
+  const { alice, bob, sees } = await team(t, Object.fromEntries(['a', 'b'].map((name) => [`src/${name}.ts`, CART])));
+  await bob.put({ 'src/a.ts': CART.replace('sum = 0', 'sum = 1'), 'src/b.ts': CART.replace('sum = 0', 'sum = 1') });
+  for (const path of ['src/a.ts', 'src/b.ts']) await sees(alice, path);
+  await alice.adopt('--all', '--from', 'bob');
+  const builders = async () => JSON.parse((await bob.coop('stack', '--json')).stdout).builders;
+  await waitFor(async () => (await builders())[0]?.files.length === 2, { what: 'bob to know' });
+  // Known, and not heard by any agent yet.
+  await bob.stop();
+  await bob.hook('SessionStart', { session: 'next' });
+  await bob.heard(/alice now builds on your unmerged version of src\/a\.ts, src\/b\.ts: /, { session: 'next' });
+  assert.equal(await bob.said('PostToolUse', { session: 'next', tool: 'Bash' }), '', 'once');
+
+  // His is merged, and she restacks on it.
+  await git(bob.clone, 'commit', '-qam', 'bob');
+  await git(bob.clone, 'push', '-q', 'origin', 'HEAD:main');
+  await alice.put({ 'src/c.ts': 'export const c = 1\n' });
+  await git(alice.clone, 'add', '-A');
+  await git(alice.clone, 'commit', '-qm', 'alice');
+  await git(alice.clone, 'fetch', '-q');
+  const { code, stderr } = await alice.coop('restack');
+  assert.equal(code, 0, stderr);
+  await waitFor(async () => !(await bob.who()).peers[0].builtOn, { what: 'her board to say so' });
+  assert.doesNotMatch(await bob.said('PostToolUse', { session: 'last', tool: 'Bash' }), /builds on your/);
+  assert.match((await bob.coop('stack')).stdout, /alice's branch was built on your unmerged version of 2 files, and is not any more/);
+});
+
 test('coop adopt, run again, names what is new and counts the rest', async (t) => {
   const { alice, bob, sees } = await team(t, Object.fromEntries(['a', 'b', 'c'].map((name) => [`src/${name}.ts`, CART])));
   await bob.put({ 'src/a.ts': CART.replace('sum = 0', 'sum = 1'), 'src/b.ts': CART.replace('sum = 0', 'sum = 1'), 'CLAUDE.md': 'x\n', 'AGENTS.md': 'x\n' });
