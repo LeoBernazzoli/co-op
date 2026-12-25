@@ -188,9 +188,11 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
     return (await pushedBranches(bob.clone, ref, tip, await branchRefs(bob.clone))).map(({ name }) => name);
   };
   assert.deepEqual((await names()).filter((name) => /^develop$|upper|lower/.test(name)).sort(), ['feat/lower', 'feat/upper']);
-  // git is asked about all of them at once (#344), whatever a file is called. The second is on top of one that landed.
-  const newest = Array.from({ length: 50 }, (_, i) => `commit refs/remotes/origin/new/${i}\ncommitter alice <alice@example.invalid> ${Math.floor(Date.now() / 1000) + 60 - i} +0000\ndata 0\nfrom refs/remotes/origin/${i === 1 ? 'feat/landed^0' : 'main~1'}\nM 100644 inline ${i ? `src/new-${i}.ts` : '"new\\nline.ts"'}\ndata 2\n1\n\n`);
-  assert.equal((await run('git', ['fast-import', '--quiet'], { cwd: bob.clone, input: newest.join('') })).code, 0);
+  // git is asked about all of them at once (#344), whatever a file is called: on Windows none can have a line end in its name. The second is on top of one that landed.
+  const strange = process.platform === 'win32' ? 'new-0.ts' : '"new\\nline.ts"';
+  const newest = Array.from({ length: 50 }, (_, i) => `commit refs/remotes/origin/new/${i}\ncommitter alice <alice@example.invalid> ${Math.floor(Date.now() / 1000) + 60 - i} +0000\ndata 0\nfrom refs/remotes/origin/${i === 1 ? 'feat/landed^0' : 'main~1'}\nM 100644 inline ${i ? `src/new-${i}.ts` : strange}\ndata 2\n1\n\n`);
+  const made = await run('git', ['fast-import', '--quiet'], { cwd: bob.clone, input: newest.join('') });
+  assert.equal(made.code, 0, made.stderr);
   const trace = join(world.dir, 'trace');
   const processes = [];
   for (let i = 0; i < 2; i++) {
