@@ -2920,7 +2920,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             const shared = await sharedBase(light.path, reply, peer);
             // On the main this branch is on: nothing of it is unmerged, and its callers here are main's.
             if (!item && sameText(shared, reply)) return;
-            const trial = 'error' in here ? null : await trialMerge(here.text, shared, reply.status === 'deleted' ? null : reply.text);
+            const trial = 'error' in here ? null : await trialMerge(here.text, shared, reply.status === 'deleted' ? null : reply.text, await mergeAttribute(repo.root, light.path));
             isNew = !apart && shared === null && !('error' in here) && here.text === null;
             // Changed on both sides: what counts is what the merge makes of it.
             text = trial?.merged ?? text;
@@ -3597,7 +3597,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const [path, { reply, because }] of got) {
         const mine = readOwn(path);
         if ('error' in mine) return fail(`your ${path} is ${mine.error}`, who);
-        const flags = (await mergeAttribute(repo.root, path)) === 'union' ? ['--union'] : [];
+        const driver = await mergeAttribute(repo.root, path);
+        const flags = driver === 'union' ? ['--union'] : driver === 'unset' || driver === 'binary' ? null : [];
         const atFork = await adoptionFile(fork, path);
         const ancestor = common === fork ? atFork : await adoptionFile(common, path);
         if (atFork === undefined || ancestor === undefined) return fail(`cannot read the base of ${path}: ${await fetchMain(repo.root)} and try again`, who);

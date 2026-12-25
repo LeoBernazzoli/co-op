@@ -632,7 +632,7 @@ export function putTwice(fork: string | null, main: string, result: string, diff
  * A teammate's `version` on `fork`, a newer main. An earlier part of it can be there under another commit: `twice` when git puts that in again, and calls it no conflict (#270).
  * `landed`, asked for when git refuses or does that: what of theirs is on `fork` for sure (`landedWhole`), and so the base. Null when that is not known.
  */
-export async function onNewerMain(ancestor: string | null, fork: string, version: string, flags: string[], landed: () => Promise<string | null> = async () => null): Promise<{ conflicts: number; merged: string; twice: boolean }> {
+export async function onNewerMain(ancestor: string | null, fork: string, version: string, flags: string[] | null, landed: () => Promise<string | null> = async () => null): Promise<{ conflicts: number; merged: string; twice: boolean }> {
   const from = async (base: string): Promise<{ conflicts: number; merged: string; twice: boolean }> => {
     const result = await mergeFile(fork, base, version, flags);
     return { ...result, twice: !result.conflicts && putTwice(ancestor, fork, result.merged, await diffTexts(version, result.merged)) };

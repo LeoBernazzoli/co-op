@@ -1162,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+ee5418d074" : "dev";
+var BUILD = true ? "1.4.1+746a84dbbe" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1613,7 +1613,8 @@ function alike(texts, mine) {
 async function mergeFile(mine, base, theirs, flags = []) {
   const same = alike([mine, base, theirs], mine);
   const [a, b, c] = same.texts;
-  const { conflicts, merged } = await mergeTexts(a, b, c, flags);
+  if (!flags && a !== b && c !== b && a !== c) return { conflicts: 1, merged: mine };
+  const { conflicts, merged } = await mergeTexts(a, b, c, flags ?? []);
   return { conflicts, merged: same.back(merged) };
 }
 var underWay = /* @__PURE__ */ new Set();
@@ -6217,7 +6218,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
             const here = readOwn(light.path);
             const shared2 = await sharedBase(light.path, reply2, peer);
             if (!item && sameText(shared2, reply2)) return;
-            const trial = "error" in here ? null : await trialMerge(here.text, shared2, reply2.status === "deleted" ? null : reply2.text);
+            const trial = "error" in here ? null : await trialMerge(here.text, shared2, reply2.status === "deleted" ? null : reply2.text, await mergeAttribute(repo.root, light.path));
             isNew = !apart && shared2 === null && !("error" in here) && here.text === null;
             text2 = trial?.merged ?? text2;
             if (trial && conflictCount(trial) > 0 && apart) return;
@@ -6764,7 +6765,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       for (const [path, { reply: reply2, because }] of got) {
         const mine = readOwn(path);
         if ("error" in mine) return fail(`your ${path} is ${mine.error}`, who3);
-        const flags = await mergeAttribute(repo.root, path) === "union" ? ["--union"] : [];
+        const driver = await mergeAttribute(repo.root, path);
+        const flags = driver === "union" ? ["--union"] : driver === "unset" || driver === "binary" ? null : [];
         const atFork = await adoptionFile(fork, path);
         const ancestor = common === fork ? atFork : await adoptionFile(common, path);
         if (atFork === void 0 || ancestor === void 0) return fail(`cannot read the base of ${path}: ${await fetchMain(repo.root)} and try again`, who3);
