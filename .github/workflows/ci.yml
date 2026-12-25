@@ -55,8 +55,10 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      # GitHub runs 20 jobs at once: main leaves 8 to a pull request, which otherwise waits for main's run to end.
+      max-parallel: 12
       matrix:
-        # GitHub runs 20 jobs at once: without Linux, which the pull request has tried, none of the others waits.
+        # Without Linux when the pull request has tried it.
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || needs.tried.outputs.linux == 'true' && '["macos-15-intel", "windows-latest"]' || '["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
         node: [22, 24]
         part: [1, 2, 3, 4, 5, 6, 7, 8]
