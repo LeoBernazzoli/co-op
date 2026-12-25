@@ -1343,9 +1343,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
         toldTrial.delete(key);
         triedAt.delete(key);
-        const note = told.branch === peer.branch && mine.has(path) && noteTrial({ path, user: peer.user, conflicts: [] }, told.count);
         // Taken back or landed: their board looks the same, and only the first is all good news.
-        if (note) addNotice(`trial|${key}|${++trialSeq}`, `${note} They have no unmerged change to it any more: if it went to main, your branch still has to merge with it there.`);
+        if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
+          addNotice(`trial|${key}|${++trialSeq}`, `coop: ${peer.user} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.`);
+        }
       }
     }
 

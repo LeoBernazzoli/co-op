@@ -105,8 +105,8 @@ test('a teammate who takes the whole change back is good news too, said once; ma
   const theirs = source(bob);
   await git(bob.clone, 'checkout', '--quiet', '--', TOOLBAR);
   await bob.hook('PostToolUse', { session: 'bob-1', tool: 'Bash' });
-  const said = await waitFor(async () => /.*now merges.*/.exec(context(await alice.hook('PostToolUse', { session: 'alice-2', tool: 'Bash' })))?.[0], { what: 'alice to be told' });
-  assert.equal(said, "coop: src/Toolbar.tsx now merges cleanly with bob's unmerged version. They have no unmerged change to it any more: if it went to main, your branch still has to merge with it there.");
+  const said = await waitFor(async () => /.*no longer has.*/.exec(context(await alice.hook('PostToolUse', { session: 'alice-2', tool: 'Bash' })))?.[0], { what: 'alice to be told' });
+  assert.equal(said, 'coop: bob no longer has unmerged changes to src/Toolbar.tsx, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.');
   assert.equal((await alice.hook('PostToolUse', { session: 'alice-2', tool: 'Bash' })).stdout, '');
 
   writeFileSync(join(bob.clone, TOOLBAR), theirs);

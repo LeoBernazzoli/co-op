@@ -1162,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+be7c8bae87" : "dev";
+var BUILD = true ? "1.4.1+5df9626426" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4984,8 +4984,9 @@ ${state2}`;
       if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
         toldTrial.delete(key3);
         triedAt.delete(key3);
-        const note = told.branch === peer.branch && mine.has(path) && noteTrial({ path, user: peer.user, conflicts: [] }, told.count);
-        if (note) addNotice(`trial|${key3}|${++trialSeq}`, `${note} They have no unmerged change to it any more: if it went to main, your branch still has to merge with it there.`);
+        if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
+          addNotice(`trial|${key3}|${++trialSeq}`, `coop: ${peer.user} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.`);
+        }
       }
     }
     const planned = peer.lights.filter((l) => l.kind === "intent" && mine.has(l.path) && !noticeIds.has(`intent|${peer.clientId}|${l.path}`)).map((l) => l.path);
