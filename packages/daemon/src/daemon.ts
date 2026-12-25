@@ -121,6 +121,7 @@ import {
   personName,
   quoted,
   safeName,
+  sameName,
   shellName,
   shellPath,
   trialCount,
@@ -3417,21 +3418,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /**
-   * Where the code of a file that teammate deleted probably lives now: a file of the same name they added in a folder below.
-   * Null when they changed another of that name, or have it elsewhere: `cart/api.ts` may be no place for `search/api.ts` (#335).
-   * One that is here was there all along, unless it was taken.
-   * shortcut: one written anew in a folder below passes for it; compare the texts if a wrong place is told.
+   * Where the code of a file that teammate deleted probably lives now: a file
+   * of the same name they added elsewhere. Null when there is none, or several. One that is here was there all along, unless it was taken.
    */
   const movedTo = (peer: Presence, path: string): string | null => {
     const name = path.slice(path.lastIndexOf('/') + 1);
     // Every folder may have one.
     if (/^(index\.|__init__\.py$)/.test(name)) return null;
-    const [at = '', ...others] = peer.lights.filter((light) => light.kind === 'edit' && light.path !== path && basename(light.path) === name).map((light) => light.path);
-    return !others.length && at.startsWith(`${dirname(path)}/`) && (!existsSync(join(repo.root, at)) || takenAt(at).length > 0) ? at : null;
+    const same = peer.lights.filter((light) => light.kind === 'edit' && light.path !== path && light.path.slice(light.path.lastIndexOf('/') + 1) === name && (!existsSync(join(repo.root, light.path)) || takenAt(light.path).length > 0));
+    return same.length === 1 ? (same[0] as Light).path : null;
   };
   const movedNote = (peer: Presence, path: string): string => {
     const place = movedTo(peer, path);
-    return place ? ` Their branch has ${safeName(place)}.` : '';
+    return place ? ` (${sameName(place)})` : '';
   };
 
   /** Why `path` cannot be taken from that teammate because it is here from another one; null when it can. */
@@ -3658,7 +3657,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (item.hash === GONE_HASH) return;
       return say(
         'deleted',
-        `coop: ${peer.user} deleted ${path}, which your branch is built on.${movedNote(peer, path)} To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} ` +
+        `coop: ${peer.user} deleted ${path}, which your branch is built on${movedNote(peer, path)}. To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} ` +
           `(your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`,
       );
     }

@@ -1169,7 +1169,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+237efda7dd" : "dev";
+var BUILD = true ? "1.5.0+df26132b39" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3053,6 +3053,7 @@ function writeBatch(root, files, log) {
 // packages/daemon/src/policy.ts
 var quoted = (words) => `"${words.replace(/["\u201c-\u201f\uff02]/g, "'")}"`;
 var safeName = (name) => /[\s"`\u201c-\u201f\uff02]/.test(name) ? quoted(name) : name;
+var sameName = (path) => `their branch has a file of the same name, ${safeName(path)}: look whether it is the same code`;
 var asCode = (name) => `\`${name.replace(/`/g, "'")}\``;
 var WORD = String.raw`[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\u200d_.@+'’-]*[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f_@+'’-]`;
 var CAPITALISED = String.raw`(?:\p{Lu}\p{L}?\.|[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}\p{N}'’-]*)`;
@@ -3224,7 +3225,7 @@ Also changing this file: ${more2} more teammates.` : "");
       const { peer } = gone;
       const place = forecast(gone)?.movedTo;
       return {
-        deny: `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; their branch has ${safeName(place)}` : ""}. This edit conflicts at merge time.
+        deny: `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; ${sameName(place)}` : ""}. This edit conflicts at merge time.
 ` + (adoptable.has(peer.clientId) ? buildOnRestructure(fromName(peer)) + ONLY_IF_NOT : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.
 If this edit is still needed as it is, retry it: it will go through and they will be notified.`) + also([gone]),
         overlapWith: []
@@ -3334,7 +3335,7 @@ var seeName = (source, name, user) => `coop show ${shellPath(/^[\w$.]+$/.test(na
 var misfits = (hits, whose, where) => {
   const files = /* @__PURE__ */ new Map();
   for (const { consumer, of, source, missing, movedTo, at } of hits) {
-    const what = at ? `${safeName(source)} by a path that leads nowhere from ${safeName(at)}, where ${where} version has it.` : missing.includes("") ? `${safeName(source)}, which ${where} version no longer has${movedTo ? ` (it has ${safeName(movedTo)})` : ""}.` : of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
+    const what = at ? `${safeName(source)} by a path that leads nowhere from ${safeName(at)}, where ${where} version has it.` : missing.includes("") ? `${safeName(source)}, which ${where} version no longer has${movedTo ? ` (${sameName(movedTo)})` : ""}.` : of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
     files.set(what, (files.get(what) ?? /* @__PURE__ */ new Set()).add(safeName(consumer)));
   }
   return [...files].map(([what, those]) => `${whose}${[...those].sort().join(", ")} ${those.size === 1 ? "uses" : "use"} ${what}`);
@@ -3673,7 +3674,7 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
     return `${said}: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
   if (report.whole === "deleted-there") {
-    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (their branch has ${safeName(movedTo)})` : ""}: that is a conflict at merge time.`;
+    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (${sameName(movedTo)})` : ""}: that is a conflict at merge time.`;
     if (after) return `coop: ${user} deleted ${path}, which you are changing. Their branch is built on yours, so yours is merged first: keep your change, it is theirs to carry over (coop msg send ${shellName(user)} "..." tells them what it is).`;
     if (adopt2 === "again") return `${said} Same way out: ${adoptAll(fromName(report))}.`;
     return `${said} ${adopt2 === "first" ? `${buildOnRestructure(fromName(report))} Otherwise tell` : "Tell"} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
@@ -6784,12 +6785,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const movedTo = (peer, path) => {
     const name = path.slice(path.lastIndexOf("/") + 1);
     if (/^(index\.|__init__\.py$)/.test(name)) return null;
-    const [at = "", ...others] = peer.lights.filter((light) => light.kind === "edit" && light.path !== path && basename2(light.path) === name).map((light) => light.path);
-    return !others.length && at.startsWith(`${dirname3(path)}/`) && (!existsSync4(join9(repo.root, at)) || takenAt(at).length > 0) ? at : null;
+    const same = peer.lights.filter((light) => light.kind === "edit" && light.path !== path && light.path.slice(light.path.lastIndexOf("/") + 1) === name && (!existsSync4(join9(repo.root, light.path)) || takenAt(light.path).length > 0));
+    return same.length === 1 ? same[0].path : null;
   };
   const movedNote = (peer, path) => {
     const place2 = movedTo(peer, path);
-    return place2 ? ` Their branch has ${safeName(place2)}.` : "";
+    return place2 ? ` (${sameName(place2)})` : "";
   };
   const takenElsewhere = (peer, path) => {
     const here = stack.adopted(own.branch).find((item) => item.path === path);
@@ -6967,7 +6968,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (item.hash === GONE_HASH) return;
       return say(
         "deleted",
-        `coop: ${peer.user} deleted ${path}, which your branch is built on.${movedNote(peer, path)} To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} (your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`
+        `coop: ${peer.user} deleted ${path}, which your branch is built on${movedNote(peer, path)}. To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} (your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`
       );
     }
     const hash = snapshotHash(theirs.text);

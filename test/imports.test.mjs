@@ -1086,8 +1086,7 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
   assert.doesNotMatch(await propose('src/carried.ts', "import { kindLabel } from './lib';\n" + files['src/carried.ts'].replace('last = 1', 'last = kindLabel(1)')), /no longer has/);
 
   const told = await propose('src/new.ts', "import { kindLabel } from './lib';\nexport const x = kindLabel(1);\n");
-  // Not that it is in src/core: he changed another lib.ts too, and may have moved that one there.
-  assert.match(told, /src\/new\.ts uses src\/lib\.ts, which bob's unmerged version no longer has\. git will merge the two branches without a conflict, and the result will not build\..*coop show src\/lib\.ts --from bob --diff.*`coop adopt --all --from bob`/);
+  assert.match(told, /src\/new\.ts uses src\/lib\.ts, which bob's unmerged version no longer has \(their branch has a file of the same name, src\/core\/lib\.ts: look whether it is the same code\)\. git will merge the two branches without a conflict, and the result will not build\..*coop show src\/core\/lib\.ts --from bob --diff.*`coop adopt --all --from bob`/);
   const again = (session, file, content) => alice.hook('PreToolUse', { session, tool: 'Write', file, toolInput: { content } }).then((answer) => answer.stdout);
   const loud = {
     'src/alias.js': "import { kindLabel } from '@/lib';\n",
@@ -1177,7 +1176,7 @@ test('TypeScript, Python: an import is judged where git puts the file, with what
   for (const ext of ['ts', 'py']) {
     const { root } = languages[ext];
     const [consumer, place] = [`${root}/consumer.${ext}`, `${root}/place.${ext}`];
-    assert.match(await propose(consumer, sides.new[consumer]), new RegExp(`${consumer} uses ${root}/source.${ext}, which bob's unmerged version no longer has \\(it has ${root}/core/source.${ext}\\)`));
+    assert.match(await propose(consumer, sides.new[consumer]), new RegExp(`${consumer} uses ${root}/source.${ext}, which bob's unmerged version no longer has \\(their branch has a file of the same name, ${root}/core/source.${ext}: look`));
     assert.match(await propose(place, sides.new[place]), new RegExp(`${place} uses ${root}/lib.${ext} by a path that leads nowhere from ${root}/core/place.${ext}, where bob's unmerged version has it`));
   }
   // His rename is hers to follow; what she wrote there a moment ago is there on her side only, and no scan has seen it.

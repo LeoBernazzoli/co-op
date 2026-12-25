@@ -35,7 +35,7 @@ test('the other side deleted the file: the stop and the note offer its restructu
   const stop = (await alice.hook('PreToolUse', { tool: 'Edit', file: 'src/components/Row.tsx', toolInput: edit })).json?.hookSpecificOutput;
   assert.equal(stop?.permissionDecision, 'deny');
   assert.match(stop.permissionDecisionReason, /bob \(branch feat\/bob\) deleted this file/);
-  assert.match(stop.permissionDecisionReason, /their branch has src\/components\/list\/Row\.tsx/);
+  assert.match(stop.permissionDecisionReason, /in their unmerged work; their branch has a file of the same name, src\/components\/list\/Row\.tsx: look whether it is the same code\. /);
   assert.match(stop.permissionDecisionReason, /coop adopt --all --from bob/);
   assert.doesNotMatch(stop.permissionDecisionReason, /coop adopt src\/components\/Row\.tsx/, 'not the file that is gone');
 
@@ -106,7 +106,7 @@ test('taken in the middle of a restructure: a file deleted afterwards is taken a
   for (const path of deleted) rmSync(join(bob.clone, path));
   await bob.hook('PostToolUse', { tool: 'Bash' });
   const note = await heard(alice, /bob deleted src\/components\/Row\.tsx, which your branch is built on/);
-  assert.match(note, /Their branch has src\/components\/list\/Row\.tsx/);
+  assert.match(note, / \(their branch has a file of the same name, src\/components\/list\/Row\.tsx: look whether it is the same code\)\. /);
   assert.match(note, /coop adopt src\/components\/Row\.tsx --from bob/);
   await sees(alice, bob, deleted);
   const second = await adopt(alice, '--all', '--from', 'bob');
@@ -130,7 +130,7 @@ test('what is said about a deleted file, with and without a way to build on it',
   const report = { path: 'src/Row.tsx', user: 'bob', conflicts: [], whole: 'deleted-there' };
   assert.match(noteTrial(report, undefined), /bob deleted src\/Row\.tsx, which you are changing: that is a conflict at merge time\. Tell your user/);
   const first = noteTrial(report, undefined, { movedTo: 'src/list/Row.tsx', adopt: 'first' });
-  assert.match(first, /\(their branch has src\/list\/Row\.tsx\)/);
+  assert.match(first, / \(their branch has a file of the same name, src\/list\/Row\.tsx: look whether it is the same code\): that is a conflict/);
   assert.match(first, /coop adopt --all --from bob takes every file they added or changed/);
   assert.equal(noteTrial(report, undefined, { adopt: 'again' }), 'coop: bob deleted src/Row.tsx, which you are changing: that is a conflict at merge time. Same way out: coop adopt --all --from bob.');
 
