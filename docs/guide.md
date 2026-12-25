@@ -1330,6 +1330,8 @@ Your branch then contains his work, so his is merged first. After that you run `
 
 If one file does not merge with your changes, nothing is written at all. Make it merge first (`coop merge-check <file>` shows both sides), then run the command again.
 
+If a file of his conflicts with what is already on `main`, only he can solve that, by merging `main` into his branch. The command leaves that file out, takes the rest, and says so. It also names files it took that use something only his version of that one has. Your branch may not build meanwhile. The file comes when he has merged `main` and you run the command again, or with `coop restack` once his branch is on `main`. When it is a file you named, or there is nothing else to take, nothing is written.
+
 To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come.
 
 #### When your agent is told to build on a teammate
@@ -1339,7 +1341,7 @@ An agent is offered this only where it applies, and then as the thing to do. The
 - **Both rewrite the same lines.** No placement of the edit merges. The stop says so and gives the command. The agent is told to run it now, before it writes more of the file. Then it writes its edit again inside the teammate's lines. An edit of import lines only is not this case.
 - **Both add something at the same place**, such as a field at the end of the same type. The stop asks for another placement, one unchanged line away, and says nothing else.
 - **The edit adds into lines the teammate rewrote.** The stop asks for the same, and adds the command in one line in case no placement works. A second stop there says what the first case says.
-- **No placement merges, and the teammate's version cannot be taken.** The stop says that too. It asks the agent to go on with the edit if its task needs it, and to name the place in its final answer.
+- **No placement merges, and the teammate's version cannot be taken.** The stop says that too. It asks the agent to go on with the edit if its task needs it, and to name the place in its final answer. This is also so when you have not changed that file yet and the teammate's version of it conflicts with `main`.
 
 The agent whose edit is stopped is the one that builds on the other: its lines are not written yet. It is told to say in its final answer what this means for you. Your tree then holds the teammate's work, `coop diff` shows your own change alone, and the teammate's branch is merged first.
 
@@ -1379,7 +1381,7 @@ It was squashed or rebased, and bob went on without merging `main` into his bran
 - **That work is on `main` as he made it, and still whole.** It is not if a review changed it on its way.
 - **What he changed in the same file since then is newer than the last change on `main` to any file of his branch.** co-op compares the dates of the commits. If his is the older one, a review may have taken that change out, and nothing else tells.
 
-Otherwise git's merge of his whole branch decides. Where that conflicts, or would put lines in twice without a conflict, nothing is written. He has to merge `main` into his branch first. There he resolves the conflict, or takes out what git put in twice.
+Otherwise git's merge of his whole branch decides. Where that conflicts, or would put lines in twice without a conflict, `coop adopt` does not take the file. He has to merge `main` into his branch first. There he resolves the conflict, or takes out what git put in twice.
 
 #### When git undoes what you took
 
@@ -1777,7 +1779,7 @@ Before you build on a teammate's branch, agree on whose is merged first. co-op o
 
 #### Which files `coop adopt` takes
 
-It takes only the files you name and the files your teammate changed that those import. `--all` takes every file they changed, their deletions included, and leaves out the ones co-op never writes. If they changed more than 40, it takes none and says so: name the files you need, up to 40 at a time. What counts as imported by a file depends on its language:
+It takes only the files you name and the files your teammate changed that those import. `--all` takes every file they changed, their deletions included, and leaves out the ones co-op never writes. If they changed more than 200, it takes none and says so: name the files you need, up to 200 at a time. What counts as imported by a file depends on its language:
 
 - **TypeScript, JavaScript and Python**: the files that its import lines name.
 - **Go**: files of its own package, and of the packages it imports, in which they changed a declaration that it names. When their checkout has no [code graph](#the-code-graph), all they changed in those packages.
@@ -1961,7 +1963,7 @@ What arrives is code nobody has reviewed, from anyone with access to the reposit
 
 - **What it does:** it writes source files that their checkout changed against `main`. It removes a file that their checkout deleted, when your copy of it has no change of yours; one you changed is left as it is. Nothing else.
 - **Your changes** stay in every file, except in a lock file that does not merge, which theirs replaces. The install that follows can run the install scripts of packages they added.
-- **You see all of it before anything is kept:** at most 40 files at a time, none of them committed or staged. `git diff` shows the changes and removals, `git status` the new files too. `git checkout -- <file>` brings a removed file back.
+- **You see all of it before anything is kept:** at most 200 files at a time, none of them committed or staged. `git diff` shows the changes and removals, `git status` the new files too. `git checkout -- <file>` brings a removed file back.
 - **What runs later:** the scripts of a `package.json`, a `Makefile`, the settings of a build or a test tool. They run at the next install, build or test, as they would on their branch. A file that your own instructions import is read with them.
 - **To switch it off:** `COOP_ADOPT=off` or the plugin option `adopt` for a checkout, `"adopt": false` in `.coop.json` for a repository.
 

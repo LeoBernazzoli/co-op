@@ -26,8 +26,8 @@ var LIMITS = {
   /** Reading a teammate's unmerged code is on request: a checkout may ask this many times per rolling hour. */
   /** Everyone else in a team of five, changing a file this checkout changes too every five seconds. */
   maxCodeRequestsPerHour: 3e3,
-  /** The most files of a teammate's unmerged work one checkout builds on at a time. */
-  maxAdopted: 40,
+  /** The most files of a teammate's unmerged work taken at a time: a third of what a 1.3 relay lets a checkout ask for in an hour. */
+  maxAdopted: 200,
   /** The most commits of a branch that are named to the others, the newest ones. */
   maxCommits: 50,
   /** The most teammates one branch builds on at a time. All of them travel: a ring must not hide in one left out. */
@@ -1162,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+595241a7df" : "dev";
+var BUILD = true ? "1.5.0+75b6ab3dbb" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3525,7 +3525,7 @@ var textHash = (text2) => snapshotHash(text2.replace(/\r\n/g, "\n"));
 var asFile = (snapshot) => snapshot === GONE ? null : snapshot;
 var MAX_SERVED_VERSIONS = 16;
 var MAX_REPLACED = 16;
-var MAX_SERVED = 400;
+var MAX_SERVED = 10 * LIMITS.maxAdopted;
 var MAX_PAST = 8;
 var SERVED_TTL_MS = 60 * 24 * 36e5;
 var refPart = (branch) => branch.replace(/[^A-Za-z0-9._/-]+/g, "-").replace(/\.{2,}/g, ".").replace(/^[-/.]+|[-/.]+$/g, "") || "branch";
@@ -4656,8 +4656,9 @@ async function runDaemon(repo, origin) {
   };
   const ownBuiltOn = () => {
     const taken2 = stack.told(own.branch);
+    const changed = new Set(own.lights.map((light) => light.path));
     const [first, ...also] = [...new Set(taken2.map((item) => item.from))].map((from) => {
-      const files = taken2.filter((item) => item.from === from);
+      const files = taken2.filter((item) => item.from === from).sort((a, b) => Number(changed.has(b.path)) - Number(changed.has(a.path)));
       const newest = [...files].sort((a, b) => b.at - a.at)[0];
       const branch = ownMain?.endsWith(`/${newest?.branch}`) ? "" : newest?.branch ?? "";
       return { clientId: from, user: asSent(newest?.user ?? ""), branch, files: files.map(({ path, hash }) => ({ path, hash })) };
@@ -5461,7 +5462,8 @@ ${state2}`;
     const hits = hitsOf(path, now);
     await noteLanded([path], deadline2, (id) => builtOn.add(id));
     const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
-    const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path)).map((hit) => hit.peer.clientId));
+    const unchanged = !own.lights.some((light) => light.kind === "edit" && light.path === path);
+    const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path) && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
     const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
     if (decision.deny) {
       for (const [peerClientId, forecast] of forecasts) {
@@ -5524,8 +5526,9 @@ ${state2}`;
             return [];
           })
         ]);
-        const onTop = holdAbove(s, above.hits, above.unfit);
-        if (onTop) notices = notices.filter((n) => !above.unfit.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
+        const unfit2 = above.unfit.filter(({ path: path2 }) => own.lights.some((light) => light.kind === "edit" && light.path === path2));
+        const onTop = holdAbove(s, above.hits, unfit2);
+        if (onTop) notices = notices.filter((n) => !unfit2.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
         const told = [holdImports(s, broken), onTop].filter(Boolean).join("\n");
         const stale = [told, holdAdded(s, above.added, told)].filter(Boolean).join("\n");
         const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join("\n");
@@ -6772,7 +6775,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const common = await commonBase(repo.root, fork, peerFork);
       if (!common) return fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who3);
       const writes = [];
-      const conflicts = [];
+      let conflicts = [];
       const theirNewest = peers.get(peer.clientId)?.commits?.[0];
       const newest = theirNewest ? await resolveCommit(repo.root, theirNewest) : null;
       for (const [path, { reply: reply2, because }] of got) {
@@ -6861,6 +6864,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
       }
       if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who3, skipped });
+      const late = conflicts.filter((conflict) => conflict.upstream && !paths.includes(conflict.path));
+      if (writes.length || late.length < conflicts.length) {
+        for (const { path, unfetched } of late) {
+          skipped.push({ path, why: `does not fit main yet: ${unfetched ? `${await fetchMain(repo.root)} and run this again, or ` : ""}${peer.user} has to merge main first, and until then the build here may fail for lack of it` });
+        }
+        conflicts = conflicts.filter((conflict) => !late.includes(conflict));
+      }
       if (conflicts.length > 0) {
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(", ")} does not merge cleanly with ${peer.user}'s`, { ...who3, conflicts, skipped });
       }
@@ -6892,7 +6902,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       lastPublished = "";
       await rescan();
       const taken2 = new Set(stack.adopted(branch).map((item) => item.path));
-      const related = [...new Set(writes.flatMap((write) => siblingsOf(write.path, theirs)))].filter((path) => !taken2.has(path) && !unsafeToWrite(path)).slice(0, 8);
+      const related = [...new Set(writes.flatMap((write) => siblingsOf(write.path, theirs)))].filter((path) => !taken2.has(path) && !unsafeToWrite(path) && !skipped.some((item) => item.path === path)).slice(0, 8);
       return {
         ok: true,
         ...who3,
@@ -6911,7 +6921,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const lackingIn = async (peer, taken2, left) => {
     const graph2 = code;
     const lacking = [];
-    const sources = new Set(left.filter((path) => graph2?.isSupported(path) && takenElsewhere(peer, path)).slice(0, MAX_STOP_TRIALS));
+    const sources = new Set(left.filter((path) => graph2?.isSupported(path)).slice(0, MAX_STOP_TRIALS));
     if (!graph2 || !sources.size) return lacking;
     for (const path of taken2) {
       const file = readOwn(path);
@@ -8556,7 +8566,7 @@ async function adopt(args) {
   }
   const all = flags.has("--all");
   if (all ? rest.length > 0 || !flags.get("--from") : rest.length === 0) throw new Error(usage);
-  const r = await request(await daemonHere(), "POST", "/adopt", { paths: rest, from: flags.get("--from") ?? "", deps: !flags.has("--no-deps"), all }, 9e4);
+  const r = await request(await daemonHere(), "POST", "/adopt", { paths: rest, from: flags.get("--from") ?? "", deps: !flags.has("--no-deps"), all }, 3e5);
   if (flags.has("--json")) {
     console.log(JSON.stringify(r));
     if (!r.ok) process.exitCode = 1;
@@ -8590,8 +8600,9 @@ async function adopt(args) {
   lines.push(...left);
   if (r.lacking.length) {
     lines.push(
-      ...r.lacking.map(({ path, source, names }) => `  ${safeName(path)} uses ${nameList(names)}, which ${r.user}'s ${safeName(source)} has and the one here has not`),
-      `So the code and the tests that need them fail here until both branches are on main and you ran coop restack. Do not write them yourself, which would conflict: finish your task, and say so in your final answer.`
+      ...r.lacking.slice(0, MAX_FILES_SHOWN).map(({ path, source, names }) => `  ${safeName(path)} uses ${nameList(names)}, which ${r.user}'s ${safeName(source)} has and the one here has not`),
+      ...r.lacking.length > MAX_FILES_SHOWN ? [`  and ${r.lacking.length - MAX_FILES_SHOWN} more like these`] : [],
+      `So the code and the tests that need them fail here until ${r.user}'s branch is on main and you ran coop restack. Do not write them yourself, which would conflict: finish your task, and say so in your final answer.`
     );
   }
   const orphans = r.files.filter((file) => file.state === "orphan").map((file) => safeName(file.path));

@@ -28,8 +28,8 @@ export const LIMITS = {
   /** Reading a teammate's unmerged code is on request: a checkout may ask this many times per rolling hour. */
   /** Everyone else in a team of five, changing a file this checkout changes too every five seconds. */
   maxCodeRequestsPerHour: 3000,
-  /** The most files of a teammate's unmerged work one checkout builds on at a time. */
-  maxAdopted: 40,
+  /** The most files of a teammate's unmerged work taken at a time: a third of what a 1.3 relay lets a checkout ask for in an hour. */
+  maxAdopted: 200,
   /** The most commits of a branch that are named to the others, the newest ones. */
   maxCommits: 50,
   /** The most teammates one branch builds on at a time. All of them travel: a ring must not hide in one left out. */
