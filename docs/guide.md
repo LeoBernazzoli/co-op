@@ -241,7 +241,7 @@ Other cases:
 co-op reads its settings when a session starts, so start a new one. The new session also replaces a **daemon** that still runs with other settings, such as an older server URL or no token yet. The daemon is co-op's background process in a checkout.
 
 - **Several sessions are open in the same checkout.** They share its daemon. It has the settings of the session that started, or was cleared with `/clear`, last. A compaction does not count. An agent without a relay of its own [can only switch sharing off](#settings).
-- **You run a `coop` command from a shell.** The plugin options reach only co-op's hooks, not your shell. The command never replaces a running daemon of the same or a newer version. If none runs, it starts one with the shell's settings, which the next hook of a session replaces.
+- **You run a `coop` command from a shell.** The plugin options reach only co-op's hooks, not your shell. The command never replaces a running daemon of the same or a newer version. If a session still runs an older one, and your shell has no invite, the command says so and changes nothing. If none runs, it starts one with the shell's settings, which the next hook of a session replaces.
 
 #### The relay's address in the settings
 
@@ -309,7 +309,7 @@ A team does not have to update on one day. **Update the relay first**, then peop
 - **1.3 does not take the relay's address from an invite.** Set `server_url` as well, or update.
 - **1.2 and earlier may be on another board.** 1.3 changed how a board is named for addresses with capital letters or ssh aliases, and for Azure DevOps or Bitbucket Server. [Forks](#working-from-forks) that the project lists are on its board from 1.4.1 on.
 - **In 2.x two things never change.** One is the protocol number: a relay refuses a checkout with another one. The other is how a board gets its name from the repository's address: with two names, two people sit on two boards.
-- **On one machine, update every agent together and restart them**: the agents in one checkout share its background process. In a session still open on 1.4.1 or older, `coop restack` changes nothing and says to start a new one.
+- **On one machine, update every agent together and restart them**: the agents in one checkout share its background process. In a session still open on 1.4.1 or older, `coop restack` changes nothing and says to start a new one. The first session on 1.5 does not take over a plan or task list saved by 1.4.1 or older: teammates see them again when your agent writes new ones.
 
 ### Working from forks
 

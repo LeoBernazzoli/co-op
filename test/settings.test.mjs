@@ -2,7 +2,7 @@
 // that starts with other settings replaces a daemon that has stale ones, and
 // `coop status` says why the relay link is down.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { WebSocketServer } from 'ws';
@@ -133,6 +133,25 @@ test('a daemon a command started from a shell gives way to the first hook, which
   await waitFor(async () => (await relayLine(session)) === `connected to ${relay.url}`, { what: "the session's daemon to connect" });
   await shell.coop('status');
   assert.equal(daemonPid(), replaced, 'a command does not take it back');
+});
+
+test('a command without an invite leaves the daemon of a session on an older version alone, and says so', async () => {
+  // This build, but for the version it gives itself.
+  const old = join(world.dir, 'old');
+  cpSync(new URL('../plugin/dist/', import.meta.url), old, { recursive: true });
+  const script = join(old, 'coop.mjs');
+  writeFileSync(script, readFileSync(script, 'utf8').replace(/"\d+\.\d+\.\d+\+[0-9a-f]{10}"/, '"1.0.0+old"'));
+  const session = developer('dana', world.clones.dana, relay, TOKEN, {}, script);
+  await session.stop();
+  await session.hook('SessionStart');
+  const pid = daemonPid();
+  const refused = await developer('dana', world.clones.dana, relay, '').coop('who');
+  assert.match(refused.stderr, /a session here still runs co-op 1\.0\.0, older than this command \(\d+\.\d+\.\d+\)\. Start that session again, or open any file in a newer one, then run this again/);
+  assert.equal(daemonPid(), pid);
+  // With one, its own daemon reaches the relay.
+  const invited = developer('dana', world.clones.dana, relay, TOKEN);
+  await waitFor(async () => (await relayLine(invited)) === `connected to ${relay.url}`, { what: "the command's daemon to connect" });
+  assert.notEqual(daemonPid(), pid);
 });
 
 test('status says when the relay cannot be reached', async () => {
