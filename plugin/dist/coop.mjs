@@ -1162,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+f737641671" : "dev";
+var BUILD = true ? "1.5.0+517f8cdf8a" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1548,98 +1548,75 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates) 
 // packages/daemon/src/codegraph.ts
 import { createHash as createHash3 } from "node:crypto";
 import { existsSync as existsSync3, readFileSync as readFileSync5, readdirSync, statSync as statSync3 } from "node:fs";
-import { join as join6, posix as posix2 } from "node:path";
+import { join as join5, posix as posix2 } from "node:path";
 
 // packages/daemon/src/merge.ts
-import { mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync3, writeFileSync as writeFileSync2 } from "node:fs";
-import { tmpdir as tmpdir2 } from "node:os";
-import { join as join5 } from "node:path";
-
-// packages/daemon/src/delta.ts
 import { mkdirSync as mkdirSync2, mkdtempSync, rmSync as rmSync2, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join4 } from "node:path";
-import { gunzipSync, gzipSync } from "node:zlib";
-var linesOf = (text2) => text2.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-async function diffTexts(before, after) {
-  mkdirSync2(tmpdir(), { recursive: true });
-  const dir = mkdtempSync(join4(tmpdir(), "coop-delta-"));
-  try {
-    writeFileSync(join4(dir, "before"), before, { mode: 384 });
-    writeFileSync(join4(dir, "after"), after, { mode: 384 });
-    const diff2 = await gitResult(dir, ["-c", "core.autocrlf=false", "diff", "--no-index", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--", "before", "after"]);
-    if (diff2.code !== 0 && diff2.code !== 1) throw new Error(`git diff failed (${diff2.code})`);
-    return diff2.stdout;
-  } finally {
-    rmSync2(dir, { recursive: true, force: true });
-  }
-}
-var hunksOf = (diff2) => [...diff2.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(([, at, removed = "1", from, added = "1"]) => ({
-  // Of no lines at all, git names the one before.
-  at: Number(at) - (removed === "0" ? 0 : 1),
-  removed: Number(removed),
-  from: Number(from) - (added === "0" ? 0 : 1),
-  added: Number(added)
-}));
-async function changesBetween(before, after) {
-  const lines = linesOf(after);
-  return hunksOf(await diffTexts(before, after)).map(({ at, removed, from, added }) => [at, removed, lines.slice(from, from + added).join("")]);
-}
-async function pack(base, versions) {
-  const changes = await Promise.all(versions.map((version, i) => changesBetween(versions[i - 1] ?? base, version)));
-  return gzipSync(JSON.stringify(changes)).toString("base64");
-}
-function unpack(base, packed) {
-  const all = JSON.parse(gunzipSync(Buffer.from(packed, "base64"), { maxOutputLength: LIMITS.maxLockBytes }).toString());
-  if (!Array.isArray(all) || all.length === 0 || all.length > LIMITS.maxBuiltOn + 1) throw new Error("malformed changes");
-  let text2 = base;
-  return all.map((changes) => {
-    const lines = linesOf(text2);
-    const parts = [];
-    let done = 0;
-    for (const [at, removed, added] of changes) {
-      if (!Number.isInteger(at) || !Number.isInteger(removed) || at < done || removed < 0 || at + removed > lines.length || typeof added !== "string") throw new Error("malformed changes");
-      parts.push(lines.slice(done, at).join(""), added);
-      done = at + removed;
-    }
-    text2 = parts.join("") + lines.slice(done).join("");
-    if (Buffer.byteLength(text2) > LIMITS.maxLockBytes) throw new Error("too large");
-    return text2;
-  });
-}
-
-// packages/daemon/src/merge.ts
 var MARKER = 15;
 var OURS = `${"<".repeat(MARKER)} `;
 var SPLIT = "=".repeat(MARKER);
 var THEIRS = `${">".repeat(MARKER)} `;
-async function parseMerged(merged, mine) {
-  const own = mine.split("\n");
+var onceIn = (lines) => {
+  const [first, twice] = [/* @__PURE__ */ new Map(), /* @__PURE__ */ new Set()];
+  for (const [at, line] of lines.entries()) first.has(line) ? twice.add(line) : first.set(line, at);
+  for (const line of twice) first.delete(line);
+  return first;
+};
+function inOrder(places2) {
+  const before = [];
+  const ends = [];
+  for (const [i, place] of places2.entries()) {
+    let [low, high] = [0, ends.length];
+    while (low < high) {
+      const middle = low + high >> 1;
+      if (places2[ends[middle]] < place) low = middle + 1;
+      else high = middle;
+    }
+    before[i] = ends[low - 1];
+    ends[low] = i;
+  }
+  const kept = /* @__PURE__ */ new Set();
+  for (let i = ends.at(-1); i !== void 0; i = before[i]) kept.add(places2[i]);
+  return kept;
+}
+function parseMerged(merged, mine) {
+  const [own, lines] = [mine.split("\n"), merged.split("\n")];
+  const [here, there] = [onceIn(own), onceIn(lines)];
+  const unmoved = inOrder([...there.keys()].flatMap((line) => here.get(line) ?? []));
   const conflicts = [];
-  const kept = [];
   let side = "none";
-  for (const line of merged.split("\n")) {
-    const current = conflicts.at(-1);
+  let current = { lines: null, ours: [], theirs: [] };
+  let cursor = 0;
+  const place = (block) => {
+    if (block.length === 0) return cursor > 0 ? [cursor, cursor] : [1, 1];
+    for (let at = cursor; at + block.length <= own.length; at++) {
+      if (block.every((line, i) => own[at + i] === line)) {
+        cursor = at + block.length;
+        return [at + 1, at + block.length];
+      }
+    }
+    return null;
+  };
+  for (const line of lines) {
     if (side === "none" && line.startsWith(OURS)) {
       side = "ours";
-      conflicts.push({ lines: null, ours: [], theirs: [], at: kept.length });
+      current = { lines: null, ours: [], theirs: [] };
     } else if (side === "ours" && line === SPLIT) side = "theirs";
-    else if (side === "theirs" && line.startsWith(THEIRS)) side = "none";
-    else if (side === "theirs") current?.theirs.push(line);
+    else if (side === "theirs" && line.startsWith(THEIRS)) {
+      current.lines = place(current.ours);
+      conflicts.push(current);
+      side = "none";
+    } else if (side === "ours") current.ours.push(line);
+    else if (side === "theirs") current.theirs.push(line);
+    else if (own[cursor] === line) cursor++;
     else {
-      kept.push(line);
-      if (side === "ours") current?.ours.push(line);
+      const at = there.has(line) ? here.get(line) : void 0;
+      if (at !== void 0 && at >= cursor && unmoved.has(at)) cursor = at + 1;
     }
   }
-  if (!conflicts.length) return [];
-  const text2 = kept.join("\n");
-  const changes = text2 === mine ? [] : hunksOf(await diffTexts(mine, text2));
-  return conflicts.map(({ at, ours, theirs }) => {
-    let start = at;
-    for (const { from, added, removed } of changes) if (from + added <= at) start += removed - added;
-    const placed = ours.every((line, i) => own[start + i] === line);
-    return { lines: !placed ? null : ours.length ? [start + 1, start + ours.length] : [Math.max(start, 1), Math.max(start, 1)], ours, theirs };
-  });
+  return conflicts;
 }
 function lineEnds(text2) {
   const lf = (text2.match(/\n/g) ?? []).length;
@@ -1668,22 +1645,22 @@ var underWay = /* @__PURE__ */ new Set();
 process.on("exit", () => {
   for (const dir of underWay) {
     try {
-      rmSync3(dir, { recursive: true, force: true });
+      rmSync2(dir, { recursive: true, force: true });
     } catch {
     }
   }
 });
 var aligned = ["--diff-algorithm=histogram"];
 function mergeTexts(mine, base, theirs, flags = []) {
-  mkdirSync3(tmpdir2(), { recursive: true });
-  const dir = mkdtempSync2(join5(tmpdir2(), "coop-merge-"));
+  mkdirSync2(tmpdir(), { recursive: true });
+  const dir = mkdtempSync(join4(tmpdir(), "coop-merge-"));
   underWay.add(dir);
-  const files = ["mine", "base", "theirs"].map((name) => join5(dir, name));
-  [mine, base, theirs].forEach((text2, i) => writeFileSync2(files[i], text2, { mode: 384 }));
+  const files = ["mine", "base", "theirs"].map((name) => join4(dir, name));
+  [mine, base, theirs].forEach((text2, i) => writeFileSync(files[i], text2, { mode: 384 }));
   return new Promise((resolve5, reject) => {
     const merge = (how) => runGit(["-c", "merge.conflictStyle=merge", "merge-file", "-p", ...how, ...flags, `--marker-size=${MARKER}`, "-L", "mine", "-L", "base", "-L", "theirs", ...files], { maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
       if (error?.code === 129 && how.length) return merge(aligned = []);
-      rmSync3(dir, { recursive: true, force: true });
+      rmSync2(dir, { recursive: true, force: true });
       underWay.delete(dir);
       const status3 = error ? typeof error.code === "number" ? error.code : -1 : 0;
       if (status3 < 0 || status3 > 127) reject(new Error(`git merge-file failed (${String(error?.code)})`));
@@ -1704,7 +1681,7 @@ async function trialMerge(mine, base, theirs, driver = "") {
     return { conflicts: [{ lines: [1, ours.length], ours, theirs: other }] };
   }
   const { conflicts, merged } = await mergeTexts(mine, base ?? "", theirs, driver === "union" ? ["--union"] : []);
-  return conflicts === 0 ? { conflicts: [], merged } : { conflicts: await parseMerged(merged, mine) };
+  return conflicts === 0 ? { conflicts: [], merged } : { conflicts: parseMerged(merged, mine) };
 }
 function keeps(side, base) {
   let at = 0;
@@ -1826,7 +1803,7 @@ function parseLooseJson(text2) {
   return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
 }
 function readOptions(root, file, depth = 0) {
-  const config = parseLooseJson(readFileSync5(join6(root, file), "utf8"));
+  const config = parseLooseJson(readFileSync5(join5(root, file), "utf8"));
   const dir = posix2.dirname(file);
   const merged = {};
   for (const parent of [config.extends].flat()) {
@@ -1853,7 +1830,7 @@ function aliasesIn(root, dir) {
     try {
       let options = readOptions(root, posix2.join(dir, name));
       for (const file of says(options) ? [] : options.references ?? []) {
-        if (!file.endsWith(".json") || posix2.dirname(file) !== posix2.normalize(dir) || !existsSync3(join6(root, file))) continue;
+        if (!file.endsWith(".json") || posix2.dirname(file) !== posix2.normalize(dir) || !existsSync3(join5(root, file))) continue;
         const beside = readOptions(root, file);
         if (!says(beside)) continue;
         options = beside;
@@ -1875,7 +1852,7 @@ function packages(root, files) {
   for (const file of files.filter((file2) => /\/package\.json$/.test(file2)).sort((a, b) => a.split("/").length - b.split("/").length)) {
     let config = null;
     try {
-      config = JSON.parse(readFileSync5(join6(root, file), "utf8"));
+      config = JSON.parse(readFileSync5(join5(root, file), "utf8"));
     } catch {
     }
     const name = config?.name;
@@ -1890,7 +1867,7 @@ function packages(root, files) {
 function goModules(root, files) {
   const read = (file) => {
     try {
-      return readFileSync5(join6(root, file), "utf8").replace(/\/\/.*/g, "");
+      return readFileSync5(join5(root, file), "utf8").replace(/\/\/.*/g, "");
     } catch {
       return "";
     }
@@ -1900,7 +1877,7 @@ function goModules(root, files) {
   const nameOf = (dir) => /^\s*module\s+["`]?([^\s"`]+)/m.exec(mods.get(dir) ?? "")?.[1];
   const replaced = (dir, text2) => (
     // With a vendor folder it is the copy in there that is built.
-    existsSync3(join6(root, dir, "vendor/modules.txt")) ? [] : [...text2.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1], posix2.join(dir, match[2])])
+    existsSync3(join5(root, dir, "vendor/modules.txt")) ? [] : [...text2.matchAll(/(?:^|[(\n])[ \t]*(?:replace\s+)?([^\s()]+)(?:[ \t]+v\S+)?[ \t]*=>[ \t]*(\.\.?(?:\/\S*)?)[ \t]*(?=\r?\n|\)|$)/g)].map((match) => [match[1], posix2.join(dir, match[2])])
   );
   return dirs.map((dir) => {
     const name = nameOf(dir);
@@ -1925,7 +1902,7 @@ function crates(root, files) {
   return files.filter((file) => /(^|\/)Cargo\.toml$/.test(file)).flatMap((file) => {
     let text2 = "";
     try {
-      text2 = readFileSync5(join6(root, file), "utf8");
+      text2 = readFileSync5(join5(root, file), "utf8");
     } catch {
     }
     const value = (section, key2) => {
@@ -2091,8 +2068,8 @@ var LocalGraph = class _LocalGraph {
         many = false;
         continue;
       }
-      if (many || !at.symbol || !existsSync3(join6(this.repo.root, at.path))) return null;
-      const info = this.inspect(at.path, readFileSync5(join6(this.repo.root, at.path), "utf8"), "exports");
+      if (many || !at.symbol || !existsSync3(join5(this.repo.root, at.path))) return null;
+      const info = this.inspect(at.path, readFileSync5(join5(this.repo.root, at.path), "utf8"), "exports");
       const [, name = "", array] = /^(?:readonly\s+)?(\w+)(\[\])?$/.exec(info?.signatures?.get(at.symbol)?.shape?.types?.get(step) ?? "") ?? [];
       const from = info?.imports.find((item) => item.local === name);
       const file = from ? this.graph.resolve(at.path, from.from) : at.path;
@@ -2303,10 +2280,10 @@ var LocalGraph = class _LocalGraph {
       const found = [];
       const other = theirs.get(file);
       if (typeof other === "string") found.push(this.inspect(file, other, "exports"));
-      if ((other === void 0 || changed.has(file)) && existsSync3(join6(this.repo.root, file))) {
+      if ((other === void 0 || changed.has(file)) && existsSync3(join5(this.repo.root, file))) {
         if (this.graph.has(file)) this.refresh(file);
         const mine = this.graph.file(file);
-        found.push(mine ? mine.broken ? null : mine : this.inspect(file, readFileSync5(join6(this.repo.root, file), "utf8"), "exports"));
+        found.push(mine ? mine.broken ? null : mine : this.inspect(file, readFileSync5(join5(this.repo.root, file), "utf8"), "exports"));
       }
       versions.set(file, found);
       return found;
@@ -2319,13 +2296,13 @@ var LocalGraph = class _LocalGraph {
         if (all.some(({ one }) => one.includes(null))) return [];
         const read = all.flatMap(({ file, one }) => one.map((each) => ({ file, one: each })));
         const before = /* @__PURE__ */ new Set([...this.known, source]);
-        const isHere = (file) => theirs.get(file) != null || (!theirs.has(file) || changed.has(file)) && existsSync3(join6(this.repo.root, file));
+        const isHere = (file) => theirs.get(file) != null || (!theirs.has(file) || changed.has(file)) && existsSync3(join5(this.repo.root, file));
         const now = new Set(before);
         for (const file of [source, ...changed, ...theirs.keys()]) isHere(file) ? now.add(file) : now.delete(file);
         const stands = (at, from, name, depth = 0) => {
           const found = this.graph.resolve(at, from, now);
           if (found && now.has(found)) {
-            const text3 = theirs.get(found) ?? readFileSync5(join6(this.repo.root, found), "utf8");
+            const text3 = theirs.get(found) ?? readFileSync5(join5(this.repo.root, found), "utf8");
             const one = this.inspect(found, text3, "exports");
             if (!one || one.broken || one.namedExports?.has("*") || one.symbols.some((symbol) => symbol.name === name)) return true;
             return one.imports.some((item) => item.local === name && (item.imported === "*" || depth > 5 || stands(found, item.from, item.imported, depth + 1)));
@@ -2340,7 +2317,7 @@ var LocalGraph = class _LocalGraph {
       if (types) {
         const again = asks || versionsOf(source).length ? [] : [.../* @__PURE__ */ new Set([...this.known, ...changed, ...theirs.keys()])].filter((file) => rewrites(file, source)).flatMap((file) => {
           const other = theirs.get(file);
-          const here = (other === void 0 || changed.has(file)) && existsSync3(join6(this.repo.root, file)) ? readFileSync5(join6(this.repo.root, file), "utf8") : null;
+          const here = (other === void 0 || changed.has(file)) && existsSync3(join5(this.repo.root, file)) ? readFileSync5(join5(this.repo.root, file), "utf8") : null;
           return [other, here].filter((one) => typeof one === "string").map((one) => spaceIn(file, one));
         });
         return names.filter((name) => {
@@ -2351,7 +2328,7 @@ var LocalGraph = class _LocalGraph {
           return this.typeSettled(plain2, path, info, source, items, [...theirs.keys()], versionsOf, plain2 === name ? asks : /* @__PURE__ */ new Map());
         });
       }
-      const dir = join6(this.repo.root, folder);
+      const dir = join5(this.repo.root, folder);
       const there = existsSync3(dir) ? readdirSync(dir).filter((file) => file.endsWith(".go")).map((file) => posix2.join(folder, file)) : [];
       const files = [.../* @__PURE__ */ new Set([...there, ...[...theirs.keys()].filter((file) => packageFolder(file) === folder)])].filter((file) => file !== path);
       return names.filter((name) => {
@@ -2490,7 +2467,7 @@ var LocalGraph = class _LocalGraph {
     return found;
   }
   mayExport(path, name) {
-    const exports = this.inspect(path, readFileSync5(join6(this.repo.root, path), "utf8"), "exports")?.namedExports;
+    const exports = this.inspect(path, readFileSync5(join5(this.repo.root, path), "utf8"), "exports")?.namedExports;
     return !exports || exports.has(name) || exports.has("*");
   }
   /** Only report names present here and absent there, `open(id)` when `open` is there and takes no such call any more, and in Python `open(id=)` when it has no such parameter and `open(id)` when it takes fewer by position. A star re-export could still supply a name. */
@@ -2625,7 +2602,7 @@ var LocalGraph = class _LocalGraph {
   refresh(path) {
     let signature;
     try {
-      const stat = statSync3(join6(this.repo.root, path));
+      const stat = statSync3(join5(this.repo.root, path));
       if (!stat.isFile() || stat.size > MAX_SOURCE_BYTES) throw new Error("not a source file");
       signature = `${stat.mtimeMs}:${stat.size}`;
     } catch {
@@ -2637,7 +2614,7 @@ var LocalGraph = class _LocalGraph {
     this.stats.set(path, signature);
     let info = null;
     try {
-      info = this.extract(path, readFileSync5(join6(this.repo.root, path), "utf8"));
+      info = this.extract(path, readFileSync5(join5(this.repo.root, path), "utf8"));
     } catch (error) {
       this.log(`could not parse ${path}: ${String(error)}`);
     }
@@ -2699,7 +2676,7 @@ var LocalGraph = class _LocalGraph {
     if (edits.length === 0 && known.length === 0 && typeof content !== "string") return null;
     let text2;
     try {
-      text2 = readFileSync5(join6(this.repo.root, path), "utf8");
+      text2 = readFileSync5(join5(this.repo.root, path), "utf8");
     } catch {
       return null;
     }
@@ -2785,6 +2762,57 @@ var LocalGraph = class _LocalGraph {
     return found;
   }
 };
+
+// packages/daemon/src/delta.ts
+import { mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { tmpdir as tmpdir2 } from "node:os";
+import { join as join6 } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
+var linesOf = (text2) => text2.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+async function diffTexts(before, after) {
+  mkdirSync3(tmpdir2(), { recursive: true });
+  const dir = mkdtempSync2(join6(tmpdir2(), "coop-delta-"));
+  try {
+    writeFileSync2(join6(dir, "before"), before, { mode: 384 });
+    writeFileSync2(join6(dir, "after"), after, { mode: 384 });
+    const diff2 = await gitResult(dir, ["-c", "core.autocrlf=false", "diff", "--no-index", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--", "before", "after"]);
+    if (diff2.code !== 0 && diff2.code !== 1) throw new Error(`git diff failed (${diff2.code})`);
+    return diff2.stdout;
+  } finally {
+    rmSync3(dir, { recursive: true, force: true });
+  }
+}
+async function changesBetween(before, after) {
+  const lines = linesOf(after);
+  return [...(await diffTexts(before, after)).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(([, at, removed = "1", from, added = "1"]) => [
+    // Of nothing removed, git names the line before.
+    Number(at) - (removed === "0" ? 0 : 1),
+    Number(removed),
+    added === "0" ? "" : lines.slice(Number(from) - 1, Number(from) - 1 + Number(added)).join("")
+  ]);
+}
+async function pack(base, versions) {
+  const changes = await Promise.all(versions.map((version, i) => changesBetween(versions[i - 1] ?? base, version)));
+  return gzipSync(JSON.stringify(changes)).toString("base64");
+}
+function unpack(base, packed) {
+  const all = JSON.parse(gunzipSync(Buffer.from(packed, "base64"), { maxOutputLength: LIMITS.maxLockBytes }).toString());
+  if (!Array.isArray(all) || all.length === 0 || all.length > LIMITS.maxBuiltOn + 1) throw new Error("malformed changes");
+  let text2 = base;
+  return all.map((changes) => {
+    const lines = linesOf(text2);
+    const parts = [];
+    let done = 0;
+    for (const [at, removed, added] of changes) {
+      if (!Number.isInteger(at) || !Number.isInteger(removed) || at < done || removed < 0 || at + removed > lines.length || typeof added !== "string") throw new Error("malformed changes");
+      parts.push(lines.slice(done, at).join(""), added);
+      done = at + removed;
+    }
+    text2 = parts.join("") + lines.slice(done).join("");
+    if (Buffer.byteLength(text2) > LIMITS.maxLockBytes) throw new Error("too large");
+    return text2;
+  });
+}
 
 // packages/daemon/src/stack.ts
 import { createHash as createHash4 } from "node:crypto";
