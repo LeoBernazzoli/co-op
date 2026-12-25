@@ -296,6 +296,7 @@ function startGit(args, options, done, input = "") {
       }
       if (missing) return startGit(args, options, done, input);
     }
+    if (error?.killed) error.code = void 0;
     done(error, stdout, stderr);
   });
   if (process.platform === "win32") {
@@ -1169,7 +1170,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+50d8e25cc3" : "dev";
+var BUILD = true ? "1.5.0+260182c9cf" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
