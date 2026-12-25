@@ -822,9 +822,9 @@ async function stackShow(args: string[]): Promise<void> {
   }
   for (const builder of r.builders) {
     if (lines.length) lines.push('');
-    lines.push(`${lines.length ? '' : 'coop: '}${builder.user}'s branch is built on your unmerged version of ${count(builder.files.length, 'file')}:`);
+    lines.push(`${lines.length ? '' : 'coop: '}${builder.user}'s branch ${builder.over ? 'was' : 'is'} built on your unmerged version of ${count(builder.files.length, 'file')}${builder.over ? ', and is not any more' : ''}:`);
     for (const file of builder.files) lines.push(`  ${file.path}`);
-    lines.push(`Your branch is merged first. If theirs was merged first after all: ${await afterTheirs()}, here.`);
+    lines.push(builder.over ? `If theirs is merged before yours: ${await afterTheirs()}, here. If not, there is nothing to do.` : `Your branch is merged first. If theirs was merged first after all: ${await afterTheirs()}, here.`);
   }
   if (lines.length === 0) {
     lines.push(

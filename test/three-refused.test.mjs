@@ -80,6 +80,23 @@ test('a ring that closes while a file is being taken is seen before anything is 
   await carol.coop('adopt', NOTE, '--from', 'dana').then((r) => assert.equal(r.code, 0, r.stderr));
 });
 
+test('adopt --all from a teammate who built on this branch at the same moment says whose goes first', async (t) => {
+  const w = await setup(t, ['alice']);
+  const { alice } = w;
+  const lights = [{ nodeId: NOTE, path: NOTE, kind: 'edit', areas: [], touchedAt: Date.now() }];
+  const dana = await byHand(w, { lights }, (request, send, id) => {
+    // Hers was through when she got to alice's request.
+    send({ t: 'presence', branch: 'feat/dana', what: '', code: true, version: 2, lights, builtOn: { clientId: id('alice'), user: 'alice', files: [{ path: FLOW, hash: 'a'.repeat(32) }] } });
+    send({ t: 'code-reply', to: request.from, id: request.id, ok: false, error: "dana's branch is itself built on alice's unmerged work: coop does not stack on a stack", path: request.path, symbol: '', status: 'modified', base: '', text: '', lines: null, truncated: false });
+  });
+  t.after(() => dana.close());
+  await waitFor(async () => (await alice.who()).peers.some((p) => p.user === 'dana' && p.lights.length), { what: 'dana on the board' });
+  const refused = await alice.coop('adopt', '--all', '--from', 'dana');
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /dana's branch is built on your unmerged work, so yours goes first/);
+  assert.doesNotMatch(refused.stderr, /no unmerged change/);
+});
+
 test("a teammate's base that moves, or a relay link that drops, while files are being taken: nothing is written", async (t) => {
   const w = await setup(t);
   const { alice } = w;

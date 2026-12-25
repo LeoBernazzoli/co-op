@@ -2,6 +2,7 @@
 // and real merges into main made in that order.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { WebSocketServer } from 'ws';
 import { repoKey, roomFor } from '../packages/daemon/src/git.ts';
 import { mergeOrder } from '../packages/daemon/src/policy.ts';
 import { Relay } from '../packages/daemon/src/relay.ts';
@@ -109,6 +110,27 @@ test('coop who says it on one line, with a ring, a teammate who left and names o
   await relay.stop();
   await waitFor(async () => !(await alice.who()).connected, { what: 'the lost connection' });
   assert.doesNotMatch((await alice.coop('who')).stdout, /merge order/);
+});
+
+test('with an older relay, which does not say what name the others see, one is `you` in the order', async (t) => {
+  const world = await makeWorld(FILES, ['alice']);
+  const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise((resolve) => relay.once('listening', resolve));
+  relay.on('connection', (ws) => ws.once('message', (hello) => {
+    const bob = at('bob', ['alice'], { what: '', version: 1, online: true, updatedAt: Date.now() });
+    bob.builtOn.clientId = JSON.parse(String(hello)).clientId;
+    ws.send(JSON.stringify({ t: 'welcome', now: Date.now(), peers: [bob], plans: [], notes: [], decisions: [] }));
+  }));
+  const alice = developer('alice', world.clones.alice, { url: `ws://127.0.0.1:${relay.address().port}` }, 'order-token');
+  t.after(async () => {
+    await alice.stop();
+    for (const ws of relay.clients) ws.terminate();
+    relay.close();
+    world.cleanup();
+  });
+  await alice.hook('SessionStart');
+  await waitFor(async () => (await alice.who()).peers.length === 1, { what: 'bob on the board' });
+  assert.match((await alice.coop('who')).stdout, /^merge order: you \(if not merged yet\), bob\. /m);
 });
 
 test('the owner starts another branch and changes the same file there: both sides still name the one that was built on', async (t) => {

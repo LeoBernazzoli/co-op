@@ -188,6 +188,18 @@ test('edit gate: deny once, then pass and report the overlap', () => {
   assert.deepEqual(third, { note: undefined, overlapWith: [] });
 });
 
+test('no message names `coop show` for a file whose name says it holds secrets: it is always refused', () => {
+  const said = (path) => {
+    const hits = hitsOn(path, [peer({ code: true }, { path })], NOW);
+    return [gateEdit(newSessionState(), path, hits, NOW).deny, noteRead(newSessionState(), path, hits, NOW).note];
+  };
+  for (const text of said('config/app.yml')) assert.match(text, /coop show config\/app\.yml --from alice/);
+  for (const text of said('config/credentials/prod.yml')) {
+    assert.match(text, /alice/);
+    assert.doesNotMatch(text, /coop show/);
+  }
+});
+
 test('edit gate: a second peer arriving later is a new stop', () => {
   const session = newSessionState();
   gateEdit(session, 'a.ts', hitsOn('a.ts', [peer()], NOW), NOW);
@@ -294,6 +306,13 @@ test('a crossed plan names `coop plan` only of those who have a plan (#218)', ()
     assert.match(said(rule, [alice]), /\nAdjust the plan, or say in it/);
     assert.match(said(rule, [alice, bob]), /\nRead what they intend with: coop plan bob\. (Then a|A)djust the plan, or say in it/);
   }
+});
+
+test('a break that is theirs to fix is named in the final answer when their co-op may be too old to tell them', () => {
+  const on = { clientId: 'client-me', user: 'me', files: [{ path: 'src/a.ts', hash: 'a'.repeat(32) }] };
+  const said = (builtOn) => noteImports(newSessionState(), [{ consumer: 'src/b.ts', source: 'src/types.ts', peer: peer({ code: true, builtOn }), missing: ['Line.total'], adoptable: false, follows: true }]);
+  assert.match(said(on), /keep your names, and go on as you were\. Say this in your final answer too: alice's co-op may be too old to tell their agent\.$/);
+  assert.match(said({ ...on, branch: 'feat/me' }), /keep your names, and go on as you were\.$/);
 });
 
 test('files that lack the same names are listed in one sentence, and the owner is named once (#218)', () => {
