@@ -157,7 +157,7 @@ function sanitizeCodeReply(raw) {
   const body = typeof r.text === "string" ? r.text : "";
   const delta = typeof r.delta === "object" && r.delta !== null ? r.delta : {};
   const under = (Array.isArray(r.under) ? r.under : []).map(String);
-  const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) <= LIMITS.maxUnderBytes;
+  const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version2) => sum + Buffer.byteLength(version2), 0) <= LIMITS.maxUnderBytes;
   return {
     id,
     ok: r.ok === true && fits,
@@ -1173,7 +1173,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+fed97f3e42" : "dev";
+var BUILD = true ? "1.5.0+6c73ae66a1" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2940,7 +2940,7 @@ async function changesBetween(before, after) {
   ]);
 }
 async function pack(base, versions) {
-  const changes = await Promise.all(versions.map((version, i) => changesBetween(versions[i - 1] ?? base, version)));
+  const changes = await Promise.all(versions.map((version2, i) => changesBetween(versions[i - 1] ?? base, version2)));
   return gzipSync(JSON.stringify(changes)).toString("base64");
 }
 function unpack(base, packed) {
@@ -3921,9 +3921,9 @@ var Stack = class {
     return this.adopted(branch).map((item) => this.isGuess(branch, item.path) && this.recorded(branch).find((entry) => entry.path === item.path && entry.from === item.from) || item);
   }
   /** What a scan saw: the file exactly as at a version taken earlier (its `baseHash`), or, with '', no more so. */
-  saw(item, version) {
-    if (item.seen === version) return;
-    item.seen = version;
+  saw(item, version2) {
+    if (item.seen === version2) return;
+    item.seen = version2;
     this.save();
   }
   /**
@@ -3950,7 +3950,7 @@ var Stack = class {
       const old = entry.adopted.filter((item) => item.path === path && !stays(item)).flatMap((item) => [...item.before, { ...item, before: [] }, ...back?.has(item) ? [back.get(item)] : []]);
       const since = old.findLast((item) => item.from === from);
       const before = old.filter((item, i) => item.baseHash !== baseHash && old.findLastIndex((other) => other.baseHash === item.baseHash) === i);
-      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version) => this.keep(version, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => i || before.length <= MAX_REPLACED ? item : { ...item, was: "" }), was, mark: written ? mark : since?.mark ?? mark, seen: "" };
+      return { path, hash, baseHash, from, user, at, added, fork, under: under.map((version2) => this.keep(version2, changes)), branch: theirBranch, before: before.slice(-MAX_REPLACED).map((item, i) => i || before.length <= MAX_REPLACED ? item : { ...item, was: "" }), was, mark: written ? mark : since?.mark ?? mark, seen: "" };
     });
     const adopted = [...taken2, ...entry.adopted.filter(stays)].sort((a, b) => a.path.localeCompare(b.path));
     this.persist(new Map(this.branches).set(branch, { ...entry, adopted }), changes);
@@ -3963,7 +3963,7 @@ var Stack = class {
       const is = (item2) => item2?.path === path && item2.from === from && item2.hash === hash;
       const item = this.branches.get(branch)?.adopted.find((entry) => is(entry) || is(back?.get(entry)));
       const seen = item?.before.findIndex((old) => old.baseHash === item.seen) ?? -1;
-      if (item) Object.assign(item, is(item) ? {} : back?.get(item), { ...before[seen] == null ? {} : { seen: this.keep(before[seen]) }, before: item.before.map((old, i) => before[i] == null ? old : { ...old, fork, baseHash: this.keep(before[i]) }), fork, baseHash: this.keep(text2), under: under.map((version) => this.keep(version)) });
+      if (item) Object.assign(item, is(item) ? {} : back?.get(item), { ...before[seen] == null ? {} : { seen: this.keep(before[seen]) }, before: item.before.map((old, i) => before[i] == null ? old : { ...old, fork, baseHash: this.keep(before[i]) }), fork, baseHash: this.keep(text2), under: under.map((version2) => this.keep(version2)) });
     }
     this.save();
   }
@@ -4137,8 +4137,8 @@ function landedShare(fork, versions, target) {
   const [below, top] = [versions.at(-2), versions.at(-1)];
   return Math.min(landedScore(fork, top, target), below === void 0 ? 1 : landedScore(asFile(below), top, target));
 }
-function cameBack(base, version, text2, main2, result) {
-  const [out, added] = [more(lineCounts(text2), lineCounts(version)), more(new Map([...lineCounts(version), ...lineCounts(base)]), lineCounts(main2))];
+function cameBack(base, version2, text2, main2, result) {
+  const [out, added] = [more(lineCounts(text2), lineCounts(version2)), more(new Map([...lineCounts(version2), ...lineCounts(base)]), lineCounts(main2))];
   return [...more(lineCounts(text2), lineCounts(result))].some(([line, count2]) => out.has(line) && count2 > (added.get(line) ?? 0));
 }
 function putTwice(fork, main2, result, diff2) {
@@ -4151,50 +4151,50 @@ function putTwice(fork, main2, result, diff2) {
     return lineCounts(block).size > 2 || result.includes(block + block);
   });
 }
-async function onNewerMain(ancestor, fork, version, flags, landed = async () => null) {
+async function onNewerMain(ancestor, fork, version2, flags, landed = async () => null) {
   const from = async (base2) => {
-    const result2 = await mergeFile(fork, base2, version, flags);
-    return { ...result2, twice: !result2.conflicts && putTwice(ancestor, fork, result2.merged, await diffTexts(version, result2.merged)) };
+    const result2 = await mergeFile(fork, base2, version2, flags);
+    return { ...result2, twice: !result2.conflicts && putTwice(ancestor, fork, result2.merged, await diffTexts(version2, result2.merged)) };
   };
   const result = ancestor === null ? { conflicts: 1, merged: "", twice: false } : await from(ancestor);
   const base = result.conflicts || result.twice ? await landed() : null;
   return base === null ? result : from(base);
 }
-async function landedWhole(ancestor, fork, version, own, steps) {
+async function landedWhole(ancestor, fork, version2, own, steps) {
   let [text2, at] = [ancestor, -1];
   for (const { before, after } of steps) {
     const alone2 = after === null ? null : await mergeFile(text2 ?? "", before ?? "", after).catch(() => null);
     const next = alone2 && !alone2.conflicts ? own.findIndex((step, i) => i > at && step.after === alone2.merged) : -1;
     if (next >= 0) [text2, at] = [own[next]?.after ?? null, next];
   }
-  if (text2 === null || at < 0 || landedScore(ancestor, text2, fork) < 1 || landedScore(text2, version, fork) > 0) return null;
-  return landedScore(ancestor, text2, version) < LANDED ? null : own[at] ?? null;
+  if (text2 === null || at < 0 || landedScore(ancestor, text2, fork) < 1 || landedScore(text2, version2, fork) > 0) return null;
+  return landedScore(ancestor, text2, version2) < LANDED ? null : own[at] ?? null;
 }
 function madeOf(fork, versions, target) {
   if (target === null) return false;
   const [before, now] = [lineCounts(fork), lineCounts(target)];
   const within = (change) => {
-    const theirs = versions.map((version) => change(lineCounts(version)));
+    const theirs = versions.map((version2) => change(lineCounts(version2)));
     return [...change(now)].every(([line, count2]) => count2 <= theirs.reduce((sum, lines) => sum + (lines.get(line) ?? 0), 0));
   };
   return within((text2) => more(before, text2)) && within((text2) => more(text2, before));
 }
 async function landedAlone(fork, versions, given, steps) {
-  for (const version of versions) {
+  for (const version2 of versions) {
     const brought = await Promise.all(
       steps.map(async ({ before, after }) => {
-        if (landedScore(fork, version, after) <= landedScore(fork, version, before) || !madeOf(fork, [version, before ?? ""], after)) return false;
-        const merges = await Promise.all([before, after].map((text2) => mergeFile(text2 ?? "", fork ?? "", version).catch(() => null)));
+        if (landedScore(fork, version2, after) <= landedScore(fork, version2, before) || !madeOf(fork, [version2, before ?? ""], after)) return false;
+        const merges = await Promise.all([before, after].map((text2) => mergeFile(text2 ?? "", fork ?? "", version2).catch(() => null)));
         return merges.some((merge) => merge?.merged === after);
       })
     );
     const at = brought.indexOf(true);
     if (at < 0) continue;
-    if (version === given) return null;
+    if (version2 === given) return null;
     const far = async (text2, after) => (await diffTexts(text2, after ?? "")).split(/^[-+]/m).length;
-    const moved = madeOf(version, [], given);
-    for (const { after } of steps.slice(at)) if (moved ? await far(given, after) < await far(version, after) : landedScore(version, given, after) >= LANDED) return null;
-    return version;
+    const moved = madeOf(version2, [], given);
+    for (const { after } of steps.slice(at)) if (moved ? await far(given, after) < await far(version2, after) : landedScore(version2, given, after) >= LANDED) return null;
+    return version2;
   }
   return null;
 }
@@ -4229,11 +4229,11 @@ var lostLines = (fork, side, result) => {
   return new Map([...added].flatMap(([line, count2]) => missing.has(line) ? [[line, Math.min(count2, missing.get(line))]] : []));
 };
 var lacks2 = (fork, side, result) => size(lostLines(fork, side, result)) > 0;
-async function lostInMerge(fork, previous, version, side, other, result, diff2) {
+async function lostInMerge(fork, previous, version2, side, other, result, diff2) {
   const lost = lostLines(fork, side, result);
-  const fresh = [...more(lineCounts(previous), lineCounts(version))].filter(([line]) => more(lineCounts(fork), lineCounts(version)).has(line));
+  const fresh = [...more(lineCounts(previous), lineCounts(version2))].filter(([line]) => more(lineCounts(fork), lineCounts(version2)).has(line));
   const kept = more(lineCounts(fork), lineCounts(other));
-  if (!size(lost) || (fresh.length ? fresh.filter(([line]) => kept.has(line)).length * 2 >= fresh.length : holds(previous, version, other))) return [];
+  if (!size(lost) || (fresh.length ? fresh.filter(([line]) => kept.has(line)).length * 2 >= fresh.length : holds(previous, version2, other))) return [];
   const before = new Map([...lineCounts(previous), ...lineCounts(fork)]);
   return (await diff2()).split(/^@@.*$/m).slice(1).flatMap((hunk) => {
     const of = (sign) => hunk.split("\n").flatMap((line) => line[0] === sign && line.slice(1).trim().length > 1 ? [line.slice(1).trim()] : []);
@@ -4437,35 +4437,58 @@ function mentionedFiles(text2, files) {
 var MAX_BRANCHES = 50;
 var MAX_AGE_MS = 14 * 24 * 60 * 6e4;
 var looked = /* @__PURE__ */ new Map();
+var version = null;
 async function pushedBranches(root, mainRef2, main2, refs) {
   const remote = /^refs\/remotes\/[^/]+\//.exec(mainRef2)?.[0];
   if (!remote || (await gitResult(root, ["config", "--get-regexp", "^remote\\..*\\.promisor$"])).stdout) return [];
-  const me = /<.+>/.exec((await gitResult(root, ["var", "GIT_AUTHOR_IDENT"])).stdout)?.[0];
+  const me = /<.+>/.exec((await gitResult(root, ["var", "GIT_AUTHOR_IDENT"])).stdout.toLowerCase())?.[0];
   if (!me) return [];
   const { stdout } = await gitResult(root, ["for-each-ref", "--sort=-committerdate", `--count=${MAX_BRANCHES}`, `--no-merged=${main2}`, "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)", remote]);
-  if (looked.size > 10 * MAX_BRANCHES) looked.clear();
-  const found = [];
-  for (const line of stdout.split("\n").filter(Boolean)) {
+  const beside = stdout.split("\n").filter(Boolean).flatMap((line) => {
     const [ref, tip, date, author] = line.split("\0");
-    const [raw, at, key2] = [ref.slice(remote.length), Number(date) * 1e3, `${main2} ${tip}`];
+    const [raw, at] = [ref.slice(remote.length), Number(date) * 1e3];
     if (at < Date.now() - MAX_AGE_MS || /^(HEAD|main|master|develop|dev)$/.test(raw) || `
 ${refs}`.includes(`
-refs/heads/${raw} `)) continue;
-    if (!looked.has(key2)) looked.set(key2, await look(root, main2, tip, me));
-    const [known, name] = [looked.get(key2), branchName(text(raw, LIMITS.maxBranchLength))];
-    if (known) found.push({ name, spec: name === raw ? ref.slice("refs/remotes/".length) : tip.slice(0, 12), tip, author: personName(sanitizeUser(author)), at, ...known });
-  }
-  return found;
+refs/heads/${raw} `)) return [];
+    const name = branchName(text(raw, LIMITS.maxBranchLength));
+    return [{ name, spec: name === raw ? ref.slice("refs/remotes/".length) : tip.slice(0, 12), tip, author: personName(sanitizeUser(author)), at, base: "", files: [], ...looked.get(main2 + tip) }];
+  });
+  await look(root, main2, beside.filter(({ tip }) => !looked.has(main2 + tip)), me);
+  looked = new Map(beside.map(({ tip, base, files }) => [main2 + tip, { base, files }]));
+  return beside.filter(({ base }) => base);
 }
-async function look(root, main2, tip, me) {
-  const base = await commonBase(root, main2, tip);
-  if (!base || (await gitResult(root, ["rev-list", "-1", "--no-merges", "-i", "--fixed-strings", `--author=${me}`, `${main2}..${tip}`])).stdout) return null;
-  const all = await mergeBranches(root, { parents: [main2], files: /* @__PURE__ */ new Map() }, { parents: [tip], files: /* @__PURE__ */ new Map() });
-  if (!all || all.conflicts.size) return null;
-  const [files, onMain] = await Promise.all([tip, main2].map(async (to) => (await gitResult(root, ["diff", "--name-only", "--no-renames", "-z", base, to, "--"])).stdout.split("\0").filter(Boolean)));
-  const both = files.filter((path) => onMain.includes(path));
-  const texts = await filesAt(root, both.flatMap((path) => [base, tip, main2].map((commit) => `${commit}:${path}`)));
-  return !texts || both.some((_, i) => landedScore(texts[3 * i] ?? null, texts[3 * i + 1] ?? GONE, texts[3 * i + 2] ?? null) > 0) ? null : { base, files };
+async function look(root, main2, branches, me) {
+  if (!branches.length || !(version ??= await gitVersion(root)) || version[0] < 2 || version[0] === 2 && version[1] < 38) return;
+  const ask = async (args, lines) => {
+    const { code, stdout, stderr } = await gitResult(root, args, { input: lines.map((line) => `${line}
+`).join("") });
+    if (code) throw new Error(`git ${args[0]}: ${stderr}`);
+    return stdout;
+  };
+  const [commits, own] = [/* @__PURE__ */ new Map(), /* @__PURE__ */ new Set()];
+  for (const line of (await ask(["rev-list", "--stdin", "--no-commit-header", "--format=%H%x00%P%x00%ae"], [...branches.map(({ tip }) => tip), `^${main2}`])).split("\n")) {
+    const [id = "", parents = "", email = ""] = line.split("\0");
+    commits.set(id, parents.split(" ").filter(Boolean));
+    if (!parents.includes(" ") && `<${email.toLowerCase()}>` === me) own.add(id);
+  }
+  for (const branch of branches) {
+    const [its, bases] = [/* @__PURE__ */ new Set([branch.tip]), /* @__PURE__ */ new Set()];
+    for (const id of its) for (const parent of commits.get(id) ?? []) (commits.has(parent) ? its : bases).add(parent);
+    if (![...its].some((id) => own.has(id))) branch.base = (bases.size > 1 ? await commonBase(root, main2, branch.tip) : [...bases][0]) ?? "";
+  }
+  const left = branches.filter(({ base }) => base);
+  const changed = (await ask(["diff-tree", "--stdin", "--always", "-r", "--name-only", "--no-renames", "--format=tformat:/"], left.map(({ tip, base }) => `${tip} ${base}`))).split(/^\/$/m);
+  for (const [i, branch] of left.entries()) branch.files = (changed[i + 1] ?? "").split("\n").filter(Boolean);
+  const names = left.flatMap(({ base, files }) => files.flatMap((path) => [`${main2}:${path}`, `${base}:${path}`]));
+  const blobs = (await ask(["cat-file", "--batch-check=%(objectname)"], names)).replace(/^.* missing$/gm, "").split("\n");
+  const blob = new Map(names.map((name, i) => [name, blobs[i]]));
+  for (const branch of left) {
+    const { tip, base, files } = branch;
+    const both = files.filter((path) => blob.get(`${main2}:${path}`) !== blob.get(`${base}:${path}`));
+    const texts = await filesAt(root, both.flatMap((path) => [base, tip, main2].map((commit) => `${commit}:${path}`)));
+    const landed = !texts || both.some((_, i) => landedScore(texts[3 * i] ?? null, texts[3 * i + 1] ?? GONE, texts[3 * i + 2] ?? null) > 0);
+    if (landed || both.length && (await mergeBranches(root, { parents: [main2], files: /* @__PURE__ */ new Map() }, { parents: [tip], files: /* @__PURE__ */ new Map() }))?.conflicts.size !== 0) branch.base = "";
+  }
 }
 async function pushedConflicts(root, path, mine, main2, { tip, base }) {
   const start = (await gitResult(root, ["merge-base", "--all", "HEAD", main2, tip])).stdout.trim();
@@ -4810,7 +4833,7 @@ async function runDaemon(repo, origin) {
   const adoptedChecks = /* @__PURE__ */ new Map();
   const toldRestructure = /* @__PURE__ */ new Set();
   const toldOnTop = /* @__PURE__ */ new Set();
-  let version = 0;
+  let version2 = 0;
   let lastPublished = "";
   let ownPlan = null;
   let code = null;
@@ -4909,7 +4932,7 @@ async function runDaemon(repo, origin) {
     if (tooLarge()) body = JSON.stringify(update = { ...update, lights: update.lights.map(({ symbols: _, ...light }) => light) });
     while (tooLarge() && update.lights.length) body = JSON.stringify(update = { ...update, lights: update.lights.slice(0, update.lights.length >> 1) });
     if (body === lastPublished) return;
-    if (relay.send({ t: "presence", ...update, version: ++version })) lastPublished = body;
+    if (relay.send({ t: "presence", ...update, version: ++version2 })) lastPublished = body;
   };
   const publishPlan = () => {
     if (!relay?.connected) return;
@@ -5963,7 +5986,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const status3 = disk.text === null ? "deleted" : before === null ? "added" : "modified";
     const whole = async (text2, under = []) => {
       const bytes = Buffer.byteLength(text2);
-      const below = under.reduce((sum, version2) => sum + Buffer.byteLength(version2), 0);
+      const below = under.reduce((sum, version3) => sum + Buffer.byteLength(version3), 0);
       if (bytes <= LIMITS.maxCodeBytes && below <= LIMITS.maxUnderBytes) return { ok: true, status: status3, base, text: text2, ...under.length ? { under } : {} };
       const tooLarge = { error: `${me}'s ${request2.path} is too large (${Math.round(Math.max(bytes, below) / 1024)} KB)` };
       if (!isLockFile(request2.path) || !request2.have || !base) return tooLarge;
@@ -5993,7 +6016,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const silent = within(request2.path).find((on) => peers.get(on.clientId)?.code !== true);
       if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
       const under = item ? stack.versions(item.under, item.baseHash) : [];
-      if (!under || !isLockFile(request2.path) && under.reduce((sum, version2) => sum + Buffer.byteLength(version2), 0) > LIMITS.maxUnderBytes) return send({ error: `${me} cannot say whose lines are whose in ${request2.path}: take it once the work it is built on is on main` });
+      if (!under || !isLockFile(request2.path) && under.reduce((sum, version3) => sum + Buffer.byteLength(version3), 0) > LIMITS.maxUnderBytes) return send({ error: `${me} cannot say whose lines are whose in ${request2.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
       const answer = await whole(sent ?? "", under);
       if (answer.ok) stack.serve(own.branch, from, user, request2.path, sent ?? GONE, item ? [...item.under, item.baseHash] : [], base);
@@ -6176,8 +6199,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     for (let at = peer; at && !hash && !seen.has(at.clientId); ) {
       seen.add(at.clientId);
       const on = buildsOn(at).find((item) => item.files.some((file) => file.path === path));
-      const version2 = on?.files.find((file) => file.path === path)?.hash;
-      if (on?.clientId === clientId || mine.some((item) => item.hash === version2)) hash = version2;
+      const version3 = on?.files.find((file) => file.path === path)?.hash;
+      if (on?.clientId === clientId || mine.some((item) => item.hash === version3)) hash = version3;
       near ??= mine.find((item) => item.clientId === on?.clientId)?.hash;
       at = on && peers.get(on.clientId);
     }
@@ -6511,20 +6534,20 @@ If it changes what you are about to hand over, deal with it now or say so in you
         for (const { peer, light } of sharingOn(source)) {
           if (sharedSnapshot(source, peer) !== void 0) continue;
           const key3 = `${peer.clientId}|${source}`;
-          let version2 = pending.get(key3);
-          if (!version2) {
+          let version3 = pending.get(key3);
+          if (!version3) {
             if (!mine.has(source) && ++asked2 > (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
-            version2 = theirVersion(peer, light).then(async (reply2) => {
+            version3 = theirVersion(peer, light).then(async (reply2) => {
               if (!reply2.ok || reply2.truncated || reply2.status === "added" || reply2.path !== source) return null;
               if (reply2.status === "deleted" && !movesFreely(source)) return { was: local, reply: reply2 };
               if (mine.has(source)) return null;
               const was = reply2.base === ownBase ? local : reply2.base ? await fileAt(repo.root, reply2.base, source) : null;
               return was === null ? null : { was, reply: reply2 };
             });
-            pending.set(key3, version2);
+            pending.set(key3, version3);
           }
           checks.push(
-            Promise.race([version2, deadline2]).then(async (found) => {
+            Promise.race([version3, deadline2]).then(async (found) => {
               if (!found) return [];
               const { reply: reply2 } = found;
               let [was, there] = [found.was, reply2.text];
@@ -6722,8 +6745,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const common = commit ? await checkedOutAt(repo.root, commit, path) : shared2;
           const moved = common ? graph2.declares(path, common) : [];
           const there = both.some((name) => moved.includes(name)) ? peer.lights.find((other) => other.kind === "edit" && other.path === path) : void 0;
-          const version2 = there && await theirVersion(peer, there);
-          const merged = version2?.ok ? (await tryMerge(path, text2, version2, peer)).merged : void 0;
+          const version3 = there && await theirVersion(peer, there);
+          const merged = version3?.ok ? (await tryMerge(path, text2, version3, peer)).merged : void 0;
           const still = merged ? graph2.declares(path, merged) : [];
           return clashIn(path, light.path, peer, both.filter((name) => !moved.includes(name) || still.includes(name)));
         })
@@ -6922,10 +6945,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const stillOn = async (fork, head2) => !fork || (await gitResult(repo.root, ["merge-base", "--is-ancestor", fork, head2])).code === 0;
   const onMain = async (versions, before, now) => {
     const moved = [];
-    for (const version2 of versions) {
-      if (version2 === GONE || now === before) moved.push(version2);
+    for (const version3 of versions) {
+      if (version3 === GONE || now === before) moved.push(version3);
       else {
-        const merged = now === null || before === null ? null : await mergeFile(now, before, version2);
+        const merged = now === null || before === null ? null : await mergeFile(now, before, version3);
         if (!merged || merged.conflicts) return null;
         moved.push(merged.merged);
       }
@@ -6934,8 +6957,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const earlierOn = (item, now) => Promise.all(
     item.before.map(async (old) => {
-      const version2 = stack.snapshot(old.baseHash);
-      return version2 === null || !old.fork ? null : (await onMain([version2], await fileAt(repo.root, old.fork, item.path), now))?.[0] ?? null;
+      const version3 = stack.snapshot(old.baseHash);
+      return version3 === null || !old.fork ? null : (await onMain([version3], await fileAt(repo.root, old.fork, item.path), now))?.[0] ?? null;
     })
   );
   const addedElsewhere = async (path, base, untracked) => {
@@ -6964,10 +6987,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
         let asked2 = null;
         let guess = false;
         let proof;
-        const wentBack = async (before, taken3, since, version2 = "") => {
+        const wentBack = async (before, taken3, since, version3 = "") => {
           const exact = is !== "" && since.was === is;
           if (!exact && !isUndone(before, taken3, text2, true)) return false;
-          const seen = version2 !== "" && (exact || item.seen === version2);
+          const seen = version3 !== "" && (exact || item.seen === version3);
           asked2 = head;
           const has = (text3) => holds(before, taken3, text3);
           const older = seen && since === at && since.mark ? await resolveCommit(repo.root, since.mark.split("	", 1)[0]) : null;
@@ -6983,8 +7006,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const chain = [...item.before, item];
         for (let i = chain.length - 2; i >= 0; i--) {
           const old = chain[i];
-          const version2 = stack.snapshot(old.baseHash);
-          if (version2 !== null && await wentBack(asFile(version2), taken2, chain[i + 1], old.baseHash)) [taken2, at] = [version2, old];
+          const version3 = stack.snapshot(old.baseHash);
+          if (version3 !== null && await wentBack(asFile(version3), taken2, chain[i + 1], old.baseHash)) [taken2, at] = [version3, old];
         }
         if (!guess) stack.saw(item, at === item ? "" : at.baseHash);
         const undone2 = asFile(taken2) !== start && (isUndone(start, taken2, text2) || await wentBack(start, taken2, at));
@@ -7195,9 +7218,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
           if (atTheirs !== atFork) under.unshift(atTheirs ?? GONE);
         }
         if (atFork !== ancestor && atFork !== null && ancestor !== null) {
-          for (const [i, version2] of under.entries()) {
-            if (version2 === GONE || version2 === atFork) continue;
-            const aligned2 = await onNewerMain(ancestor, atFork, version2, flags);
+          for (const [i, version3] of under.entries()) {
+            if (version3 === GONE || version3 === atFork) continue;
+            const aligned2 = await onNewerMain(ancestor, atFork, version3, flags);
             if (aligned2.conflicts || aligned2.twice) {
               conflicts.push({ path, count: aligned2.conflicts, upstream: true });
               break;
@@ -7477,8 +7500,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const refuse = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     await rescan();
     const branch = own.branch;
-    const version2 = await gitVersion(repo.root);
-    if (!version2 || version2[0] < 2 || version2[0] === 2 && version2[1] < 40) return refuse("coop restack needs git 2.40 or later (git merge-tree --merge-base)");
+    const version3 = await gitVersion(repo.root);
+    if (!version3 || version3[0] < 2 || version3[0] === 2 && version3[1] < 40) return refuse("coop restack needs git 2.40 or later (git merge-tree --merge-base)");
     if (own.rebasing) return refuse(duringRebase(branch));
     if (merging(repo.root).length) return refuse(duringMerge(branch));
     if (!branch || branch === "no-commits" || isDetached(branch)) return refuse("check out the branch to restack first");
@@ -7542,7 +7565,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const [older, newer, given2] = [now && stack.snapshot(now.baseHash), then && stack.snapshot(then.baseHash), versions.at(-1)];
       if (older == null || newer == null || older === newer || [older, newer, given2].includes(GONE) || !holds(older, newer, given2)) return versions;
       const without = await mergeFile(given2, newer, older);
-      return without.conflicts ? versions : [...versions.slice(0, -1).map((version3) => version3 === newer ? older : version3), without.merged];
+      return without.conflicts ? versions : [...versions.slice(0, -1).map((version4) => version4 === newer ? older : version4), without.merged];
     };
     const noteOther = async (item, atFork, atTarget) => {
       let [text2, given2] = [stack.isProven(branch, item.path) ? null : stack.snapshot((item.role === "taken" && latest(item) || item).baseHash), false];
@@ -7593,23 +7616,23 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (item.role === "taken") landed.push(item);
         continue;
       }
-      const put = async (version3) => {
+      const put = async (version4) => {
         if (!gone) {
-          bases.set(item.path, asFile(version3));
-          if (item.role === "taken" && landedScore(atFork, version3, atTarget) < 1 && (await mergeFile(atTarget ?? "", atFork ?? "", version3).catch(() => null))?.merged !== atTarget) missing.push({ path: item.path, user: item.user });
-          if (version3 !== GONE) mergedFrom.set(item.path, { user: item.user, given: item.role === "given", version: version3, previous: version3 === text2 ? previous ?? atFork : atFork, atFork });
-          if (item.role === "given" && !passedOn(item) || version3 === GONE || atFork === null || atHead === null || atTarget === null) return;
-          const part = await undonePart(atFork, version3, atHead, atTarget, elsewhere(item.path));
+          bases.set(item.path, asFile(version4));
+          if (item.role === "taken" && landedScore(atFork, version4, atTarget) < 1 && (await mergeFile(atTarget ?? "", atFork ?? "", version4).catch(() => null))?.merged !== atTarget) missing.push({ path: item.path, user: item.user });
+          if (version4 !== GONE) mergedFrom.set(item.path, { user: item.user, given: item.role === "given", version: version4, previous: version4 === text2 ? previous ?? atFork : atFork, atFork });
+          if (item.role === "given" && !passedOn(item) || version4 === GONE || atFork === null || atHead === null || atTarget === null) return;
+          const part = await undonePart(atFork, version4, atHead, atTarget, elsewhere(item.path));
           if (part.text === null) bases.set(item.path, atFork);
           else if (part.text !== void 0) mended.set(item.path, part.text);
           if (part.text !== void 0) noteUndone(item.path, item.user, true);
           if (part.lost) noteUndone(item.path, item.role === "given" ? "" : item.user, false);
           return;
         }
-        const all = [...carriedFrom.get(item.path) ?? [], version3];
+        const all = [...carriedFrom.get(item.path) ?? [], version4];
         carriedFrom.set(item.path, all);
         const other = bases.get(item.path);
-        const union = other && version3 !== GONE ? (await mergeFile(other, atFork ?? "", version3, ["--union"])).merged : asFile(version3);
+        const union = other && version4 !== GONE ? (await mergeFile(other, atFork ?? "", version4, ["--union"])).merged : asFile(version4);
         bases.set(item.path, madeOf(atFork, all, atTarget) ? atTarget : union);
       };
       const share = shareOf(item, atFork, versions, atTarget);
@@ -7619,11 +7642,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const before = at < 0 ? chain?.before.at(-1) : chain?.before[at - 1];
         previous = before && stack.snapshot(before.baseHash);
       } else if (atTarget !== null && text2 !== GONE) {
-        const onFork = async (version3, main2) => version3 === null || !main2 || main2 === fork ? version3 : (await onMain([version3], await fileAt(repo.root, main2, item.path), atFork))?.[0] ?? null;
+        const onFork = async (version4, main2) => version4 === null || !main2 || main2 === fork ? version4 : (await onMain([version4], await fileAt(repo.root, main2, item.path), atFork))?.[0] ?? null;
         const older = await Promise.all(stack.served(branch).filter((one) => one.to === item.from && one.path === item.path && one.at < item.at).sort((a, b) => b.at - a.at).map((one) => onFork(stack.snapshot(one.hash), one.fork)));
         const own2 = (await Promise.all((await fileSteps(repo.root, fork, head2, item.path)).map(async (step) => onFork(step.after, await commonBase(repo.root, step.commit, theirs))))).reverse();
-        const on = (version3) => landedScore(atFork, version3, atTarget);
-        const landedOf = (versions2) => versions2.filter((version3) => version3 !== null && version3 !== GONE && version3 !== atFork && (version3 === text2 || on(version3) >= LANDED));
+        const on = (version4) => landedScore(atFork, version4, atTarget);
+        const landedOf = (versions2) => versions2.filter((version4) => version4 !== null && version4 !== GONE && version4 !== atFork && (version4 === text2 || on(version4) >= LANDED));
         const steps = [...await fileSteps(repo.root, fork, theirs, item.path), { before: atFork, after: atTarget }];
         const base2 = said ? null : await landedAlone(atFork, landedOf([...own2.includes(text2) ? [] : [text2], ...own2, ...older]), text2, steps);
         if (base2 !== null && taken2.every((entry) => entry.path !== item.path || landedScore(atFork, stack.snapshot(entry.baseHash) ?? GONE, base2) >= LANDED)) {
@@ -7634,7 +7657,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           else partly = true;
           continue;
         }
-        previous = landedOf([...older, ...own2.slice(own2.indexOf(text2) + 1)]).filter((version3) => version3 !== text2).sort((a, b) => on(b) - on(a))[0] ?? older[0];
+        previous = landedOf([...older, ...own2.slice(own2.indexOf(text2) + 1)]).filter((version4) => version4 !== text2).sort((a, b) => on(b) - on(a))[0] ?? older[0];
       }
       const there = said && (atFork !== null || atTarget !== null || text2 === GONE) || share >= LANDED || item.role === "given" && atFork !== null && atTarget === null && text2 !== GONE && await cameFirst(item.from);
       if (there && item.role === "given" && atTarget === null && text2 !== GONE) movedOn.add(item.path);

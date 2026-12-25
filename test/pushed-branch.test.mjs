@@ -1,7 +1,7 @@
 // A branch that a teammate pushed and that waits for its review is on nobody's board (#314). The clone has it after a
 // fetch: an agent whose edit would conflict with it is told, once for each file. Told or silent, every rule has its branch and its file.
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { branchRefs, trunkOf } from '../packages/daemon/src/git.ts';
@@ -13,7 +13,7 @@ import { FILES, FLOW, HELP, LIST, NOTE, setup } from './three.mjs';
 const TEXT = Array.from({ length: 12 }, (_, i) => `export const line${i + 1} = ${i + 1}\n`).join('');
 const change = (line, to, text = TEXT) => text.replace(new RegExp(`^export const line${line} = .*$`, 'm'), `export const line${line} = '${to}'`);
 const PUSHED = /a pushed branch that is not on/;
-const RULES = ['waiting', 'odd', 'moved-main', 'old', 'local', 'mine', 'pulled', 'landed', 'reviewed', 'dropped', 'refused', 'elsewhere', 'lower', 'many', 'main-too', 'removed', 'coming-in'];
+const RULES = ['waiting', 'odd', 'moved-main', 'old', 'local', 'mine', 'pulled', 'landed', 'reviewed', 'dropped', 'refused', 'elsewhere', 'lower', 'many', 'updated', 'main-too', 'removed', 'coming-in'];
 const fileOf = (rule) => `src/${rule}.ts`;
 
 /** What bob's agent is told after it made `file` read `text`. */
@@ -64,6 +64,7 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   await push('feat/main-too', { 'main-too': theirs });
   await push('feat/coming-in', { 'coming-in': theirs });
   for (const days of [1, 2, 3, 4, 5]) await push(`feat/many-${days}`, { many: theirs }, { days });
+  await push('feat/updated', { updated: theirs });
   await push('feat/lower', { lower: theirs }, { days: 3 });
   await git(alice, 'switch', '-qc', 'feat/upper');
   await commit({ lower: change(9, 'upper', theirs) });
@@ -72,14 +73,21 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   await git(alice, 'rm', '-q', fileOf('removed'));
   await commit({});
   await git(alice, 'push', '-q', 'origin', 'feat/removed');
+  await git(alice, 'switch', '-qc', 'feat/empty', 'main');
+  await git(alice, 'commit', '-q', '--allow-empty', '-m', 'nothing yet');
+  await git(alice, 'push', '-q', 'origin', 'feat/empty');
 
   // bob's branch has one of them, and one is checked out here under its name. Then main gets some of them, one as it is and two as the review left them.
   await git(bob.clone, 'fetch', '-q');
   await git(bob.clone, 'merge', '-q', 'origin/feat/pulled');
   await git(bob.clone, 'branch', '-q', '--no-track', 'feat/local', 'origin/feat/local');
   await git(alice, 'switch', '-q', 'main');
-  await commit({ landed: theirs, reviewed: change(5, 'as the review wants it'), dropped: theirs, elsewhere: `${TEXT}export const main = 1\n`, 'moved-main': `export const top = 1\nexport const more = 2\n${TEXT}`, 'main-too': change(8, 'main') });
+  await commit({ landed: theirs, reviewed: change(5, 'as the review wants it'), dropped: theirs, elsewhere: `${TEXT}export const main = 1\n`, 'moved-main': `export const top = 1\nexport const more = 2\n${TEXT}`, 'main-too': change(8, 'main'), updated: change(8, 'main') });
   await git(alice, 'push', '-q', 'origin', 'main');
+  // bob presses "Update branch" on one: the merge is his, the work is not.
+  await git(alice, 'switch', '-q', 'feat/updated');
+  await git(alice, '-c', 'user.name=bob', '-c', 'user.email=bob@example.invalid', 'merge', '-q', '--no-edit', 'main');
+  await git(alice, 'push', '-q', 'origin', 'feat/updated');
   await bob.hook('SessionStart');
   await git(bob.clone, 'fetch', '-q');
 
@@ -111,6 +119,7 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   // Lines are those of the file here, whatever main put above them since.
   assert.match(await edit(bob, fileOf('moved-main'), mine), /your line 5\./);
   assert.equal(await edit(bob, fileOf('moved-main'), change(10, 'mine')), '');
+  assert.match(await edit(bob, fileOf('updated'), mine), /origin\/feat\/updated, a pushed branch .*: your line 5\./);
   // Of several branches: one word, of the newest four.
   assert.match(await edit(bob, fileOf('lower'), mine), /^[^\n]*origin\/feat\/upper, a pushed[^\n]*: your line 5; also with origin\/feat\/lower \(alice\)\. [^\n]* The first one's change: [^\n]*$/);
   assert.match(await edit(bob, fileOf('many'), mine), /^[^\n]*\/many-1, a pushed[^\n]*; also with origin\/feat\/many-2 \(alice\), origin\/feat\/many-3 \(alice\), origin\/feat\/many-4 \(alice\)\. [^\n]*$/);
@@ -179,9 +188,33 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
     return (await pushedBranches(bob.clone, ref, tip, await branchRefs(bob.clone))).map(({ name }) => name);
   };
   assert.deepEqual((await names()).filter((name) => /^develop$|upper|lower/.test(name)).sort(), ['feat/lower', 'feat/upper']);
-  const newest = (await git(bob.clone, 'commit-tree', '-p', 'origin/main', '-m', 'newest', 'origin/feat/moved-main^{tree}')).trim();
-  await run('git', ['update-ref', '--stdin'], { cwd: bob.clone, input: Array.from({ length: 50 }, (_, i) => `create refs/remotes/origin/new/${i} ${newest}\n`).join('') });
-  assert.ok(!(await names()).includes('feat/upper'));
+  // git is asked about all of them at once (#344), whatever a file is called. The second is on top of one that landed.
+  const newest = Array.from({ length: 50 }, (_, i) => `commit refs/remotes/origin/new/${i}\ncommitter alice <alice@example.invalid> ${Math.floor(Date.now() / 1000) + 60 - i} +0000\ndata 0\nfrom refs/remotes/origin/${i === 1 ? 'feat/landed^0' : 'main~1'}\nM 100644 inline ${i ? `src/new-${i}.ts` : '"new\\nline.ts"'}\ndata 2\n1\n\n`);
+  assert.equal((await run('git', ['fast-import', '--quiet'], { cwd: bob.clone, input: newest.join('') })).code, 0);
+  const trace = join(world.dir, 'trace');
+  const processes = [];
+  for (let i = 0; i < 2; i++) {
+    process.env.GIT_TRACE2 = trace;
+    assert.deepEqual((await names()).sort(), newest.map((_, n) => `new/${n}`).filter((name) => name !== 'new/1').sort());
+    delete process.env.GIT_TRACE2;
+    processes.push(readFileSync(trace, 'utf8').match(/ version /g).length);
+    rmSync(trace);
+  }
+  assert.ok(processes[0] < 50 && processes[1] < processes[0], `${processes} git processes for 50 branches`);
+  // A git that cannot merge two branches: none counts, also not where it would not be asked to.
+  if (process.platform !== 'win32') {
+    const real = join((await git(bob.clone, '--exec-path')).trim(), 'git');
+    const ask = `
+      const [{ branchRefs, trunkOf }, { pushedBranches }] = await Promise.all(['git', 'pushed'].map((name) => import(${JSON.stringify(new URL('../packages/daemon/src/', import.meta.url).href)} + name + '.ts')));
+      const { ref, tip } = await trunkOf('.');
+      console.log((await pushedBranches('.', ref, tip, await branchRefs('.'))).length);
+    `;
+    for (const [version, count] of [['2.37.4', 0], ['2.38.0', 49]]) {
+      writeFileSync(join(world.dir, 'git'), `#!/bin/sh\ncase " $* " in *' version '*) echo git version ${version}; exit ;; *' --write-tree '*) exit 129 ;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+      const asked = await run(process.execPath, ['--input-type=module', '-e', ask], { cwd: bob.clone, env: { PATH: `${world.dir}:${process.env.PATH}` } });
+      assert.equal(asked.stdout.trim(), String(count), `git ${version} ${asked.stderr}`);
+    }
+  }
   await run('git', ['update-ref', '--stdin'], { cwd: bob.clone, input: Array.from({ length: 50 }, (_, i) => `delete refs/remotes/origin/new/${i}\n`).join('') });
   assert.ok((await names()).includes('feat/upper'));
   await git(bob.clone, 'config', 'remote.origin.promisor', 'true');

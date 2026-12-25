@@ -135,7 +135,7 @@ co-op looks at the remote branches your clone has (`refs/remotes/origin/`, or `u
 - its last commit is at most 14 days old, and it is among the 50 newest;
 - it is not yours: your clone has no branch of that name, your branch does not have its commits, and nothing on it that `main` does not have was committed under your `user.email`;
 - no teammate on the board is on it, and your branch has no files taken from it: then the board tells more;
-- it merges with `main` without a conflict, and no part of it is on `main` already.
+- if both it and `main` have changed a file since it left `main`, it merges with `main` without a conflict and no part of it is on `main` already.
 
 When in doubt co-op says nothing. So these conflicts are not told:
 
