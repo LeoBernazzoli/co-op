@@ -31,7 +31,7 @@ async function proxy(t, port, delay) {
   return { url: `ws://127.0.0.1:${server.address().port}` };
 }
 
-async function start(t, port, delay, slow = 0) {
+async function start(t, port, delay, slow = 0, more = {}) {
   const world = await makeWorld({ [FILE]: TEXT }, ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'tok');
   const env = { COOP_SHARE_CODE: 'true' };
@@ -42,7 +42,7 @@ async function start(t, port, delay, slow = 0) {
   const slowGit = (seconds, only = '') => writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *"${only}"*) sleep ${seconds};; esac\nPATH="\${PATH#*:}" exec git "$@"\n`);
   slowGit(slow);
   chmodSync(join(bin, 'git'), 0o755);
-  const alice = developer('alice', world.clones.alice, await proxy(t, port ?? relay.port, delay), 'tok', { ...env, ...(slow ? { PATH: `${bin}:${process.env.PATH}` } : {}) });
+  const alice = developer('alice', world.clones.alice, await proxy(t, port ?? relay.port, delay), 'tok', { ...env, ...(slow ? { PATH: `${bin}:${process.env.PATH}` } : {}), ...more });
   t.after(async () => {
     await alice.stop();
     await bob.stop();
@@ -93,11 +93,11 @@ test('what a daemon is asked before it has read its configuration waits for it: 
 });
 
 test('an edit does not wait for a configuration longer than its hook has', { skip: process.platform === 'win32' }, async (t) => {
-  // Two git calls in a row, at least, before the configuration is known.
-  const { alice } = await start(t, undefined, 0, 5);
+  // Two git calls in a row, at least, before the configuration is known: 10 seconds. The other tests let a trial take 8, here it is as for users.
+  const { alice } = await start(t, undefined, 0, 5, { COOP_TRIAL_WAIT_MS: '1200' });
   const from = Date.now();
   assert.equal((await alice.hook('PreToolUse', EDIT)).json, null);
-  assert.ok(Date.now() - from < 9_000, `${Date.now() - from} ms`);
+  assert.ok(Date.now() - from < 5_000, `${Date.now() - from} ms`);
 });
 
 test('before the first scan is over, a file built on a teammate\'s version is taken for that, and one that git has put back is not', { skip: process.platform === 'win32' }, async (t) => {
