@@ -2857,7 +2857,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       timer,
       setTimeout(() => {
         trialTimers.delete(timer);
-        void trialsFor(path);
+        // Not one that is as on main here now, as on another branch or in a stopped rebase: that says nothing of the conflict.
+        if (own.lights.some((light) => light.kind === 'edit' && light.path === path)) void trialsFor(path);
       }, crowd ? Math.max(TRIAL_DEBOUNCE_MS, (turns.get(path)?.at ?? 0) + TURN_MS - Date.now()) : TRIAL_DEBOUNCE_MS),
     );
   };

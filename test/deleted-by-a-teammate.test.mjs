@@ -178,6 +178,30 @@ test('who moves a file that a teammate is changing is told of no conflict once g
   assert.doesNotMatch((await alice.hook('PostToolUse', { tool: 'Bash', session: 'newer' })).stdout, /Moved/);
 });
 
+test('a conflict with a file he deleted is neither ended nor told again by a while on another branch (#297)', async (t) => {
+  const { alice, bob, sees, heard } = await setup(t);
+  rmSync(join(bob.clone, ROW));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, [ROW]);
+  put(alice.clone, ROW, renamed(row));
+  await heard(alice, /bob deleted src\/components\/Row\.tsx, which you are changing/);
+  await git(alice.clone, 'commit', '-qam', 'rename');
+  const other = async (path) => {
+    put(alice.clone, path, 'export {};\n');
+    await waitFor(async () => (await alice.who()).own.some((light) => light.path === path));
+    // The trial of a file that both change is queued after any of Row.tsx: once it is told, so is that one.
+    return heard(alice, new RegExp(`${path} as you have it now would not merge`));
+  };
+  for (const path of ['src/first.ts', 'src/second.ts']) put(bob.clone, path, 'export const his = 1;\n');
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, ['src/first.ts', 'src/second.ts']);
+  await git(alice.clone, 'checkout', '-q', '-b', 'feat/second', 'origin/main');
+  assert.doesNotMatch(await other('src/first.ts'), /Row\.tsx/);
+  rmSync(join(alice.clone, 'src/first.ts'));
+  await git(alice.clone, 'checkout', '-q', 'feat/alice');
+  assert.doesNotMatch(await other('src/second.ts'), /Row\.tsx/);
+});
+
 test('of a restructure with more files than are asked for, one that keeps its name is followed all the same, and no import is told (#297)', async (t) => {
   const files = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`src/part${i}.ts`, `export const one${i} = 'one';\n// ${'x'.repeat(200)}\nexport const two${i} = 'two';\n`]));
   const { alice, bob, sees } = await setup(t, files);

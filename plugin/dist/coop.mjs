@@ -1165,7 +1165,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+79321c5bff" : "dev";
+var BUILD = true ? "1.5.0+ab669e04fd" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6314,7 +6314,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       timer,
       setTimeout(() => {
         trialTimers.delete(timer);
-        void trialsFor(path);
+        if (own.lights.some((light) => light.kind === "edit" && light.path === path)) void trialsFor(path);
       }, crowd ? Math.max(TRIAL_DEBOUNCE_MS, (turns.get(path)?.at ?? 0) + TURN_MS - Date.now()) : TRIAL_DEBOUNCE_MS)
     );
   };
