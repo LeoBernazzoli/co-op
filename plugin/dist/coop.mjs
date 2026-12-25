@@ -1196,7 +1196,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+617940fd0b" : "dev";
+var BUILD = true ? "1.5.0+f4dd2b08b0" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3221,7 +3221,8 @@ function gateEdit(session, path, hits, now, targets = null, {
 } = { forecasts: /* @__PURE__ */ new Map(), editKey: "" }) {
   const forecast = (hit) => hit.light.kind === "edit" ? forecasts.get(hit.peer.clientId) : void 0;
   const pair = (hit) => `${path}|${hit.peer.clientId}`;
-  const gateKey = (hit) => forecast(hit) ? `gate|${pair(hit)}|${editKey}` : key("gate", path, hit);
+  const retryKey = (hit) => `gate|${pair(hit)}|${editKey}`;
+  const gateKey = (hit) => forecast(hit) ? retryKey(hit) : key("gate", path, hit);
   const stops = (hit) => {
     const measured2 = forecast(hit);
     return measured2 ? measured2.after > measured2.before : hit.active && sameSpot(targets, hit.light);
@@ -3233,12 +3234,14 @@ function gateEdit(session, path, hits, now, targets = null, {
     return measured2?.rewrite === "theirs" && (measured2.before > 0 || session.seen.has(`tight|${pair(hit)}`));
   };
   const fresh = hits.filter(
-    (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS)
+    (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && !session.seen.has(retryKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS)
   );
-  const measured = fresh.filter((hit) => forecast(hit));
+  const tested = fresh.filter((hit) => forecast(hit));
+  const measured = tested.filter((hit) => !forecast(hit)?.unsure);
   const { shown, more: more2 } = closest(fresh, forecasts);
   for (const hit of shown) session.pendingAck.add(pair(hit));
-  if (measured.length > 0) {
+  for (const hit of fresh) session.seen.add(retryKey(hit));
+  if (tested.length > 0) {
     for (const hit of fresh) {
       session.seen.add(gateKey(hit));
       session.seen.add(key("note", path, hit));
@@ -3251,14 +3254,14 @@ function gateEdit(session, path, hits, now, targets = null, {
 Also changing this file: ${describe(hit, now, session, true)}.${clash}`;
     }).join("") + (more2 ? `
 Also changing this file: ${more2} more teammates.` : "");
-    const gone = measured.find((hit) => forecast(hit)?.gone);
+    const gone = measured.length ? measured.find((hit) => forecast(hit)?.gone) : tested[0];
     if (gone) {
       const { peer } = gone;
-      const place = forecast(gone)?.movedTo;
+      const { movedTo: place, unsure } = forecast(gone);
       return {
-        deny: `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; ${sameName(place)}` : ""}. This edit conflicts at merge time.
+        deny: `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; ${sameName(place)}` : ""}. ` + (unsure ? `It is not known yet whether git carries this edit over to where that code is now. Retry it: it goes through, and you are told if it conflicts.` : `This edit conflicts at merge time.
 ` + (adoptable.has(peer.clientId) ? buildOnRestructure(fromName(peer)) + ONLY_IF_NOT : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.
-If this edit is still needed as it is, retry it: it will go through and they will be notified.`) + also([gone]),
+If this edit is still needed as it is, retry it: it will go through and they will be notified.`)) + also([gone]),
         overlapWith: []
       };
     }
@@ -3340,7 +3343,7 @@ ${MERGE_RULE} Write your change so that it does not touch their lines, or copy t
   const tried = quiet.map(forecast).filter((f) => f !== void 0);
   const elsewhere = !tried.length && quiet.some((hit) => hit.active) && targets?.length ? ` You are editing ${nameList(targets)}, a different part.` : "";
   const merges = tried.length && quiet.every((hit) => hit.light.kind === "intent" || forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length) ? " A trial merge says this edit, as written, merges with their version." : "";
-  const left = tried.some((f) => f.after > 0) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : "";
+  const left = tried.some((f) => f.after > 0 && !f.unsure) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : "";
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? " Your copy may not include their work; keep this edit narrow to ease the merge." : "";
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command) => command !== null))];
@@ -5806,7 +5809,7 @@ ${state2}`;
     const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
     if (decision.deny) {
       for (const [peerClientId, forecast] of forecasts) {
-        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now(), from: forecast.from, to: forecast.to });
+        if (forecast.after > forecast.before && !forecast.unsure) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now(), from: forecast.from, to: forecast.to });
       }
       return { path, deny: decision.deny, notes: [], overlapWith: [] };
     }
@@ -6867,7 +6870,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           theirs: added.flatMap((conflict, i) => i > 0 && conflict.theirs.length ? ["...", ...conflict.theirs] : conflict.theirs),
           ...twiceIn(path, after, next, theirs),
           ...after.whole === "deleted-here" ? { deletes: true } : {},
-          ...after.whole === "deleted-there" ? { gone: true, movedTo: movedTo(peer, path) } : {}
+          ...after.whole === "deleted-there" ? { gone: true, unsure: after.at === null, movedTo: movedTo(peer, path) } : {}
         });
       })
     );

@@ -255,6 +255,8 @@ export interface EditForecast {
   rewrite?: 'apart' | 'theirs' | 'mine';
   /** Their version has no such file: they deleted or moved it. No placement of the edit merges. */
   gone?: boolean;
+  /** With `gone`: git did not say in time whether it carries the edit over to where that code is now. */
+  unsure?: boolean;
   /** The edit deletes or moves the file, which they are changing. */
   deletes?: boolean;
   /** With `gone`: the file of the same name they have elsewhere, when there is exactly one. */
@@ -346,7 +348,9 @@ export function gateEdit(
 ): Verdict {
   const forecast = (hit: Hit): EditForecast | undefined => (hit.light.kind === 'edit' ? forecasts.get(hit.peer.clientId) : undefined);
   const pair = (hit: Hit) => `${path}|${hit.peer.clientId}`;
-  const gateKey = (hit: Hit) => (forecast(hit) ? `gate|${pair(hit)}|${editKey}` : key('gate', path, hit));
+  /** The same edit sent again goes through, as the stop said, also when it could be tried only one of the two times (#353). */
+  const retryKey = (hit: Hit) => `gate|${pair(hit)}|${editKey}`;
+  const gateKey = (hit: Hit) => (forecast(hit) ? retryKey(hit) : key('gate', path, hit));
   // Measured when it can be: the edit is stopped if it would add a conflict, and only then.
   // Otherwise guessed: someone is on the same code right now.
   const stops = (hit: Hit): boolean => {
@@ -365,13 +369,15 @@ export function gateEdit(
     return measured?.rewrite === 'theirs' && (measured.before > 0 || session.seen.has(`tight|${pair(hit)}`));
   };
   const fresh = hits.filter(
-    (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS),
+    (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && !session.seen.has(retryKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS),
   );
-  const measured = fresh.filter((hit) => forecast(hit));
+  const tested = fresh.filter((hit) => forecast(hit));
+  const measured = tested.filter((hit) => !forecast(hit)?.unsure);
   // Those who are told that this agent goes on anyway are those it was told about.
   const { shown, more } = closest(fresh, forecasts);
   for (const hit of shown) session.pendingAck.add(pair(hit));
-  if (measured.length > 0) {
+  for (const hit of fresh) session.seen.add(retryKey(hit));
+  if (tested.length > 0) {
     for (const hit of fresh) {
       session.seen.add(gateKey(hit));
       session.seen.add(key('note', path, hit));
@@ -387,18 +393,20 @@ export function gateEdit(
           return `\nAlso changing this file: ${describe(hit, now, session, true)}.${clash}`;
         })
         .join('') + (more ? `\nAlso changing this file: ${more} more teammates.` : '');
-    const gone = measured.find((hit) => forecast(hit)?.gone);
+    const gone = measured.length ? measured.find((hit) => forecast(hit)?.gone) : tested[0];
     if (gone) {
       const { peer } = gone;
-      const place = forecast(gone)?.movedTo;
+      const { movedTo: place, unsure } = forecast(gone) as EditForecast;
       return {
         deny:
           `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; ${sameName(place)}` : ''}. ` +
-          `This edit conflicts at merge time.\n` +
-          (adoptable.has(peer.clientId)
-            ? buildOnRestructure(fromName(peer)) + ONLY_IF_NOT
-            : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.` +
-              `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.`) +
+          (unsure
+            ? `It is not known yet whether git carries this edit over to where that code is now. Retry it: it goes through, and you are told if it conflicts.`
+            : `This edit conflicts at merge time.\n` +
+              (adoptable.has(peer.clientId)
+                ? buildOnRestructure(fromName(peer)) + ONLY_IF_NOT
+                : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.` +
+                  `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.`)) +
           also([gone]),
         overlapWith: [],
       };
@@ -508,7 +516,7 @@ export function gateEdit(
   // "Merges" is a measured zero. An edit that adds no conflict to a file that already has some is let through, not called clean.
   // Nor is it said of a teammate whose version was not tried.
   const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ' A trial merge says this edit, as written, merges with their version.' : '';
-  const left = tried.some((f) => f.after > 0) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : '';
+  const left = tried.some((f) => f.after > 0 && !f.unsure) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : '';
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy may not include their work; keep this edit narrow to ease the merge.' : '';
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];

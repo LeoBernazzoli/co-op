@@ -311,6 +311,21 @@ test('where he moved a file is looked for again when he did not answer in time (
   for (const word of [/bob deleted src\/Moved\.ts/, /src\/Moved\.ts now merges cleanly with bob's/]) await waitFor(async () => word.test(await told(alice, { tool: 'Bash' })), { what: String(word) });
 });
 
+test('an edit of a file that he deleted, while git cannot be asked whether he moved it: stopped once without a word of a conflict, and told of it when there is one (#353)', async (t) => {
+  const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_REFUSAL_MS: '1' });
+  let busy = true;
+  await teammate('bob', { 'src/Moved.ts': '', 'src/other.ts': START }, { answer: ({ path }) => (path === 'src/Moved.ts' ? GONE : busy ? { ok: false, error: 'bob is resolving merge conflicts in src/other.ts', text: '' } : {}) });
+  const edit = { tool: 'Edit', file: 'src/Moved.ts', toolInput: { old_string: "'six'", new_string: "'6'" } };
+  const stop = async () => (await alice.hook('PreToolUse', edit)).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+  const first = await stop();
+  assert.match(first, /deleted this file .* It is not known yet whether git carries this edit over/);
+  assert.doesNotMatch(first, /at merge time|coop adopt/);
+  assert.equal(await stop(), '', 'the same edit sent again goes through');
+  busy = false;
+  writeFileSync(join(alice.clone, 'src/Moved.ts'), LINES.replace("'six'", "'6'"));
+  assert.match(await told(alice, edit), /bob deleted src\/Moved\.ts, which you are changing: that is a conflict at merge time/);
+});
+
 test('what changed here while a teammate was offline is tried when they are back', async (t) => {
   const { alice, teammate } = await setup(t, { [FILE]: START });
   const theirs = { [FILE]: START.replace('  row10,', '  theirs,') };

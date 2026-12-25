@@ -2062,7 +2062,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (decision.deny) {
       // What the stop just said is not said again when the edit goes through as it is.
       for (const [peerClientId, forecast] of forecasts) {
-        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now(), from: forecast.from, to: forecast.to });
+        if (forecast.after > forecast.before && !forecast.unsure) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now(), from: forecast.from, to: forecast.to });
       }
       return { path, deny: decision.deny, notes: [], overlapWith: [] };
     }
@@ -3413,7 +3413,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           theirs: added.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
           ...twiceIn(path, after, next, theirs),
           ...(after.whole === 'deleted-here' ? { deletes: true } : {}),
-          ...(after.whole === 'deleted-there' ? { gone: true, movedTo: movedTo(peer, path) } : {}),
+          ...(after.whole === 'deleted-there' ? { gone: true, unsure: after.at === null, movedTo: movedTo(peer, path) } : {}),
         });
       }),
     );

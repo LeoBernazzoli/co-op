@@ -156,6 +156,20 @@ test('what is said about a deleted file, with and without a way to build on it',
   const session = newSessionState();
   assert.match(gateEdit(session, 'src/Row.tsx', hits, 2000, null, { forecasts, editKey: 'k', adoptable: new Set(['b']) }).deny, /coop adopt --all --from bob/);
   assert.equal(gateEdit(session, 'src/Row.tsx', hits, 2000, null, { forecasts, editKey: 'k', adoptable: new Set(['b']) }).deny, undefined, 'the same edit again goes through');
+
+  // What git makes of the move did not come in time: no conflict is claimed, nor a work to build on (#353).
+  const [bob, carol] = ['bob', 'carol'].map((user) => ({ ...peer, clientId: user[0], user }));
+  const unsure = { before: 0, after: 1, theirs: [], gone: true, unsure: true, movedTo: 'src/list/Row.tsx' };
+  const stop = (forecasts) => gateEdit(newSessionState(), 'src/Row.tsx', hitsOn('src/Row.tsx', [bob, carol], 2000), 2000, null, { forecasts: new Map(forecasts), editKey: 'k', adoptable: new Set(['b', 'c']) }).deny;
+  assert.match(stop([['b', unsure]]), /same code\. It is not known yet whether git carries this edit over to where that code is now\. Retry it: it goes through, and you are told if it conflicts\./);
+  assert.doesNotMatch(stop([['b', unsure], ['c', unsure]]), /conflicts at|does not merge|coop adopt/);
+  const sure = stop([['b', unsure], ['c', { ...unsure, unsure: false }]]);
+  assert.match(sure, /^coop: stop before editing src\/Row\.tsx\. carol .* This edit conflicts at merge time\.\n.*coop adopt --all --from carol/, 'the one that is known comes first');
+  assert.match(sure, /\nAlso changing this file: bob \([^\n]*$/);
+  assert.doesNotMatch(sure, /either/);
+  const changed = gateEdit(newSessionState(), 'src/Row.tsx', hitsOn('src/Row.tsx', [bob], 2000), 2000, null, { forecasts: new Map([['b', { ...unsure, before: 1 }]]), editKey: 'k' });
+  assert.match(changed.note, /^coop: about src\/Row\.tsx: bob/);
+  assert.doesNotMatch(changed.note, /trial merge/);
 });
 
 test('a deletion counts as landed only when the file is gone from main', () => {

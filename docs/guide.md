@@ -1591,7 +1591,7 @@ Besides every file bob added or changed, this takes his deletions:
 
 Your agent is told this at three moments:
 
-- **Before an edit to a file bob deleted**, unless git carries the edit over to where he moved the file. The stop says so and gives the command. It names the file of the same name on his branch, when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`), except for `index.*` and `__init__.py`, which any folder may have. That file is a hint, by its name alone: the agent is told to look whether it is the same code. The same edit sent again goes through, and leaves the conflict for the merge.
+- **Before an edit to a file bob deleted**, unless git carries the edit over to where he moved the file. The stop says so and gives the command. It names the file of the same name on his branch, when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`), except for `index.*` and `__init__.py`, which any folder may have. That file is a hint, by its name alone: the agent is told to look whether it is the same code. The same edit sent again goes through, and leaves the conflict for the merge. When git's answer is not there in time, the stop says that it is not known yet whether git carries the edit over, and names no command. Your agent sends the edit again, and is told if it conflicts.
 - **When bob deletes a file you have already changed**, with the same exception. The note that arrives says the same.
 - **At the end of a turn, with your change still in the old file.** The agent is kept from finishing, once, and given the command again, unless it has moved the change.
 
