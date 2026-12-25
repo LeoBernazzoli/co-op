@@ -250,6 +250,30 @@ for (const took of ['src/lib/documents.ts', 'src/Long.tsx', 'src/list/Long.tsx']
   });
 }
 
+test('where the code of a file he deleted may be is told as a hint, and only of a file of the same name (#335)', async (t) => {
+  // With the same exports in each, whoever takes another feature's file for it gets code that builds.
+  const api = (feature) => `const clean = (text: string) => text.trim().toLowerCase().replaceAll(' ', '-');\nexport const shown = 20;\nexport const list = (query: string) => fetch('/${feature}?q=' + clean(query));\n`;
+  const [search, cart, store, moved, added] = ['src/search/api.ts', 'src/cart/api.ts', 'src/search/store.ts', 'src/modules/cart/api.ts', 'src/orders/items.ts'];
+  const { alice, bob, sees } = await setup(t, { [search]: api('search'), [cart]: api('cart'), [store]: api('search') });
+  // git takes his new items.ts for the store.ts that she changed.
+  put(alice.clone, store, `${api('search')}\nexport const more = 1;\n`);
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  for (const path of [search, cart, store]) rmSync(join(bob.clone, path));
+  put(bob.clone, moved, api('cart'));
+  put(bob.clone, added, api('orders'));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await sees(alice, bob, [search, cart, store, moved, added]);
+
+  const hint = 'their branch has a file of the same name, src/modules/cart/api.ts: look whether it is the same code';
+  const write = async (file, content) => (await alice.hook('PreToolUse', { tool: 'Write', file, toolInput: { content } })).json?.hookSpecificOutput;
+  for (const [name, place] of [['api', ` (${hint})`], ['store', '']]) {
+    const told = (await write('src/use.ts', `import { list } from './search/${name}';\nexport const use = list;\n`))?.additionalContext ?? '';
+    assert.ok(told.includes(`src/use.ts uses src/search/${name}.ts, which bob's unmerged version no longer has${place}. `), told);
+  }
+  const stop = (await write(search, 'export const list = 1;\n'))?.permissionDecisionReason ?? '';
+  assert.ok(stop.includes(`deleted this file in their unmerged work; ${hint}. This edit conflicts`), stop);
+});
+
 test('he renamed a folder to which she adds a file: held once, for git leaves it to a person where that one goes (#297)', async (t) => {
   const { alice, bob, sees, adopt, land } = await setup(t);
   const [badge, moved] = ['src/components/Badge.tsx', { 'src/ui/Row.tsx': row, 'src/ui/List.tsx': list }];

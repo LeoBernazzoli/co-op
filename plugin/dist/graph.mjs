@@ -4873,7 +4873,7 @@ function besideScript(from, specifier, has, declares) {
   const [file, init2] = [`${module2}.py`, "__init__.py"].map((name2) => posix.join(posix.dirname(from), name2));
   return file !== from && declares(file, specifier.slice(cut + 1)) && !has(init2) ? file : null;
 }
-function resolveAmong(from, specifier, candidates, aliases, known = candidates) {
+function resolveAmong(from, specifier, candidates, aliases, known = candidates, sure = false) {
   if (from.endsWith(".go")) return goPackage(from, specifier, aliases.modules);
   if (from.endsWith(".rs")) return rustModule(from, specifier, candidates, aliases.crates);
   if (byNamespace(from)) return null;
@@ -4892,6 +4892,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates) 
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
     const follow = (among) => {
       for (const alias of among) {
+        if (sure && alias.guess) continue;
         if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
         if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
         const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
@@ -6406,8 +6407,8 @@ ${name2}`;
   }
   // ---- names to nodes ------------------------------------------------------------------------
   /** Resolve an import even when the importing file has not been written yet. */
-  resolve(from, specifier, among = this.universe) {
-    return resolveAmong(from, specifier, among, this.aliases, this.universe);
+  resolve(from, specifier, among = this.universe, sure = false) {
+    return resolveAmong(from, specifier, among, this.aliases, this.universe, sure);
   }
   /** The same for an import of which the name is known too. */
   resolveImport(from, item) {

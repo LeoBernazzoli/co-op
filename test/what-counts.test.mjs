@@ -1,7 +1,7 @@
 // What counts as a checkout's own work (#119): branches from develop, big untracked folders, unresolved merges.
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { baseCommit, mainRef } from '../packages/daemon/src/git.ts';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
@@ -216,11 +216,12 @@ test('a file with unresolved conflicts is not given, and not recommended to buil
 });
 
 test('a file that was emptied a moment ago is not given: it may be about to be written (#322)', async (t) => {
-  const world = await makeWorld({ [FILE]: ORIGINAL }, ['alice', 'bob']);
+  const world = await makeWorld({ [FILE]: ORIGINAL, 'old/__init__.py': 'shown = 20\n' }, ['alice', 'bob']);
   const [alice, bob] = await start(t, world, ['alice', 'bob']);
-  const emptied = async (at) => {
-    writeFileSync(join(bob.clone, FILE), '');
-    utimesSync(join(bob.clone, FILE), at / 1000, at / 1000);
+  const emptied = async (at, file = FILE) => {
+    mkdirSync(dirname(join(bob.clone, file)), { recursive: true });
+    writeFileSync(join(bob.clone, file), '');
+    utimesSync(join(bob.clone, file), at / 1000, at / 1000);
     await bob.who();
   };
   // At a time to come: that moment lasts as long as the test needs.
@@ -234,4 +235,11 @@ test('a file that was emptied a moment ago is not given: it may be about to be w
   await emptied(Date.now() - 60 * 60_000);
   assert.equal((await alice.coop('adopt', FILE, '--from', 'bob')).code, 0);
   assert.equal(read(alice), '');
+  // A new `__init__.py` is complete as it is, one that had something in it may be about to be written (#336).
+  for (const [file, code] of [['old/__init__.py', 1], ['new/__init__.py', 0]]) {
+    await emptied(Date.now() + 60 * 60_000, file);
+    await sees(alice, file);
+    const result = await alice.coop('adopt', file, '--from', 'bob');
+    assert.equal(result.code, code, file + result.stdout + result.stderr);
+  }
 });
