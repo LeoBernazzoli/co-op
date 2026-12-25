@@ -136,6 +136,13 @@ test('what is said about a deleted file, with and without a way to build on it',
   assert.match(first, /coop adopt --all --from bob takes every file they added or changed/);
   assert.equal(noteTrial(report, undefined, { adopt: 'again' }), 'coop: bob deleted src/Row.tsx, which you are changing: that is a conflict at merge time. Same way out: coop adopt --all --from bob.');
 
+  // Nor is it called one while git has not said whether it carries the change over (#353).
+  for (const whole of ['deleted-there', 'deleted-here']) {
+    for (const adopt of ['no', 'first']) {
+      assert.match(noteTrial({ ...report, whole, unsure: true }, undefined, { adopt }), /: that is a conflict at merge time, unless git carries the change over to where that code is now, which is not known yet \(`coop merge-check` tells\)\. (Tell your user|To keep both|Build on)/);
+    }
+  }
+
   const peer = { clientId: 'b', user: 'bob', branch: 'feat/bob', what: '', online: true, code: true, lights: [{ nodeId: 'src/Row.tsx', path: 'src/Row.tsx', kind: 'edit', areas: [], touchedAt: 1000 }], updatedAt: 1000 };
   // A file deleted here, or on top of their branch one that does not merge, is this agent's to settle (#75, #171).
   const mine = noteTrial({ ...report, whole: 'deleted-here' }, undefined, { adopt: 'first' });

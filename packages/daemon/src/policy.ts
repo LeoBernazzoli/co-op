@@ -685,6 +685,9 @@ export function holdImports(session: SessionState, hits: BrokenImport[]): string
   return lines.join('\n') || undefined;
 }
 
+/** Said after "a conflict" of a file that one side deleted, when git has not told whether that side moved it (#353). */
+const UNLESS_CARRIED = ', unless git carries the change over to where that code is now, which is not known yet (`coop merge-check` tells)';
+
 /** A file of a teammate's unmerged work that does not merge with this checkout's: deleted on one side, or `count` conflicts. */
 export interface Unfit {
   peer: Presence;
@@ -693,6 +696,8 @@ export interface Unfit {
   count: number;
   /** Set on a file they deleted when neither branch is built on the other (#224). */
   apart?: true;
+  /** As in `TrialReport`. */
+  unsure?: boolean;
   /** Set on a file added here to a folder they renamed: where git suggests it goes (#297). */
   to?: string;
 }
@@ -730,7 +735,7 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
     ].filter(Boolean);
     lines.push(
       `coop: you are about to finish, and ${reasons.join(' ')} ` +
-        (files.length ? `That is a conflict when your branch is merged, and \`coop restack\` cannot solve it. ` : '') +
+        (files.length ? `That is a conflict when your branch is merged${files.some((file) => file.unsure) ? UNLESS_CARRIED : ''}, and \`coop restack\` cannot solve it. ` : '') +
         (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : '') +
         (files.some((file) => file.apart)
           ? `${peer.user}'s work can be taken as it is now, finished or not, also when other teammates build on your branch, and only you can still move your change into it. `
@@ -1032,6 +1037,8 @@ export interface TrialReport {
   /** Each conflict: the lines of this checkout's file, and the declarations there, when known. */
   conflicts: { lines: [number, number] | null; symbols: string[] }[];
   whole?: 'deleted-here' | 'deleted-there';
+  /** With `whole`: see UNLESS_CARRIED. */
+  unsure?: boolean;
 }
 
 /** How many conflicts a report stands for. */
@@ -1159,20 +1166,21 @@ export function noteTrial(
   const { path, user } = report;
   if (count === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version.` : undefined;
   if (before !== undefined && count <= before) return undefined;
+  const conflict = `that is a conflict at merge time${report.unsure ? UNLESS_CARRIED : ''}.`;
   if (report.whole === 'deleted-here') {
     const said = `coop: you deleted ${path}, which ${user} is changing`;
     const from = `--from ${shellName(fromName(report))}`;
     if (adopt !== 'no') {
       return (
-        `${said}: that is a conflict at merge time. To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) ` +
+        `${said}: ${conflict} To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) ` +
         `where that code lives now in your files. Your branch is then merged after theirs: say so in your final answer.`
       );
     }
     if (after) return `${said}. Their branch is built on yours, so yours is merged first and their change is theirs to move: tell them where that code lives now (coop msg send ${shellName(user)} "...").`;
-    return `${said}: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
+    return `${said}: ${conflict} Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
   if (report.whole === 'deleted-there') {
-    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (${sameName(movedTo)})` : ''}: that is a conflict at merge time.`;
+    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (${sameName(movedTo)})` : ''}: ${conflict}`;
     if (after) return `coop: ${user} deleted ${path}, which you are changing. Their branch is built on yours, so yours is merged first: keep your change, it is theirs to carry over (coop msg send ${shellName(user)} "..." tells them what it is).`;
     if (adopt === 'again') return `${said} Same way out: ${adoptAll(fromName(report))}.`;
     return `${said} ${adopt === 'first' ? `${buildOnRestructure(fromName(report))} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(user)} "..."`;

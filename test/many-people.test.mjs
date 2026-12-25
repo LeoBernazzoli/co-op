@@ -308,22 +308,67 @@ test('where he moved a file is looked for again when he did not answer in time (
   let asked = 0;
   await teammate('bob', { 'src/Moved.ts': '', 'src/list/Moved.ts': LINES }, { answer: ({ path }) => (path === 'src/Moved.ts' ? GONE : asked++ ? {} : null) });
   writeFileSync(join(alice.clone, 'src/Moved.ts'), LINES.replace("'six'", "'6'"));
-  for (const word of [/bob deleted src\/Moved\.ts/, /src\/Moved\.ts now merges cleanly with bob's/]) await waitFor(async () => word.test(await told(alice, { tool: 'Bash' })), { what: String(word) });
+  assert.doesNotMatch(await told(alice, { tool: 'Edit', file: 'src/Moved.ts' }), /deleted|conflict/, 'not known: nothing is said (#353)');
+  await waitFor(async () => (await told(alice, { tool: 'Bash' }), asked > 1), { what: 'bob to be asked again' });
 });
 
-test('an edit of a file that he deleted, while git cannot be asked whether he moved it: stopped once without a word of a conflict, and told of it when there is one (#353)', async (t) => {
-  const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_REFUSAL_MS: '1' });
-  let busy = true;
-  await teammate('bob', { 'src/Moved.ts': '', 'src/other.ts': START }, { answer: ({ path }) => (path === 'src/Moved.ts' ? GONE : busy ? { ok: false, error: 'bob is resolving merge conflicts in src/other.ts', text: '' } : {}) });
+/** Bob deleted `src/Moved.ts`, and git cannot be asked what became of it until he gives the other file he changed (`says`: {}). */
+const inDoubt = async (t, theirs, env) => {
+  const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_REFUSAL_MS: '1', COOP_CODE_TIMEOUT_MS: '20000', COOP_TRIAL_WAIT_MS: '20000', ...env });
+  const bob = { says: { ok: false, error: 'bob is resolving merge conflicts in it', text: '' } };
+  await teammate('bob', { 'src/Moved.ts': '', ...theirs }, { answer: ({ path }) => (path === 'src/Moved.ts' ? GONE : bob.says) });
   const edit = { tool: 'Edit', file: 'src/Moved.ts', toolInput: { old_string: "'six'", new_string: "'6'" } };
+  const write = () => (writeFileSync(join(alice.clone, 'src/Moved.ts'), LINES.replace("'six'", "'6'")), told(alice, edit));
+  return { alice, bob, edit, write, check: async () => JSON.parse((await alice.coop('merge-check', '--json')).stdout).files };
+};
+
+test('while git cannot say whether he moved a file nothing is said of it, merge-check says that, and that it merges is no news then (#353)', async (t) => {
+  const { alice, bob, write, check } = await inDoubt(t, { 'src/list/Moved.ts': LINES });
+  assert.doesNotMatch(await write(), /deleted|conflict|merges/);
+  const [{ error, ...rest }] = await check();
+  assert.match(error, /it is not known yet whether git carries the change over/);
+  assert.deepEqual(rest, { path: 'src/Moved.ts', user: 'bob', conflicts: [] });
+  bob.says = {};
+  assert.doesNotMatch(await write(), /deleted|conflict|merges/);
+  assert.deepEqual(await check(), [rest]);
+  assert.equal((await alice.hook('Stop')).json, null);
+});
+
+for (const [adopt, words] of [['true', /bob deleted or moved src\/Moved\.ts, which you changed\. That is a conflict when your branch is merged, unless git carries the change over to where that code is now, which is not known yet \(`coop merge-check` tells\), and/], ['false', /bob deleted src\/Moved\.ts, which you are changing: that is a conflict at merge time, unless git carries the change over/]]) {
+  test(`at the end of a turn an agent is told of a file that may be in conflict, as not known, and again once it is known, with adopt ${adopt} (#353)`, async (t) => {
+    const { alice, bob, write } = await inDoubt(t, { 'src/other.ts': START }, { COOP_ADOPT: adopt });
+    assert.doesNotMatch(await write(), /deleted|conflict|merges/);
+    assert.match((await alice.hook('Stop')).json?.reason ?? '', words);
+    assert.equal((await alice.hook('Stop')).json, null, 'a session can always end');
+    bob.says = {};
+    assert.match(await write(), /bob deleted src\/Moved\.ts, which you are changing: that is a conflict at merge time\. /);
+  });
+}
+
+test('what an agent was told at the end of its turn is not said again by the trial that took longer (#353)', async (t) => {
+  const { alice, bob, write } = await inDoubt(t, { 'src/other.ts': START }, { COOP_CODE_TIMEOUT_MS: '5000' });
+  await write();
+  bob.says = null;
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /unless git carries the change over/);
+  // The trials of a file wait for one another: that one is over when this hook answers.
+  assert.doesNotMatch(await write(), /deleted|conflict/);
+});
+
+test('what git makes of a file that he deleted is waited for in silence for a while only (#353)', async (t) => {
+  const { alice, write } = await inDoubt(t, { 'src/other.ts': START }, { COOP_CODE_TIMEOUT_MS: '100' });
+  let said = await write();
+  await waitFor(async () => /bob deleted src\/Moved\.ts, which you are changing: that is a conflict at merge time, unless git carries the change over/.test((said += await told(alice, { tool: 'Bash' }))), { what: 'alice to hear of it' });
+});
+
+test('an edit of a file that he deleted, while git cannot say whether he moved it: stopped once without a word of a conflict, and told of it when there is one (#353)', async (t) => {
+  const { alice, bob, edit, write } = await inDoubt(t, { 'src/other.ts': START });
   const stop = async () => (await alice.hook('PreToolUse', edit)).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
   const first = await stop();
   assert.match(first, /deleted this file .* It is not known yet whether git carries this edit over/);
   assert.doesNotMatch(first, /at merge time|coop adopt/);
   assert.equal(await stop(), '', 'the same edit sent again goes through');
-  busy = false;
-  writeFileSync(join(alice.clone, 'src/Moved.ts'), LINES.replace("'six'", "'6'"));
-  assert.match(await told(alice, edit), /bob deleted src\/Moved\.ts, which you are changing: that is a conflict at merge time/);
+  bob.says = {};
+  assert.match(await write(), /bob deleted src\/Moved\.ts, which you are changing: that is a conflict at merge time\. /);
 });
 
 test('what changed here while a teammate was offline is tried when they are back', async (t) => {
