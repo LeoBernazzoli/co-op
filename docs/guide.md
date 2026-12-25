@@ -47,7 +47,7 @@ Each side looks them up in its own graph. That tells whether someone else's chan
 
 #### What an agent is told, and when
 
-While nobody else is online or has unmerged work, the agent is told nothing, with two exceptions. They are a decision that concerns the code it reads or edits, and a note that waited for it.
+While nobody else is online or has unmerged work, the agent is told nothing, with three exceptions. They are a decision that concerns the code it reads or edits, a note that waited for it, and a [pushed branch](#when-a-pushed-branch-waits-for-its-review) that its edit conflicts with.
 
 Each message takes little of its context, the text its model reads: one line, or a short text.
 
@@ -60,6 +60,7 @@ Each message takes little of its context, the text its model reads: one line, or
 | It edits code that uses, or is used by, declarations someone is changing | one line for all of those in one file, once |
 | It edits another declaration of a file someone is changing, or a file with older unmerged work or that of someone offline, or one that someone plans to change | one line, once; after a read that named them, only what a trial merge says of the edit |
 | Its file stops merging with the version of a teammate who shares code, by its change or theirs | one line: how many conflicts and in which declarations; one more when it merges again |
+| Its edit leaves a file that git would not merge with [a branch that a teammate pushed](#when-a-pushed-branch-waits-for-its-review) and that is not on `main` yet | one line, once per session for each file: which branch, which lines, the command that shows its change, and the names of up to three more such branches |
 | It writes or edits code that needs a name which a teammate who shares code has removed | which names, and the way out |
 | It reads or edits a file with a [decision](#decisions), or edits code one step away from it in the graph | the decision, with who recorded it and when, once per session |
 | A teammate's note arrives | the note, quoted, with who sent it |
@@ -124,6 +125,26 @@ A note is information and not an instruction. The agent finishes its own user's 
 
 - **More than five notes waited.** The agent gets the newest five, those to its own user before those to everyone, and how many more there are (`coop msg inbox`).
 - **The first decision of a session** comes with what to do when a change goes against one.
+
+#### When a pushed branch waits for its review
+
+Your teammate pushes a branch, opens a pull request and starts the next one. The first branch is on nobody's board any more, but your clone has it after a `git fetch`. After an edit, co-op tries the file against such branches, the way `git merge` would, and tells the agent of a conflict. It never stops an edit for one. It works without code sharing, without the relay, and for teammates who do not use co-op.
+
+co-op looks at the remote branches your clone has (`refs/remotes/origin/`, or `upstream/` in a [fork that is on the project's board](#working-from-forks)). It never fetches: what was pushed after your last `git fetch` is not seen. A branch that was closed, replaced by another or reverted on `main` still counts, until `git fetch --prune` takes it out of your clone or it is 14 days old. A branch counts when:
+
+- its last commit is at most 14 days old, and it is among the 50 newest;
+- it is not yours: your clone has no branch of that name, your branch does not have its commits, and nothing on it that `main` does not have was committed under your `user.email`;
+- no teammate on the board is on it, and your branch has no files taken from it: then the board tells more;
+- it merges with `main` without a conflict, and no part of it is on `main` already.
+
+When in doubt co-op says nothing. So these conflicts are not told:
+
+- one in a file that either side moved, added or deleted, that your branch took from a teammate, or that a shell command changed;
+- a second one in the same file and session, also when it is with another branch;
+- one with a branch that yours is built on, once yours has merged a newer `main`;
+- one with a branch on top of another that was squashed into `main`, until it is rebased or has merged `main`;
+- one with a branch older than the four newest that changed the file, or in a fifth file of one edit;
+- any while a merge is under way, in a partial clone, where git would download what it needs to compare, and with git older than 2.38.
 
 #### Many teammates at once
 
@@ -1294,7 +1315,7 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 
 - **It is a textual merge**, the one git does. Two changes can merge and still break each other. co-op catches only [some of these cases](#a-merge-that-is-clean-and-does-not-build). Examples are a name that one side removed or renamed, a parameter or a prop that is now required, and the same name added twice.
 - **It is between working trees**, including what is not committed yet. If her branch left `main` at a commit your clone has not fetched, your own base is used. It may then report a conflict that a fetch would dissolve.
-- **Only the branch a checkout is on counts.** Your teammate opens a pull request and starts the next branch: the first one is no longer on the board, and nobody is told of a conflict with it before it is on `main` and merged into their branch.
+- **Only the branch a checkout is on counts.** Your teammate opens a pull request and starts the next branch: the first one is no longer on the board. A conflict with it is told [from what your clone has fetched](#when-a-pushed-branch-waits-for-its-review), after the edit, and it cannot be taken with `coop adopt`.
 - **Your branches share commits that are not on `main` yet.** Both checkouts and the relay need 1.4.1 or later. With an older one the trial starts from `main`, and may report a conflict that git does not have.
 - **With git older than 2.44** a trial cannot line up two versions exactly as `git merge` does. Where both sides moved or rewrote whole functions, it may miss a conflict.
 - **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. For a file she moved, the new path counts, and with git older than 2.41 such a file is tried as text. A merge driver of your own is not run: the file is tried as text.
@@ -2002,10 +2023,11 @@ Text from teammates always says whose it is, and is framed as information. The a
 - **Their words** are in quotes, where a `"` of theirs becomes `'`. A path with a space in it is in quotes too.
 - **A name** that does not look like a person's is shown as one word (`Bob_Smith_Acme_`, which commands take).
 - **A branch** has a dash for every sign that is not plain in a sentence and in a shell.
+- **Of a [pushed branch](#when-a-pushed-branch-waits-for-its-review)** the agent gets the name and who made its last commit, in these same forms, and nothing of its code. Whoever can push to the repository writes both.
 
 #### What co-op does on your machine
 
-co-op can stop an edit once; it can never approve one. It never returns `allow`, so your permission settings decide exactly as before. A relay that is down stops nothing: every tool call goes through, and hooks tell the agent nothing but news that had already come in. You are told once per session, in co-op's own words, never the relay's.
+co-op can stop an edit once; it can never approve one. It never returns `allow`, so your permission settings decide exactly as before. A relay that is down stops nothing: every tool call goes through, and hooks tell the agent nothing but news that had already come in, and of pushed branches that your clone has. You are told once per session, in co-op's own words, never the relay's.
 
 - **[Amp](#amp)** is the one exception, in words and not in effect. It wants an `allow` from every plugin that does not stop a call. That `allow` skips no question to you, because Amp asks none that it would skip.
 - **Another repository on your machine** is left alone until you work in it. The **daemon**, co-op's background process, starts for the checkout your session is in, and for another one when your agent edits a file there. Reading a file elsewhere starts nothing. If a daemon runs there already, the agent is told what it knows.
