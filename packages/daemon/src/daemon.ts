@@ -755,7 +755,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const awaitingDecided = new Map<string, (error?: string) => void>();
   const changesSince = new Map<string, number | null>();
   /** Requests for a teammate's code that are waiting for their answer. */
-  const awaitingCode = new Map<string, { from: string; done: (reply: CodeReply) => void; late?: true }>();
+  const awaitingCode = new Map<string, { from: string; done: (reply: CodeReply) => void; late?: true; timer?: NodeJS.Timeout }>();
   /** Answers made up here because none came: never kept. */
   const unanswered = new WeakSet<CodeReply>();
   /** A teammate's version of a file, kept until their light on it says it changed. Key: `clientId|path`. */
@@ -2457,9 +2457,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }, CODE_TIMEOUT_MS);
       awaitingCode.set(id, {
         from: peer.clientId,
+        ...(want === 'adopt' ? { timer } : {}),
         done: (answer) => {
           clearTimeout(timer);
           awaitingCode.delete(id);
+          // Files that are asked for together share their line, and come one after the other.
+          if (want === 'adopt') for (const other of awaitingCode.values()) if (other.from === peer.clientId) other.timer?.refresh();
           resolve(read(answer));
         },
       });
@@ -3829,6 +3832,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const skipped: AdoptResult['skipped'] = [];
       // A file that cannot be taken stops the command when it was named, and is left out otherwise.
       const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: '', named: !all }));
+      // Whether the last file asked for alone came at once. Not before one came: having given one keeps their checkout from building on this one for a while.
+      let quick = false;
       const add = (needs: string, because: string) => queue.some((item) => item.path === needs) || queue.push({ path: needs, because, named: false });
       /** Why a file cannot be taken, or their version of it. Done for a few ahead of their turn: one that may be too many is asked for when it is reached. */
       const look = async ({ path }: { path: string }, i: number): Promise<{ problem?: string; asked?: CodeReply }> => {
@@ -3845,7 +3850,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ??
           (away ? 'is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it' : null) ??
           takenElsewhere(peer, path);
-        return problem ? { problem } : i < LIMITS.maxAdopted ? { asked: await askCode(peer, path, '', 'adopt') } : {};
+        return problem ? { problem } : quick && i < LIMITS.maxAdopted ? { asked: await askCode(peer, path, '', 'adopt') } : {};
       };
       for await (const [{ path, because, named }, { problem, asked }] of inTurn(queue, look, MAX_ASKED_AT_ONCE)) {
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who);
@@ -3857,6 +3862,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (got.size >= LIMITS.maxAdopted) {
           return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
         }
+        const start = Date.now();
         const reply = asked ?? (await askCode(peer, path, '', 'adopt'));
         if (!reply.ok && named) return fail(`${path}: ${reply.error}`, who);
         if (!reply.ok && lostLink) return fail('the relay link went down meanwhile: try again', who);
@@ -3869,10 +3875,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           continue;
         }
         got.set(path, { reply, because });
+        // A machine that is busy may need for each of several files as long as for all of them.
+        if (!asked) quick = Date.now() - start < CODE_TIMEOUT_MS / MAX_ASKED_AT_ONCE;
         // Known with the first answer: the other files would be asked for in vain.
         if (got.size === 1) {
-          const start = await baseCommit(repo.root);
-          if (start && reply.base && !(await commonBase(repo.root, start, reply.base))) return noCommonBase();
+          const onMain = await baseCommit(repo.root);
+          if (onMain && reply.base && !(await commonBase(repo.root, onMain, reply.base))) return noCommonBase();
         }
         if (!deps || all) continue;
         const byName = path.endsWith('.go') ? goNeeds(path, reply.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply.text, peer.lights) : path.endsWith('.rs') ? rustNeeds(path, reply.text, new Set([...known, ...theirs]), aliases, !known.includes(path)).filter((needs) => theirs.has(needs)) : null;

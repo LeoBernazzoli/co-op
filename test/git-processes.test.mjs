@@ -457,22 +457,14 @@ test('a base commit has each file as it was given, with one git process more for
   assert.equal(await commitWithFiles(alice, 'HEAD', new Map([['src/plain.ts', 'x\n'], ['flat/in.ts', 'in a file that stays\n']]), 'base', index), null);
 });
 
-test('coop adopt --all asks for the next files while one is answered, and starts no git for each file once it is written (#352)', async (t) => {
+test('coop adopt --all starts no git for each file once it is written (#352)', async (t) => {
   const names = Array.from({ length: 12 }, (_, i) => `src/f${i}.ts`);
   const world = await makeWorld(Object.fromEntries(names.map((name) => [name, START])), ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'git-token');
-  const [trace, bin, hold, held] = ['trace', 'bin', 'hold', 'held'].map((name) => join(world.dir, name));
-  const shell = process.platform !== 'win32';
-  if (shell) {
-    // Bob's git waits before it looks for his main, which every answer needs, while `hold` is there.
-    const real = (await run('sh', ['-c', 'command -v git'])).stdout.trim();
-    mkdirSync(bin);
-    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *for-each-ref*) if [ -e '${hold}' ]; then echo x >> '${held}'; while [ -e '${hold}' ]; do sleep 0.05; done; fi;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
-  }
+  const trace = join(world.dir, 'trace');
   const alice = developer('alice', world.clones.alice, relay, 'git-token', { GIT_TRACE2: trace, COOP_CODE_TIMEOUT_MS: '30000' });
-  const bob = developer('bob', world.clones.bob, relay, 'git-token', { COOP_SHARE_CODE: 'true', ...(shell ? { PATH: `${bin}${delimiter}${process.env.PATH}` } : {}) });
+  const bob = developer('bob', world.clones.bob, relay, 'git-token', { COOP_SHARE_CODE: 'true' });
   t.after(async () => {
-    rmSync(hold, { force: true });
     await Promise.allSettled([alice.stop(), bob.stop()]);
     await relay.stop();
     world.cleanup();
@@ -483,12 +475,7 @@ test('coop adopt --all asks for the next files while one is answered, and starts
   await waitFor(async () => (await alice.who()).peers.some((peer) => peer.lights.length === 12), { what: 'his 12 files' });
 
   const before = readFileSync(trace, 'utf8').length;
-  if (shell) writeFileSync(hold, '');
-  const adopting = alice.coop('adopt', '--all', '--from', 'bob', '--json');
-  // One may be of a scan of his own, and before this each file was asked for when the last had come.
-  if (shell) await waitFor(() => existsSync(held) && readFileSync(held, 'utf8').length / 2 >= 3, { what: 'the third file to be asked for before the first is answered' });
-  rmSync(hold, { force: true });
-  const { files } = JSON.parse((await adopting).stdout);
+  const { files } = JSON.parse((await alice.coop('adopt', '--all', '--from', 'bob', '--json')).stdout);
   assert.deepEqual(files.map((file) => [file.path, file.state]), names.toSorted().map((name) => [name, 'taken']));
   for (const [i, name] of names.entries()) assert.equal(readFileSync(join(alice.clone, name), 'utf8'), START.replace('return 1', `return ${i}0`));
   const started = readFileSync(trace, 'utf8').slice(before).split('\n').filter((line) => / start /.test(line));
