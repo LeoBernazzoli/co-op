@@ -46,8 +46,6 @@ import {
   headMark,
   headMoves,
   branchNow,
-  branchOnDisk,
-  cameFrom,
   changedFiles,
   checkedOutAt,
   commitWithFiles,
@@ -758,8 +756,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const missed = new Map<string, Map<string, { touchedAt: number; again: number }>>();
   const askAgainTimers = new Map<string, NodeJS.Timeout>();
   const askingAgain = new Set<string>();
-  /** How many conflicts the agents here were last told about, by `clientId|path`. `branch`: theirs, `on`: the one here. `between`: they were told that these are not theirs. `text`: the file here that was tried. */
-  const toldTrial = new Map<string, { count: number; branch: string; on: string; between?: boolean; text?: string }>();
+  /** How many conflicts the agents here were last told about, by `clientId|path`. `between`: they were told that these are not theirs. `text`: the file here that was tried. */
+  const toldTrial = new Map<string, { count: number; branch: string; between?: boolean; text?: string }>();
   /** The trials that hang on what git takes for moved, by `clientId|path`: where the merge has the file, '' when git does not carry it over or could not be asked. */
   const moving = new Map<string, string>();
   /** What a stop said an edit would lead to, by `clientId|path`: not repeated when that edit lands. `from` and `to`: the file here before and after it. */
@@ -2776,7 +2774,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * merges again.
    */
   const runTrials = async (path: string, afterOwnEdit = false, atOnce = afterOwnEdit): Promise<void> => {
-    const on = branchOnDisk(repo.root);
     const mine = readOwn(path);
     // One that stays empty is tried a little later, or at once when a hook waits for it: its agent has written it.
     if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
@@ -2787,7 +2784,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (isLockFile(path) && isBinary(why)) {
         // As sure as a trial that fails: news to a later session too, for as long as it holds.
         if (!toldTrial.has(key)) addNotice(`trial|${key}|${++trialSeq}`, noteUntried(path, peer.user, why), true);
-        toldTrial.set(key, { count: 1, branch: peer.branch, on });
+        toldTrial.set(key, { count: 1, branch: peer.branch });
       } else if (isBinary(why) || why.includes('too large')) addNotice(`untried|${key}`, noteUntried(path, peer.user, why), isLockFile(path));
     };
     const tryOne = async ({ peer, light }: { peer: Presence; light: Light }): Promise<void> => {
@@ -2804,8 +2801,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${takenAt(path)[0]?.baseHash ?? ''}|${ownFork}|${sharedCommit(peer) ?? ''}|${mine.text !== null && theirs.status === 'modified' ? '' : digest(JSON.stringify(lights))}`;
       if (triedAt.get(key) === state) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
-      // Another branch was checked out meanwhile: this is about the one that was left (#338).
-      if (branchOnDisk(repo.root) !== on) return queueTrial(path);
       // As this branch started from it: undone, or another branch was checked out since the last scan. That does not end the conflict (#322).
       if (toldTrial.has(key) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === undefined) moving.delete(key);
@@ -2820,9 +2815,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         ...(trial.whole ? { whole: trial.whole } : {}),
       };
       const count = trialCount(report);
-      const last = toldTrial.get(key);
-      // Said on another branch here, it neither ends on this one nor stands for a conflict of this one, unless this one was made from it (#338).
-      const told = last && (last.on === on || (await cameFrom(repo.root, on)).includes(last.on)) ? last : undefined;
+      const told = toldTrial.get(key);
       // What they do on another branch is other work.
       const same = told !== undefined && (told.branch === peer.branch || isDetached(told.branch) || isDetached(peer.branch));
       // Built on another teammate's version, which has the very same conflicts with this one without what was changed here. Their number is not enough: git joins changes on neighbouring lines into one.
@@ -2849,7 +2842,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const note = noteTrial(report, before, { between, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
       if (note && (restructure || (onTop && !report.whole && !isLockFile(path)))) said.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
-      else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, between: between !== undefined && (note !== undefined || told?.between === true), text });
+      else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, between: between !== undefined && (note !== undefined || told?.between === true), text });
       if (note) {
         // Only the latest word about a file and a teammate is worth an agent's attention.
         const prefix = `trial|${key}|`;

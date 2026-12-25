@@ -158,15 +158,6 @@ function rebasedBranch(root: string): string | null {
   return null;
 }
 
-/** The branch that .git says is checked out at this moment, or being rebased, without asking git; '' when there is none. */
-export function branchOnDisk(root: string): string {
-  try {
-    return rebasedBranch(root) ?? /^ref: refs\/heads\/(.+)$/m.exec(readFileSync(join(findRepo(root)?.gitDir ?? '', 'HEAD'), 'utf8'))?.[1] ?? '';
-  } catch {
-    return '';
-  }
-}
-
 /**
  * The branches HEAD was on before `branch`, the last one first, for as long as each was left for the next at the
  * same commit: `branch` was made from it (`git checkout -b`), or is its new name (`git branch -m`).

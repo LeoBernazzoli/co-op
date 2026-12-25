@@ -357,13 +357,6 @@ function rebasedBranch(root) {
   }
   return null;
 }
-function branchOnDisk(root) {
-  try {
-    return rebasedBranch(root) ?? /^ref: refs\/heads\/(.+)$/m.exec(readFileSync2(join2(findRepo(root)?.gitDir ?? "", "HEAD"), "utf8"))?.[1] ?? "";
-  } catch {
-    return "";
-  }
-}
 async function cameFrom(root, branch) {
   const moves = (await tryGit(root, ["log", "-g", "-n", "500", "--format=%H%x09%gs", "HEAD", "--"]) ?? "").split("\n").map((line) => line.split("	"));
   const names = [];
@@ -1193,7 +1186,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+4965cefedf" : "dev";
+var BUILD = true ? "1.5.0+29f5a8c58e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6288,7 +6281,6 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return conflicts.map((conflict) => ({ ...conflict, symbols: info && conflict.lines ? symbolsAt(info, [conflict.lines], 4) : [] }));
   };
   const runTrials = async (path, afterOwnEdit = false, atOnce = afterOwnEdit) => {
-    const on = branchOnDisk(repo.root);
     const mine = readOwn(path);
     if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
     const start = startOf(path);
@@ -6296,7 +6288,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const key3 = `${peer.clientId}|${path}`;
       if (isLockFile(path) && isBinary(why)) {
         if (!toldTrial.has(key3)) addNotice(`trial|${key3}|${++trialSeq}`, noteUntried(path, peer.user, why), true);
-        toldTrial.set(key3, { count: 1, branch: peer.branch, on });
+        toldTrial.set(key3, { count: 1, branch: peer.branch });
       } else if (isBinary(why) || why.includes("too large")) addNotice(`untried|${key3}`, noteUntried(path, peer.user, why), isLockFile(path));
     };
     const tryOne = async ({ peer, light }) => {
@@ -6311,7 +6303,6 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${takenAt(path)[0]?.baseHash ?? ""}|${ownFork}|${sharedCommit(peer) ?? ""}|${mine.text !== null && theirs.status === "modified" ? "" : digest(JSON.stringify(lights))}`;
       if (triedAt.get(key3) === state2) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
-      if (branchOnDisk(repo.root) !== on) return queueTrial(path);
       if (toldTrial.has(key3) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === void 0) moving.delete(key3);
       else moving.set(key3, trial.at ?? "");
@@ -6324,8 +6315,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         ...trial.whole ? { whole: trial.whole } : {}
       };
       const count2 = trialCount(report);
-      const last = toldTrial.get(key3);
-      const told = last && (last.on === on || (await cameFrom(repo.root, on)).includes(last.on)) ? last : void 0;
+      const told = toldTrial.get(key3);
       const same = told !== void 0 && (told.branch === peer.branch || isDetached(told.branch) || isDetached(peer.branch));
       const item = takenAt(path).find((entry) => entry.from !== peer.clientId);
       const below = item && count2 > 0 && !report.whole && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
@@ -6345,7 +6335,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const note = noteTrial(report, before, { between, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, adopt: restructure || onTop ? said.has(peer.clientId) ? "again" : "first" : "no", after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
       if (note && (restructure || onTop && !report.whole && !isLockFile(path))) said.add(peer.clientId);
       if (count2 === 0) toldTrial.delete(key3);
-      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, between: between !== void 0 && (note !== void 0 || told?.between === true), text: text2 });
+      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, between: between !== void 0 && (note !== void 0 || told?.between === true), text: text2 });
       if (note) {
         const prefix = `trial|${key3}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
