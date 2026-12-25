@@ -847,7 +847,7 @@ async function restack(args: string[]): Promise<void> {
       `If it is still to come, it comes with that merge. If the work here needs it before then, ${personName(user)} merges ${r.onto} into their branch first, and takes out what git puts in twice there; after that: coop adopt <files> --from ${shellName(user)}.`;
   });
   if (r.ok) {
-    const waiting = r.files.filter((file) => !file.landed).length;
+    const waiting = r.files.filter((file) => file.role === 'taken' && !file.landed).length;
     console.log(
       [
         `coop: merged ${r.onto} into your branch (${(r.commit ?? '').slice(0, 10)}), on top of the versions that were shared:`,
@@ -884,7 +884,7 @@ async function restack(args: string[]): Promise<void> {
           .filter((file) => file.yours)
           .map(({ path, user, kept }) => kept
             ? `${safeName(path)}: ${personName(user)} built on lines of yours and merged without them. The merge has them, because co-op cannot tell whether that was meant or git did it (a reset, a checkout). They are yours: keep them, or ask ${personName(user)}. git diff ${r.onto} -- ${shellPath(path)} shows them.`
-            : `${safeName(path)}: lines of yours are not in the merge, because ${personName(user)}'s branch, built on yours, was merged without them. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
+            : `${safeName(path)}: lines of yours are not in the merge. ${r.onto} has most of the version that ${personName(user)} built on, without them: that branch was merged so, or an earlier pull request of yours, changed on its way. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
         ...(r.moved.length
           ? [
               `${r.moved.join(', ')}: changed by you, deleted or moved on ${r.onto} by a branch built on yours. The merge keeps that deletion. ` +
@@ -923,8 +923,9 @@ async function restack(args: string[]): Promise<void> {
     for (const conflict of r.conflicts) if (conflict.count) lines.push(`  ${conflict.path}: ${count(conflict.count, 'conflict')}`);
     lines.push('Nothing was changed.');
     // Counted as not there by the share of its lines on main: then what conflicts is their work with itself.
-    const unsure = [...new Set(r.files.filter((file) => !file.landed && r.conflicts.some((conflict) => conflict.path === file.path)).map((file) => file.user))];
-    for (const user of unsure) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try coop restack --landed ${shellName(user)}.`);
+    const unsure = (role: string) => new Set(r.files.filter((file) => file.role === role && !file.landed && r.conflicts.some((conflict) => conflict.path === file.path)).map((file) => file.user));
+    for (const user of unsure('taken')) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try coop restack --landed ${shellName(user)}.`);
+    for (const user of unsure('given')) lines.push(`Only if ${personName(user)}'s branch, built on yours, is on ${r.onto} too: coop restack --landed ${shellName(user)} takes these places as they are there, without your lines.`);
     lines.push(...lacking);
     const deleted = (side: 'here' | 'there', as: (path: string) => string, between: string) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => as(conflict.path)).join(between);
     const [here, there, files] = [deleted('here', safeName, ', '), deleted('there', safeName, ', '), deleted('here', shellPath, ' ')];

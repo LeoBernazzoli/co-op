@@ -646,6 +646,33 @@ export function madeOf(fork: string | null, versions: readonly string[], target:
 }
 
 /**
+ * The newest of a branch's own `versions` (the newest first) that a commit of the target brought there, or the rest of it, and nothing else:
+ * an earlier pull request of that branch (#274). `steps`: what each commit of the target made of the file. Null when there is none, or when
+ * the target had, then or later, what `given` is more than that one: then it may be what a teammate made of `given`.
+ */
+export async function landedAlone(fork: string | null, versions: readonly string[], given: string, steps: readonly { before: string | null; after: string | null }[]): Promise<string | null> {
+  for (const version of versions) {
+    const brought = await Promise.all(
+      steps.map(async ({ before, after }) => {
+        if (landedScore(before, version, after) === 0 || !madeOf(fork, [version, before ?? ''], after)) return false;
+        // Lines are counted wherever they are: of a moved block, or of an equal line elsewhere, only git's merge tells that it is not there.
+        const merges = await Promise.all([before, after].map((text) => mergeFile(text ?? '', fork ?? '', version).catch(() => null)));
+        return merges.some((merge) => merge?.merged === after);
+      }),
+    );
+    const at = brought.indexOf(true);
+    if (at < 0) continue;
+    if (version === given) return null;
+    // Of lines that were only moved or indented there is no share: then it is the text that needs fewer changes.
+    const far = async (text: string, after: string | null): Promise<number> => (await diffTexts(text, after ?? '')).split(/^[-+]/m).length;
+    const moved = madeOf(version, [], given);
+    for (const { after } of steps.slice(at)) if (moved ? (await far(given, after)) < (await far(version, after)) : landedScore(version, given, after) >= LANDED) return null;
+    return version;
+  }
+  return null;
+}
+
+/**
  * Whether nothing of what `taken` made of `fork` is left in `text`, and what it had replaced is back. Where it only added lines,
  * the text says as much of someone who rewrote them all: then it takes that git was seen to go back (`reset`).
  */
@@ -705,8 +732,10 @@ export async function lostInMerge(fork: string | null, previous: string | null, 
   // What main brought to both versions is no sign of either.
   const fresh = [...more(lineCounts(previous), lineCounts(version))].filter(([line]) => more(lineCounts(fork), lineCounts(version)).has(line));
   const kept = more(lineCounts(fork), lineCounts(other));
-  if (!size(lost) || (fresh.length ? fresh.some(([line]) => kept.has(line)) : holds(previous, version, other))) return [];
-  const before = lineCounts(fork);
+  // One or two of them can be there by chance, such as `return None`.
+  if (!size(lost) || (fresh.length ? fresh.filter(([line]) => kept.has(line)).length * 2 >= fresh.length : holds(previous, version, other))) return [];
+  // A line that comes back as it was before is no rewriting.
+  const before = new Map([...lineCounts(previous), ...lineCounts(fork)]);
   return (await diff()).split(/^@@.*$/m).slice(1).flatMap((hunk) => {
     const of = (sign: string): string[] => hunk.split('\n').flatMap((line) => (line[0] === sign && line.slice(1).trim().length > 1 ? [line.slice(1).trim()] : []));
     const removed = of('-');
