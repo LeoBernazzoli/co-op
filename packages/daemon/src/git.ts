@@ -412,6 +412,10 @@ interface Trunk {
 /** The last answer, by the commits it was worked out from: this is asked at every scan and hook. */
 let lastTrunk: { key: string; trunk: Trunk } | null = null;
 
+const REFS = ['for-each-ref', '--format=%(refname) %(objectname) %(symref)'];
+/** Every branch here and on the remote whose main counts, each with its commit; null when git does not answer. */
+export const branchRefs = async (root: string): Promise<string | null> => tryGit(root, [...REFS, `refs/remotes/${(await projectOf(root))?.remote ?? 'origin'}`, 'refs/heads']);
+
 /** The commits being merged into this checkout, while a merge waits for its conflicts to be resolved. */
 export function merging(root: string): string[] {
   try {
@@ -425,19 +429,20 @@ export function merging(root: string): string[] {
  * The main branch, or `develop` when this checkout forked from that. Which one is told by their first-parent
  * histories, where each one's own commits are: a branch forked from the one it has the later commit of. Work forked
  * from main and merged into develop to be tried there is not on that history, so it still counts against main.
- * Null when there is no commit at all. `knownHead`: HEAD, when it is being asked for already.
+ * Null when there is no commit at all. `knownHead`: HEAD, `knownRefs`: `branchRefs`, when these are being asked for already.
  */
-export async function trunkOf(root: string, knownHead?: Promise<string | null>): Promise<Trunk | null> {
+export async function trunkOf(root: string, knownHead?: Promise<string | null>, knownRefs?: Promise<string | null>): Promise<Trunk | null> {
   // A fork's own main is as old as its last sync: what counts is the project's.
   const remote = (await projectOf(root))?.remote ?? 'origin';
   const remoteHead = `refs/remotes/${remote}/HEAD`;
   const [mainRefs, developRefs] = [refsOf(remote, ['main', 'master']), refsOf(remote, ['develop', 'dev'])];
+  const wanted = [remoteHead, ...mainRefs, ...developRefs];
   const [head, refs] = await Promise.all([
     knownHead ?? headCommit(root),
-    tryGit(root, ['for-each-ref', '--format=%(refname) %(objectname) %(symref)', remoteHead, ...mainRefs, ...developRefs]),
+    knownRefs ?? tryGit(root, [...REFS, ...wanted]),
   ]);
   if (!head) return null;
-  const listed = refs ?? '';
+  const listed = (refs ?? '').split('\n').filter((line) => wanted.includes(line.split(' ', 1)[0] as string)).join('\n');
   // What main brings in a merge that is not committed yet is not this checkout's change.
   const heads = [head, ...merging(root)];
   const key = `${heads}\n${listed}`;

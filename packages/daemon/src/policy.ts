@@ -9,6 +9,8 @@
 import { TOP_LEVEL, splitNodeId, symbolsOverlap } from '@coop/graph/model';
 import { LIMITS, visible, type BuiltOn, type Decision, type Light, type Note, type Presence } from '@coop/protocol';
 import { secretFile } from './git.ts';
+import type { TrialConflict } from './merge.ts';
+import type { PushedBranch } from './pushed.ts';
 
 /** A teammate's words, in quotes that nothing in them closes. */
 export const quoted = (words: string): string => `"${words.replace(/["\u201c-\u201f\uff02]/g, "'")}"`;
@@ -1114,6 +1116,20 @@ export function noteMoved(user: string, from: string, files: { path: string; mer
   );
 }
 
+const linesOf = ([from, to]: [number, number]): string => (from === to ? `line ${from}` : `lines ${from}-${to}`);
+
+/** After an edit: `path` would not merge with a branch that was pushed and is not on `main` (as `origin/main`) yet. Its author may be done with it, so what to do is said for this side only. `others`: more such branches. */
+export function notePushed(path: string, main: string, { name, spec, author, at, conflicts }: PushedBranch & { conflicts: TrialConflict[] }, others: PushedBranch[]): string {
+  const remote = `${main.split('/')[0]}/`;
+  const where = conflicts.slice(0, 4).map(({ lines }) => (lines ? `your ${linesOf(lines)}` : 'a place that could not be told'));
+  return (
+    `coop: git would not merge ${safeName(path)} as you have it now with ${remote}${name}, a pushed branch that is not on ${main} yet (last commit: ${author}, ${ago(Date.now() - at)} ago): ${where.join(', ')}${conflicts.length > where.length ? `, and ${conflicts.length - where.length} more` : ''}${others.length ? `; also with ${others.map((other) => `${remote}${other.name} (${other.author})`).join(', ')}` : ''}. ` +
+    `Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as ${main} has them; if not, say in your final answer which branch they conflict with. ` +
+    // `:/:`: from the top of the repository, whatever folder the agent is in.
+    `${others.length ? "The first one's" : 'Its'} change: git diff ${shellName(`${main}...${spec}`)} -- ${shellPath(`:/:${path}`)}`
+  );
+}
+
 /**
  * Said when a file starts to conflict with someone's version, when it conflicts
  * in more places than before, and when it stops: `before` is the count the
@@ -1155,7 +1171,7 @@ export function noteTrial(
   }
   if (isLockFile(path)) return noteLock(path, user, fromName(report), manifests, adopt !== 'no');
   const where = report.conflicts.slice(0, 4).map((conflict) => {
-    const lines = conflict.lines ? (conflict.lines[0] === conflict.lines[1] ? `line ${conflict.lines[0]}` : `lines ${conflict.lines[0]}-${conflict.lines[1]}`) : '';
+    const lines = conflict.lines ? linesOf(conflict.lines) : '';
     const names = conflict.symbols.length ? nameList(conflict.symbols.slice(0, 3)) : '';
     return names && lines ? `${names} (your ${lines})` : names || (lines ? `your ${lines}` : 'a place that could not be told');
   });
