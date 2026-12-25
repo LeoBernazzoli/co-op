@@ -1169,7 +1169,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+d873e5df2a" : "dev";
+var BUILD = true ? "1.5.0+a29406fa31" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5863,13 +5863,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (secretFile(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
     const onDisk = readOwn(request2.path);
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
-    if (justEmptied(request2.path, onDisk)) return send({ error: `${me} is writing ${request2.path}, or has just emptied it: try again in a moment` });
+    const emptied = justEmptied(request2.path, onDisk);
     const ignored = await isIgnored(repo.root, request2.path);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored` });
     const disk = ignored ? { text: null } : onDisk;
     if (await isUnmerged(repo.root, request2.path)) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = await (request2.want === "adopt" ? baseCommit(repo.root) : freshCommits()) ?? "";
     const before = base ? await fileAt(repo.root, base, request2.path) : null;
+    if (emptied && (before !== null || basename2(request2.path) !== "__init__.py")) return send({ error: `${me} is writing ${request2.path}, or has just emptied it: try again in a moment` });
     const converted = disk.text !== null && lineEnds(disk.text) === "crlf" && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ["config", "core.autocrlf"])).stdout.trim()) : lineEnds(before) !== "crlf");
     const sent = converted ? toLf(disk.text) : disk.text;
     const status3 = disk.text === null ? "deleted" : before === null ? "added" : "modified";

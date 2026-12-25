@@ -2264,7 +2264,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
     const onDisk = readOwn(request.path);
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
-    if (justEmptied(request.path, onDisk)) return send({ error: `${me} is writing ${request.path}, or has just emptied it: try again in a moment` });
+    const emptied = justEmptied(request.path, onDisk);
     const ignored = await isIgnored(repo.root, request.path);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored` });
     // Taken out of git and still on disk: to the branch it is deleted, and what is on disk stays here.
@@ -2274,6 +2274,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // What is built on needs the base of this very moment.
     const base = (await (request.want === 'adopt' ? baseCommit(repo.root) : freshCommits())) ?? '';
     const before = base ? await fileAt(repo.root, base, request.path) : null;
+    // A new `__init__.py` is complete with nothing in it (#336).
+    if (emptied && (before !== null || basename(request.path) !== '__init__.py')) return send({ error: `${me} is writing ${request.path}, or has just emptied it: try again in a moment` });
     // As git stores it: with CRLF, as Windows checks files out, it would be written so where others have LF, and every line of it would have changed.
     // shortcut: a new file that only .gitattributes gives its line ends goes as it is on disk; ask `git check-attr text eol` if that is missed.
     const converted = disk.text !== null && lineEnds(disk.text) === 'crlf' && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ['config', 'core.autocrlf'])).stdout.trim()) : lineEnds(before) !== 'crlf');
