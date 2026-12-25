@@ -1266,6 +1266,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       scannedAt = started;
       // What teammates' boards say about this branch could not be read before the branch was known.
       if (switched) for (const peer of peers.values()) noteBuilder(peer);
+      // Nor whether what it took has moved since (#350). What was found on another branch is about the version that one took. While they are offline nothing can be looked for again.
+      if (switched) for (const { from, path } of stack.adopted(branch)) {
+        if (peers.get(from)?.online) forgetTaken(from, path);
+        queueAdoptedCheck(from, path);
+      }
       publish();
       if (trunk) void lookAtPushed(await refs, trunk);
     } catch (error) {
@@ -1845,9 +1850,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !endedBefore(n));
   };
 
-  /** Looks at the working tree again when there is word of a conflict to tell: a switch of branch or a reset since the last scan can have ended it. */
+  /** Looks at the working tree again when there is word of a conflict or of a file taken to tell: a switch of branch or a reset since the last scan can have ended it. */
   const scanBeforeNews = async (s: LocalSession): Promise<void> => {
-    if (unheardBy(s).some((n) => /^(trial|overlap)\|/.test(n.id))) await Promise.race([rescan(), sleep(TRIAL_WAIT_MS)]);
+    if (unheardBy(s).some((n) => /^(trial|overlap|taken)\|/.test(n.id))) await Promise.race([rescan(), sleep(TRIAL_WAIT_MS)]);
   };
 
   /**
@@ -2136,17 +2141,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             return [];
           }),
         ]);
-        // One not changed here conflicts with main: theirs to solve, when they merge it.
-        const unfit = above.unfit.filter(({ path }) => own.lights.some((light) => light.kind === 'edit' && light.path === path));
+        // One not changed here conflicts with main, and so does one with no conflict of this branch's own: theirs to solve, when they merge it.
+        const unfit = above.unfit.filter(({ path, count }) => count > 0 && own.lights.some((light) => light.kind === 'edit' && light.path === path));
         const onTop = holdAbove(s, above.hits, unfit);
+        const isTrialOf = (n: Notice, files: Unfit[]): boolean => files.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`));
         // What the hold says in full is not said again as "tell your user".
-        if (onTop) notices = notices.filter((n) => !unfit.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
+        if (onTop) notices = notices.filter((n) => !isTrialOf(n, unfit));
+        const mains = above.unfit.filter(({ count }) => count === 0);
         // Names a teammate removed and this checkout can build on: held for, new or not (#69), once per teammate. The rest, and what they removed since: only when new.
         const told = [holdImports(s, broken), onTop].filter(Boolean).join('\n');
         const stale = [told, holdAdded(s, above.added, told)].filter(Boolean).join('\n');
         // Of a branch built on this one, nothing: its agent is held for it.
         const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join('\n');
-        const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && isNews(s, n));
+        const news = inbox.length > 0 || notices.some((n) => n.hold && !isTrialOf(n, mains) && isCurrent(n) && isNews(s, n));
         // Anything lesser waits for the next tool call or the next prompt, as it always did.
         if (!news && !warning && !stale) return null;
         s.holds += 1;
@@ -3146,7 +3153,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /**
    * The other direction (#72, #75): this branch is built on a teammate's, so it merges second and
    * theirs cannot follow it. What of their unmerged work does not fit this checkout: files whose
-   * version here was not taken from theirs as it is now and does not merge with it (`unfit`), and
+   * version here was not taken from theirs as it is now and does not merge with it (`unfit`; the conflicts
+   * that are there without the change made here are not counted: between main and theirs, #349), and
    * files of theirs not in this tree that use names this checkout's version removed, or functions
    * of which it now requires a prop or a parameter they do not give (#85) (`hits`).
    * On a branch that is not built on theirs, only the hits, and only of a teammate who seems done (#107);
@@ -3219,13 +3227,23 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             const shared = await sharedBase(light.path, reply, peer);
             // On the main this branch is on: nothing of it is unmerged, and its callers here are main's.
             if (!item && sameText(shared, reply)) return;
-            const trial = 'error' in here ? null : await tryMerge(light.path, here.text, reply, peer, undefined, deadline);
+            const start = startOf(light.path);
+            const trial = 'error' in here ? null : await tryMerge(light.path, here.text, reply, peer, start, deadline);
             isNew = !apart && shared === null && !('error' in here) && here.text === null;
             // Changed on both sides: what counts is what the merge makes of it.
             text = trial?.merged ?? text;
             if (trial?.merged !== undefined && 'text' in here) sides = [here.text ?? '', reply.text];
             if (trial && conflictCount(trial) > 0 && apart) return;
-            if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...(trial.whole ? { whole: trial.whole } : {}) });
+            if (trial && conflictCount(trial) > 0) {
+              // On top of a commit that both branches have, what was taken out here again looks like main's: all of them count.
+              const before = item ? asFile(stack.snapshot(item.baseHash) ?? GONE) : sharedCommit(peer) ? null : (await start()).text;
+              const without = trial.whole || before === null ? undefined : await Promise.race([tryMerge(light.path, before, reply, peer, start, deadline), deadline]);
+              const both = ({ ours, theirs }: TrialConflict): string => JSON.stringify([ours, theirs]);
+              const left = trial.conflicts.map(both);
+              // One for one: a change made here can have the same two sides as one on main.
+              for (const one of without?.conflicts ?? []) if (left.includes(both(one))) left.splice(left.indexOf(both(one)), 1);
+              found.unfit.push({ peer, path: light.path, count: left.length, ...(trial.whole ? { whole: trial.whole, count: 1 } : {}) });
+            }
           }
           if (item || !graph?.isSupported(light.path) || reply.status === 'deleted') return;
           if (isNew && isTest(light.path) && canAdoptFrom(peer, light.path)) {

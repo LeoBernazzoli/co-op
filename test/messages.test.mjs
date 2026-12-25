@@ -150,6 +150,39 @@ test('news of a file that was taken ends when its newer version is taken, and wh
   assert.doesNotMatch(await alice.said('PostToolUse', { session: 'next', tool: 'Bash' }), /cart\.ts|restack/, 'done already');
 });
 
+test('that a file taken has moved on is told when it did so while the daemon was down, and on no branch that has the newer version (#350)', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const moved = /bob changed src\/cart\.ts after you built on it/;
+  const change = (n) => bob.put({ 'src/cart.ts': CART.replace('sum = 0', `sum = ${n}`) });
+  const on = async (...branch) => {
+    await git(alice.clone, 'commit', '-qam', 'alice');
+    await git(alice.clone, 'switch', '-q', ...branch);
+  };
+  await alice.said();
+  await change(100);
+  await sees(alice, 'src/cart.ts');
+  await alice.adopt('--all', '--from', 'bob');
+  await alice.stop();
+  await change(200);
+  await alice.hook('SessionStart');
+  await alice.heard(moved);
+
+  await on('-c', 'feat/newer');
+  await alice.adopt('--all', '--from', 'bob');
+  await on('feat/alice');
+  await alice.who();
+  await alice.heard(moved, { session: 'second' });
+  assert.doesNotMatch(await alice.said(), moved, 'this session heard it before');
+  await git(alice.clone, 'switch', '-q', 'feat/newer');
+  assert.doesNotMatch(await alice.said('PostToolUse', { session: 'third', tool: 'Bash' }), moved, 'it has that version');
+
+  await change(300);
+  await alice.heard(moved, { session: 'fourth' });
+  await offline(bob, alice);
+  await git(alice.clone, 'switch', '-q', '-c', 'feat/next');
+  assert.match(await alice.said(), moved, 'it cannot be looked for again while he is offline');
+});
+
 test('a teammate who changes many files that were taken from them is one line, with a command that works', async (t) => {
   const paths = Array.from({ length: 6 }, (_, i) => `src/part${i}.ts`);
   const { alice, bob, sees } = await team(t, Object.fromEntries(paths.map((path) => [path, CART])));
