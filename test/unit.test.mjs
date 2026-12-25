@@ -443,8 +443,15 @@ test('the team note names who is there once, capped and attributed, and its task
   assert.match(notePlan(newSessionState(), [{ path: 'a.ts', hits: hitsOn('a.ts', [away], NOW) }], NOW).note, /a\.ts: alice had unmerged changes/);
 });
 
+const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+
+test('the plugin and the README have the version of package.json', () => {
+  const { version } = JSON.parse(read('package.json'));
+  assert.equal(JSON.parse(read('plugin/.claude-plugin/plugin.json')).version, version);
+  assert.equal(/^This is co-op (\d+\.\d+),/m.exec(read('README.md'))?.[1], version.split('.', 2).join('.'), 'README.md, under Status');
+});
+
 test('what is copied carries the licences of the packages in it', () => {
-  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
   const plugin = read('plugin/dist/LICENSES.txt');
   const relay = read('packages/server/dist/coop-server.cjs');
   assert.ok(relay.startsWith('#!/usr/bin/env node\n/*\nco-op\n'));

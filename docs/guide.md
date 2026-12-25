@@ -1892,6 +1892,8 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 - **`field-rename`**: one renames fields that the other's new code reads.
 - **`module-split`**: one moves and deletes files that the other edits.
 
+Six more tasks are there for other sizes and languages: one pair each on a Go program, a Python service and a larger TypeScript repository, and three for five people at once.
+
 `node bench/run.mjs --scenario <name>` gives each request of a pair to a headless Claude Code session in its own clone, at the same time. It then merges the two branches, builds and tests the result, and measures the conflict and what the sessions cost. When one branch was built on the other, it also measures the merge made with `coop restack`. The same runs without co-op are the baseline. [bench/README.md](../bench/README.md) has the method, [the results so far](../bench/README.md#results-so-far) and every report.
 
 ## Security model

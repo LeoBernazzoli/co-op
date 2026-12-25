@@ -7,7 +7,7 @@ Closes #
 ## Effect on agents
 
 <!-- Does this change what agents are told, or when (hook messages, plugin/skills/, policy)?
-     Then say what the benchmark should show: more clean merges, lower cost, shorter sessions.
+     Then say what they read now, and how you tried it by hand.
      Otherwise write "None". -->
 
 ## Checklist
