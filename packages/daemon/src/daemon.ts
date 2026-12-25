@@ -2155,7 +2155,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (tool === 'Read' && path) {
           const builtOn = new Set(within(path).map((on) => on.clientId));
           // An edit follows a read: their version is asked for now, so that the trial at the edit does not wait for the link (#43).
-          for (const { peer, light } of sharingOn(path)) void theirVersion(peer, light);
+          for (const { peer, light } of sharingOn(path)) prepareTrial(path, peer, light).catch((error) => log(`could not prepare a trial of ${path}: ${String(error)}`));
           await noteLanded([path], sleep(TRIAL_WAIT_MS), (id) => builtOn.add(id));
           return context('PreToolUse', [...takeMail(s), noteRead(s, path, hitsOf(path, now), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
@@ -2300,15 +2300,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const onDisk = readOwn(request.path);
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
     const emptied = justEmptied(request.path, onDisk);
-    const ignored = await isIgnored(repo.root, request.path);
+    // What is built on needs the base of this very moment. Of a file that is not on disk git has nothing to say but whether it is in conflict (#327).
+    const [ignored, unmerged, fork] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits()]);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored` });
     // Taken out of git and still on disk: to the branch it is deleted, and what is on disk stays here.
     const disk = ignored ? { text: null } : onDisk;
     // On disk it holds conflict markers, or half of each side: nobody's version.
-    if (await isUnmerged(repo.root, request.path)) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
-    // What is built on needs the base of this very moment.
-    const base = (await (request.want === 'adopt' ? baseCommit(repo.root) : freshCommits())) ?? '';
-    const before = base ? await fileAt(repo.root, base, request.path) : null;
+    if (unmerged) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
+    const base = fork ?? '';
+    const before = base && disk.text !== null ? await fileAt(repo.root, base, request.path) : null;
     // A new `__init__.py` is complete with nothing in it (#336).
     if (emptied && (before !== null || basename(request.path) !== '__init__.py')) return send({ error: `${me} is writing ${request.path}, or has just emptied it: try again in a moment` });
     // As git stores it: with CRLF, as Windows checks files out, it would be written so where others have LF, and every line of it would have changed.
@@ -2713,20 +2713,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /**
    * What git makes of everything that this checkout, with `edit` in it, and `peer` changed (#297). Asked where one side deleted a file,
-   * which git may take for one it moved. Undefined when that is not known by the `deadline`, or not every file can be had: with `some`,
-   * those of the name of the one in `edit` are enough, and one that is not given and that this checkout has too is left out.
+   * which git may take for one it moved. Undefined when that is not known by the `deadline`, or not every file can be had: with `trial`, the
+   * start of the trial it is for, those of the name of the one in `edit` are enough, and one that is not given and that this checkout has too is left out.
    */
-  const together = (peer: Presence, deadline: Promise<void>, edit?: { path: string; text: string | null }, some = false): Promise<Together | undefined> => {
+  const together = (peer: Presence, deadline: Promise<void>, edit?: { path: string; text: string | null }, trial?: ReturnType<typeof startOf>): Promise<Together | undefined> => {
     const [mine, all] = [own.lights, peer.lights].map((lights) => lights.filter((light) => light.kind === 'edit' && !secretFile(light.path))) as [Light[], Light[]];
     const named = (light: Light): number => Number(basename(light.path) === basename(edit?.path ?? ''));
     // shortcut: of more than MAX_TOGETHER files, those of the same name first: past these, one moved and renamed is stopped and held for once, and no lost import is told.
     const lights = all.length > MAX_TOGETHER ? all.sort((a, b) => named(b) - named(a)).slice(0, MAX_TOGETHER) : all;
     const look = async () => {
       // A list as long as it can be has lost some.
-      if (!some && (lights !== all || own.lights.length >= LIMITS.maxLights)) return undefined;
-      const [start, replies] = await Promise.all([freshCommits(), Promise.all(lights.map((light) => theirVersion(peer, light)))]);
+      if (!trial && (lights !== all || own.lights.length >= LIMITS.maxLights)) return undefined;
+      const [start, replies] = await Promise.all([trial ? trial().then(({ ours }) => ours) : freshCommits(), Promise.all(lights.map((light) => theirVersion(peer, light)))]);
       // A file that is never sent is no news to git. Any other without an answer may be the very one that was moved, unless it is here.
-      if (!start || replies.some((reply, i) => !reply.ok && !NEVER_SENT.test(reply.error) && !(some && existsSync(join(repo.root, lights[i]?.path ?? ''))))) return undefined;
+      if (!start || replies.some((reply, i) => !reply.ok && !NEVER_SENT.test(reply.error) && !(trial && existsSync(join(repo.root, lights[i]?.path ?? ''))))) return undefined;
       const ours = new Map(mine.flatMap(({ path }) => {
         const here = readOwn(path);
         return 'error' in here ? [] : [[path, here.text] as const];
@@ -2769,7 +2769,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // One that both have and the base has not may be the same file moved by both. Of one taken by either, `coop restack` looks for its name.
     if (!(trial.whole || (sides.base === null && trial.conflicts.length)) || sharedSnapshot(path, peer) !== undefined) return trial;
     const wait = deadline ?? sleep(CODE_TIMEOUT_MS);
-    const all = await together(peer, wait, { path, text: mine }, true);
+    const all = await together(peer, wait, { path, text: mine }, start);
     const placed = all && inMerge(all, path);
     if (!placed || sharedSnapshot(placed.at, peer) !== undefined) return { ...trial, at: all ? (placed?.at ?? '') : null };
     // Who built on the move and changed the file there has no change to it here on their board: no other trial sees them.
@@ -2782,6 +2782,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // Each side as it has the file, there or here.
     const each = [all.ours, all.theirs].map((side) => side.get(placed.at) ?? side.get(path) ?? '');
     return { conflicts: [], merged: placed.text, moved: { to: placed.at, sides: each }, at: placed.at };
+  };
+
+  /** Asks what the trial at an edit of `path` will ask, before there is one: their version, and of a file they deleted all of theirs, for what git makes of them (#327). */
+  const prepareTrial = async (path: string, peer: Presence, light: Light): Promise<void> => {
+    const theirs = await theirVersion(peer, light);
+    const mine = readOwn(path);
+    // With some edit in it: as it is on main, git deletes it, and nothing more is asked.
+    if (theirs.ok && theirs.status === 'deleted' && !('error' in mine) && mine.text !== null) await tryMerge(path, `${mine.text}\n`, theirs, peer);
   };
 
   const conflictCount = (trial: Trial): number => (trial.whole ? 1 : trial.conflicts.length);
@@ -2826,6 +2834,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const lights = to ? [own, ...peers.values()].flatMap((one) => one.lights.filter((light) => light.path === to)) : [own.lights, peer.lights];
       const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${takenAt(path)[0]?.baseHash ?? ''}|${ownFork}|${sharedCommit(peer) ?? ''}|${mine.text !== null && theirs.status === 'modified' ? '' : digest(JSON.stringify(lights))}`;
       if (triedAt.get(key) === state) return;
+      // Built on their deletion, and as it was when that was told: the change in it is still to be moved, and that it merges is no news (#327).
+      if (shared === null && theirs.status === 'deleted' && toldTrial.get(key)?.text === text) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
       // As this branch started from it: undone, or another branch was checked out since the last scan. That does not end the conflict (#322).
       if (toldTrial.has(key) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
@@ -2995,15 +3005,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const pending = new Map<string, Promise<{ was: string; reply: CodeReply } | null>>();
     let asked = 0;
     let next: { path: string; text: string } | undefined;
-    const mergeWith = togetherOnce(deadline, () => next);
+    const [mergeAfter, mergeNow] = [togetherOnce(deadline, () => next), togetherOnce(deadline)];
+    // An edit of a file that is here, and that they have not touched, decides nothing about what git makes of the others: those are looked for in the merge without it, which may be there already (#325).
+    const mergeFor = (consumer: string, peer: Presence) =>
+      (consumer === edit?.path || (edit && !existsSync(join(repo.root, edit.path))) || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
     const looked = new Set<string>();
     /** Once for each file and teammate: what the file imports and the merge does not have. */
     const lookFor = async (consumer: string, peer: Presence): Promise<BrokenImport[]> => {
       const key = `${peer.clientId}|${consumer}`;
       if (movesFreely(consumer) || looked.has(key)) return [];
       looked.add(key);
-      const all = await mergeWith(peer);
-      const lost = all ? await leadNowhere(graph, all, consumer, 'ours', peer) : [];
+      const all = await mergeFor(consumer, peer);
+      const lost = all ? await leadNowhere(graph, all, consumer, 'ours', peer, next?.path) : [];
       return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [''], movedTo: movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...(at ? { at } : {}), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) }));
     };
     for (const consumer of consumers) {
@@ -3064,7 +3077,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               }
               // Changed here too a moment ago, which this checkout's own lights do not say yet.
               if (!hits.length || (reply.base === ownBase && toLf(await checkedOutAt(repo.root, reply.base, source)) !== toLf(local))) return [];
-              const all = (await crossed(peer, deadline)) ? await mergeWith(peer) : undefined;
+              const all = (await crossed(peer, deadline)) ? await mergeFor(consumer, peer) : undefined;
               const placed = all && inMerge(all, consumer);
               if (placed) return against(graph.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at);
               const both = peer.lights.find((l) => l.kind === 'edit' && l.path === consumer);
@@ -3082,9 +3095,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return (await Promise.all(checks)).flat();
   };
 
-  /** `LocalGraph.nowhere`, but for the files that either branch is built on: `coop restack` looks for those by their name. */
-  const leadNowhere = async (graph: LocalGraph, all: Together, consumer: string, whose: 'ours' | 'theirs', peer: Presence): Promise<{ source: string; at?: string }[]> => {
-    const changed = [...peer.lights, ...own.lights].map((light) => light.path);
+  /** `LocalGraph.nowhere`, but for the files that either branch is built on: `coop restack` looks for those by their name. `edited`: a file about to change, which can give what is looked for. */
+  const leadNowhere = async (graph: LocalGraph, all: Together, consumer: string, whose: 'ours' | 'theirs', peer: Presence, edited?: string): Promise<{ source: string; at?: string }[]> => {
+    const changed = [...peer.lights, ...own.lights].map((light) => light.path).concat(edited ?? []);
     if (!graph.nowhere(all, consumer, whose, changed, null).length) return [];
     const base = ownBase && (await fileAt(repo.root, ownBase, consumer));
     return graph.nowhere(all, consumer, whose, changed, base).filter(({ source }) => sharedSnapshot(source, peer) === undefined);

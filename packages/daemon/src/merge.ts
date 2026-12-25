@@ -387,6 +387,14 @@ export function mergeBranches(root: string, ours: Branch, theirs: Branch): Promi
   return asked;
 }
 
+/** Where git keeps this checkout's own files, and its objects: asked once, since they stay there for as long as a daemon runs. */
+const foldersOf = new Map<string, string[]>();
+async function gitFolders(root: string): Promise<string[]> {
+  const known = foldersOf.get(root) ?? (await gitResult(root, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-path', 'objects'])).stdout.split('\n');
+  if (known[1]) foldersOf.set(root, known);
+  return known;
+}
+
 async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise<Together | undefined> {
   const crlf = [...ours.files, ...theirs.files].filter(([, text]) => text?.includes('\r\n')).map(([path]) => `${ours.parents[0]}:${path}`);
   // On Windows a checkout has CRLF where git stores LF, unless it stores CRLF too.
@@ -396,13 +404,8 @@ async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise
   const dir = workFolder();
   const signal = underWay.get(dir)?.signal;
   try {
-    const [folders, drivers] = await Promise.all([
-      gitResult(root, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-path', 'objects']),
-      gitResult(root, ['config', '--name-only', '--get-regexp', '^merge\\..*\\.driver$']),
-    ]);
-    // As in a trial of one file, no program of the developer's is run: neither a merge driver nor a hook.
-    const asText = drivers.stdout.split('\n').filter(Boolean).map((name) => `--config-env=${name}=COOP_AS_TEXT`);
-    const [gitDir = '', objects = ''] = folders.stdout.split('\n');
+    const drivers = gitResult(root, ['config', '--name-only', '--get-regexp', '^merge\\..*\\.driver$']);
+    const [gitDir = '', objects = ''] = await gitFolders(root);
     mkdirSync(join(dir, 'refs'));
     mkdirSync(join(dir, 'objects', 'info'), { recursive: true });
     writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/ours\n');
@@ -422,6 +425,8 @@ async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise
     const commits = { ours, theirs, ...(marked.length ? { oursMarked, theirsMarked } : {}) };
     const written = await gitResult(root, ['-c', 'fastimport.unpackLimit=0', '-c', 'core.fsync=none', '-c', `core.hooksPath=${dir}`, 'fast-import', '--quiet'], { signal, env: { GIT_DIR: dir }, input: Object.entries(commits).map(([name, branch]) => commit(name, branch)).join('') });
     if (written.code !== 0) return undefined;
+    // As in a trial of one file, no program of the developer's is run: neither a merge driver nor a hook.
+    const asText = (await drivers).stdout.split('\n').filter(Boolean).map((name) => `--config-env=${name}=COOP_AS_TEXT`);
     const env = { GIT_OBJECT_DIRECTORY: join(dir, 'objects') };
     const hash = (name: string): string => readFileSync(join(dir, 'refs', 'heads', name), 'utf8').trim();
     // In that folder, since a driver's files are written to the current one. git has the attributes from the commit then, from 2.41 on.

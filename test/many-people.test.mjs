@@ -285,6 +285,23 @@ test('beside a file that he moved, one that he never sends is asked for once, an
   assert.deepEqual(asked.sort(), Object.keys(never));
 });
 
+test('the Read of a file that he moved asks for all that he changed, once, and the edit after it finds it here (#327)', async (t) => {
+  const names = Array.from({ length: 12 }, (_, i) => `f${i}.ts`);
+  const { alice, teammate } = await setup(t, Object.fromEntries(names.map((name) => [`src/${name}`, LINES.replaceAll("'one'", `'${name}'`)])), { COOP_TRIAL_WAIT_MS: '20000' });
+  const his = Object.fromEntries(names.flatMap((name) => [[`src/${name}`, ''], [`src/list/${name}`, LINES.replaceAll("'one'", `'${name}'`)]]));
+  const asked = [];
+  let away = false;
+  await teammate('bob', his, { touchedAt: Date.now(), answer: ({ path }) => (asked.push(path), away ? null : his[path] ? {} : GONE) });
+  const file = 'src/f0.ts';
+  await Promise.all([1, 2].map(() => alice.hook('PreToolUse', { tool: 'Read', file })));
+  await waitFor(() => asked.length >= 24, { what: 'every file to be asked for' });
+  away = true;
+  const said = (await alice.hook('PreToolUse', { tool: 'Edit', file, toolInput: { old_string: "'two'", new_string: "'2'" } })).json?.hookSpecificOutput;
+  assert.equal(said?.permissionDecision, undefined, said?.permissionDecisionReason);
+  assert.match(said.additionalContext, /A trial merge says this edit, as written, merges with their version/);
+  assert.deepEqual(asked.sort(), Object.keys(his).sort());
+});
+
 test('where he moved a file is looked for again when he did not answer in time (#297)', async (t) => {
   const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_CODE_TIMEOUT_MS: '500' });
   // What git needs to look again has to fit in that time too, and co-op leaves him alone for six times as long.

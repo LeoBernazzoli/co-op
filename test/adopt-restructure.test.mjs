@@ -62,7 +62,8 @@ test('the other side deleted the file: the stop and the note offer its restructu
   const text = (await alice.coop('adopt', '--all', '--from', 'bob')).stdout;
   assert.match(text, /src\/lib\/documents\.ts: deleted on their side, changed on yours, so still here/);
 
-  // Her change to it is still to be moved: what she took is no news that it merges (#297).
+  // Her change to it is still to be moved: what she took is no news that it merges (#297). At the end of a turn it is tried for certain (#327).
+  await alice.hook('Stop');
   for (const wait of [1500, 0]) {
     assert.doesNotMatch((await alice.hook('PostToolUse', { tool: 'Bash' })).stdout, /merges? cleanly/);
     await new Promise((done) => setTimeout(done, wait));
@@ -77,7 +78,8 @@ test('the other side deleted the file: the stop and the note offer its restructu
   const keep = (await alice.hook('PreToolUse', { tool: 'Write', file: 'src/lib/documents.ts', toolInput: { content: own } })).json?.hookSpecificOutput;
   assert.notEqual(keep?.permissionDecision, 'deny', 'the file he deleted is hers alone now');
   put(alice.clone, 'src/lib/documents.ts', own);
-  await alice.hook('PostToolUse', { tool: 'Write', file: 'src/lib/documents.ts' });
+  const written = (await alice.hook('PostToolUse', { tool: 'Write', file: 'src/lib/documents.ts' })).stdout;
+  if (!written.includes('now merges cleanly')) await heard(alice, /src\/lib\/documents\.ts now merges cleanly/);
   const check = JSON.parse((await alice.coop('merge-check', '--json')).stdout);
   assert.deepEqual((check.files ?? []).filter((file) => file.conflicts?.length || file.whole), [], 'nothing of hers conflicts with his version');
 

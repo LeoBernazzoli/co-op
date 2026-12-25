@@ -524,9 +524,14 @@ export async function isIgnored(root: string, path: string): Promise<boolean | n
   return code === 0 ? true : code === 1 ? false : null;
 }
 
-/** Whether a merge, rebase or cherry-pick left conflicts in `path` that are not resolved yet, by git's index. */
+let unmerged: Promise<string[]> | null = null;
+/** Whether a merge, rebase or cherry-pick left conflicts in `path` that are not resolved yet, by git's index: read once for all who ask before it is (#327). */
 export async function isUnmerged(root: string, path: string): Promise<boolean> {
-  return Boolean(await tryGit(root, ['--literal-pathspecs', 'ls-files', '--unmerged', '-z', '--', path]));
+  unmerged ??= new Promise(setImmediate).then(() => {
+    unmerged = null;
+    return tryGit(root, ['ls-files', '--unmerged', '-z']).then(splitNul);
+  });
+  return (await unmerged).some((line) => line.slice(line.indexOf('\t') + 1) === path);
 }
 
 /** Of files that are not on disk, those a sparse checkout keeps away: they are not deleted. Null when git does not answer. */
@@ -758,9 +763,23 @@ export function parseHunks(diff: string, maxAreas: number, maxLength: number): M
 /** How many files one `git diff` is asked about: its output has a limit, and one that fails takes only these with it. */
 const MAX_FILES_PER_DIFF = 200;
 
+/** The last files read at a commit named by its hash, which never change: every edit and every end of a turn looks at the same ones (#325). */
+const textsAt = new Map<string, Promise<string | null>>();
+const MAX_TEXTS_AT = 200;
+const MAX_TEXT_KEPT = 100_000;
+
 /** The text of a file as it is in a commit; null when it does not exist there or is too large to matter. */
-export async function fileAt(root: string, commit: string, path: string): Promise<string | null> {
-  return tryGit(root, ['show', `${commit}:${path}`]);
+export function fileAt(root: string, commit: string, path: string): Promise<string | null> {
+  const key = `${root}|${commit}|${path}`;
+  const known = textsAt.get(key);
+  if (known) return known;
+  const text = tryGit(root, ['show', `${commit}:${path}`]);
+  if (!/^[0-9a-f]{40,}$/.test(commit)) return text;
+  textsAt.set(key, text);
+  if (textsAt.size > MAX_TEXTS_AT) textsAt.delete(textsAt.keys().next().value as string);
+  // Not there, or not known here yet: a fetch may change that.
+  void text.then((found) => (found === null || found.length > MAX_TEXT_KEPT) && textsAt.delete(key));
+  return text;
 }
 
 /** Files that .gitattributes gives a filter, by `root|path`. shortcut: asked once each, a filter added later counts from the daemon's next start. */
