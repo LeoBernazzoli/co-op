@@ -963,3 +963,103 @@ for (const [language, ext, code] of [
     assert.match((await bob.hook('Stop')).json?.reason ?? '', /alice's unmerged app\/use\.\w+ uses `kindLabel`, which your app\/model\.\w+ no longer has/);
   });
 }
+
+test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or moved is told, unless its path still leads somewhere (#297)', async (t) => {
+  const ts = "export const kindLabel = String;\nexport default kindLabel;\n";
+  const py = 'def kind_label(x):\n    return x\n';
+  const spaced = '\n// one\n// two\n// three\n\nexport const last = 1;\n';
+  const all = (paths, text) => Object.fromEntries(paths.map((path) => [path, text]));
+  const files = {
+    'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }\n',
+    'packages/ui/package.json': '{ "name": "@acme/ui", "exports": { ".": "./src/index.ts" } }',
+    ...all(['src/lib.ts', 'src/folder.ts', 'src/phone.ts', 'src/jsx.ts', 'src/data.js', 'src/both.ts', 'src/both/index.ts', 'src/hers.ts', 'packages/ui/src/index.ts'], ts),
+    'src/barrel.ts': "export { kindLabel } from './lib';\n",
+    'src/untouched.ts': "import { kindLabel } from './lib';\nexport const first = kindLabel(1);\n" + spaced,
+    'src/updated.ts': "import { kindLabel } from './lib';\nexport const first = kindLabel(1);\n" + spaced,
+    'src/stale.ts': "import { kindLabel } from './lib';\nexport const first = kindLabel(1);\n" + spaced,
+    'src/kept.ts': ts,
+    'src/carried.ts': 'export const first = 1;\nexport const second = 2;\nexport const third = 3;\n' + spaced,
+    ...all(['app/__init__.py', 'tools/__init__.py', 'backend/shop/__init__.py', 'backend/orders/__init__.py'], ''),
+    ...all(['app/lib.py', 'app/pack.py', 'app/built.py', 'app/inlined.py', 'tools/lib.py', 'backend/shop/lib.py'], py),
+  };
+  const { alice, bob, put, sees, propose } = await goSetup(t, {}, files);
+  const his = {
+    'src/core/lib.ts': ts,
+    'src/folder/index.ts': ts,
+    'src/jsx.tsx': ts,
+    'src/phone.ios.ts': ts,
+    'src/phone.android.ts': ts,
+    'src/data.json': '{}\n',
+    'src/barrel.ts': "export { kindLabel } from './core/lib';\n",
+    'src/updated.ts': files['src/updated.ts'].replace('./lib', './core/lib'),
+    'src/stale.ts': files['src/stale.ts'].replace('kindLabel(1)', 'kindLabel(3)'),
+    'src/core/carried.ts': files['src/carried.ts'],
+    'app/__init__.py': 'def inlined(x):\n    return x\n',
+    'app/pack/__init__.py': py,
+    'app/built.pyx': py,
+    'app/core/lib.py': py,
+    'tools/core/lib.py': py,
+    'libs/shop/lib.py': py,
+    ...all(['src/lib.ts', 'src/folder.ts', 'src/phone.ts', 'src/jsx.ts', 'src/data.js', 'src/both.ts', 'src/hers.ts', 'src/carried.ts', 'src/kept.ts'], null),
+    ...all(['app/lib.py', 'app/pack.py', 'app/built.py', 'app/inlined.py', 'tools/lib.py', 'backend/shop/lib.py'], null),
+  };
+  // A file of her own stands in for one of his.
+  await put(alice, { 'src/hers/index.ts': ts });
+  await put(bob, his);
+  await sees(alice, his);
+  const quiet = {
+    ...Object.fromEntries(['folder', 'phone', 'jsx', 'both', 'hers', 'barrel'].map((to) => [`src/to-${to}.ts`, `import { kindLabel } from './${to}';\nexport const x = kindLabel(1);\n`])),
+    'src/a.js': "const { kindLabel } = require('./data');\nmodule.exports = kindLabel;\n",
+    'src/comment.ts': "// import { kindLabel } from './lib';\nexport const x = \"import { kindLabel } from './lib'\";\n",
+    'src/untouched.ts': files['src/untouched.ts'].replace('last = 1', 'last = kindLabel(2)'),
+    'src/updated.ts': files['src/updated.ts'].replace('last = 1', 'last = kindLabel(2)'),
+    'src/stale.ts': files['src/stale.ts'].replace('last = 1', 'last = kindLabel(2)'),
+    'app/a.py': 'from . import inlined\nfrom .pack import kind_label\nfrom .built import kind_label as built\n\nprint(inlined(kind_label(built(1))))\n',
+    'app/tried.py': 'try:\n    from .lib import kind_label\nexcept ImportError:\n    kind_label = str\n',
+    'backend/orders/a.py': 'from shop.lib import kind_label\n\nprint(kind_label(1))\n',
+  };
+  for (const [file, text] of Object.entries(quiet)) assert.doesNotMatch(await propose(file, text), /no longer has/, file);
+  // git carries it to src/core, where the path is right.
+  assert.doesNotMatch(await propose('src/carried.ts', "import { kindLabel } from './lib';\n" + files['src/carried.ts'].replace('last = 1', 'last = kindLabel(1)')), /no longer has/);
+
+  const told = await propose('src/new.ts', "import { kindLabel } from './lib';\nexport const x = kindLabel(1);\n");
+  assert.match(told, /src\/new\.ts uses src\/lib\.ts, which bob's unmerged version no longer has \(it has src\/core\/lib\.ts\)\. git will merge the two branches without a conflict, and the result will not build\..*coop show src\/core\/lib\.ts --from bob --diff.*`coop adopt --all --from bob`/);
+  const again = (session, file, content) => alice.hook('PreToolUse', { session, tool: 'Write', file, toolInput: { content } }).then((answer) => answer.stdout);
+  const loud = {
+    'src/alias.js': "import { kindLabel } from '@/lib';\n",
+    'src/updated.ts': quiet['src/updated.ts'].replace('// two', "import { kindLabel as old } from './lib';"),
+    'app/relative.py': 'from .lib import kind_label\n',
+    'app/absolute.py': 'def late():\n    return 1\n\nfrom app.lib import kind_label\n',
+  };
+  for (const [file, text] of Object.entries(loud)) assert.match(await again(`for ${file}`, file, text), new RegExp(`${file} uses \\w+/lib\\.\\w+, which bob's unmerged version no longer has`), file);
+
+  // What takes no name of the file is looked at when the turn ends.
+  const whole = { 'src/whole.tsx': "import lib from './lib';\nexport const x = lib(1);\n", 'tools/whole.py': 'from . import lib\n\nprint(lib.kind_label(1))\n', 'app/fine.py': 'from . import inlined\n\nprint(inlined(1))\n', ...Object.fromEntries(['folder', 'phone', 'hers'].map((to) => [`src/fine-${to}.ts`, `import lib from './${to}';\nexport const x = lib(1);\n`])) };
+  await put(alice, whole);
+  await waitFor(async () => (await alice.who()).own.some((light) => light.path === 'src/whole.tsx'));
+  const held = (await alice.hook('Stop')).json;
+  assert.equal(held?.decision, 'block');
+  assert.match(held.reason, /src\/whole\.tsx uses src\/lib\.ts, which bob's unmerged version no longer has/);
+  assert.match(held.reason, /tools\/whole\.py uses tools\/lib\.py, which bob's/);
+  assert.doesNotMatch(held.reason, /fine|hers/);
+
+  // Where a package's name leads may be set anew.
+  const entry = { 'packages/ui/package.json': files['packages/ui/package.json'].replace('src/index', 'lib/main'), 'packages/ui/lib/main.ts': ts, 'packages/ui/src/index.ts': null };
+  await put(bob, entry);
+  await sees(alice, entry);
+  assert.doesNotMatch(await again('for the package', 'src/ui.ts', "import { kindLabel } from '@acme/ui';\nexport const x = kindLabel(1);\n"), /ui\.ts uses/);
+  // Made by his build from now on, for all that can be told.
+  await put(bob, { '.gitignore': 'src/lib.ts\n' });
+  await sees(alice, { '.gitignore': '' });
+  assert.doesNotMatch(await again('for what git ignores', 'src/made.ts', loud['src/alias.js'].replace('@', '.')), /made\.ts uses/);
+
+  // She is done, and he is the last to finish.
+  const kept = { 'src/kept.ts': ts.replace('String', 'Number'), 'src/kept-too.ts': "import { kindLabel } from './kept';\nexport const x = kindLabel(1);\n", 'src/stale.ts': quiet['src/stale.ts'] };
+  await put(alice, { ...whole, ...kept, 'src/hers/index.ts': ts }, 90);
+  await sees(bob, { ...whole, ...kept }, 80);
+  const last = (await bob.hook('Stop')).json?.reason ?? '';
+  assert.match(last, /alice's unmerged src\/whole\.tsx uses src\/lib\.ts, which your version no longer has\./);
+  assert.match(last, /alice's unmerged tools\/whole\.py uses tools\/lib\.py, which your version no longer has\./);
+  assert.match(last, /change their files to fit yours, build and test/);
+  assert.doesNotMatch(last, /fine|src\/hers|kept-too|stale/, 'a file changed there is a conflict, told as one, and what his own copy still imports fails in his build');
+});

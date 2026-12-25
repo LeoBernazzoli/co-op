@@ -1162,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+4e2d76b3f4" : "dev";
+var BUILD = true ? "1.4.1+611a123540" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2438,18 +2438,24 @@ var LocalGraph = class _LocalGraph {
     if (mine.package === "main" && has(mine, "main") && has(other, "main")) return [];
     return alone(names.filter((name) => has(other, name) && !has(had, name)));
   }
-  /** The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93). */
-  lost(path, text2, gone) {
+  /**
+   * The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93).
+   * With `changed`, the files of both branches: gone once the two are merged, and nothing new stands in either (#297).
+   */
+  lost(path, text2, gone, changed = []) {
     const found = /* @__PURE__ */ new Set();
     if (!gone.size) return found;
+    const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, posix2.extname(path))])) : void 0;
+    const elsewhere = (file) => changed.some((other) => /(^|\/)(package|[jt]sconfig[^/]*)\.json$/.test(other) || other !== file && other.endsWith(`/${file.split("/").slice(-2).join("/")}`));
     for (const { from, names } of this.inspect(path, text2, "imports")?.modules ?? []) {
-      const now = this.graph.resolve(path, from);
+      const add = (file) => (from.startsWith(".") || !elsewhere(file)) && found.add(file);
+      const now = this.graph.resolve(path, from, among);
       const whole = now ? null : this.graph.resolve(path, from, gone);
-      if (whole && !names.length) found.add(whole);
+      if (whole && !names.length) add(whole);
       for (const name of names) {
-        if (this.graph.resolve(path, `${from}/${name}`)) continue;
+        if (this.graph.resolve(path, `${from}/${name}`, among)) continue;
         const source = this.graph.resolve(path, `${from}/${name}`, gone) ?? whole;
-        if (source && !(now && this.mayExport(now, name))) found.add(source);
+        if (source && !(now && (changed.includes(now) || this.mayExport(now, name)))) add(source);
       }
     }
     return found;
@@ -3176,8 +3182,8 @@ function noteClashes(session, clashes) {
 var seeName = (source, name, user) => `coop show ${shellPath(/^[\w$.]+$/.test(name) ? `${source}#${name}` : source)} --from ${shellName(user)}`;
 var misfits = (hits, whose, where) => {
   const files = /* @__PURE__ */ new Map();
-  for (const { consumer, of, source, missing } of hits) {
-    const what = of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
+  for (const { consumer, of, source, missing, movedTo } of hits) {
+    const what = missing.includes("") ? `${safeName(source)}, which ${where} version no longer has${movedTo ? ` (it has ${safeName(movedTo)})` : ""}.` : of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
     files.set(what, (files.get(what) ?? /* @__PURE__ */ new Set()).add(safeName(consumer)));
   }
   return [...files].map(([what, those]) => `${whose}${[...those].sort().join(", ")} ${those.size === 1 ? "uses" : "use"} ${what}`);
@@ -3185,7 +3191,7 @@ var misfits = (hits, whose, where) => {
 function noteImports(session, hits) {
   const groups = /* @__PURE__ */ new Map();
   for (const hit of hits) {
-    const { source, peer, missing, adoptable, of, follows } = hit;
+    const { source, peer, missing, adoptable, of, follows, movedTo } = hit;
     const fresh = missing.filter((name) => {
       const key2 = `import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`;
       if (session.seen.has(key2)) return false;
@@ -3196,7 +3202,7 @@ function noteImports(session, hits) {
     if (!fresh.length) continue;
     let group = groups.get(peer.clientId);
     if (!group) {
-      group = { peer, hits: [], source, adoptable, follows };
+      group = { peer, hits: [], source: movedTo ?? source, adoptable, follows };
       groups.set(peer.clientId, group);
     }
     group.hits.push({ ...hit, missing: fresh });
@@ -3225,11 +3231,11 @@ function noteImports(session, hits) {
 function holdImports(session, hits) {
   const groups = /* @__PURE__ */ new Map();
   for (const hit of hits) {
-    const { source, peer, missing, adoptable, of } = hit;
+    const { source, peer, missing, adoptable, of, movedTo } = hit;
     if (!adoptable || session.seen.has(`import-stop|${peer.clientId}`)) continue;
     for (const name of missing) session.seen.add(`import|${peer.clientId}|${source}#${of ? `${of}(${name}` : name}`);
     let group = groups.get(peer.clientId);
-    if (!group) groups.set(peer.clientId, group = { peer, hits: [], source });
+    if (!group) groups.set(peer.clientId, group = { peer, hits: [], source: movedTo ?? source });
     group.hits.push(hit);
   }
   const lines = [];
@@ -3266,7 +3272,7 @@ function holdAbove(session, hits, unfit2 = []) {
       ...misfits(names, `${peer.user}'s unmerged `, "your")
     ].filter(Boolean);
     lines.push(
-      `coop: you are about to finish, and ${reasons.join(" ")} ` + (files.length ? `That is a conflict when your branch is merged, and \`coop restack\` cannot solve it. ` : "") + (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : "") + (files.some((file) => file.apart) ? `${peer.user}'s work can be taken as it is now, finished or not, also when other teammates build on your branch, and only you can still move your change into it. ` : hits.some((hit) => hit.apart && hit.peer.clientId === peer.clientId) ? `${peer.user}'s agent has not changed a file for a while and may be done: only you can still fix this, by building on their version. ` : `Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow yours: only you can still fix this. `) + `Do not stop to ask, and do not leave it for after their merge, as a follow-up or to your user: finish your user's task in a way that merges. ` + (files.length ? `Their changes are in the branch that is merged first, so they belong in your version too, also where they change what users see: your user still reviews your change alone with \`coop diff\`. ` : "") + `Run \`coop adopt --all ${from}\`: it puts every file they changed in your working tree and keeps your own changes` + (gone.length ? `; a file you deleted stays deleted, and their version of it becomes what your branch is built on, so that the deletion merges. ` : ". ") + (theirs.length ? `Then move what you changed in ${theirs.join(", ")} to where that code lives now in their files, and delete the old file (one your task needs at that very path can stay, with your own additions only). ` : "") + (gone.length ? `Then make what they changed in each file you deleted (coop show <file> ${from} --diff) where that code lives now in your files. ` : "") + `If it says a file of yours does not merge with theirs, make yours fit (coop merge-check <file> shows both sides) and run it again. Then ${names.length ? `change their files to ${hits.some((hit) => hit.of) ? "fit yours" : "your names"}, ` : ""}build and test. If the build fails inside their files for another reason, ${MID_CHANGE} Say in your final answer what you did; the command says what to tell your user.`
+      `coop: you are about to finish, and ${reasons.join(" ")} ` + (files.length ? `That is a conflict when your branch is merged, and \`coop restack\` cannot solve it. ` : "") + (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : "") + (files.some((file) => file.apart) ? `${peer.user}'s work can be taken as it is now, finished or not, also when other teammates build on your branch, and only you can still move your change into it. ` : hits.some((hit) => hit.apart && hit.peer.clientId === peer.clientId) ? `${peer.user}'s agent has not changed a file for a while and may be done: only you can still fix this, by building on their version. ` : `Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow yours: only you can still fix this. `) + `Do not stop to ask, and do not leave it for after their merge, as a follow-up or to your user: finish your user's task in a way that merges. ` + (files.length ? `Their changes are in the branch that is merged first, so they belong in your version too, also where they change what users see: your user still reviews your change alone with \`coop diff\`. ` : "") + `Run \`coop adopt --all ${from}\`: it puts every file they changed in your working tree and keeps your own changes` + (gone.length ? `; a file you deleted stays deleted, and their version of it becomes what your branch is built on, so that the deletion merges. ` : ". ") + (theirs.length ? `Then move what you changed in ${theirs.join(", ")} to where that code lives now in their files, and delete the old file (one your task needs at that very path can stay, with your own additions only). ` : "") + (gone.length ? `Then make what they changed in each file you deleted (coop show <file> ${from} --diff) where that code lives now in your files. ` : "") + `If it says a file of yours does not merge with theirs, make yours fit (coop merge-check <file> shows both sides) and run it again. Then ${names.length ? `change their files to ${hits.some((hit) => hit.of || hit.missing.includes("")) ? "fit yours" : "your names"}, ` : ""}build and test. If the build fails inside their files for another reason, ${MID_CHANGE} Say in your final answer what you did; the command says what to tell your user.`
     );
   }
   return lines.join("\n") || void 0;
@@ -6140,7 +6146,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if ("error" in disk) continue;
       const text2 = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
       if (!text2 || Buffer.byteLength(text2) > LIMITS.maxCodeBytes) continue;
-      for (const [source, imports] of graph2.imports(consumer, text2)) {
+      const uses = graph2.imports(consumer, text2);
+      if (!edit) {
+        for (const source of graph2.lost(consumer, text2, new Set(sources.keys()), [consumer])) if (!uses.has(source) && !movesFreely(source)) uses.set(source, []);
+      }
+      for (const [source, imports] of uses) {
         if (!sources.has(source) || unsafeToWrite(source)) continue;
         const here = readOwn(source);
         if ("error" in here || here.text === null) continue;
@@ -6152,19 +6162,21 @@ If it changes what you are about to hand over, deal with it now or say so in you
           if (!version2) {
             if (pending.size >= (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
             version2 = theirVersion(peer, light).then(async (reply2) => {
-              if (!reply2.ok || reply2.truncated || !(reply2.status === "modified" || reply2.status === "deleted" && movesFreely(source)) || reply2.path !== source) return null;
+              if (!reply2.ok || reply2.truncated || reply2.status === "added" || reply2.path !== source) return null;
               if (reply2.base !== ownBase && (!reply2.base || await fileAt(repo.root, reply2.base, source) !== local)) return null;
-              return reply2.text;
+              return reply2;
             });
             pending.set(key3, version2);
           }
           checks.push(
-            Promise.race([version2, deadline2]).then(async (there) => {
-              if (there == null) return [];
+            Promise.race([version2, deadline2]).then(async (reply2) => {
+              if (!reply2) return [];
+              const there = reply2.text;
               const told = (names) => names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...pathTo(peer.clientId, clientId) ? { follows: true } : {} };
-              const against = async (uses, as) => {
-                const { missing, gained } = await misfit(graph2, { path: consumer, text: as }, source, local, there, uses, peer, deadline2);
+              if (reply2.status === "deleted" && !movesFreely(source)) return await leadsNowhere(graph2, consumer, text2, source, peer, deadline2) ? [{ ...how, missing: [""], movedTo: movedTo(peer, source) }] : [];
+              const against = async (uses2, as) => {
+                const { missing, gained } = await misfit(graph2, { path: consumer, text: as }, source, local, there, uses2, peer, deadline2);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
               const hits = await against(imports, text2);
@@ -6181,6 +6193,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return (await Promise.all(checks)).flat();
   };
+  const leadsNowhere = async (graph2, consumer, text2, source, peer, deadline2) => {
+    const theirs = peer.lights.filter((light) => light.kind === "edit");
+    const changed = [...theirs, ...own.lights].map((light) => light.path);
+    const lost = (as) => as != null && graph2.lost(consumer, as, /* @__PURE__ */ new Set([source]), changed).size > 0;
+    if (!lost(text2) || theirs.some((light) => basename2(light.path) === ".gitignore")) return false;
+    const both = theirs.find((light) => light.path === consumer);
+    if (!both) return !lost(ownBase && await fileAt(repo.root, ownBase, consumer));
+    const version2 = await Promise.race([theirVersion(peer, both), deadline2]);
+    if (!version2?.ok || version2.truncated || version2.status === "deleted" || lost(version2.text)) return false;
+    return lost((await tryMerge(consumer, text2, version2, peer, void 0, deadline2)).merged);
+  };
   const checkImports = (deadline2, edit) => findBrokenImports(deadline2, edit).catch((error) => {
     log(`could not check imports against teammates' versions: ${String(error)}`);
     return [];
@@ -6194,6 +6217,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const mine = new Set(own.lights.filter((l) => l.kind === "edit").map((l) => l.path));
     const before = /* @__PURE__ */ new Map();
     const checks = [];
+    const deleted = new Set([...mine].filter((path) => !movesFreely(path) && !existsSync4(join9(repo.root, path))));
     const isApart = (peer) => !taken2.some((item) => item.from === peer.clientId);
     const matters = (path) => mine.has(path) || graph2?.code.reaches(path, mine) === true;
     const mayUse = (path) => graph2?.isSupported(path) === true && !graph2.code.file(path);
@@ -6252,6 +6276,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
               if (used.length) uses.push({ peer, path: light.path, source, names: used });
             }
             if (uses.length && !await isMoved(peer, light.path, reply2.text, deadline2)) found.added.push(...uses);
+          }
+          const theirs = peer.lights.filter((one) => one.kind === "edit").map((one) => one.path);
+          for (const source of graph2.lost(light.path, text2, deleted, [...mine, ...theirs])) {
+            const here = readOwn(light.path);
+            const known = "text" in here && here.text !== null && graph2.lost(light.path, here.text, /* @__PURE__ */ new Set([source]), [...mine, ...theirs]).size > 0;
+            if (!known && !theirs.includes(source)) hits.push({ consumer: light.path, source, peer, missing: [""], adoptable: true, ...apart ? { apart } : {} });
           }
           for (const [source, imports] of graph2.mergedImports(light.path, text2, sides, mine)) {
             if (!mine.has(source)) continue;

@@ -843,19 +843,27 @@ export class LocalGraph {
     return alone(names.filter((name) => has(other, name) && !has(had, name)));
   }
 
-  /** The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93). */
-  lost(path: string, text: string, gone: ReadonlySet<string>): Set<string> {
+  /**
+   * The files of `gone`, no longer in the checkout, that this file imports and nothing here stands in for (#93).
+   * With `changed`, the files of both branches: gone once the two are merged, and nothing new stands in either (#297).
+   */
+  lost(path: string, text: string, gone: ReadonlySet<string>, changed: string[] = []): Set<string> {
     const found = new Set<string>();
     if (!gone.size) return found;
+    // `./data` may lead to data.json, data.vue or data.ios.tsx, as a bundler is set, and `.data` to what data.pyx builds.
+    const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, posix.extname(path))])) : undefined;
+    /** Where a path that is not relative starts may be set anew, or have moved with the file. */
+    const elsewhere = (file: string) => changed.some((other) => /(^|\/)(package|[jt]sconfig[^/]*)\.json$/.test(other) || (other !== file && other.endsWith(`/${file.split('/').slice(-2).join('/')}`)));
     for (const { from, names } of this.inspect(path, text, 'imports')?.modules ?? []) {
-      const now = this.graph.resolve(path, from);
+      const add = (file: string) => (from.startsWith('.') || !elsewhere(file)) && found.add(file);
+      const now = this.graph.resolve(path, from, among);
       const whole = now ? null : this.graph.resolve(path, from, gone);
-      if (whole && !names.length) found.add(whole);
+      if (whole && !names.length) add(whole);
       for (const name of names) {
-        if (this.graph.resolve(path, `${from}/${name}`)) continue;
+        if (this.graph.resolve(path, `${from}/${name}`, among)) continue;
         const source = this.graph.resolve(path, `${from}/${name}`, gone) ?? whole;
-        // `from pkg import name`: pkg/__init__.py may supply what pkg/name.py was.
-        if (source && !(now && this.mayExport(now, name))) found.add(source);
+        // `from pkg import name`: pkg/__init__.py may supply what pkg/name.py was, and one of theirs is not here to be read.
+        if (source && !(now && (changed.includes(now) || this.mayExport(now, name)))) add(source);
       }
     }
     return found;

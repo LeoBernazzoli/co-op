@@ -2798,7 +2798,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const consumers = recent.slice(0, MAX_STOP_TRIALS).map((l) => l.path);
     if (edit) consumers.unshift(edit.path);
     const checks: Promise<BrokenImport[]>[] = [];
-    const pending = new Map<string, Promise<string | null>>();
+    const pending = new Map<string, Promise<CodeReply | null>>();
     for (const consumer of consumers) {
       if (!graph.isSupported(consumer) || unsafeToWrite(consumer)) continue;
       const near = () => graph.code.reaches(consumer, sources) || graph.code.uses(consumer).some((id) => sources.has(splitNodeId(id).path));
@@ -2807,7 +2807,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if ('error' in disk) continue;
       const text = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
       if (!text || Buffer.byteLength(text) > LIMITS.maxCodeBytes) continue;
-      for (const [source, imports] of graph.imports(consumer, text)) {
+      const uses = graph.imports(consumer, text);
+      // One it takes no name of matters only if they deleted it: during an edit nobody is asked for that.
+      if (!edit) for (const source of graph.lost(consumer, text, new Set(sources.keys()), [consumer])) if (!uses.has(source) && !movesFreely(source)) uses.set(source, []);
+      for (const [source, imports] of uses) {
         if (!sources.has(source) || unsafeToWrite(source)) continue;
         const here = readOwn(source);
         if ('error' in here || here.text === null) continue;
@@ -2819,19 +2822,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (!version) {
             if (pending.size >= (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
             version = theirVersion(peer, light).then(async (reply) => {
-              // Another file may have what a deleted one had: `settled` looks.
-              if (!reply.ok || reply.truncated || !(reply.status === 'modified' || (reply.status === 'deleted' && movesFreely(source))) || reply.path !== source) return null;
+              if (!reply.ok || reply.truncated || reply.status === 'added' || reply.path !== source) return null;
               // An older branch may simply never have had a name introduced on main.
               if (reply.base !== ownBase && (!reply.base || (await fileAt(repo.root, reply.base, source)) !== local)) return null;
-              return reply.text;
+              return reply;
             });
             pending.set(key, version);
           }
           checks.push(
-            Promise.race([version, deadline]).then(async (there) => {
-              if (there == null) return [];
+            Promise.race([version, deadline]).then(async (reply) => {
+              if (!reply) return [];
+              const there = reply.text;
               const told = (names: string[]) => names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) };
+              // Where a name is free to be in another file, `settled` looks for it.
+              if (reply.status === 'deleted' && !movesFreely(source)) return (await leadsNowhere(graph, consumer, text, source, peer, deadline)) ? [{ ...how, missing: [''], movedTo: movedTo(peer, source) }] : [];
               const against = async (uses: ImportInfo[], as: string): Promise<BrokenImport[]> => {
                 const { missing, gained } = await misfit(graph, { path: consumer, text: as }, source, local, there, uses, peer, deadline);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
@@ -2850,6 +2855,23 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
     }
     return (await Promise.all(checks)).flat();
+  };
+
+  /**
+   * TypeScript, JavaScript, Python: whether `consumer`, which will be `text` here, imports by its path a file they deleted, and
+   * the merge has no other file there (#297). Not when their own version of `consumer` does the same: that one is theirs to bring up to date.
+   */
+  const leadsNowhere = async (graph: LocalGraph, consumer: string, text: string, source: string, peer: Presence, deadline: Promise<void>): Promise<boolean> => {
+    const theirs = peer.lights.filter((light) => light.kind === 'edit');
+    const changed = [...theirs, ...own.lights].map((light) => light.path);
+    const lost = (as: string | null | undefined): boolean => as != null && graph.lost(consumer, as, new Set([source]), changed).size > 0;
+    // One that git ignores from now on is made by their build.
+    if (!lost(text) || theirs.some((light) => basename(light.path) === '.gitignore')) return false;
+    const both = theirs.find((light) => light.path === consumer);
+    if (!both) return !lost(ownBase && (await fileAt(repo.root, ownBase, consumer)));
+    const version = await Promise.race([theirVersion(peer, both), deadline]);
+    if (!version?.ok || version.truncated || version.status === 'deleted' || lost(version.text)) return false;
+    return lost((await tryMerge(consumer, text, version, peer, undefined, deadline)).merged);
   };
 
   /** An extra look that must never cost the agent its tool call: any failure is "nothing to say". */
@@ -2879,6 +2901,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const mine = new Set(own.lights.filter((l) => l.kind === 'edit').map((l) => l.path));
     const before = new Map<string, Promise<string | null>>();
     const checks: Promise<void>[] = [];
+    const deleted = new Set([...mine].filter((path) => !movesFreely(path) && !existsSync(join(repo.root, path))));
     const isApart = (peer: Presence) => !taken.some((item) => item.from === peer.clientId);
     /** A file changed here too, or one that uses here what changed here. */
     const matters = (path: string): boolean => mine.has(path) || graph?.code.reaches(path, mine) === true;
@@ -2945,6 +2968,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               if (used.length) uses.push({ peer, path: light.path, source, names: used });
             }
             if (uses.length && !(await isMoved(peer, light.path, reply.text, deadline))) found.added.push(...uses);
+          }
+          const theirs = peer.lights.filter((one) => one.kind === 'edit').map((one) => one.path);
+          for (const source of graph.lost(light.path, text, deleted, [...mine, ...theirs])) {
+            const here = readOwn(light.path);
+            // What the copy here imports too is this branch's to bring up to date, and its build says so.
+            const known = 'text' in here && here.text !== null && graph.lost(light.path, here.text, new Set([source]), [...mine, ...theirs]).size > 0;
+            if (!known && !theirs.includes(source)) hits.push({ consumer: light.path, source, peer, missing: [''], adoptable: true, ...(apart ? { apart } : {}) });
           }
           for (const [source, imports] of graph.mergedImports(light.path, text, sides, mine)) {
             if (!mine.has(source)) continue;
