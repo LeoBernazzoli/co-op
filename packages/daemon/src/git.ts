@@ -52,6 +52,8 @@ function startGit(args: string[], options: ExecFileOptions, done: (error: ExecFi
       }
       if (missing) return startGit(args, options, done, input);
     }
+    // One that was ended gave no answer: the exit code taskkill leaves is 1, which to a merge means a conflict.
+    if (error?.killed) error.code = undefined;
     done(error, stdout, stderr);
   });
   // Git for Windows' git.exe is a launcher: ended alone, by a time limit or a signal, it leaves the real git running (#330).
