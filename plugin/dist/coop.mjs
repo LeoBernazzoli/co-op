@@ -1165,7 +1165,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+ab669e04fd" : "dev";
+var BUILD = true ? "1.5.0+571609b3d0" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2566,10 +2566,10 @@ var LocalGraph = class _LocalGraph {
     if (!gone.size && was === path) return found;
     const before = was === path ? gone : /* @__PURE__ */ new Set([...this.known, ...changed]);
     const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, posix2.extname(path))])) : void 0;
-    const elsewhere = (file) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || other !== file && other.endsWith(`/${file.split("/").slice(-2).join("/")}`));
+    const elsewhere = (file, from) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || other !== file && other.endsWith(`/${file.slice(Math.max(0, file.lastIndexOf(from)))}`));
     const isPackage = (file) => file.endsWith("/__init__.py") && [...among ?? []].some((other) => other.startsWith(file.slice(0, -"__init__.py".length)));
     for (const { from, names } of this.inspect(path, text2, "imports")?.modules ?? []) {
-      const add = (file) => (from.startsWith(".") || !elsewhere(file)) && found.add(file);
+      const add = (file) => (from.startsWith(".") || !elsewhere(file, from)) && found.add(file);
       const now = this.graph.resolve(path, from, among);
       const whole = now ? null : this.graph.resolve(was, from, before);
       if (whole && !names.length && !isPackage(whole)) add(whole);
@@ -6970,7 +6970,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return entry.code === 0 && !entry.stdout ? null : void 0;
   };
   const adopt2 = async (wanted, from, deps, all = false) => {
-    const blank = { ok: false, user: from, branch: "", files: [], skipped: [], lacking: [], conflicts: [], related: [], below: [] };
+    const blank = { ok: false, user: from, branch: "", files: [], skipped: [], lacking: [], lost: [], conflicts: [], related: [], below: [] };
     const fail = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)`);
     if (!relay?.connected) return fail("not connected to the relay");
@@ -7202,6 +7202,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
         files: writes.map(({ path, state: state2, added, because }) => ({ path, state: state2, added, because })),
         skipped,
         lacking: await lackingIn(peer, writes.map((write) => write.path), skipped.map((item) => item.path)),
+        lost: await lostIn(peer, writes.map((write) => write.path)).catch((error) => {
+          log(`could not check the imports of what was taken: ${String(error)}`);
+          return [];
+        }),
         conflicts: [],
         related,
         below: below.map((on) => ({ user: fromName(peers.get(on.clientId) ?? on), missing: on.files.filter((file) => !taken2.has(file.path) && !unsafeToWrite(file.path)).length }))
@@ -7231,6 +7235,31 @@ If it changes what you are about to hand over, deal with it now or say so in you
       }
     }
     return lacking;
+  };
+  const lostIn = async (peer, taken2) => {
+    const graph2 = code;
+    const lost = [];
+    const ours = new Map(own.lights.filter((light) => light.kind === "edit" && !secretFile(light.path)).flatMap(({ path }) => {
+      const here = readOwn(path);
+      return "error" in here ? [] : [[path, here.text]];
+    }));
+    const gone = new Set([...ours.keys()].filter((path) => ours.get(path) === null));
+    if (!graph2 || !ownBase || !gone.size) return lost;
+    for (const path of taken2) {
+      const file = readOwn(path);
+      if ("error" in file || file.text === null || !graph2.isSupported(path)) continue;
+      for (const source of graph2.lost(path, file.text, gone, [...ours.keys(), ...taken2])) {
+        const light = peer.lights.find((one) => one.kind === "edit" && one.path === source);
+        if (light && (await theirVersion(peer, light)).status === "deleted") continue;
+        if ((await gitResult(repo.root, ["check-ignore", "--no-index", "-q", "--", source])).code === 0) continue;
+        lost.push({ path, source });
+      }
+    }
+    if (!lost.length) return lost;
+    const sources = /* @__PURE__ */ new Map();
+    for (const { source } of lost) sources.set(source, await fileAt(repo.root, ownBase, source));
+    const all = await mergeBranches(repo.root, { parents: [ownBase], files: ours }, { parents: [ownBase], files: sources });
+    return lost.map((one) => ({ ...one, at: all?.moved.get(one.source) }));
   };
   const dropAdopted = async (paths, all) => {
     await rescan();
@@ -8896,6 +8925,13 @@ async function adopt(args) {
       ...r.lacking.slice(0, MAX_FILES_SHOWN).map(({ path, source, names }) => `  ${safeName(path)} uses ${nameList(names)}, which ${r.user}'s ${safeName(source)} has and the one here has not`),
       ...r.lacking.length > MAX_FILES_SHOWN ? [`  and ${r.lacking.length - MAX_FILES_SHOWN} more like these`] : [],
       `So the code and the tests that need them fail here until ${r.user}'s branch is on main and you ran coop restack. Do not write them yourself, which would conflict: finish your task, and say so in your final answer.`
+    );
+  }
+  if (r.lost.length) {
+    lines.push(
+      ...r.lost.slice(0, MAX_FILES_SHOWN).map(({ path, source, at }) => `  ${safeName(path)} imports ${safeName(source)}, which your branch no longer has${at ? ` (it has ${safeName(at)})` : ""}`),
+      ...r.lost.length > MAX_FILES_SHOWN ? [`  and ${r.lost.length - MAX_FILES_SHOWN} more like these`] : [],
+      `Correct ${r.lost.length === 1 ? "that import" : "those imports"} here before you finish: ${r.user}'s branch is merged first and cannot follow yours.`
     );
   }
   const orphans = r.files.filter((file) => file.state === "orphan").map((file) => safeName(file.path));

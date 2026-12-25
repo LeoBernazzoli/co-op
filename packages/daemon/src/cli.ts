@@ -759,6 +759,13 @@ async function adopt(args: string[]): Promise<void> {
       `So the code and the tests that need them fail here until ${r.user}'s branch is on main and you ran coop restack. Do not write them yourself, which would conflict: finish your task, and say so in your final answer.`,
     );
   }
+  if (r.lost.length) {
+    lines.push(
+      ...r.lost.slice(0, MAX_FILES_SHOWN).map(({ path, source, at }) => `  ${safeName(path)} imports ${safeName(source)}, which your branch no longer has${at ? ` (it has ${safeName(at)})` : ''}`),
+      ...(r.lost.length > MAX_FILES_SHOWN ? [`  and ${r.lost.length - MAX_FILES_SHOWN} more like these`] : []),
+      `Correct ${r.lost.length === 1 ? 'that import' : 'those imports'} here before you finish: ${r.user}'s branch is merged first and cannot follow yours.`,
+    );
+  }
   const orphans = r.files.filter((file) => file.state === 'orphan').map((file) => safeName(file.path));
   if (orphans.length) {
     lines.push(
