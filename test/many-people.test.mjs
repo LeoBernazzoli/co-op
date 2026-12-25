@@ -286,7 +286,8 @@ test('beside a file that he moved, one that he never sends is asked for once, an
 });
 
 test('where he moved a file is looked for again when he did not answer in time (#297)', async (t) => {
-  const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_CODE_TIMEOUT_MS: '100' });
+  const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_CODE_TIMEOUT_MS: '500' });
+  // What git needs to look again has to fit in that time too, and co-op leaves him alone for six times as long.
   let asked = 0;
   await teammate('bob', { 'src/Moved.ts': '', 'src/list/Moved.ts': LINES }, { answer: ({ path }) => (path === 'src/Moved.ts' ? GONE : asked++ ? {} : null) });
   writeFileSync(join(alice.clone, 'src/Moved.ts'), LINES.replace("'six'", "'6'"));

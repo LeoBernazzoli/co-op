@@ -1165,7 +1165,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+d617644e49" : "dev";
+var BUILD = true ? "1.5.0+db5e3d9b8c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1650,7 +1650,7 @@ process.on("exit", () => {
   for (const [dir, git2] of underWay) {
     try {
       git2.abort();
-      rmSync2(dir, { recursive: true, force: true });
+      rmSync2(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {
     }
   }
