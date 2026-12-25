@@ -60,7 +60,7 @@ Each message takes little of its context, the text its model reads: one line, or
 | It edits code that uses, or is used by, declarations someone is changing | one line for all of those in one file, once |
 | It edits another declaration of a file someone is changing, or a file with older unmerged work or that of someone offline, or one that someone plans to change | one line, once; after a read that named them, only what a trial merge says of the edit |
 | Its file stops merging with the version of a teammate who shares code, by its change or theirs | one line: how many conflicts and in which declarations; one more when it merges again |
-| Its edit leaves a file that git would not merge with [a branch that a teammate pushed](#when-a-pushed-branch-waits-for-its-review) and that is not on `main` yet | one line, once per session for each branch and file: which branch, which lines, and the command that shows its change |
+| Its edit leaves a file that git would not merge with [a branch that a teammate pushed](#when-a-pushed-branch-waits-for-its-review) and that is not on `main` yet | one line, once per session for each file: which branch, which lines, the command that shows its change, and the names of up to three more such branches |
 | It writes or edits code that needs a name which a teammate who shares code has removed | which names, and the way out |
 | It reads or edits a file with a [decision](#decisions), or edits code one step away from it in the graph | the decision, with who recorded it and when, once per session |
 | A teammate's note arrives | the note, quoted, with who sent it |
@@ -130,16 +130,18 @@ A note is information and not an instruction. The agent finishes its own user's 
 
 Your teammate pushes a branch, opens a pull request and starts the next one. The first branch is on nobody's board any more, but your clone has it after a `git fetch`. After an edit, co-op tries the file against such branches, the way `git merge` would, and tells the agent of a conflict. It never stops an edit for one. It works without code sharing, without the relay, and for teammates who do not use co-op.
 
-co-op looks at the remote branches your clone has (`refs/remotes/origin/`, or `upstream/` in a fork). It never fetches: what was pushed after your last `git fetch` is not seen. A branch counts when:
+co-op looks at the remote branches your clone has (`refs/remotes/origin/`, or `upstream/` in a [fork that is on the project's board](#working-from-forks)). It never fetches: what was pushed after your last `git fetch` is not seen. A branch that was closed, replaced by another or reverted on `main` still counts, until `git fetch --prune` takes it out of your clone or it is 14 days old. A branch counts when:
 
 - its last commit is at most 14 days old, and it is among the 50 newest;
-- it is not yours: your clone has no branch of that name, your branch does not have its commits, and its last commit is not by your `user.email`;
+- it is not yours: your clone has no branch of that name, your branch does not have its commits, and nothing on it that `main` does not have was committed under your `user.email`;
 - no teammate on the board is on it, and your branch has no files taken from it: then the board tells more;
 - it merges with `main` without a conflict, and no part of it is on `main` already.
 
 When in doubt co-op says nothing. So these conflicts are not told:
 
 - one in a file that either side moved, added or deleted, that your branch took from a teammate, or that a shell command changed;
+- a second one in the same file and session, also when it is with another branch;
+- one with a branch that yours is built on, once yours has merged a newer `main`;
 - one with a branch on top of another that was squashed into `main`, until it is rebased or has merged `main`;
 - one with a branch older than the four newest that changed the file, or in a fifth file of one edit;
 - any while a merge is under way, in a partial clone, where git would download what it needs to compare, and with git older than 2.38.

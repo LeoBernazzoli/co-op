@@ -1077,23 +1077,23 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const next = (pushed = { refs, ref, tip, branches: [] as PushedBranch[] });
     next.branches = await pushedBranches(repo.root, ref, tip, refs).catch((error) => (log(`could not look at the pushed branches: ${String(error)}`), []));
   };
-  /** The pushed branches that `path`, just edited, does not merge with: what to say of each, with what marks it as told, once per session and file. */
+  /** The pushed branches that `path`, just edited, does not merge with: what to say of them, with what marks the file as told, once per session. */
   const besidePushed = async (s: LocalSession, path: string): Promise<[string, string][]> => {
     const { refs, ref, tip: main, branches } = pushed;
     const taken = stack.adopted(own.branch);
-    const key = ({ name }: PushedBranch) => `pushed|${name}|${path}`;
+    const key = `pushed|${path}`;
     // One that a teammate is on is told from the board, and so is one that this branch took files of.
     const live = ({ name, tip }: PushedBranch) => taken.some((item) => item.branch === name) || [...peers.values()].some((peer) => peer.branch === name || peer.commits?.some((commit) => tip.startsWith(commit)));
     // shortcut: of the branches that changed this file only the newest are tried, take turns as `onTurn` does if that is ever too few.
-    const beside = branches.filter((branch) => branch.files.includes(path) && !s.seen.has(key(branch)) && !live(branch)).slice(0, MAX_TRIAL_PEERS);
+    const beside = s.seen.has(key) ? [] : branches.filter((branch) => branch.files.includes(path) && !live(branch)).slice(0, MAX_TRIAL_PEERS);
     const mine = beside.length ? readOwn(path) : { text: null };
     // While that very branch may be coming in, or with a teammate's lines in the file, the conflict is not this side's.
     if ('error' in mine || mine.text === null || merging(repo.root).length || taken.some((item) => item.path === path)) return [];
     const { text } = mine;
-    const found = await Promise.all(beside.map(async (branch) => ({ branch, conflicts: await pushedConflicts(repo.root, path, text, main, branch) })));
+    const tried = await Promise.all(beside.map(async (branch) => ({ ...branch, conflicts: await pushedConflicts(repo.root, path, text, main, branch) })));
+    const [newest, ...others] = tried.filter(({ conflicts }) => conflicts.length);
     // Something was fetched since the scan: it may have landed.
-    if (!found.some(({ conflicts }) => conflicts.length) || (await branchRefs(repo.root)) !== refs) return [];
-    return found.flatMap(({ branch, conflicts }) => (conflicts.length ? [[key(branch), notePushed(path, ref.replace('refs/remotes/', ''), branch, conflicts)] as [string, string]] : []));
+    return newest && (await branchRefs(repo.root)) === refs ? [[key, notePushed(path, ref.replace('refs/remotes/', ''), newest, others)]] : [];
   };
 
   /** Whether this process still is the daemon of the checkout it was started in. */

@@ -1118,13 +1118,15 @@ export function noteMoved(user: string, from: string, files: { path: string; mer
 
 const linesOf = ([from, to]: [number, number]): string => (from === to ? `line ${from}` : `lines ${from}-${to}`);
 
-/** After an edit: `path` would not merge with a branch that was pushed and is not on `main` (as `origin/main`) yet. Its author may be done with it, so what to do is said for this side only. */
-export function notePushed(path: string, main: string, { name, spec, author, at }: PushedBranch, conflicts: TrialConflict[]): string {
+/** After an edit: `path` would not merge with a branch that was pushed and is not on `main` (as `origin/main`) yet. Its author may be done with it, so what to do is said for this side only. `others`: more such branches. */
+export function notePushed(path: string, main: string, { name, spec, author, at, conflicts }: PushedBranch & { conflicts: TrialConflict[] }, others: PushedBranch[]): string {
+  const remote = `${main.split('/')[0]}/`;
   const where = conflicts.slice(0, 4).map(({ lines }) => (lines ? `your ${linesOf(lines)}` : 'a place that could not be told'));
   return (
-    `coop: git would not merge ${safeName(path)} as you have it now with ${main.split('/')[0]}/${name}, a pushed branch that is not on ${main} yet (last commit: ${author}, ${ago(Date.now() - at)} ago): ${where.join(', ')}${conflicts.length > where.length ? `, and ${conflicts.length - where.length} more` : ''}. ` +
-    `Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as ${main} has them; if not, name that branch in your final answer. ` +
-    `Its change: git diff ${shellName(`${main}...${spec}`)} -- ${shellPath(path)}`
+    `coop: git would not merge ${safeName(path)} as you have it now with ${remote}${name}, a pushed branch that is not on ${main} yet (last commit: ${author}, ${ago(Date.now() - at)} ago): ${where.join(', ')}${conflicts.length > where.length ? `, and ${conflicts.length - where.length} more` : ''}${others.length ? `; also with ${others.map((other) => `${remote}${other.name} (${other.author})`).join(', ')}` : ''}. ` +
+    `Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as ${main} has them; if not, say in your final answer which branch they conflict with. ` +
+    // `:/:`: from the top of the repository, whatever folder the agent is in.
+    `${others.length ? "The first one's" : 'Its'} change: git diff ${shellName(`${main}...${spec}`)} -- ${shellPath(`:/:${path}`)}`
   );
 }
 

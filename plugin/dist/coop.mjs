@@ -1173,7 +1173,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+1d81132b71" : "dev";
+var BUILD = true ? "1.5.0+fed97f3e42" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3664,9 +3664,10 @@ function noteMoved(user, from, files) {
   return `coop: ${user} changed ${files.length} files after you built on them.` + (fit?.length ? ` ${clash?.length ? `${fit.length} still merge${fit.length === 1 ? "s" : ""}` : "They still merge"} with yours${fit.some((path) => shellPath(path) === "<file>") ? ` (${names(fit, safeName, ", ")})` : ""}. To build on their latest version, merged with what you changed since: coop adopt ${names(fit, shellPath, " ")} --from ${shellName(from)}${more2(fit)}` : "") + (clash?.length ? `${fit?.length ? ". " : " "}No longer merging with yours: ${names(clash, safeName, ", ")}${more2(clash)}. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from ${shellName(from)}` : "");
 }
 var linesOf2 = ([from, to]) => from === to ? `line ${from}` : `lines ${from}-${to}`;
-function notePushed(path, main2, { name, spec, author, at }, conflicts) {
+function notePushed(path, main2, { name, spec, author, at, conflicts }, others) {
+  const remote = `${main2.split("/")[0]}/`;
   const where = conflicts.slice(0, 4).map(({ lines }) => lines ? `your ${linesOf2(lines)}` : "a place that could not be told");
-  return `coop: git would not merge ${safeName(path)} as you have it now with ${main2.split("/")[0]}/${name}, a pushed branch that is not on ${main2} yet (last commit: ${author}, ${ago(Date.now() - at)} ago): ${where.join(", ")}${conflicts.length > where.length ? `, and ${conflicts.length - where.length} more` : ""}. Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as ${main2} has them; if not, name that branch in your final answer. Its change: git diff ${shellName(`${main2}...${spec}`)} -- ${shellPath(path)}`;
+  return `coop: git would not merge ${safeName(path)} as you have it now with ${remote}${name}, a pushed branch that is not on ${main2} yet (last commit: ${author}, ${ago(Date.now() - at)} ago): ${where.join(", ")}${conflicts.length > where.length ? `, and ${conflicts.length - where.length} more` : ""}${others.length ? `; also with ${others.map((other) => `${remote}${other.name} (${other.author})`).join(", ")}` : ""}. Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as ${main2} has them; if not, say in your final answer which branch they conflict with. ${others.length ? "The first one's" : "Its"} change: git diff ${shellName(`${main2}...${spec}`)} -- ${shellPath(`:/:${path}`)}`;
 }
 function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after = false, manifests = [], between } = {}) {
   const count2 = trialCount(report);
@@ -4439,26 +4440,26 @@ var looked = /* @__PURE__ */ new Map();
 async function pushedBranches(root, mainRef2, main2, refs) {
   const remote = /^refs\/remotes\/[^/]+\//.exec(mainRef2)?.[0];
   if (!remote || (await gitResult(root, ["config", "--get-regexp", "^remote\\..*\\.promisor$"])).stdout) return [];
-  const me = (await gitResult(root, ["var", "GIT_AUTHOR_IDENT"])).stdout.toLowerCase();
-  const { stdout } = await gitResult(root, ["for-each-ref", "--sort=-committerdate", `--count=${MAX_BRANCHES}`, `--no-merged=${main2}`, "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authoremail)%00%(authorname)", remote]);
+  const me = /<.+>/.exec((await gitResult(root, ["var", "GIT_AUTHOR_IDENT"])).stdout)?.[0];
+  if (!me) return [];
+  const { stdout } = await gitResult(root, ["for-each-ref", "--sort=-committerdate", `--count=${MAX_BRANCHES}`, `--no-merged=${main2}`, "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)", remote]);
   if (looked.size > 10 * MAX_BRANCHES) looked.clear();
   const found = [];
-  for (const line of me ? stdout.split("\n").filter(Boolean) : []) {
-    const [ref, tip, date, email, author] = line.split("\0");
+  for (const line of stdout.split("\n").filter(Boolean)) {
+    const [ref, tip, date, author] = line.split("\0");
     const [raw, at, key2] = [ref.slice(remote.length), Number(date) * 1e3, `${main2} ${tip}`];
-    if (at < Date.now() - MAX_AGE_MS || me.includes(email.toLowerCase()) || /^(HEAD|main|master|develop|dev)$/.test(raw) || `
+    if (at < Date.now() - MAX_AGE_MS || /^(HEAD|main|master|develop|dev)$/.test(raw) || `
 ${refs}`.includes(`
 refs/heads/${raw} `)) continue;
-    if (!looked.has(key2)) looked.set(key2, await look(root, main2, tip));
+    if (!looked.has(key2)) looked.set(key2, await look(root, main2, tip, me));
     const [known, name] = [looked.get(key2), branchName(text(raw, LIMITS.maxBranchLength))];
     if (known) found.push({ name, spec: name === raw ? ref.slice("refs/remotes/".length) : tip.slice(0, 12), tip, author: personName(sanitizeUser(author)), at, ...known });
   }
-  const tops = found.length > 1 ? (await gitResult(root, ["merge-base", "--independent", ...found.map(({ tip }) => tip)])).stdout : "";
-  return found.filter(({ tip }) => !tops || tops.includes(tip));
+  return found;
 }
-async function look(root, main2, tip) {
+async function look(root, main2, tip, me) {
   const base = await commonBase(root, main2, tip);
-  if (!base) return null;
+  if (!base || (await gitResult(root, ["rev-list", "-1", "--no-merges", "-i", "--fixed-strings", `--author=${me}`, `${main2}..${tip}`])).stdout) return null;
   const all = await mergeBranches(root, { parents: [main2], files: /* @__PURE__ */ new Map() }, { parents: [tip], files: /* @__PURE__ */ new Map() });
   if (!all || all.conflicts.size) return null;
   const [files, onMain] = await Promise.all([tip, main2].map(async (to) => (await gitResult(root, ["diff", "--name-only", "--no-renames", "-z", base, to, "--"])).stdout.split("\0").filter(Boolean)));
@@ -4467,8 +4468,8 @@ async function look(root, main2, tip) {
   return !texts || both.some((_, i) => landedScore(texts[3 * i] ?? null, texts[3 * i + 1] ?? GONE, texts[3 * i + 2] ?? null) > 0) ? null : { base, files };
 }
 async function pushedConflicts(root, path, mine, main2, { tip, base }) {
-  const start = (await gitResult(root, ["merge-base", "HEAD", main2, tip])).stdout.trim();
-  const [driver, texts] = await Promise.all([mergeAttribute(root, path), start ? filesAt(root, [start, main2, base, tip].map((commit) => `${commit}:${path}`)) : null]);
+  const start = (await gitResult(root, ["merge-base", "--all", "HEAD", main2, tip])).stdout.trim();
+  const [driver, texts] = await Promise.all([mergeAttribute(root, path), start && !start.includes("\n") ? filesAt(root, [start, main2, base, tip].map((commit) => `${commit}:${path}`)) : null]);
   if (!texts || texts.includes(null)) return [];
   const [from, onMain, before, theirs] = texts;
   const next = onMain === before ? { conflicts: 0, merged: theirs } : await mergeFile(onMain, before, theirs);
@@ -4996,15 +4997,15 @@ async function runDaemon(repo, origin) {
   const besidePushed = async (s, path) => {
     const { refs, ref, tip: main2, branches } = pushed;
     const taken2 = stack.adopted(own.branch);
-    const key3 = ({ name }) => `pushed|${name}|${path}`;
+    const key3 = `pushed|${path}`;
     const live = ({ name, tip }) => taken2.some((item) => item.branch === name) || [...peers.values()].some((peer) => peer.branch === name || peer.commits?.some((commit) => tip.startsWith(commit)));
-    const beside = branches.filter((branch) => branch.files.includes(path) && !s.seen.has(key3(branch)) && !live(branch)).slice(0, MAX_TRIAL_PEERS);
+    const beside = s.seen.has(key3) ? [] : branches.filter((branch) => branch.files.includes(path) && !live(branch)).slice(0, MAX_TRIAL_PEERS);
     const mine = beside.length ? readOwn(path) : { text: null };
     if ("error" in mine || mine.text === null || merging(repo.root).length || taken2.some((item) => item.path === path)) return [];
     const { text: text2 } = mine;
-    const found = await Promise.all(beside.map(async (branch) => ({ branch, conflicts: await pushedConflicts(repo.root, path, text2, main2, branch) })));
-    if (!found.some(({ conflicts }) => conflicts.length) || await branchRefs(repo.root) !== refs) return [];
-    return found.flatMap(({ branch, conflicts }) => conflicts.length ? [[key3(branch), notePushed(path, ref.replace("refs/remotes/", ""), branch, conflicts)]] : []);
+    const tried = await Promise.all(beside.map(async (branch) => ({ ...branch, conflicts: await pushedConflicts(repo.root, path, text2, main2, branch) })));
+    const [newest, ...others] = tried.filter(({ conflicts }) => conflicts.length);
+    return newest && await branchRefs(repo.root) === refs ? [[key3, notePushed(path, ref.replace("refs/remotes/", ""), newest, others)]] : [];
   };
   const isOurs = () => readState(repo)?.pid === process.pid;
   const leave = () => {

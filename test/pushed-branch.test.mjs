@@ -1,10 +1,11 @@
 // A branch that a teammate pushed and that waits for its review is on nobody's board (#314). The clone has it after a
-// fetch: an agent whose edit would conflict with it is told, once. Told or silent, every rule has its branch and its file.
+// fetch: an agent whose edit would conflict with it is told, once for each file. Told or silent, every rule has its branch and its file.
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { branchRefs, trunkOf } from '../packages/daemon/src/git.ts';
+import { shellPath } from '../packages/daemon/src/policy.ts';
 import { pushedBranches } from '../packages/daemon/src/pushed.ts';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 import { FILES, FLOW, HELP, LIST, NOTE, setup } from './three.mjs';
@@ -12,7 +13,7 @@ import { FILES, FLOW, HELP, LIST, NOTE, setup } from './three.mjs';
 const TEXT = Array.from({ length: 12 }, (_, i) => `export const line${i + 1} = ${i + 1}\n`).join('');
 const change = (line, to, text = TEXT) => text.replace(new RegExp(`^export const line${line} = .*$`, 'm'), `export const line${line} = '${to}'`);
 const PUSHED = /a pushed branch that is not on/;
-const RULES = ['waiting', 'odd', 'moved-main', 'old', 'local', 'mine', 'pulled', 'landed', 'reviewed', 'dropped', 'refused', 'elsewhere', 'lower', 'main-too', 'removed', 'coming-in'];
+const RULES = ['waiting', 'odd', 'moved-main', 'old', 'local', 'mine', 'pulled', 'landed', 'reviewed', 'dropped', 'refused', 'elsewhere', 'lower', 'many', 'main-too', 'removed', 'coming-in'];
 const fileOf = (rule) => `src/${rule}.ts`;
 
 /** What bob's agent is told after it made `file` read `text`. */
@@ -51,7 +52,10 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   await push('feat/moved-main', { 'moved-main': theirs });
   await push('feat/old', { old: theirs }, { days: 15 });
   await push('feat/local', { local: theirs });
-  await push('feat/mine', { mine: theirs }, { email: 'bob@example.invalid' });
+  // Another version of bob's own commit, with one of alice's on top: a staging branch, or her work on his.
+  await push('feat/mine', { mine: theirs }, { email: 'Bob@example.invalid' });
+  await commit({ mine: change(9, 'on top', theirs) });
+  await git(alice, 'push', '-q', 'origin', 'feat/mine');
   await push('feat/pulled', { pulled: theirs });
   await push('feat/landed', { landed: theirs });
   await push('feat/reviewed', { reviewed: theirs });
@@ -59,7 +63,8 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   await push('feat/refused', { refused: theirs, elsewhere: `${TEXT}export const theirs = 1\n` });
   await push('feat/main-too', { 'main-too': theirs });
   await push('feat/coming-in', { 'coming-in': theirs });
-  await push('feat/lower', { lower: theirs });
+  for (const days of [1, 2, 3, 4, 5]) await push(`feat/many-${days}`, { many: theirs }, { days });
+  await push('feat/lower', { lower: theirs }, { days: 3 });
   await git(alice, 'switch', '-qc', 'feat/upper');
   await commit({ lower: change(9, 'upper', theirs) });
   await git(alice, 'push', '-q', 'origin', 'feat/upper');
@@ -84,8 +89,8 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   assert.equal(
     said,
     `coop: git would not merge src/waiting.ts as you have it now with origin/feat/waiting, a pushed branch that is not on origin/main yet (last commit: alice, 2 days ago): your line 5. ` +
-      'Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as origin/main has them; if not, name that branch in your final answer. ' +
-      'Its change: git diff origin/main...origin/feat/waiting -- src/waiting.ts',
+      'Whoever is merged second has to solve it. If your task allows it, leave those lines and the ones next to them as origin/main has them; if not, say in your final answer which branch they conflict with. ' +
+      `Its change: git diff origin/main...origin/feat/waiting -- ${shellPath(':/:src/waiting.ts')}`,
   );
   assert.equal(await edit(bob, fileOf('waiting'), change(6, 'mine', mine)), '', 'told once');
   await git(alice, 'switch', '-q', 'feat/waiting');
@@ -98,15 +103,18 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   const odd = await waitFor(async () => (await edit(bob, fileOf('odd'), mine)) || null, { what: 'word of the other branch', timeoutMs: 30_000 });
   assert.match(odd, /with origin\/feat\/-id-x-, a pushed branch/);
   const tip = (await git(alice, 'rev-parse', 'feat/$(id)`x`')).slice(0, 12);
-  assert.ok(odd.endsWith(`git diff origin/main...${tip} -- src/odd.ts`), odd);
+  assert.ok(odd.endsWith(`git diff origin/main...${tip} -- ${shellPath(':/:src/odd.ts')}`), odd);
+  assert.match(await git(join(bob.clone, 'src'), ...odd.slice(odd.lastIndexOf('git diff') + 4).replace(/["']/g, '').split(' ')), /^\+.*theirs/m, 'also in a folder');
   assert.equal(await edit(bob, fileOf('waiting'), mine), '', 'not again for a new commit there');
   assert.match(await edit(bob, fileOf('waiting'), mine, 'another-session'), PUSHED);
 
   // Lines are those of the file here, whatever main put above them since.
   assert.match(await edit(bob, fileOf('moved-main'), mine), /your line 5\./);
   assert.equal(await edit(bob, fileOf('moved-main'), change(10, 'mine')), '');
-  // Of two branches, one on top of the other: one word.
-  assert.match(await edit(bob, fileOf('lower'), mine), /^[^\n]*origin\/feat\/upper, a pushed[^\n]*$/);
+  // Of several branches: one word, of the newest four.
+  assert.match(await edit(bob, fileOf('lower'), mine), /^[^\n]*origin\/feat\/upper, a pushed[^\n]*: your line 5; also with origin\/feat\/lower \(alice\)\. [^\n]* The first one's change: [^\n]*$/);
+  assert.match(await edit(bob, fileOf('many'), mine), /^[^\n]*\/many-1, a pushed[^\n]*; also with origin\/feat\/many-2 \(alice\), origin\/feat\/many-3 \(alice\), origin\/feat\/many-4 \(alice\)\. [^\n]*$/);
+  assert.equal(await edit(bob, fileOf('many'), change(6, 'mine', mine)), '', 'nor of the fifth later');
   // The conflict is with main, and there without that branch.
   assert.equal(await edit(bob, fileOf('main-too'), change(8, 'mine', mine)), '');
   for (const [rule, text = mine] of [['old'], ['local'], ['mine'], ['pulled'], ['landed'], ['reviewed'], ['dropped', change(9, 'mine')], ['refused'], ['removed']]) {
@@ -130,6 +138,16 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   await git(bob.clone, 'switch', '-qc', 'feat/today', 'origin/main');
   await listed();
   assert.equal(await edit(bob, fileOf('moved-main'), `export const top = 'mine'\nexport const more = 2\n${TEXT}`, 'today'), '');
+  await git(bob.clone, 'checkout', '-q', '.');
+
+  // Built on a branch, and main merged since: when that branch goes on, git merges from both.
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/feat/pulled');
+  await git(alice, 'switch', '-q', 'feat/pulled');
+  await commit({ pulled: change(5, 'as the review wants it') });
+  await git(alice, 'push', '-q', 'origin', 'feat/pulled');
+  await git(bob.clone, 'fetch', '-q');
+  await listed();
+  assert.equal(await edit(bob, fileOf('pulled'), change(11, 'mine', theirs), 'today'), '');
   await git(bob.clone, 'checkout', '-q', '.');
 
   // On a branch from develop it is develop that counts, also when no branch has moved since the last look.
@@ -160,7 +178,7 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
     const { ref, tip } = await trunkOf(bob.clone);
     return (await pushedBranches(bob.clone, ref, tip, await branchRefs(bob.clone))).map(({ name }) => name);
   };
-  assert.deepEqual((await names()).filter((name) => /^develop$|upper|lower/.test(name)), ['feat/upper']);
+  assert.deepEqual((await names()).filter((name) => /^develop$|upper|lower/.test(name)).sort(), ['feat/lower', 'feat/upper']);
   const newest = (await git(bob.clone, 'commit-tree', '-p', 'origin/main', '-m', 'newest', 'origin/feat/moved-main^{tree}')).trim();
   await run('git', ['update-ref', '--stdin'], { cwd: bob.clone, input: Array.from({ length: 50 }, (_, i) => `create refs/remotes/origin/new/${i} ${newest}\n`).join('') });
   assert.ok(!(await names()).includes('feat/upper'));
