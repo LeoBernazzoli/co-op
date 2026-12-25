@@ -42,6 +42,7 @@ import { besideScript, byNamespace, holdsModule, movesFreely, packageFolder, res
 import { LocalGraph, loadAliases } from './codegraph.ts';
 import {
   baseCommit,
+  branchRefs,
   branchCommits,
   headMark,
   headMoves,
@@ -113,6 +114,7 @@ import {
   noteMoved,
   noteNear,
   notePlan,
+  notePushed,
   noteRead,
   noteTeam,
   noteTrial,
@@ -138,6 +140,7 @@ import {
   type SessionState,
   type TrialReport,
 } from './policy.ts';
+import { pushedBranches, pushedConflicts, type PushedBranch } from './pushed.ts';
 import { Relay } from './relay.ts';
 import { buildViewGraph, type ViewGraph, type ViewPerson } from './view.ts';
 import { clientIdPath, clientPlacePath, lockPath, logPath, makeStateDir, nameOnDisk, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
@@ -1067,6 +1070,32 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       .then(([fork, at]) => readCommits(fork, at).then(() => fork))
       .finally(() => (readingCommits = null)));
 
+  /** What `pushedBranches` found, for the `refs` of a scan and the main branch then, `ref` at `tip` (#314). */
+  let pushed: { refs: string; ref: string; tip: string; branches: PushedBranch[] } = { refs: '', ref: '', tip: '', branches: [] };
+  const lookAtPushed = async (refs: string | null, { ref, tip }: { ref: string | null; tip: string | null }): Promise<void> => {
+    if (!refs || !ref || !tip || (refs === pushed.refs && ref === pushed.ref)) return;
+    const next = (pushed = { refs, ref, tip, branches: [] as PushedBranch[] });
+    next.branches = await pushedBranches(repo.root, ref, tip, refs).catch((error) => (log(`could not look at the pushed branches: ${String(error)}`), []));
+  };
+  /** The pushed branches that `path`, just edited, does not merge with: what to say of them, with what marks the file as told, once per session. */
+  const besidePushed = async (s: LocalSession, path: string): Promise<[string, string][]> => {
+    const { refs, ref, tip: main, branches } = pushed;
+    const taken = stack.adopted(own.branch);
+    const key = `pushed|${path}`;
+    // One that a teammate is on is told from the board, and so is one that this branch took files of.
+    const live = ({ name, tip }: PushedBranch) => taken.some((item) => item.branch === name) || [...peers.values()].some((peer) => peer.branch === name || peer.commits?.some((commit) => tip.startsWith(commit)));
+    // shortcut: of the branches that changed this file only the newest are tried, take turns as `onTurn` does if that is ever too few.
+    const beside = s.seen.has(key) ? [] : branches.filter((branch) => branch.files.includes(path) && !live(branch)).slice(0, MAX_TRIAL_PEERS);
+    const mine = beside.length ? readOwn(path) : { text: null };
+    // While that very branch may be coming in, or with a teammate's lines in the file, the conflict is not this side's.
+    if ('error' in mine || mine.text === null || merging(repo.root).length || taken.some((item) => item.path === path)) return [];
+    const { text } = mine;
+    const tried = await Promise.all(beside.map(async (branch) => ({ ...branch, conflicts: await pushedConflicts(repo.root, path, text, main, branch) })));
+    const [newest, ...others] = tried.filter(({ conflicts }) => conflicts.length);
+    // Something was fetched since the scan: it may have landed.
+    return newest && (await branchRefs(repo.root)) === refs ? [[key, notePushed(path, ref.replace('refs/remotes/', ''), newest, others)]] : [];
+  };
+
   /** Whether this process still is the daemon of the checkout it was started in. */
   const isOurs = (): boolean => readState(repo)?.pid === process.pid;
   /** Another daemon has this checkout, or it is gone. */
@@ -1088,7 +1117,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     try {
       if (!isOurs()) return leave();
       const asked = treeStatus(repo.root);
-      const [{ branch, rebasing, head: at, untracked, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head))]);
+      const refs = branchRefs(repo.root);
+      const [{ branch, rebasing, head: at, untracked, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head), refs)]);
       const fork = trunk?.base ?? null;
       head = at;
       if (!isDetached(branch)) await stack.arrive(branch);
@@ -1221,6 +1251,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // What teammates' boards say about this branch could not be read before the branch was known.
       if (switched) for (const peer of peers.values()) noteBuilder(peer);
       publish();
+      if (trunk) void lookAtPushed(await refs, trunk);
     } catch (error) {
       log(`rescan failed: ${String(error)}`);
       if (!isOurs()) leave();
@@ -2168,11 +2199,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         for (const edit of edits) written.add(edit.path);
         if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
+        const beside = Promise.race([Promise.all([...new Set(edits.map((edit) => edit.path))].slice(0, MAX_FILES_TOLD).map((path) => besidePushed(s, path))), sleep(TRIAL_WAIT_MS)]).catch((error) => void log(`could not try the pushed branches: ${String(error)}`));
         // The file just changed here: does it still merge with the teammates' versions of it?
         const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
         if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, true))), sleep(TRIAL_WAIT_MS)]);
         else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
-        return context('PostToolUse', [takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path)), planNote]);
+        const waiting = ((await beside) ?? []).flat();
+        for (const [key] of waiting) s.seen.add(key);
+        return context('PostToolUse', [takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path)), ...waiting.map(([, note]) => note), planNote]);
       }
       default:
         return null;
