@@ -349,6 +349,8 @@ async function goSetup(t, options = {}, files = shed) {
     world.cleanup();
   });
   await Promise.all([alice.hook('SessionStart'), bob.hook('SessionStart')]);
+  // Before his graph is loaded a changed file is told without the names of its declarations.
+  if (options.COOP_GRAPH !== 'false') await waitFor(async () => (await Promise.all([alice.who(), bob.who()])).every((board) => board.graph.indexed > 0));
   /** Null deletes. */
   const put = async (dev, files, ago = 0) => {
     for (const [file, text] of Object.entries(files)) {
@@ -364,7 +366,7 @@ async function goSetup(t, options = {}, files = shed) {
   const sees = (dev, files, ago = 0) =>
     waitFor(async () => {
       const board = await dev.who();
-      return (options.COOP_GRAPH === 'false' || board.graph.indexed > 0) && Object.keys(files).every((file) => board.peers.some((p) => p.lights.some((l) => l.path === file && l.touchedAt <= Date.now() - ago * 1000)));
+      return Object.keys(files).every((file) => board.peers.some((p) => p.lights.some((l) => l.path === file && l.touchedAt <= Date.now() - ago * 1000)));
     });
   const propose = async (file, content) => (await alice.hook('PreToolUse', { tool: 'Write', file, toolInput: { content } })).json?.hookSpecificOutput?.additionalContext ?? '';
   return { alice, bob, put, sees, propose };
