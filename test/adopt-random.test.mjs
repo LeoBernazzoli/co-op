@@ -373,6 +373,17 @@ async function story(w, seed, round, rand, seen, name) {
     if (Number(await alice.g('rev-list', '--count', `${base}..HEAD`)) > 1) {
       seen('in two pull requests');
       if (!(await land(alice, 'HEAD~1'))) return seen('did not land');
+      // With what somebody else changed after it, main has more than that pull request (#274).
+      if (often(0.7)) {
+        for (const path of files) {
+          const lines = has(seed, path);
+          if (lines) put(seed, path, lines.toSpliced(Math.floor(rand() * lines.length), 0, line('main')));
+        }
+        await git(seed, 'commit', '-qam', 'somebody');
+        await git(seed, 'push', '-q', 'origin', 'HEAD:main');
+        trail.push('somebody adds a line to each file on main');
+        seen('something else after the first');
+      }
       for (const p of [bob, alice]) if (!(await restack(p))) return seen('ends in a conflict');
     }
   }

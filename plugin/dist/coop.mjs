@@ -1156,7 +1156,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+012ff17787" : "dev";
+var BUILD = true ? "1.4.1+a3bd3725b4" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3968,6 +3968,25 @@ function madeOf(fork, versions, target) {
   };
   return within((text2) => more(before, text2)) && within((text2) => more(text2, before));
 }
+async function landedAlone(fork, versions, given, steps) {
+  for (const version of versions) {
+    const brought = await Promise.all(
+      steps.map(async ({ before, after }) => {
+        if (landedScore(fork, version, after) <= landedScore(fork, version, before) || !madeOf(fork, [version, before ?? ""], after)) return false;
+        const merges = await Promise.all([before, after].map((text2) => mergeFile(text2 ?? "", fork ?? "", version).catch(() => null)));
+        return merges.some((merge) => merge?.merged === after);
+      })
+    );
+    const at = brought.indexOf(true);
+    if (at < 0) continue;
+    if (version === given) return null;
+    const far = async (text2, after) => (await diffTexts(text2, after ?? "")).split(/^[-+]/m).length;
+    const moved = madeOf(version, [], given);
+    for (const { after } of steps.slice(at)) if (moved ? await far(given, after) < await far(version, after) : landedScore(version, given, after) >= LANDED) return null;
+    return version;
+  }
+  return null;
+}
 function isUndone(fork, taken2, text2, reset = false) {
   if (text2 === asFile(taken2)) return false;
   if (text2 === fork) return true;
@@ -4003,8 +4022,8 @@ async function lostInMerge(fork, previous, version, side, other, result, diff2) 
   const lost = lostLines(fork, side, result);
   const fresh = [...more(lineCounts(previous), lineCounts(version))].filter(([line]) => more(lineCounts(fork), lineCounts(version)).has(line));
   const kept = more(lineCounts(fork), lineCounts(other));
-  if (!size(lost) || (fresh.length ? fresh.some(([line]) => kept.has(line)) : holds(previous, version, other))) return [];
-  const before = lineCounts(fork);
+  if (!size(lost) || (fresh.length ? fresh.filter(([line]) => kept.has(line)).length * 2 >= fresh.length : holds(previous, version, other))) return [];
+  const before = new Map([...lineCounts(previous), ...lineCounts(fork)]);
   return (await diff2()).split(/^@@.*$/m).slice(1).flatMap((hunk) => {
     const of = (sign) => hunk.split("\n").flatMap((line) => line[0] === sign && line.slice(1).trim().length > 1 ? [line.slice(1).trim()] : []);
     const removed = of("-");
@@ -7065,6 +7084,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
     const elsewhere = (path) => () => addedElsewhere(path, ownBase ?? fork, untracked);
     for (const item of known) {
+      const said = force && (!whose2 || item.user.toLowerCase() === whose2.toLowerCase());
       const [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head2, item.path)];
       const kept = stack.versions(item.under, item.baseHash);
       const movedHere = kept && item.role === "given" && item.fork && item.fork !== fork ? await onMain(kept, await fileAt(repo.root, item.fork, item.path), atFork) : null;
@@ -7081,7 +7101,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const back = item.role === "taken" && atHead !== null && !last.has(item.path) && !stack.adopted(branch).some((entry) => entry.path === item.path);
         while (versions.length && (stale || back || atHead === atFork || isUndone(versions.length > 1 ? asFile(versions.at(-2)) : start, versions.at(-1), atHead))) versions.pop();
         if (!versions.length) {
-          const there2 = force && (!whose2 || item.user.toLowerCase() === whose2.toLowerCase()) || share2 >= LANDED;
+          const there2 = said || share2 >= LANDED;
           files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share2 * 100) / 100, landed: there2 });
           if (there2) landed.push(item);
           if (there2 && !stale) await noteOther(item, atFork, atTarget);
@@ -7106,7 +7126,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           if (part.text === null) bases.set(item.path, atFork);
           else if (part.text !== void 0) mended.set(item.path, part.text);
           if (part.text !== void 0) noteUndone(item.path, item.user, true);
-          if (part.lost) noteUndone(item.path, item.user, false);
+          if (part.lost) noteUndone(item.path, item.role === "given" ? "" : item.user, false);
           return;
         }
         const all = [...carriedFrom.get(item.path) ?? [], version3];
@@ -7121,21 +7141,25 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const at = chain?.before.findIndex((old) => old.baseHash === item.baseHash) ?? -1;
         const before = at < 0 ? chain?.before.at(-1) : chain?.before[at - 1];
         previous = before && stack.snapshot(before.baseHash);
-      } else if (share < 1 && atTarget !== null && text2 !== GONE) {
-        const older = stack.served(branch).filter((one) => one.to === item.from && one.path === item.path && one.at < item.at).sort((a, b) => b.at - a.at).map((one) => stack.snapshot(one.hash));
-        const own2 = (await fileSteps(repo.root, fork, head2, item.path)).map((step) => step.after).reverse();
-        const earlier = [...older, ...own2].filter((version3) => version3 !== null && version3 !== text2 && version3 !== GONE && version3 !== atFork && landedScore(atFork, version3, atTarget) === 1);
-        const merged2 = earlier.find((version3) => madeOf(atFork, [version3], atTarget));
-        if (merged2 && !force && !passedOn(item)) {
-          bases.set(item.path, merged2);
-          mergedFrom.set(item.path, { user: item.user, given: true, version: merged2, previous: atFork, atFork });
-          files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: false });
-          partly = true;
+      } else if (atTarget !== null && text2 !== GONE) {
+        const onFork = async (version3, main2) => version3 === null || !main2 || main2 === fork ? version3 : (await onMain([version3], await fileAt(repo.root, main2, item.path), atFork))?.[0] ?? null;
+        const older = await Promise.all(stack.served(branch).filter((one) => one.to === item.from && one.path === item.path && one.at < item.at).sort((a, b) => b.at - a.at).map((one) => onFork(stack.snapshot(one.hash), one.fork)));
+        const own2 = (await Promise.all((await fileSteps(repo.root, fork, head2, item.path)).map(async (step) => onFork(step.after, await commonBase(repo.root, step.commit, theirs))))).reverse();
+        const on = (version3) => landedScore(atFork, version3, atTarget);
+        const landedOf = (versions2) => versions2.filter((version3) => version3 !== null && version3 !== GONE && version3 !== atFork && (version3 === text2 || on(version3) >= LANDED));
+        const steps = [...await fileSteps(repo.root, fork, theirs, item.path), { before: atFork, after: atTarget }];
+        const base2 = said ? null : await landedAlone(atFork, landedOf([...own2.includes(text2) ? [] : [text2], ...own2, ...older]), text2, steps);
+        if (base2 !== null && taken2.every((entry) => entry.path !== item.path || landedScore(atFork, stack.snapshot(entry.baseHash) ?? GONE, base2) >= LANDED)) {
+          await put(base2);
+          const landedToo = share === 1 || own2.includes(base2) && own2.indexOf(text2) > own2.indexOf(base2);
+          files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: landedToo });
+          if (landedToo) landed.push(item);
+          else partly = true;
           continue;
         }
-        previous = earlier[0] ?? older[0];
+        previous = landedOf([...older, ...own2.slice(own2.indexOf(text2) + 1)]).filter((version3) => version3 !== text2).sort((a, b) => on(b) - on(a))[0] ?? older[0];
       }
-      const there = force && (!whose2 || item.user.toLowerCase() === whose2.toLowerCase()) && (atFork !== null || atTarget !== null || text2 === GONE) || share >= LANDED || item.role === "given" && atFork !== null && atTarget === null && text2 !== GONE && await cameFirst(item.from);
+      const there = said && (atFork !== null || atTarget !== null || text2 === GONE) || share >= LANDED || item.role === "given" && atFork !== null && atTarget === null && text2 !== GONE && await cameFirst(item.from);
       if (there && item.role === "given" && atTarget === null && text2 !== GONE) movedOn.add(item.path);
       files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
       if (there) {
@@ -7221,7 +7245,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (back && !lacks2(atFork, main2, now)) undone.splice(0, undone.length, ...undone.filter((file) => file.path !== path));
       if (back) noteUndone(path, his.user, true);
       if (from?.given && await lost(mine, main2)) noteUndone(path, from.user, false, true);
-      const dropped = await lost(main2, mine) || await droppedByBase(atFork, mine, main2, now, async () => (await fileSteps(repo.root, fork, head2, path)).map((step) => step.after));
+      else if (from?.given && from.previous !== null && cameBack(used, from.previous, mine, main2, now)) noteUndone(path, from.user, true);
+      const dropped = !from?.given && await lost(main2, mine) || await droppedByBase(atFork, mine, main2, now, async () => (await fileSteps(repo.root, fork, head2, path)).map((step) => step.after));
       if (dropped && last.has(path)) return refuse(`${path} does not merge`);
       if (dropped || last.has(path) && lacks2(atFork, main2, now)) noteUndone(path, from && !from.given ? from.user : "", false);
       const other = others.get(path);
@@ -7230,7 +7255,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (asIs.merged !== asRecorded.merged) noteUndone(path, other.user, true, other.given);
     }
     if (twice.length) return result({ status: "conflicts", files, conflicts: twice.map(({ path }) => ({ path, count: 0 })), missing: twice, fork: base, error: `git would put lines that this branch and ${name} both have there twice, without a conflict: ${twice.map(({ path }) => path).join(", ")}` });
-    const theirNames = [...new Set(files.filter((file) => file.landed).map((file) => file.user))].join(", ");
+    const theirNames = [...new Set(files.filter((file) => file.landed || bases.has(file.path)).map((file) => file.user))].join(", ");
     const message = `Merge ${name} into ${branch}
 
 coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were built one on the other before either was merged. They are merged against the version that was shared, not against the commit both branches left main at.
@@ -8601,7 +8626,7 @@ async function restack(args) {
     return `${r.onto} does not have all that you took from ${personName(user)}: git diff HEAD^ -- ${named(shellPath, " ")} shows what left. If it was taken out or rewritten before the merge, that is all. If it is still to come, it comes with that merge. If the work here needs it before then, ${personName(user)} merges ${r.onto} into their branch first, and takes out what git puts in twice there; after that: coop adopt <files> --from ${shellName(user)}.`;
   });
   if (r.ok) {
-    const waiting2 = r.files.filter((file) => !file.landed).length;
+    const waiting2 = r.files.filter((file) => file.role === "taken" && !file.landed).length;
     console.log(
       [
         `coop: merged ${r.onto} into your branch (${(r.commit ?? "").slice(0, 10)}), on top of the versions that were shared:`,
@@ -8624,7 +8649,7 @@ async function restack(args) {
           ];
         }),
         ...lacking,
-        ...r.undone.filter((file) => file.yours).map(({ path, user, kept }) => kept ? `${safeName(path)}: ${personName(user)} built on lines of yours and merged without them. The merge has them, because co-op cannot tell whether that was meant or git did it (a reset, a checkout). They are yours: keep them, or ask ${personName(user)}. git diff ${r.onto} -- ${shellPath(path)} shows them.` : `${safeName(path)}: lines of yours are not in the merge, because ${personName(user)}'s branch, built on yours, was merged without them. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
+        ...r.undone.filter((file) => file.yours).map(({ path, user, kept }) => kept ? `${safeName(path)}: ${personName(user)} built on lines of yours and merged without them. The merge has them, because co-op cannot tell whether that was meant or git did it (a reset, a checkout). They are yours: keep them, or ask ${personName(user)}. git diff ${r.onto} -- ${shellPath(path)} shows them.` : `${safeName(path)}: lines of yours are not in the merge. ${r.onto} has most of the version that ${personName(user)} built on, without them: that branch was merged so, or an earlier pull request of yours, changed on its way. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
         ...r.moved.length ? [
           `${r.moved.join(", ")}: changed by you, deleted or moved on ${r.onto} by a branch built on yours. The merge keeps that deletion. What you changed: git diff ${(r.fork ?? "").slice(0, 12)} HEAD^ -- ${r.moved.map(shellPath).join(" ")}. Check that it is where that code lives now, and add what is missing.`
         ] : [],
@@ -8657,8 +8682,9 @@ async function restack(args) {
   if (r.status === "conflicts") {
     for (const conflict of r.conflicts) if (conflict.count) lines.push(`  ${conflict.path}: ${count(conflict.count, "conflict")}`);
     lines.push("Nothing was changed.");
-    const unsure = [...new Set(r.files.filter((file) => !file.landed && r.conflicts.some((conflict) => conflict.path === file.path)).map((file) => file.user))];
-    for (const user of unsure) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try coop restack --landed ${shellName(user)}.`);
+    const unsure = (role) => new Set(r.files.filter((file) => file.role === role && !file.landed && r.conflicts.some((conflict) => conflict.path === file.path)).map((file) => file.user));
+    for (const user of unsure("taken")) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try coop restack --landed ${shellName(user)}.`);
+    for (const user of unsure("given")) lines.push(`Only if ${personName(user)}'s branch, built on yours, is on ${r.onto} too: coop restack --landed ${shellName(user)} takes these places as they are there, without your lines.`);
     lines.push(...lacking);
     const deleted = (side, as, between) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => as(conflict.path)).join(between);
     const [here, there, files] = [deleted("here", safeName, ", "), deleted("there", safeName, ", "), deleted("here", shellPath, " ")];
