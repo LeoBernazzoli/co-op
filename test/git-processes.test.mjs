@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileAt, fileSteps, findGit, gitResult, headMark, isClean, isUnmerged, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
@@ -70,54 +70,6 @@ test('a scan starts two git processes when nothing changed, four when something 
   await git(alice.clone, 'sparse-checkout', 'disable');
   await git(alice.clone, 'checkout', '-q', '--detach');
   assert.match((await scan()).branch, /^detached@[0-9a-f]{4,}$/);
-});
-
-test('the differences of a branch that is checked out during a scan are not kept for the one that was left', { skip: process.platform === 'win32' && 'its git stands in as a shell script' }, async (t) => {
-  const world = await makeWorld({ [FILE]: START }, ['alice']);
-  const relay = await startRelay(world.dir, 'git-token');
-  const [bin, before, after] = ['bin', 'before', 'after'].map((name) => join(world.dir, name));
-  const alice = developer('alice', world.clones.alice, relay, 'git-token', { PATH: `${bin}${delimiter}${process.env.PATH}` });
-  t.after(async () => {
-    for (const file of [before, after]) rmSync(file, { force: true });
-    await alice.stop();
-    await relay.stop();
-    world.cleanup();
-  });
-  // A git that waits before it looks for differences, and again after it, for as long as those files are there.
-  const real = (await run('sh', ['-c', 'command -v git'])).stdout.trim();
-  const wait = (file) => `if [ -e '${file}' ]; then : > '${file}.on'; while [ -e '${file}' ]; do sleep 0.05; done; fi`;
-  mkdirSync(bin);
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" diff "*) ${wait(before)}; '${real}' "$@"; code=$?; ${wait(after)}; exit $code;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
-  const board = async () => (await alice.who()).own.map((light) => light.path);
-  await alice.hook('SessionStart');
-  const [file, lock] = [join(alice.clone, FILE), join(alice.clone, '.git/index.lock')];
-  const during = async (text, leave, comeBack) => {
-    writeFileSync(file, text);
-    assert.deepEqual(await board(), [FILE]);
-    await git(alice.clone, 'commit', '-qam', 'work');
-    for (const hold of [before, after]) {
-      rmSync(`${hold}.on`, { force: true });
-      writeFileSync(hold, '');
-    }
-    const scan = board();
-    await waitFor(() => existsSync(`${before}.on`), { what: 'a scan to ask for the differences' });
-    await leave();
-    rmSync(before);
-    await waitFor(() => existsSync(`${after}.on`), { what: 'the differences' });
-    await comeBack(() => (rmSync(after), scan));
-    assert.deepEqual(await board(), [FILE]);
-  };
-  await during(START.replace('return 1', 'return 5'), () => git(alice.clone, 'checkout', '-q', '-b', 'feat/next', 'origin/main'), async (end) => {
-    await git(alice.clone, 'checkout', '-q', 'feat/alice');
-    await end();
-  });
-  // A checkout that has written the file and is not done when the scan ends.
-  const text = START.replace('return 1', 'return 6');
-  await during(text, () => [lock, file].forEach((path) => writeFileSync(path, path === file ? START : '')), async (end) => {
-    await end();
-    writeFileSync(file, text);
-    rmSync(lock);
-  });
 });
 
 test('an edit of a file that has nothing to do with one a teammate moved starts no merge, once there is one (#325)', async (t) => {

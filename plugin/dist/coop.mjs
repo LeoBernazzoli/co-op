@@ -1193,7 +1193,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+b5981645cd" : "dev";
+var BUILD = true ? "1.5.0+4965cefedf" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4944,13 +4944,10 @@ async function runDaemon(repo, origin) {
   };
   let hidden = /* @__PURE__ */ new Map();
   let hiddenKey = "";
-  const indexStamp = () => {
-    const index = statSync4(join9(repo.gitDir, "index"), { throwIfNoEntry: false });
-    return [index?.ino, index?.mtimeMs, index?.size].join();
-  };
   const findHidden = async (paths) => {
     const missing = [...new Set(paths)].filter((path) => !existsSync4(join9(repo.root, path))).sort();
-    const key3 = [head, missing.length ? indexStamp() : "", ...missing].join("\0");
+    const index = missing.length ? statSync4(join9(repo.gitDir, "index"), { throwIfNoEntry: false }) : void 0;
+    const key3 = [head, index?.ino, index?.mtimeMs, index?.size, ...missing].join("\0");
     if (key3 === hiddenKey) return;
     const away = await hiddenFiles(repo.root, missing);
     if (!away) return;
@@ -4980,7 +4977,6 @@ async function runDaemon(repo, origin) {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
-      const index = indexStamp();
       const asked2 = treeStatus(repo.root);
       const [{ branch, rebasing, head: at, untracked, state: state2 }, trunk] = await Promise.all([asked2, trunkOf(repo.root, asked2.then((status3) => status3.head))]);
       const fork = trunk?.base ?? null;
@@ -5020,7 +5016,7 @@ ${state2}`;
       wasCut = cut;
       const { hunks: read, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
-      diffed = tracked && complete && !cut && !existsSync4(join9(repo.gitDir, "index.lock")) && indexStamp() === index ? { key: key3, files, gone, hunks: read } : null;
+      diffed = tracked && complete && !cut ? { key: key3, files, gone, hunks: read } : null;
       const hunks = new Map(read);
       if (taken2.length > 0) {
         const loose = new Set(untracked);
@@ -6346,7 +6342,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const onTop = report.whole !== "deleted-there" && count2 > 0 && canAdoptFrom(peer, path);
       const after = report.whole !== void 0 && pathTo(peer.clientId, clientId) !== null;
       const said = restructure ? toldRestructure : toldOnTop;
-      const note = shared2 === null && theirs.status === "deleted" ? void 0 : noteTrial(report, before, { between, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, adopt: restructure || onTop ? said.has(peer.clientId) ? "again" : "first" : "no", after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
+      const note = noteTrial(report, before, { between, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, adopt: restructure || onTop ? said.has(peer.clientId) ? "again" : "first" : "no", after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
       if (note && (restructure || onTop && !report.whole && !isLockFile(path))) said.add(peer.clientId);
       if (count2 === 0) toldTrial.delete(key3);
       else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, between: between !== void 0 && (note !== void 0 || told?.between === true), text: text2 });
