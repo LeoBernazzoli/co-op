@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { FLOW, setup as three } from './three.mjs';
 
 const FILE = 'flow.ts';
 const ORIGINAL = 'prepare()\nvalidate()\nprocessData()\nfinish()\n';
@@ -105,7 +106,7 @@ test('adopt leaves the whole batch untouched if main deleted a file the peer edi
   const result = await alice.coop('adopt', FILE, 'obsolete.ts', '--from', 'bob');
   assert.equal(result.code, 1, result.stdout);
   assert.match(result.stderr, /obsolete\.ts: 1 conflict/);
-  assert.match(result.stderr, /Ask bob to update their branch from main/);
+  assert.match(result.stderr, /\nTheir version conflicts with changes already on main\. Ask bob to update their branch from main and resolve the conflict before you try again\.\n$/);
   assert.doesNotMatch(result.stderr, /undo it/);
   assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
   assert.equal((await stack(alice)).builtOn, null);
@@ -125,4 +126,74 @@ test('adopt refuses an unknown peer base before writing and succeeds after fetch
   const after = await adopt(alice);
   assert.equal(after.code, 0, after.stderr || after.stdout);
   assert.equal(read(alice), version);
+});
+
+const [LOAD, SAVE, STORE, TAIL] = [['load', 'open()', 'read()'], ['save', 'open()', 'write()'], ['store', 'add()', 'commit()'], ['tail', 'last()', 'close()']].map(([name, ...body]) => `function ${name}() {\n  ${body.join('\n  ')}\n}\n\n`);
+const TWICE = /src\/flow\.ts: main has part of their version already, and git puts that in twice, without a conflict\n.*Ask bob to update their branch from main, and to .*take out what git put in twice there/;
+
+/** The first pull request of `who` is on main, which alice has. Their `later` work is without main: the function above the one that landed goes. */
+async function landed(t, names, who, later = LOAD + STORE + TAIL) {
+  const w = await three(t, names);
+  const { alice, [who]: dev } = w;
+  writeFileSync(join(w.seed, FLOW), LOAD + SAVE + TAIL);
+  await git(w.seed, 'commit', '-qam', 'functions');
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+  for (const name of names) await git(w[name].clone, 'pull', '-q', '--ff-only', 'origin', 'main');
+  await w.write(dev, FLOW, LOAD + SAVE + STORE + TAIL);
+  await w.commit(dev);
+  await w.land(dev);
+  await git(alice.clone, 'merge', '-q', '--ff-only', 'origin/main');
+  await w.write(dev, FLOW, later);
+  await w.commit(dev);
+  return w;
+}
+
+test('adopt refuses what git would put in twice because an earlier pull request brought it to main, and takes it once they merged main (#270)', async (t) => {
+  const w = await landed(t, ['alice', 'bob'], 'bob');
+  const { alice, bob } = w;
+
+  const refused = await alice.coop('adopt', FLOW, '--from', 'bob');
+  assert.equal(refused.code, 1, w.read(alice));
+  assert.match(refused.stderr, TWICE);
+  assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
+
+  // What it asks for is true, and enough.
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  assert.equal(w.read(bob), LOAD + STORE + STORE + TAIL);
+  await w.write(bob, FLOW, LOAD + STORE + TAIL);
+  await w.commit(bob);
+  await w.adopt(alice, FLOW, '--from', 'bob');
+  assert.equal(w.read(alice), LOAD + STORE + TAIL);
+});
+
+test('a third person made a function like his beside it on main: git puts nothing in twice, and adopt takes his', async (t) => {
+  const TAIL2 = TAIL.replace('last()', 'last(1)');
+  const w = await landed(t, ['alice', 'bob'], 'bob', LOAD + SAVE + STORE + TAIL2);
+  const PUSH = STORE.replace('store', 'push');
+  writeFileSync(join(w.seed, FLOW), LOAD + PUSH + SAVE + STORE + TAIL);
+  await git(w.seed, 'commit', '-qam', 'push');
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+  await git(w.alice.clone, 'pull', '-q', '--ff-only', 'origin', 'main');
+  await w.adopt(w.alice, FLOW, '--from', 'bob');
+  assert.equal(w.read(w.alice), LOAD + PUSH + SAVE + STORE + TAIL2);
+});
+
+test('the same for the version his is built on: carol took a function out, he put it back, and his own fits main', async (t) => {
+  const w = await landed(t, ['alice', 'bob', 'carol'], 'carol');
+  const { alice, bob } = w;
+  await w.adopt(bob, FLOW, '--from', 'carol');
+  await w.commit(bob);
+  const his = LOAD + SAVE + STORE + TAIL.replace('last()', 'last(1)');
+  await w.write(bob, FLOW, his);
+  await w.commit(bob);
+
+  const refused = await alice.coop('adopt', FLOW, '--from', 'bob');
+  assert.equal(refused.code, 1, refused.stdout);
+  assert.match(refused.stderr, TWICE);
+  assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
+
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  assert.equal(w.read(bob), his);
+  await w.adopt(alice, FLOW, '--from', 'bob');
+  assert.equal(w.read(alice), his);
 });
