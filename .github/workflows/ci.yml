@@ -32,6 +32,7 @@ jobs:
       actions: read
     outputs:
       green: ${{ steps.look.outputs.green }}
+      linux: ${{ steps.look.outputs.linux }}
     steps:
       # No answer counts as no: the tests run.
       - id: look
@@ -39,8 +40,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TREE: ${{ github.event.head_commit.tree_id }}
         run: |
-          trees=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=30" --jq '.workflow_runs[].head_commit.tree_id') || trees=
-          if [ -n "$TREE" ] && grep -qxF "$TREE" <<< "$trees"; then echo "green=true" >> "$GITHUB_OUTPUT"; echo "$TREE passed on every system already"; fi
+          tried() {
+            trees=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=$1&status=success&per_page=30" --jq '.workflow_runs[].head_commit.tree_id') || trees=
+            [ -n "$TREE" ] && grep -qxF "$TREE" <<< "$trees"
+          }
+          if tried workflow_dispatch; then echo "green=true" >> "$GITHUB_OUTPUT"; echo "$TREE passed on every system already"; fi
+          if tried pull_request; then echo "linux=true" >> "$GITHUB_OUTPUT"; echo "$TREE passed on Linux already"; fi
 
   part:
     needs: tried
@@ -51,15 +56,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
+        # GitHub runs 20 jobs at once: without Linux, which the pull request has tried, none of the others waits.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || needs.tried.outputs.linux == 'true' && '["macos-15-intel", "windows-latest"]' || '["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
         node: [22, 24]
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
         # GitHub cancels a job that finds no macOS runner in 15 minutes: few of them, and Intel, because the arm64 ones run out.
         exclude:
           - { os: macos-15-intel, node: 22 }
-          - { os: macos-15-intel, part: 4 }
           - { os: macos-15-intel, part: 5 }
           - { os: macos-15-intel, part: 6 }
+          - { os: macos-15-intel, part: 7 }
+          - { os: macos-15-intel, part: 8 }
+          - { os: ubuntu-latest, part: 7 }
+          - { os: ubuntu-latest, part: 8 }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -75,7 +84,7 @@ jobs:
         if: matrix.part == 1
         # `add -N`: a grammar that was built and never committed shows too.
         run: git add -N plugin/dist && git diff --exit-code --stat -- plugin/dist
-      - run: node scripts/test-part.mjs ${{ matrix.part }}/${{ startsWith(matrix.os, 'macos') && 3 || 6 }}
+      - run: node scripts/test-part.mjs ${{ matrix.part }}/${{ startsWith(matrix.os, 'macos') && 4 || startsWith(matrix.os, 'windows') && 8 || 6 }}
         env:
           # On Windows the runner's own temporary folder is on a faster disk than the user's.
           TEMP: ${{ runner.temp }}
