@@ -2972,9 +2972,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     let asked = 0;
     let next: { path: string; text: string } | undefined;
     const [mergeAfter, mergeNow] = [togetherOnce(deadline, () => next), togetherOnce(deadline)];
-    // An edit of a file that they have not touched decides nothing about what git makes of the others: those are looked for in the merge without it, which may be there already (#325).
+    // An edit of a file that is here, and that they have not touched, decides nothing about what git makes of the others: those are looked for in the merge without it, which may be there already (#325).
     const mergeFor = (consumer: string, peer: Presence) =>
-      (consumer === edit?.path || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
+      (consumer === edit?.path || (edit && !existsSync(join(repo.root, edit.path))) || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
     const looked = new Set<string>();
     /** Once for each file and teammate: what the file imports and the merge does not have. */
     const lookFor = async (consumer: string, peer: Presence): Promise<BrokenImport[]> => {

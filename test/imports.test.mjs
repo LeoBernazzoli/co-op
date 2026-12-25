@@ -1202,9 +1202,9 @@ test('TypeScript, Python: an import is judged where git puts the file, with what
 
 test('what an edit does to the files that there are counts for what the others import too (#325)', async (t) => {
   const def = (name) => `export const ${name} = 1;\n`;
-  const base = { 'src/util.ts': def('util'), 'src/size.ts': def('size'), 'src/other.ts': def('other') };
+  const base = { 'src/util.ts': def('util'), 'src/size.ts': def('size'), 'src/size/index.ts': def('size'), 'src/other.ts': def('other') };
   const { alice, bob, put, sees } = await goSetup(t, {}, base);
-  await put(alice, { 'src/use.ts': "import { util } from './util';\nimport { size } from './size';\nexport const sum = util + size;\n" });
+  await put(alice, { 'src/use.ts': "import { util } from './util';\nimport { size } from './size';\nexport const sum = util + size;\n", 'src/size/index.ts': null });
   const gone = { 'src/util.ts': null, 'src/size.ts': null };
   await put(bob, gone);
   await sees(alice, gone);
@@ -1214,6 +1214,7 @@ test('what an edit does to the files that there are counts for what the others i
   };
   assert.deepEqual(await lost('src/other.ts', def('another')), ['util', 'size']);
   assert.deepEqual(await lost('src/util/index.ts', def('util')), ['size'], 'the new file stands in for the one he deleted');
+  assert.deepEqual(await lost('src/size/index.ts', def('size')), ['util'], 'so does one that she had deleted, written again');
   // Written, and edited again before the working tree is looked at.
   mkdirSync(join(alice.clone, 'src/util'));
   writeFileSync(join(alice.clone, 'src/util/index.ts'), def('util'));

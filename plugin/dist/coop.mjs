@@ -1186,7 +1186,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+7bb1b15192" : "dev";
+var BUILD = true ? "1.5.0+93081b9c80" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6432,7 +6432,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     let asked2 = 0;
     let next;
     const [mergeAfter, mergeNow] = [togetherOnce(deadline2, () => next), togetherOnce(deadline2)];
-    const mergeFor = (consumer, peer) => (consumer === edit?.path || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
+    const mergeFor = (consumer, peer) => (consumer === edit?.path || edit && !existsSync4(join9(repo.root, edit.path)) || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
     const looked = /* @__PURE__ */ new Set();
     const lookFor = async (consumer, peer) => {
       const key3 = `${peer.clientId}|${consumer}`;
