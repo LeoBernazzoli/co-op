@@ -152,6 +152,7 @@ export async function ensureDaemon(
   options: { start: boolean; timeoutMs: number; origin: Origin; settings?: string },
 ): Promise<DaemonState | null> {
   const starting = options.settings !== undefined;
+  const before = readState(repo)?.pid;
   let running = await ping(repo, 300);
   // A daemon that has only just started has not read its settings yet: let it, before judging them.
   for (let wait = 0; starting && running?.build === BUILD && !running.settings && wait < 25; wait++) {
@@ -185,7 +186,8 @@ export async function ensureDaemon(
     // here, or a `coop` command, can find no daemon and start one with its own settings. That one is
     // replaced too, a bounded number of times. One started by another session starting at the same
     // moment is not: of two sessions that start together with different settings, one has to win.
-    if (found?.origin === 'start' && found.build === BUILD && found.settings) return found.state;
+    // One that was here before, and was only slow to answer the first ping, did not start with us.
+    if (found?.origin === 'start' && found.build === BUILD && found.settings && found.state.pid !== before) return found.state;
     const settled = found ? found.build !== BUILD || found.settings !== '' : Date.now() - spawnedAt > 1_000;
     if (!settled || respawns >= MAX_RESPAWNS) continue;
     if (found) await request(found.state, 'POST', '/stop', undefined, 300).catch(() => null);

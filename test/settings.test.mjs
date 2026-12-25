@@ -89,6 +89,19 @@ test("a hook or a command of another session open here cannot take a starting se
   }
 });
 
+test('a daemon with other settings is replaced too when it is slow to answer', { skip: process.platform === 'win32' && 'needs SIGSTOP' }, async () => {
+  const a = developer('dana', world.clones.dana, relay, TOKEN);
+  const b = developer('dana-b', world.clones.dana, relay, TOKEN);
+  await b.hook('SessionStart');
+  const slow = daemonPid();
+  process.kill(slow, 'SIGSTOP');
+  const starting = a.hook('SessionStart');
+  setTimeout(() => process.kill(slow, 'SIGCONT'), 1_000);
+  await starting;
+  assert.notEqual(daemonPid(), slow);
+  assert.match((await a.coop('status')).stdout, /^user: +dana$/m);
+});
+
 test('a compaction keeps the daemon; a session started or cleared with other settings replaces it', async () => {
   const a = developer('dana', world.clones.dana, relay, TOKEN);
   const b = developer('dana-b', world.clones.dana, relay, TOKEN);
