@@ -375,10 +375,10 @@ async function who(args: string[]): Promise<void> {
       .map((on) => `, builds on ${on.clientId === r.clientId ? 'your' : `${on.user}'s`} unmerged version of ${count(on.files.length, 'file')}`)
       .join('');
     lines.push('', `${peer.user}, branch ${peer.branch || 'unknown'}, ${peer.online ? 'online' : 'offline'}${peer.code ? ', shares code' : ''}${onTop}${task}`);
-    lines.push(...(peer.lights.length ? lightLines(peer.lights, r.now) : ['  (no unmerged changes)']));
+    lines.push(...(peer.lights.length ? lightLines(peer.lights, r.now) : ['  (no unmerged changes on this branch)']));
   }
   lines.push('', 'you');
-  lines.push(...(r.own.length ? lightLines(r.own, r.now) : ['  (no unmerged changes)']));
+  lines.push(...(r.own.length ? lightLines(r.own, r.now) : ['  (no unmerged changes on this branch)']));
   // The daemon of an earlier build does not say.
   if (r.mergeOrder?.length) lines.push('', mergeOrderLine(r.mergeOrder));
   console.log(lines.join('\n'));

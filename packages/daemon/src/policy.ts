@@ -502,7 +502,7 @@ export function gateEdit(
   // Nor is it said of a teammate whose version was not tried.
   const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ' A trial merge says this edit, as written, merges with their version.' : '';
   const left = tried.some((f) => f.after > 0) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : '';
-  const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy does not include their work; keep this edit narrow to ease the merge.' : '';
+  const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy may not include their work; keep this edit narrow to ease the merge.' : '';
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
   const note = quiet.length
@@ -806,6 +806,7 @@ export function noteNear(session: SessionState, hits: NearHit[], now: number): s
 
 /**
  * The agent is about to read `path`: its copy may be missing someone's unmerged work.
+ * It can also be here by now, squashed onto main, which is not always known.
  * `builtOn`: the teammates whose unmerged version of this file the copy here was built on
  * (`coop adopt`). For them the opposite is true, and nothing is said: `coop adopt` said it.
  */
@@ -822,7 +823,7 @@ export function noteRead(session: SessionState, path: string, hits: Hit[], now: 
     const { shown, more } = closest(apart);
     const see = [...new Set(shown.map((hit) => seeTheirs(path, null, hit)).filter((command): command is string => command !== null))];
     lines.push(
-      `coop: heads-up about ${path}: ${shown.map((hit) => describe(hit, now, session)).join(' | ')}${more ? ` | and ${more} more teammates` : ''}. What you are reading does not include their work.` +
+      `coop: heads-up about ${path}: ${shown.map((hit) => describe(hit, now, session)).join(' | ')}${more ? ` | and ${more} more teammates` : ''}. What you are reading may not include their work.` +
         (see.length ? ` Their version: ${see.join(' ; ')}` : ''),
     );
   }
@@ -852,7 +853,7 @@ function planOverlapText(session: SessionState, overlaps: PlanOverlap[], now: nu
     const who = near.shown.map((hit) =>
       hit.light.kind === 'intent'
         ? `${hit.peer.user} plans to change it`
-        : `${hit.peer.user} has unmerged changes${hit.light.touchedAt > 0 ? ` (edited ${ago(now - hit.light.touchedAt)} ago)` : ''}`,
+        : `${hit.peer.user} ${hit.peer.online ? 'has' : 'had'} unmerged changes${hit.light.touchedAt > 0 ? ` (edited ${ago(now - hit.light.touchedAt)} ago)` : ''}`,
     );
     return `- ${o.path}: ${who.join('; ')}${near.more ? `; and ${near.more} more teammates` : ''}`;
   });
@@ -909,23 +910,24 @@ const MAX_TEAM_FILES = 4;
  * Who else is working on the repository, for the start of a session: teammates online
  * or with unmerged work. Undefined when there is nobody. A task named here is not
  * repeated by the later heads-ups; the files are, since those carry what to do there.
- * `mine`: the files this branch changed. Where a teammate changed one too and no trial merge can
- * be made with them now, nothing else would tell this session that the two may conflict (#6).
+ * `isBoth`: whether this branch changed that file too. Where no trial merge can be made with
+ * them now, nothing else would tell this session that the two may conflict (#6).
  */
-export function noteTeam(session: SessionState, peers: Iterable<Presence>, mine: ReadonlySet<string> = new Set()): string | undefined {
+export function noteTeam(session: SessionState, peers: Iterable<Presence>, isBoth: (light: Light) => boolean = () => false): string | undefined {
   const there = [...peers].filter((peer) => peer.online || peer.lights.some((light) => light.kind === 'edit')).sort((a, b) => Number(b.online) - Number(a.online));
   if (there.length === 0) return undefined;
   const lines = there.slice(0, MAX_TEAM_SHOWN).map((peer) => {
-    const files = [...new Set(peer.lights.filter((light) => light.kind === 'edit').map((light) => light.path))];
+    const pathsOf = (lights: Light[]) => [...new Set(lights.filter((light) => light.kind === 'edit').map((light) => light.path))];
+    const files = pathsOf(peer.lights);
     const shown = files.slice(0, MAX_TEAM_FILES).map(safeName).join(', ') + (files.length > MAX_TEAM_FILES ? ` and ${files.length - MAX_TEAM_FILES} more` : '');
-    const both = peer.online && peer.code ? [] : files.filter((path) => mine.has(path));
+    const both = peer.online && peer.code ? [] : pathsOf(peer.lights.filter(isBoth));
     const untried = both.length
       ? `; your branch changes ${both.slice(0, MAX_TEAM_FILES).join(', ')}${both.length > MAX_TEAM_FILES ? ` and ${both.length - MAX_TEAM_FILES} more` : ''} too, and coop cannot try now whether the two merge: say so in your final answer`
       : '';
     const told = `task|${peer.clientId}|${peer.what}`;
     const task = peer.what && !session.seen.has(told) ? `; their task, in their words: ${quoted(peer.what)}` : '';
     if (task) session.seen.add(told);
-    return `- ${peer.user}${peer.branch ? ` (branch ${peer.branch})` : ''}${peer.online ? '' : ', offline now'}: ${files.length ? `unmerged changes in ${shown}` : 'no unmerged changes yet'}${untried}${task}`;
+    return `- ${peer.user}${peer.branch ? ` (branch ${peer.branch})` : ''}: ${files.length ? `unmerged changes in ${shown}${peer.online ? '' : ' when they went offline'}` : 'no unmerged changes on this branch'}${untried}${task}`;
   });
   if (there.length > MAX_TEAM_SHOWN) lines.push(`- and ${there.length - MAX_TEAM_SHOWN} more: coop who`);
   return (
