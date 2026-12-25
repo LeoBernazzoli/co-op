@@ -2595,9 +2595,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return both.conflicts ? { base, theirs: text } : { base: below, theirs: both.merged };
   };
 
-  const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path)): Promise<Trial> => {
+  /** `deadline`: how long the files they added may be asked for, to see whether git follows a file they moved. */
+  const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path), deadline?: Promise<void>): Promise<Trial> => {
     const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
-    return trialMerge(mine, sides.base, sides.theirs, driver);
+    const trial = await trialMerge(mine, sides.base, sides.theirs, driver);
+    return (trial.whole === 'deleted-there' && (await gitFollows(peer, path, mine ?? '', theirs, start, deadline ?? sleep(TRIAL_WAIT_MS / 2)))) || trial;
   };
 
   const conflictCount = (trial: Trial): number => (trial.whole ? 1 : trial.conflicts.length);
@@ -2840,7 +2842,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               // They changed the consumer too, and may have brought these very lines up to date: what counts is what the merge makes of it.
               const theirs = await Promise.race([theirVersion(peer, both), deadline]);
               if (!theirs?.ok || theirs.truncated) return [];
-              const { merged } = await tryMerge(consumer, text, theirs, peer);
+              const { merged } = await tryMerge(consumer, text, theirs, peer, undefined, deadline);
               return merged === undefined ? hits : against(graph.mergedImports(consumer, merged, [text, theirs.text]).get(source) ?? [], merged);
             }),
           );
@@ -2894,7 +2896,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const reply = await Promise.race([theirVersion(peer, light), deadline]);
         const here = readOwn(path);
         if (!reply?.ok || reply.status !== 'deleted' || reply.path !== path || 'error' in here) return;
-        if ((await tryMerge(path, here.text, reply, peer)).whole !== 'deleted-there' || (await gitFollows(peer, path, here.text ?? '', reply, deadline))) return;
+        if ((await tryMerge(path, here.text, reply, peer, undefined, deadline)).whole !== 'deleted-there') return;
         found.unfit.push({ peer, path, whole: 'deleted-there', count: 1, apart: true });
       }),
     );
@@ -2926,7 +2928,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             const shared = await sharedBase(light.path, reply, peer);
             // On the main this branch is on: nothing of it is unmerged, and its callers here are main's.
             if (!item && sameText(shared, reply)) return;
-            const trial = 'error' in here ? null : await trialMerge(here.text, shared, reply.status === 'deleted' ? null : reply.text, await mergeAttribute(repo.root, light.path));
+            const trial = 'error' in here ? null : await (reply.status === 'deleted' ? tryMerge(light.path, here.text, reply, peer, undefined, deadline) : trialMerge(here.text, shared, reply.text, await mergeAttribute(repo.root, light.path)));
             isNew = !apart && shared === null && !('error' in here) && here.text === null;
             // Changed on both sides: what counts is what the merge makes of it.
             text = trial?.merged ?? text;
@@ -2968,7 +2970,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   // git asks for half of the larger one: a little more here, since a hold too many costs a turn and one too few the merge.
-  const mostlySame = (one: string, other: string): boolean => Math.min(landedScore(null, one, other), landedScore(null, other, one)) >= LANDED;
+  const likeness = (one: string, other: string): number => Math.min(landedScore(null, one, other), landedScore(null, other, one));
+  const mostlySame = (one: string, other: string): boolean => likeness(one, other) >= LANDED;
 
   /** Whether a test they added is one this branch has had already, which they moved: like one they changed in place, it is no news. */
   const isMoved = async (peer: Presence, path: string, text: string, deadline: Promise<void>): Promise<boolean> => {
@@ -2988,18 +2991,28 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return false;
   };
 
-  /** Whether git takes a file they deleted for renamed, to one they added that is mostly the same, and merges this checkout's change into it there. */
-  const gitFollows = async (peer: Presence, path: string, mine: string, gone: CodeReply, deadline: Promise<void>): Promise<boolean> => {
-    const base = await sharedBase(path, gone, peer);
-    if (base === null) return false;
-    const added = peer.lights.filter((light) => light.kind === 'edit' && extname(light.path) === extname(path) && !existsSync(join(repo.root, light.path)));
-    // shortcut: git compares other kinds of files and all of them too; past these, a move that would merge is held for once.
+  /** The merge of this checkout's change into a file they added, when git takes it for the one they deleted, renamed, as it is mostly the same; undefined when none merges. */
+  const gitFollows = async (peer: Presence, path: string, mine: string, gone: CodeReply, start: ReturnType<typeof startOf>, deadline: Promise<void>): Promise<Trial | undefined> => {
+    // Built on by one of the two: `coop restack` looks for it by its name.
+    const base = sharedSnapshot(path, peer) === undefined ? await sharedBase(path, gone, peer, start) : null;
+    if (base === null) return undefined;
+    const theirs = peer.lights.filter((light) => light.kind === 'edit');
+    const named = (to: string): number => Number(basename(to) === basename(path));
+    // One of another name that they had elsewhere is that one, moved.
+    const added = theirs
+      .filter(({ path: to }) => extname(to) === extname(path) && !existsSync(join(repo.root, to)) && (named(to) || !theirs.some((other) => other.path !== to && basename(other.path) === basename(to))))
+      .sort((a, b) => named(b.path) - named(a.path));
+    // shortcut: git compares other kinds of files and all of them too; past these, a move that would merge is stopped and held for once.
     const found = await Promise.all(added.slice(0, MAX_STOP_TRIALS).map(async (light) => {
       const there = await Promise.race([theirVersion(peer, light), deadline]);
-      if (!there?.ok || there.status === 'deleted' || !mostlySame(base, there.text)) return false;
-      return conflictCount(await trialMerge(mine, base, there.text)) === 0;
+      const like = there?.ok && there.status !== 'deleted' ? likeness(base, there.text) : 0;
+      // As git chooses: an exact copy, then one of the same name, then the most alike.
+      return { path: light.path, text: there?.text ?? '', like, rank: like === 1 ? 2 : like + named(light.path) };
     }));
-    return found.includes(true);
+    const to = found.filter(({ like }) => like >= LANDED).sort((a, b) => b.rank - a.rank)[0];
+    // What .gitattributes says of the new path is what counts for git.
+    const trial = to && (await trialMerge(mine, base, to.text, await mergeAttribute(repo.root, to.path)));
+    return trial && conflictCount(trial) === 0 ? trial : undefined;
   };
 
   /** What a clean merge of the two versions has twice. */
@@ -3091,11 +3104,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const next = afterEdit(tool, input, mine.text);
     if (next === undefined || Buffer.byteLength(next ?? '') > LIMITS.maxCodeBytes) return forecasts;
     const start = startOf(path);
+    // Where a file went is worth half the wait: past it the hook would be left without the rest.
+    const half = sleep(TRIAL_WAIT_MS / 2);
     await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
         if (!theirs.ok) return;
-        const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer, start), tryMerge(path, next, theirs, peer, start)]);
+        const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer, start, half), tryMerge(path, next, theirs, peer, start, half)]);
         // Their side of the conflicts that were not there before the edit.
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join('\n')));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join('\n')));

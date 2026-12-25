@@ -1162,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+7390c5f01e" : "dev";
+var BUILD = true ? "1.4.1+4e2d76b3f4" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5980,9 +5980,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const both = await mergeFile(below, base, text2);
     return both.conflicts ? { base, theirs: text2 } : { base: below, theirs: both.merged };
   };
-  const tryMerge = async (path, mine, theirs, peer, start = startOf(path)) => {
+  const tryMerge = async (path, mine, theirs, peer, start = startOf(path), deadline2) => {
     const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
-    return trialMerge(mine, sides.base, sides.theirs, driver);
+    const trial = await trialMerge(mine, sides.base, sides.theirs, driver);
+    return trial.whole === "deleted-there" && await gitFollows(peer, path, mine ?? "", theirs, start, deadline2 ?? sleep2(TRIAL_WAIT_MS / 2)) || trial;
   };
   const conflictCount = (trial) => trial.whole ? 1 : trial.conflicts.length;
   const located = (path, conflicts) => {
@@ -6171,7 +6172,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
               if (!both) return hits;
               const theirs = await Promise.race([theirVersion(peer, both), deadline2]);
               if (!theirs?.ok || theirs.truncated) return [];
-              const { merged } = await tryMerge(consumer, text2, theirs, peer);
+              const { merged } = await tryMerge(consumer, text2, theirs, peer, void 0, deadline2);
               return merged === void 0 ? hits : against(graph2.mergedImports(consumer, merged, [text2, theirs.text]).get(source) ?? [], merged);
             })
           );
@@ -6206,7 +6207,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const reply2 = await Promise.race([theirVersion(peer, light), deadline2]);
         const here = readOwn(path);
         if (!reply2?.ok || reply2.status !== "deleted" || reply2.path !== path || "error" in here) return;
-        if ((await tryMerge(path, here.text, reply2, peer)).whole !== "deleted-there" || await gitFollows(peer, path, here.text ?? "", reply2, deadline2)) return;
+        if ((await tryMerge(path, here.text, reply2, peer, void 0, deadline2)).whole !== "deleted-there") return;
         found.unfit.push({ peer, path, whole: "deleted-there", count: 1, apart: true });
       })
     );
@@ -6235,7 +6236,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
             const here = readOwn(light.path);
             const shared2 = await sharedBase(light.path, reply2, peer);
             if (!item && sameText(shared2, reply2)) return;
-            const trial = "error" in here ? null : await trialMerge(here.text, shared2, reply2.status === "deleted" ? null : reply2.text, await mergeAttribute(repo.root, light.path));
+            const trial = "error" in here ? null : await (reply2.status === "deleted" ? tryMerge(light.path, here.text, reply2, peer, void 0, deadline2) : trialMerge(here.text, shared2, reply2.text, await mergeAttribute(repo.root, light.path)));
             isNew = !apart && shared2 === null && !("error" in here) && here.text === null;
             text2 = trial?.merged ?? text2;
             if (trial?.merged !== void 0 && "text" in here) sides = [here.text ?? "", reply2.text];
@@ -6274,7 +6275,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     await Promise.all([...checks, ...gone]);
     return found;
   };
-  const mostlySame = (one, other) => Math.min(landedScore(null, one, other), landedScore(null, other, one)) >= LANDED;
+  const likeness = (one, other) => Math.min(landedScore(null, one, other), landedScore(null, other, one));
+  const mostlySame = (one, other) => likeness(one, other) >= LANDED;
   const isMoved = async (peer, path, text2, deadline2) => {
     const candidate = (old) => old !== path && isTest(old) && extname(old) === extname(path);
     const taken2 = stack.adopted(own.branch).filter((item) => item.from === peer.clientId && candidate(item.path) && !peer.lights.some((light) => light.kind === "edit" && light.path === item.path));
@@ -6288,16 +6290,20 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return false;
   };
-  const gitFollows = async (peer, path, mine, gone, deadline2) => {
-    const base = await sharedBase(path, gone, peer);
-    if (base === null) return false;
-    const added = peer.lights.filter((light) => light.kind === "edit" && extname(light.path) === extname(path) && !existsSync4(join9(repo.root, light.path)));
+  const gitFollows = async (peer, path, mine, gone, start, deadline2) => {
+    const base = sharedSnapshot(path, peer) === void 0 ? await sharedBase(path, gone, peer, start) : null;
+    if (base === null) return void 0;
+    const theirs = peer.lights.filter((light) => light.kind === "edit");
+    const named2 = (to2) => Number(basename2(to2) === basename2(path));
+    const added = theirs.filter(({ path: to2 }) => extname(to2) === extname(path) && !existsSync4(join9(repo.root, to2)) && (named2(to2) || !theirs.some((other) => other.path !== to2 && basename2(other.path) === basename2(to2)))).sort((a, b) => named2(b.path) - named2(a.path));
     const found = await Promise.all(added.slice(0, MAX_STOP_TRIALS).map(async (light) => {
       const there = await Promise.race([theirVersion(peer, light), deadline2]);
-      if (!there?.ok || there.status === "deleted" || !mostlySame(base, there.text)) return false;
-      return conflictCount(await trialMerge(mine, base, there.text)) === 0;
+      const like = there?.ok && there.status !== "deleted" ? likeness(base, there.text) : 0;
+      return { path: light.path, text: there?.text ?? "", like, rank: like === 1 ? 2 : like + named2(light.path) };
     }));
-    return found.includes(true);
+    const to = found.filter(({ like }) => like >= LANDED).sort((a, b) => b.rank - a.rank)[0];
+    const trial = to && await trialMerge(mine, base, to.text, await mergeAttribute(repo.root, to.path));
+    return trial && conflictCount(trial) === 0 ? trial : void 0;
   };
   const twiceIn = (path, trial, mine, theirs) => {
     const twice = code?.isSupported(path) && trial.merged != null && !conflictCount(trial) ? code.doubled(path, trial.merged, [mine ?? "", theirs.text]) : [];
@@ -6372,11 +6378,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const next = afterEdit(tool, input, mine.text);
     if (next === void 0 || Buffer.byteLength(next ?? "") > LIMITS.maxCodeBytes) return forecasts;
     const start = startOf(path);
+    const half = sleep2(TRIAL_WAIT_MS / 2);
     await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
         if (!theirs.ok) return;
-        const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer, start), tryMerge(path, next, theirs, peer, start)]);
+        const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer, start, half), tryMerge(path, next, theirs, peer, start, half)]);
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join("\n")));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join("\n")));
         let rewrite;
