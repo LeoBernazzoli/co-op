@@ -1489,6 +1489,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **In any language**
 
 - A type or a result that changed under the same name. The compiler tells you that.
+- What is on `main` already. co-op compares with work that is not merged yet, so on a branch that stays open for days, merge `main` often and build.
 - A teammate's file that does not parse at that moment, or that re-exports with `export *`.
 - A declaring file that both sides changed. There the [trial merge](#unmerged-code-on-request) speaks.
 - A declaring file that a teammate changed on a newer `main` than your clone has: the version their change starts from is not here. `git fetch` brings it.
