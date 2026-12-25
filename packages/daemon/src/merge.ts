@@ -28,12 +28,40 @@ const MARKER = 15;
 const OURS = `${'<'.repeat(MARKER)} `;
 const SPLIT = '='.repeat(MARKER);
 const THEIRS = `${'>'.repeat(MARKER)} `;
-/** How far ahead a line the other side deleted is looked for, when following the merged text through this file. */
-const LOOKAHEAD = 80;
+
+/** Where each line that a text has once is. */
+const onceIn = (lines: string[]): Map<string, number> => {
+  const [first, twice] = [new Map<string, number>(), new Set<string>()];
+  for (const [at, line] of lines.entries()) first.has(line) ? twice.add(line) : first.set(line, at);
+  for (const line of twice) first.delete(line);
+  return first;
+};
+
+/** The longest rising run in `places`, some left out: of the lines both texts have once, those that neither side moved. */
+function inOrder(places: number[]): Set<number> {
+  const before: (number | undefined)[] = [];
+  /** For each length, where the run of that length with the lowest end ends. */
+  const ends: number[] = [];
+  for (const [i, place] of places.entries()) {
+    let [low, high] = [0, ends.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if ((places[ends[middle] as number] as number) < place) low = middle + 1;
+      else high = middle;
+    }
+    before[i] = ends[low - 1];
+    ends[low] = i;
+  }
+  const kept = new Set<number>();
+  for (let i = ends.at(-1); i !== undefined; i = before[i]) kept.add(places[i] as number);
+  return kept;
+}
 
 /** The conflicts in `git merge-file` output, placed on the lines of `mine` where that can be told. */
 export function parseMerged(merged: string, mine: string): TrialConflict[] {
-  const own = mine.split('\n');
+  const [own, lines] = [mine.split('\n'), merged.split('\n')];
+  const [here, there] = [onceIn(own), onceIn(lines)];
+  const unmoved = inOrder([...there.keys()].flatMap((line) => here.get(line) ?? []));
   const conflicts: TrialConflict[] = [];
   let side: 'none' | 'ours' | 'theirs' = 'none';
   let current: TrialConflict = { lines: null, ours: [], theirs: [] };
@@ -51,7 +79,7 @@ export function parseMerged(merged: string, mine: string): TrialConflict[] {
     return null;
   };
 
-  for (const line of merged.split('\n')) {
+  for (const line of lines) {
     if (side === 'none' && line.startsWith(OURS)) {
       side = 'ours';
       current = { lines: null, ours: [], theirs: [] };
@@ -64,9 +92,9 @@ export function parseMerged(merged: string, mine: string): TrialConflict[] {
     else if (side === 'theirs') current.theirs.push(line);
     else if (own[cursor] === line) cursor++;
     else {
-      // A merged line is one of this file's, in order, or one only the other side has.
-      const ahead = own.slice(cursor, cursor + LOOKAHEAD).indexOf(line);
-      if (ahead >= 0) cursor += ahead + 1;
+      // A merged line is one of this file's, in order, or one only the other side has. A `}` does not tell which: a line that both have once does (#308).
+      const at = there.has(line) ? here.get(line) : undefined;
+      if (at !== undefined && at >= cursor && unmoved.has(at)) cursor = at + 1;
     }
   }
   return conflicts;
