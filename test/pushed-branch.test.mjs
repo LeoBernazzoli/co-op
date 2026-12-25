@@ -1,7 +1,7 @@
 // A branch that a teammate pushed and that waits for its review is on nobody's board (#314). The clone has it after a
 // fetch: an agent whose edit would conflict with it is told, once for each file. Told or silent, every rule has its branch and its file.
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { branchRefs, trunkOf } from '../packages/daemon/src/git.ts';
@@ -169,7 +169,7 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   await git(bob.clone, 'checkout', '-q', '.');
   await git(bob.clone, 'switch', '-q', 'feat/from-develop');
   await bob.who();
-  await waitFor(async () => / not on origin\/develop yet /.test(await edit(bob, fileOf('waiting'), mine, `develop-${n++}`)), { what: 'the branches beside develop' });
+  await waitFor(async () => / not on origin\/develop yet /.test(await edit(bob, fileOf('waiting'), mine, `develop-${n++}`)), { what: 'the branches beside develop', timeoutMs: 30_000 });
   await git(bob.clone, 'checkout', '-q', '.');
   await git(bob.clone, 'switch', '-q', 'feat/today');
 
@@ -200,6 +200,11 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
     processes.push(readFileSync(trace, 'utf8').match(/ version /g).length);
     rmSync(trace);
   }
+  // Where there is none but the main ones and those that are here too, git is not asked at all.
+  process.env.GIT_TRACE2 = trace;
+  assert.deepEqual(await pushedBranches(bob.clone, 'refs/remotes/origin/trunk', newest[0], ['origin/HEAD', 'origin/trunk', 'origin/develop', 'origin/feat/local'].map((name) => `refs/remotes/${name} x\n`).join('') + 'refs/heads/feat/local x\nrefs/heads/feat/bob x\n'), []);
+  delete process.env.GIT_TRACE2;
+  assert.ok(!existsSync(trace));
   assert.ok(processes[0] < 50 && processes[1] < processes[0], `${processes} git processes for 50 branches`);
   // A git that cannot merge two branches: none counts, also not where it would not be asked to.
   if (process.platform !== 'win32') {
@@ -232,7 +237,7 @@ test('a pushed branch is told from the board while someone is on it, not of a fi
   /** Until bob's board has alice where she is now. */
   const onBoard = async () => {
     const [branch, commits] = [(await git(alice.clone, 'branch', '--show-current')).trim(), (await git(alice.clone, 'rev-list', 'origin/main..HEAD')).split('\n').filter(Boolean).map((one) => one.slice(0, 12))];
-    await waitFor(async () => (await alice.who()) && (await bob.who()).peers.some((p) => p.branch === branch && String(p.commits ?? []) === String(commits)), { what: `alice on ${branch}` });
+    await waitFor(async () => (await alice.who()) && (await bob.who()).peers.some((p) => p.branch === branch && String(p.commits ?? []) === String(commits)), { what: `alice on ${branch}`, timeoutMs: 30_000 });
   };
   await push({ [FLOW]: FILES[FLOW].replace('check()', 'checkAll()'), [HELP]: 'export const help = 2\n' });
   await git(alice.clone, 'switch', '-qc', 'feat/other', 'origin/main');

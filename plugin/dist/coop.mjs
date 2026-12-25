@@ -1189,7 +1189,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+74704953ff" : "dev";
+var BUILD = true ? "1.5.0+0ae1bdd660" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4459,17 +4459,17 @@ var MAX_AGE_MS = 14 * 24 * 60 * 6e4;
 var looked = /* @__PURE__ */ new Map();
 var version = null;
 async function pushedBranches(root, mainRef2, main2, refs) {
-  const remote = /^refs\/remotes\/[^/]+\//.exec(mainRef2)?.[0];
-  if (!remote || (await gitResult(root, ["config", "--get-regexp", "^remote\\..*\\.promisor$"])).stdout) return [];
+  const remote = /^refs\/remotes\/[^/]+\//.exec(mainRef2)?.[0] ?? "";
+  const names = new Set(refs.split("\n").map((line) => line.split(" ")[0] ?? ""));
+  const counts = (ref) => ref.startsWith(remote) && ref !== mainRef2 && !/^(HEAD|main|master|develop|dev)$/.test(ref.slice(remote.length)) && !names.has(`refs/heads/${ref.slice(remote.length)}`);
+  if (!remote || ![...names].some(counts) || (await gitResult(root, ["config", "--get-regexp", "^remote\\..*\\.promisor$"])).stdout) return [];
   const me = /<.+>/.exec((await gitResult(root, ["var", "GIT_AUTHOR_IDENT"])).stdout.toLowerCase())?.[0];
   if (!me) return [];
   const { stdout } = await gitResult(root, ["for-each-ref", "--sort=-committerdate", `--count=${MAX_BRANCHES}`, `--no-merged=${main2}`, "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)", remote]);
   const beside = stdout.split("\n").filter(Boolean).flatMap((line) => {
     const [ref, tip, date, author] = line.split("\0");
     const [raw, at] = [ref.slice(remote.length), Number(date) * 1e3];
-    if (at < Date.now() - MAX_AGE_MS || /^(HEAD|main|master|develop|dev)$/.test(raw) || `
-${refs}`.includes(`
-refs/heads/${raw} `)) return [];
+    if (at < Date.now() - MAX_AGE_MS || !counts(ref)) return [];
     const name = branchName(text(raw, LIMITS.maxBranchLength));
     return [{ name, spec: name === raw ? ref.slice("refs/remotes/".length) : tip.slice(0, 12), tip, author: personName(sanitizeUser(author)), at, base: "", files: [], ...looked.get(main2 + tip) }];
   });
