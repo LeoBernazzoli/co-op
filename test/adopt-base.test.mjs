@@ -164,6 +164,36 @@ test('adopt --all leaves out the file that conflicts with main, says what lacks 
   assert.equal(await git(alice.clone, 'diff', 'origin/main', 'HEAD'), '');
 });
 
+test('the end of a turn waits for a conflict with what was changed here, not for one between main and the teammate built on (#349)', async (t) => {
+  const { alice, bob, publish } = await setup(t, 'alice');
+  writeFileSync(join(bob.clone, 'new.ts'), 'export const extra = 1\n');
+  await publish(ORIGINAL.replace('prepare()', 'prepareOther()').replace('finish()', 'prepareOther()'));
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 2, { what: 'the new file' });
+  assert.match((await alice.coop('adopt', '--all', '--from', 'bob')).stdout, /not taken: flow\.ts \(does not fit main yet/);
+  const held = async (session, from, to) => {
+    writeFileSync(join(alice.clone, FILE), UPDATED.replace(from, to));
+    return (await alice.hook('Stop', { session })).json?.reason ?? null;
+  };
+  const one = /your flow\.ts does not merge with bob's unmerged version \(1 conflict\)/;
+  assert.equal(await held('elsewhere', 'sort()', 'sortFast()'), null);
+  assert.match(await held('that line', 'prepareV2()', 'prepareV2(options)'), one);
+  assert.match(await held('the next line, which git joins to it', 'validate()', 'validateAll()'), one);
+  assert.match(await held('another place, with the same two sides', 'finish()', 'prepareV2()'), one);
+});
+
+test('what was taken out again of a commit that both branches have is a change made here, though it is as on main (#349)', async (t) => {
+  const { alice, bob, publish } = await setup(t, 'alice');
+  await publish(ORIGINAL.replace('finish()', 'finishWithLog()'));
+  await git(bob.clone, 'commit', '-qam', 'bob');
+  await git(alice.clone, 'pull', '-q', '--no-rebase', '--no-edit', bob.clone, 'feat/bob');
+  writeFileSync(join(bob.clone, 'new.ts'), 'export const extra = 1\n');
+  await publish(ORIGINAL.replace('finish()', 'finishWithMetrics()'));
+  await waitFor(async () => (await alice.coop('show', FILE, '--from', 'bob')).stdout.includes('finishWithMetrics') && (await alice.who()).peers[0]?.commits?.length, { what: "bob's commit and what he changed since" });
+  assert.equal((await alice.coop('adopt', 'new.ts', '--from', 'bob')).code, 0);
+  writeFileSync(join(alice.clone, FILE), UPDATED.replace('sort()', 'sortFast()'));
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /your flow\.ts does not merge with bob's unmerged version \(1 conflict\)/);
+});
+
 test('adopt refuses an unknown peer base before writing and succeeds after fetch', async (t) => {
   const { alice, publish } = await setup(t, 'bob');
   const version = UPDATED.replace('finish()', 'finishWithLog()');
