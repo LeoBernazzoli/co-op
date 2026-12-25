@@ -1440,7 +1440,7 @@ What is not told:
 
 #### What co-op compares
 
-co-op reads the file as it would be after the edit, and the files this checkout changed recently. For each name they use from another file, it compares two versions of that other file: the one here and the teammate's. In TypeScript, Python, Go, Java, C# and Rust, it also looks for calls without a parameter that has become required. The rest depends on the language.
+co-op reads the file as it would be after the edit, and the files this checkout changed recently. For each name they use from another file, it compares two versions of that other file: the teammate's, and the one at the commit where their branch left `main`. So what `main` itself added or removed is not taken for their change. In TypeScript, Python, Go, Java, C# and Rust, it also looks for calls without a parameter that has become required. The rest depends on the language.
 
 **TypeScript, JavaScript and Python**
 
@@ -1491,7 +1491,10 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A type or a result that changed under the same name. The compiler tells you that.
 - A teammate's file that does not parse at that moment, or that re-exports with `export *`.
 - A declaring file that both sides changed. There the [trial merge](#unmerged-code-on-request) speaks.
+- A declaring file that a teammate changed on a newer `main` than your clone has: the version their change starts from is not here. `git fetch` brings it.
+- A declaring file where a teammate's change conflicts with the `main` your branch is on. That is theirs to resolve when they merge `main`, and it is compared from then on.
 - What is past the reading limits. They keep co-op's hooks short, the checks that your agent waits for:
+  - Of the files this checkout changed, co-op looks at the one being edited and at most 12 more: those changed last, among those that use a file a teammate changed.
   - At an edit, co-op reads teammates' versions of at most three of the files that the edited file imports.
   - At the end of a turn, it reads at most 12 changed files of teammates for each check, here and in the [next section](#a-teammate-deleted-or-moved-the-file-you-are-changing). Those you changed too, or that use what you changed, come first.
 

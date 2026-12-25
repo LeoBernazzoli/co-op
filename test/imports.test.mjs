@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { developer, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const types = 'export interface Item { kind: string; title: string; sizeBytes: number }\n';
 const read = "import type { Item as Doc } from './types';\nexport const title = (d: Doc) => d.title;\n";
@@ -110,6 +110,59 @@ test('an agent told at an edit that still ends its turn on the removed names is 
   assert.match(held.reason, /sizes.ts uses `Item\.sizeBytes`.*will not build.*Do not stop to ask.*`coop adopt --all --from bob`.*still mid-change/s);
   assert.doesNotMatch(held.reason, /arrived since/);
   assert.equal((await alice.hook('Stop')).json, null, 'held once');
+});
+
+const price = ['one', 'two', 'three'].map((name) => `export function ${name}(n: number): number {\n  return n;\n}\n\n`).join('');
+const use = (name) => `import { ${name} } from './price';\nexport const a = ${name}(1);\n`;
+/** Main moves on, and only `devs` take it into their branches. */
+const land = async (world, text, ...devs) => {
+  const seed = join(world.dir, 'seed');
+  writeFileSync(join(seed, 'price.ts'), text);
+  await git(seed, '-c', 'user.name=Seed', '-c', 'user.email=seed@example.invalid', 'commit', '-qam', 'main moves');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  for (const clone of Object.values(world.clones)) await git(clone, 'fetch', '-q');
+  for (const { clone } of devs) await git(clone, 'merge', '-q', '--no-edit', 'origin/main');
+};
+
+for (const newer of ['alice', 'bob']) {
+  test(`with ${newer} on a newer main, what bob removed is told, and not what main added or removed (#310)`, async (t) => {
+    const { world, alice, bob, put, sees, propose } = await goSetup(t, {}, { 'price.ts': price });
+    const main = price.slice(price.indexOf('export function two')) + 'export const four = Number;\n';
+    await land(world, main, newer === 'bob' ? bob : alice);
+    const his = { 'price.ts': (newer === 'bob' ? main : price).replace('three', 'drei') };
+    await put(bob, his);
+    await sees(alice, his);
+    for (const name of ['two', newer === 'bob' ? 'one' : 'four']) assert.doesNotMatch(await propose('a.ts', use(name)), /will not build/, name);
+    assert.match(await propose('a.ts', use('three')), /a\.ts uses `three`, which bob's unmerged price\.ts no longer has\. .*will not build/);
+    await put(alice, { 'a.ts': use('three') });
+    assert.match((await alice.hook('Stop')).json?.reason ?? '', /a\.ts uses `three`.*coop adopt --all --from bob/s);
+  });
+}
+
+test('on a newer main, what it has of a teammate\'s change by now, or conflicts with, is not told as their removal (#310)', async (t) => {
+  const { world, alice, bob, put, sees, propose } = await goSetup(t, {}, { 'price.ts': price });
+  const landed = price.replace('three', 'drei') + 'export const four = Number;\n';
+  await land(world, landed, alice);
+  const his = { 'price.ts': price.replace('three', 'drei').replace('one', 'eins') };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.doesNotMatch(await propose('a.ts', use('three')), /will not build/, 'gone here too');
+  await land(world, landed.replace('one(n: number): number {\n  return n;', 'one(n: number): number {\n  return n + 0;'), alice);
+  await alice.who();
+  assert.doesNotMatch(await propose('a.ts', use('one')), /will not build/, 'git would not merge the two, and neither would coop adopt');
+  await land(world, landed, alice);
+  await alice.who();
+  assert.match(await propose('a.ts', use('one')), /a\.ts uses `one`, which bob's unmerged price\.ts no longer has/);
+});
+
+test('a file that uses what a teammate removed is told of, however many others changed after it (#310)', async (t) => {
+  const { alice, bob, put, sees } = await goSetup(t, {}, { 'price.ts': price });
+  await put(alice, { 'a.ts': use('three') }, 60);
+  await put(alice, Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`other${i}.ts`, 'export const b = 1;\n'])));
+  const his = { 'price.ts': price.replace('three', 'drei') };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /a\.ts uses `three`, which bob's unmerged price\.ts no longer has/);
 });
 
 test('an agent on top of a teammate whose new files use names it removed is held, once (#72)', async (t) => {
@@ -369,7 +422,7 @@ async function goSetup(t, options = {}, files = shed) {
       return Object.keys(files).every((file) => board.peers.some((p) => p.lights.some((l) => l.path === file && l.touchedAt <= Date.now() - ago * 1000)));
     });
   const propose = async (file, content) => (await alice.hook('PreToolUse', { tool: 'Write', file, toolInput: { content } })).json?.hookSpecificOutput?.additionalContext ?? '';
-  return { alice, bob, put, sees, propose };
+  return { world, alice, bob, put, sees, propose };
 }
 
 test('Go: names a teammate removed are named, those moved to another file of the package are not (#114)', async (t) => {

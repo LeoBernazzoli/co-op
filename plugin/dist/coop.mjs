@@ -1165,7 +1165,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+0c6e961f1d" : "dev";
+var BUILD = true ? "1.5.0+78d993b579" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6182,14 +6182,13 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     if (!sources.size) return [];
     const recent = own.lights.filter((l) => l.kind === "edit" && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
-    const consumers = recent.slice(0, MAX_STOP_TRIALS).map((l) => l.path);
+    const near = ({ path }) => graph2.code.reaches(path, sources) || graph2.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
+    const consumers = recent.filter(near).slice(0, MAX_STOP_TRIALS).map((l) => l.path);
     if (edit) consumers.unshift(edit.path);
     const checks = [];
     const pending = /* @__PURE__ */ new Map();
     for (const consumer of consumers) {
       if (!graph2.isSupported(consumer) || unsafeToWrite(consumer)) continue;
-      const near = () => graph2.code.reaches(consumer, sources) || graph2.code.uses(consumer).some((id) => sources.has(splitNodeId(id).path));
-      if (consumer !== edit?.path && !near()) continue;
       const disk = readOwn(consumer);
       if ("error" in disk) continue;
       const text2 = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
@@ -6207,21 +6206,29 @@ If it changes what you are about to hand over, deal with it now or say so in you
             if (pending.size >= (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
             version2 = theirVersion(peer, light).then(async (reply2) => {
               if (!reply2.ok || reply2.truncated || !(reply2.status === "modified" || reply2.status === "deleted" && movesFreely(source)) || reply2.path !== source) return null;
-              if (reply2.base !== ownBase && (!reply2.base || await fileAt(repo.root, reply2.base, source) !== local)) return null;
-              return reply2.text;
+              const was = reply2.base === ownBase ? local : reply2.base ? await fileAt(repo.root, reply2.base, source) : null;
+              return was === null ? null : { was, reply: reply2 };
             });
             pending.set(key3, version2);
           }
           checks.push(
-            Promise.race([version2, deadline2]).then(async (there) => {
-              if (there == null) return [];
+            Promise.race([version2, deadline2]).then(async (found) => {
+              if (!found) return [];
+              const { reply: reply2 } = found;
+              let [was, there] = [found.was, reply2.text];
               const told = (names) => names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...pathTo(peer.clientId, clientId) ? { follows: true } : {} };
               const against = async (uses, as) => {
-                const { missing, gained } = await misfit(graph2, { path: consumer, text: as }, source, local, there, uses, peer, deadline2);
+                const { missing, gained } = await misfit(graph2, { path: consumer, text: as }, source, was, there, uses, peer, deadline2);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
-              const hits = await against(imports, text2);
+              let hits = await against(imports, text2);
+              if (hits.length && was !== local && mainCommits.commits.has(reply2.base.slice(0, 12))) {
+                const trial = await trialMerge(local, was, there);
+                if (conflictCount(trial)) return [];
+                [was, there] = [local, trial.merged ?? there];
+                hits = await against(imports, text2);
+              }
               const both = hits.length ? peer.lights.find((l) => l.kind === "edit" && l.path === consumer) : void 0;
               if (!both) return hits;
               const theirs = await Promise.race([theirVersion(peer, both), deadline2]);
