@@ -151,9 +151,10 @@ process.on('exit', () => {
     try {
       // One that goes on writing there would make the folder again.
       git.abort();
-      rmSync(dir, { recursive: true, force: true });
+      // On Windows it cannot go before git has ended, a moment later.
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {
-      // On Windows a folder that git still reads cannot go.
+      // git still has it open.
     }
   }
 });

@@ -1170,7 +1170,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+37dc3f01ad" : "dev";
+var BUILD = true ? "1.5.0+b55afd3275" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1655,7 +1655,7 @@ process.on("exit", () => {
   for (const [dir, git2] of underWay) {
     try {
       git2.abort();
-      rmSync2(dir, { recursive: true, force: true });
+      rmSync2(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {
     }
   }
@@ -4561,6 +4561,7 @@ var STALLED_MS = 5e3;
 var QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
 var MAX_ASKED_AGAIN = 5;
 var TRIAL_DEBOUNCE_MS = 400;
+var EMPTIED_MS = 3e3;
 var FOREWARNED_MS = 2 * 6e4;
 var STOP_WAIT_MS = 4500;
 var MAX_STOP_TRIALS = 12;
@@ -5854,7 +5855,7 @@ ${state2}`;
         await Promise.race([rescan(), deadline2]);
         const shared2 = own.lights.filter((light) => light.kind === "edit" && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const [, broken, above, clashes] = await Promise.all([
-          Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path))), deadline2]),
+          Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path, false, true))), deadline2]),
           checkImports(deadline2),
           checkAbove(deadline2).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
@@ -6012,6 +6013,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return text2 === null ? { error: "not readable" } : /[\0\uFFFD]/.test(text2) ? { error: "a binary file" } : { text: text2 };
   };
   const textOf = (file) => digest("error" in file ? file.error : file.text ?? "\0");
+  const justEmptied = (path, file) => "text" in file && file.text === "" && Date.now() - (statSync4(join9(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0) < EMPTIED_MS;
   const answerCode = async (from, user, request2, of) => {
     const { branch, lights } = of ?? own;
     const blank = { id: request2.id, ok: false, error: "", path: request2.path, symbol: request2.symbol, status: "modified", base: "", text: "", lines: null, truncated: false };
@@ -6026,6 +6028,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (secretFile(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
     const onDisk = of ? await readAt(of.tip, request2.path) : readOwn(request2.path);
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
+    if (!of && justEmptied(request2.path, onDisk)) return send({ error: `${me} is writing ${request2.path}, or has just emptied it: try again in a moment` });
     const ignored = !of && await isIgnored(repo.root, request2.path);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored` });
     const disk = ignored ? { text: null } : onDisk;
@@ -6406,8 +6409,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const info = code?.code.file(path);
     return conflicts.map((conflict) => ({ ...conflict, symbols: info && conflict.lines ? symbolsAt(info, [conflict.lines], 4) : [] }));
   };
-  const runTrials = async (path, afterOwnEdit = false) => {
+  const runTrials = async (path, afterOwnEdit = false, atOnce = afterOwnEdit) => {
     const mine = readOwn(path);
+    if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
     const start = startOf(path);
     const untried = (peer, why) => {
       const key3 = `${peer.clientId}|${path}`;
@@ -6428,6 +6432,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const state2 = `${text2}|${theirs.status}|${digest(theirs.text)}|${digest(shared2 === void 0 ? "\0" : shared2 ?? GONE)}|${takenAt(path)[0]?.baseHash ?? ""}|${ownFork}|${sharedCommit(peer) ?? ""}|${mine.text !== null && theirs.status === "modified" ? "" : digest(JSON.stringify(lights))}`;
       if (triedAt.get(key3) === state2) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
+      if (toldTrial.has(key3) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === void 0) moving.delete(key3);
       else moving.set(key3, trial.at ?? "");
       if (trial.at !== null) triedAt.set(key3, state2);
@@ -6468,8 +6473,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     };
     await Promise.all(sharingOn(path).map((one) => tryOne(one).catch((error) => log(`trial merge of ${path} with ${one.peer.user} failed: ${String(error)}`))));
   };
-  const trialsFor = (path, afterOwnEdit = false) => {
-    const run = (trialQueues.get(path) ?? Promise.resolve()).then(() => runTrials(path, afterOwnEdit)).catch((error) => log(`trial merge of ${path} failed: ${String(error)}`)).finally(() => {
+  const trialsFor = (path, afterOwnEdit = false, atOnce = afterOwnEdit) => {
+    const run = (trialQueues.get(path) ?? Promise.resolve()).then(() => runTrials(path, afterOwnEdit, atOnce)).catch((error) => log(`trial merge of ${path} failed: ${String(error)}`)).finally(() => {
       if (trialQueues.get(path) === run) trialQueues.delete(path);
       if (someoneWaits(path)) queueTrial(path, true);
     });
@@ -7213,7 +7218,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const reply2 = await askCode(peer, path, "", "adopt");
         if (!reply2.ok && named3) return fail(`${path}: ${reply2.error}`, who3);
         if (!reply2.ok && lostLink) return fail("the relay link went down meanwhile: try again", who3);
-        if (!reply2.ok && (unanswered.has(reply2) || /^(limit reached|that checkout is not connected)| is (resolving merge conflicts in|in the middle of a merge:|taking a teammate's version at) /.test(reply2.error))) {
+        if (!reply2.ok && (unanswered.has(reply2) || /^(limit reached|that checkout is not connected)| is (writing|resolving merge conflicts in|in the middle of a merge:|taking a teammate's version at) /.test(reply2.error))) {
           return fail(`${path}: ${reply2.error}. Nothing was taken: try again later, or name the files you need (--no-deps leaves out what they import)`, who3);
         }
         if (!reply2.ok) {
