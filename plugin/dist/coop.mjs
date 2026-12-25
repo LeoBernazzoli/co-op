@@ -1196,7 +1196,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+cd318ae430" : "dev";
+var BUILD = true ? "1.5.0+617940fd0b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5186,6 +5186,10 @@ ${state2}`;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       scannedAt = started;
       if (switched) for (const peer of peers.values()) noteBuilder(peer);
+      if (switched) for (const { from, path } of stack.adopted(branch)) {
+        forgetTaken(from, path);
+        queueAdoptedCheck(from, path);
+      }
       publish();
       if (trunk) void lookAtPushed(await refs, trunk);
     } catch (error) {
@@ -5651,7 +5655,7 @@ ${state2}`;
     return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !endedBefore(n));
   };
   const scanBeforeNews = async (s) => {
-    if (unheardBy(s).some((n) => /^(trial|overlap)\|/.test(n.id))) await Promise.race([rescan(), sleep2(TRIAL_WAIT_MS)]);
+    if (unheardBy(s).some((n) => /^(trial|overlap|taken)\|/.test(n.id))) await Promise.race([rescan(), sleep2(TRIAL_WAIT_MS)]);
   };
   const takeMail = (s, edited = []) => {
     notices = notices.filter((n) => {

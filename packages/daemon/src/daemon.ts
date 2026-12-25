@@ -1262,6 +1262,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       scannedAt = started;
       // What teammates' boards say about this branch could not be read before the branch was known.
       if (switched) for (const peer of peers.values()) noteBuilder(peer);
+      // Nor whether what it took has moved since (#350). What was found on another branch is about the version that one took.
+      if (switched) for (const { from, path } of stack.adopted(branch)) {
+        forgetTaken(from, path);
+        queueAdoptedCheck(from, path);
+      }
       publish();
       if (trunk) void lookAtPushed(await refs, trunk);
     } catch (error) {
@@ -1841,9 +1846,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !endedBefore(n));
   };
 
-  /** Looks at the working tree again when there is word of a conflict to tell: a switch of branch or a reset since the last scan can have ended it. */
+  /** Looks at the working tree again when there is word of a conflict or of a file taken to tell: a switch of branch or a reset since the last scan can have ended it. */
   const scanBeforeNews = async (s: LocalSession): Promise<void> => {
-    if (unheardBy(s).some((n) => /^(trial|overlap)\|/.test(n.id))) await Promise.race([rescan(), sleep(TRIAL_WAIT_MS)]);
+    if (unheardBy(s).some((n) => /^(trial|overlap|taken)\|/.test(n.id))) await Promise.race([rescan(), sleep(TRIAL_WAIT_MS)]);
   };
 
   /**
