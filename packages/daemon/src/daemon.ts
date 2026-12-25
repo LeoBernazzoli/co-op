@@ -185,6 +185,8 @@ const QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
 /** How often a version that was not given is asked for again while their file stays as it is: after REFUSAL_MS, then twice as long each time. */
 const MAX_ASKED_AGAIN = 5;
 const TRIAL_DEBOUNCE_MS = 400;
+/** An empty file counts as one that is being written for this long after it was emptied. */
+const EMPTIED_MS = 3_000;
 /** What a stop said about an edit counts as said for the edit that follows it within this long. */
 const FOREWARNED_MS = 2 * 60_000;
 /** How long the end of a turn may wait for a look at the working tree and trial merges against teammates' versions as they are then: less than the hook does (STOP_REQUEST_MS), or what it takes from the mail is lost. */
@@ -2064,7 +2066,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         await Promise.race([rescan(), deadline]);
         const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const [, broken, above, clashes] = await Promise.all([
-          Promise.race([Promise.all(shared.map((light) => trialsFor(light.path))), deadline]),
+          Promise.race([Promise.all(shared.map((light) => trialsFor(light.path, false, true))), deadline]),
           checkImports(deadline),
           checkAbove(deadline).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
@@ -2236,6 +2238,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
   /** What tells two of its versions apart. */
   const textOf = (file: ReturnType<typeof readOwn>): string => digest('error' in file ? file.error : (file.text ?? '\0'));
+  /** Most programs empty a file and then write it: what is read in between is nobody's version (#322). */
+  const justEmptied = (path: string, file: ReturnType<typeof readOwn>): boolean =>
+    'text' in file && file.text === '' && Date.now() - (statSync(join(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0) < EMPTIED_MS;
 
   /**
    * A teammate's checkout asks for this checkout's version of something. It is
@@ -2257,6 +2262,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
     const onDisk = readOwn(request.path);
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
+    if (justEmptied(request.path, onDisk)) return send({ error: `${me} is writing ${request.path}, or has just emptied it: try again in a moment` });
     const ignored = await isIgnored(repo.root, request.path);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored` });
     // Taken out of git and still on disk: to the branch it is deleted, and what is on disk stays here.
@@ -2754,8 +2760,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * told: that it stopped merging, that it conflicts in more places, that it
    * merges again.
    */
-  const runTrials = async (path: string, afterOwnEdit = false): Promise<void> => {
+  const runTrials = async (path: string, afterOwnEdit = false, atOnce = afterOwnEdit): Promise<void> => {
     const mine = readOwn(path);
+    // One that stays empty is tried a little later, or at once when a hook waits for it: its agent has written it.
+    if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
     const start = startOf(path);
     /** Not compared because of what the file is: said once, instead of passing for a file that merges. */
     const untried = (peer: Presence, why: string): void => {
@@ -2780,6 +2788,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const state = `${text}|${theirs.status}|${digest(theirs.text)}|${digest(shared === undefined ? '\0' : (shared ?? GONE))}|${takenAt(path)[0]?.baseHash ?? ''}|${ownFork}|${sharedCommit(peer) ?? ''}|${mine.text !== null && theirs.status === 'modified' ? '' : digest(JSON.stringify(lights))}`;
       if (triedAt.get(key) === state) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
+      // As this branch started from it: undone, or another branch was checked out since the last scan. That does not end the conflict (#322).
+      if (toldTrial.has(key) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === undefined) moving.delete(key);
       else moving.set(key, trial.at ?? '');
       // Tried again at the next look when that was not known in time.
@@ -2833,9 +2843,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** One trial of a file at a time, in the order they were asked for. */
-  const trialsFor = (path: string, afterOwnEdit = false): Promise<void> => {
+  const trialsFor = (path: string, afterOwnEdit = false, atOnce = afterOwnEdit): Promise<void> => {
     const run = (trialQueues.get(path) ?? Promise.resolve())
-      .then(() => runTrials(path, afterOwnEdit))
+      .then(() => runTrials(path, afterOwnEdit, atOnce))
       .catch((error) => log(`trial merge of ${path} failed: ${String(error)}`))
       .finally(() => {
         if (trialQueues.get(path) === run) trialQueues.delete(path);
@@ -3764,7 +3774,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!reply.ok && named) return fail(`${path}: ${reply.error}`, who);
         if (!reply.ok && lostLink) return fail('the relay link went down meanwhile: try again', who);
         // Refused for the moment, not for what the file is: without it the others would be half of a change.
-        if (!reply.ok && (unanswered.has(reply) || /^(limit reached|that checkout is not connected)| is (resolving merge conflicts in|in the middle of a merge:|taking a teammate's version at) /.test(reply.error))) {
+        if (!reply.ok && (unanswered.has(reply) || /^(limit reached|that checkout is not connected)| is (writing|resolving merge conflicts in|in the middle of a merge:|taking a teammate's version at) /.test(reply.error))) {
           return fail(`${path}: ${reply.error}. Nothing was taken: try again later, or name the files you need (--no-deps leaves out what they import)`, who);
         }
         if (!reply.ok) {

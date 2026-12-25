@@ -1,6 +1,6 @@
 // What counts as a checkout's own work (#119): branches from develop, big untracked folders, unresolved merges.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { baseCommit, mainRef } from '../packages/daemon/src/git.ts';
@@ -213,4 +213,25 @@ test('a file with unresolved conflicts is not given, and not recommended to buil
   await waitFor(async () => /validate\(strict\)/.test((await alice.coop('merge-check')).stdout), { timeoutMs: 20_000, what: 'the trial merge to work again' });
   const adopted = await bob.coop('adopt', FILE, '--from', 'alice');
   assert.doesNotMatch(adopted.stderr, refused);
+});
+
+test('a file that was emptied a moment ago is not given: it may be about to be written (#322)', async (t) => {
+  const world = await makeWorld({ [FILE]: ORIGINAL }, ['alice', 'bob']);
+  const [alice, bob] = await start(t, world, ['alice', 'bob']);
+  const emptied = async (at) => {
+    writeFileSync(join(bob.clone, FILE), '');
+    utimesSync(join(bob.clone, FILE), at / 1000, at / 1000);
+    await bob.who();
+  };
+  // At a time to come: that moment lasts as long as the test needs.
+  await emptied(Date.now() + 60 * 60_000);
+  await sees(alice, FILE);
+  const adopted = await alice.coop('adopt', FILE, '--from', 'bob');
+  assert.equal(adopted.code, 1, adopted.stdout);
+  assert.match(adopted.stderr, /bob is writing flow\.ts, or has just emptied it: try again in a moment/);
+  assert.equal(read(alice), ORIGINAL);
+  // One that stays empty is a version like any other.
+  await emptied(Date.now() - 60 * 60_000);
+  assert.equal((await alice.coop('adopt', FILE, '--from', 'bob')).code, 0);
+  assert.equal(read(alice), '');
 });
