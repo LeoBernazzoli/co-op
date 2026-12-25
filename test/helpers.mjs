@@ -2,7 +2,8 @@
 // clones of it, and a way to call the real hook binary as Claude Code would.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,26 @@ export const SERVER = join(ROOT, 'packages', 'server', 'dist', 'coop-server.cjs'
 
 // Apple's /usr/bin/git looks up the real git at every call, which takes three times as long as the call: the tests start the real one.
 if (process.platform === 'darwin') process.env.PATH = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim() + delimiter + process.env.PATH;
+
+/** Does `action` again, up to 100 times, while Windows says one of `codes`: another process, mostly a git, is on that file or folder. */
+function insist(codes, pause, action) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return action();
+    } catch (error) {
+      if (attempt >= 100 || !codes.includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
+    }
+  }
+}
+
+// Windows does not write over a file that a git has mapped into memory to read it (UNKNOWN), and here a daemon's git may be doing that
+// at any moment. This is the writeFileSync that every test imports.
+if (process.platform === 'win32') {
+  const once = fs.writeFileSync;
+  fs.writeFileSync = (...args) => insist(['UNKNOWN'], 20, () => once(...args));
+  syncBuiltinESMExports();
+}
 
 export function run(command, args, { cwd, env, input } = {}) {
   return new Promise((resolve, reject) => {
@@ -125,14 +146,7 @@ export async function makeWorld(files, names) {
  * stopped daemon started may still be finishing.
  */
 export function removeTree(dir) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    } catch (error) {
-      if (attempt >= 100 || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code)) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-    }
-  }
+  insist(['EBUSY', 'EPERM', 'ENOTEMPTY'], 100, () => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 }
 
 /** A checkout's daemon, from its state file; null when none is running, or the file came with a copy of another checkout. */
