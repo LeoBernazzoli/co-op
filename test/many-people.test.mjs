@@ -427,7 +427,7 @@ test('a branch on which the file merges does not end the conflict of the one tha
   const [mine, solved] = [START.replace('  row10,', '  mine,'), START.replace('  row30,', '  mine,')];
   await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,') });
   /** At the end of a turn every shared file is tried, and good news waits for the next step. */
-  const says = async () => JSON.stringify((await alice.hook('Stop')).json) + (await told(alice, { tool: 'Bash' }));
+  const says = async (session) => JSON.stringify((await alice.hook('Stop', { session })).json) + (await told(alice, { tool: 'Bash', session }));
   writeFileSync(file, mine);
   assert.match(await says(), /src\/list\.ts as you have it now would not merge/);
   await git(alice.clone, 'commit', '-qam', 'mine');
@@ -436,8 +436,60 @@ test('a branch on which the file merges does not end the conflict of the one tha
   assert.doesNotMatch(await says(), /as you have it now|now merges/);
   await git(alice.clone, 'commit', '-qam', 'other work');
   await git(alice.clone, 'checkout', '-q', 'feat/alice');
-  assert.match(await says(), /src\/list\.ts as you have it now would not merge/);
+  assert.match(await says('two'), /src\/list\.ts as you have it now would not merge/);
+  assert.doesNotMatch(await says(), /as you have it now|now merges/, 'this session heard of it here (#343)');
   await git(alice.clone, 'checkout', '-q', '-b', 'feat/third');
+  writeFileSync(file, solved);
+  assert.match(await says(), /src\/list\.ts now merges cleanly/);
+});
+
+test('back and forth between two branches that both conflict, a session hears of each once, until something changes (#343)', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  const file = join(alice.clone, FILE);
+  const [mine, solved] = [START.replace('  row10,', '  mine,'), START.replace('  row40,', '  mine,')];
+  await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,').replace('  row30,', '  theirs,') });
+  /** A turn of its own each time: in one turn an agent is held only so often. */
+  const says = async (session) => {
+    const prompt = JSON.stringify((await alice.hook('UserPromptSubmit', { session, prompt: 'go on' })).json);
+    return prompt + JSON.stringify((await alice.hook('Stop', { session })).json) + (await told(alice, { tool: 'Bash', session }));
+  };
+  const go = (branch) => git(alice.clone, 'checkout', '-q', branch);
+  await go('-bfeat/second');
+  writeFileSync(file, START.replace('  row30,', '  mine,'));
+  await git(alice.clone, 'commit', '-qam', 'other work');
+  await go('feat/alice');
+  writeFileSync(file, mine);
+  assert.match(await says(), /src\/list\.ts as you have it now would not merge[^.]*\(your line 12\)/);
+  await git(alice.clone, 'commit', '-qam', 'mine');
+  await go('feat/second');
+  assert.match(await says('two'), /src\/list\.ts as you have it now would not merge[^.]*\(your line 32\)/);
+  assert.match(await told(alice, { tool: 'Bash', extra: { agent_id: 'sub' } }), /\(your line 32\)/);
+  assert.match(await says(), /src\/list\.ts as you have it now would not merge[^.]*\(your line 32\)/, 'what its subagent heard, it did not');
+  for (const branch of ['feat/alice', 'feat/second', 'feat/alice']) {
+    await go(branch);
+    assert.doesNotMatch(await says(), /src\/list\.ts/, branch);
+  }
+  assert.match(await says('three'), /src\/list\.ts as you have it now would not merge[^.]*\(your line 12\)/);
+  writeFileSync(file, solved);
+  assert.match(await says(), /src\/list\.ts now merges cleanly/);
+  writeFileSync(file, mine);
+  assert.match(await says(), /src\/list\.ts as you have it now would not merge/, 'solved, and back');
+});
+
+test('the end of a conflict that only a stop told of is news, though the end of an earlier one was told (#343)', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  const file = join(alice.clone, FILE);
+  const [mine, solved] = [START.replace('  row10,', '  mine,'), START.replace('  row40,', '  mine,')];
+  await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,') });
+  const says = async () => JSON.stringify((await alice.hook('Stop')).json) + (await told(alice, { tool: 'Bash' }));
+  writeFileSync(file, mine);
+  assert.match(await says(), /src\/list\.ts as you have it now would not merge/);
+  writeFileSync(file, solved);
+  assert.match(await says(), /src\/list\.ts now merges cleanly/);
+  const edit = { tool: 'Edit', file: FILE, toolInput: { old_string: '  row10,', new_string: '  mine,' } };
+  assert.equal((await alice.hook('PreToolUse', edit)).json?.hookSpecificOutput.permissionDecision, 'deny');
+  writeFileSync(file, solved.replace('  row10,', '  mine,'));
+  assert.doesNotMatch(await told(alice, edit), /as you have it now/);
   writeFileSync(file, solved);
   assert.match(await says(), /src\/list\.ts now merges cleanly/);
 });

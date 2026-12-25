@@ -578,6 +578,8 @@ interface LocalSession extends SessionState {
   filesTold?: number[];
   /** See `Notice.again`: the state each topic was last told in. */
   toldLast?: Map<string, string>;
+  /** What it last heard of a trial: `Notice.tried`, the state by what it is of. */
+  heard?: Map<string, string>;
   /** Its subagents, by `agent_id`. Each has a context of its own, so what one was told no other knows. */
   subagents?: Map<string, LocalSession>;
   isSubagent?: true;
@@ -593,6 +595,8 @@ interface Notice {
   moved?: { peerId: string; path: string; merges: boolean };
   /** Said in place of `text` to a session that heard the last one on this `topic` in the same `state`. */
   again?: { topic: string; state: string; text: string };
+  /** Of a trial: the branch here, the teammate and the file, and a digest of what does not merge, '' when that ended. Back on that branch, a session is not told the same again (#343). */
+  tried?: { of: string; state: string };
 }
 
 /**
@@ -912,7 +916,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     let one = s.subagents?.get(id);
     if (!one) {
       const seen = new Set(['team', ...[...s.seen].filter((key) => key.startsWith('notice|'))]);
-      one = { ...s, ...newSessionState(), began: Date.now(), seen, filesTold: undefined, toldLast: undefined, subagents: undefined, isSubagent: true };
+      one = { ...s, ...newSessionState(), began: Date.now(), seen, filesTold: undefined, toldLast: undefined, heard: new Map(s.heard), subagents: undefined, isSubagent: true };
       (s.subagents ??= new Map()).set(id, one);
     }
     return one;
@@ -1300,7 +1304,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- relay ---------------------------------------------------------------------------------
 
-  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved' | 'again'> = {}) => {
+  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved' | 'again' | 'tried'> = {}) => {
     if (noticeIds.has(id)) return;
     noticeIds.add(id);
     notices.push({ id, text, at: Date.now(), hold, ...more });
@@ -1406,7 +1410,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         triedAt.delete(key);
         // Taken back or landed: their board looks the same, and only the first is all good news.
         if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
-          addNotice(`trial|${key}|${++trialSeq}`, `coop: ${peer.user} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.`);
+          addNotice(`trial|${key}|${++trialSeq}`, `coop: ${peer.user} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.`, false, { tried: { of: `${told.on}|${key}`, state: '' } });
         }
       }
     }
@@ -1829,10 +1833,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       ? stack.builders(own.branch).some((item) => n.id.startsWith(`builder|${item.to}|`) && buildsHere(item))
       : !n.id.startsWith('taken|') || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
 
+  const isNews = (s: LocalSession, n: Notice): boolean => !s.seen.has(`notice|${n.id}`) && !(n.tried?.state && s.heard?.get(n.tried.of) === n.tried.state);
+
   /** The notices a session has yet to hear. That a conflict ended is news only to one that can have heard of it. */
   const unheardBy = (s: LocalSession): Notice[] => {
     const endedBefore = (n: Notice) => n.at < s.began && !n.hold && n.id.startsWith('trial|') && !toldTrial.has(n.id.slice('trial|'.length, n.id.lastIndexOf('|')));
-    return notices.filter((n) => !s.seen.has(`notice|${n.id}`) && isCurrent(n) && isBuiltOn(n) && !endedBefore(n));
+    return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !endedBefore(n));
   };
 
   /** Looks at the working tree again when there is word of a conflict to tell: a switch of branch or a reset since the last scan can have ended it. */
@@ -1858,7 +1864,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return false;
     });
     const unheard = unheardBy(s);
-    for (const n of unheard) s.seen.add(`notice|${n.id}`);
+    for (const n of unheard) {
+      s.seen.add(`notice|${n.id}`);
+      if (n.tried) (s.heard ??= new Map()).set(n.tried.of, n.tried.state);
+    }
     // Several files of one teammate's that moved on after they were taken are one piece of news.
     const fresh = unheard.flatMap((n): (Notice & { files?: number })[] => {
       const all = unheard.flatMap(({ moved }) => (moved && moved.peerId === n.moved?.peerId ? moved : []));
@@ -2133,7 +2142,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const stale = [told, holdAdded(s, above.added, told)].filter(Boolean).join('\n');
         // Of a branch built on this one, nothing: its agent is held for it.
         const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join('\n');
-        const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && !s.seen.has(`notice|${n.id}`));
+        const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && isNews(s, n));
         // Anything lesser waits for the next tool call or the next prompt, as it always did.
         if (!news && !warning && !stale) return null;
         s.holds += 1;
@@ -2901,7 +2910,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const prefix = `trial|${key}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
         // That a file stopped merging is worth holding an agent that is about to finish; that it merges again, or that a teammate has to follow, is not.
-        addNotice(`${prefix}${++trialSeq}`, note, count > 0 && !(after && report.whole === 'deleted-there'));
+        addNotice(`${prefix}${++trialSeq}`, note, count > 0 && !(after && report.whole === 'deleted-there'), { tried: { of: `${on}|${key}`, state: count > 0 ? digest(JSON.stringify([text, theirs.status, theirs.text, between])) : '' } });
       }
     };
     // All at once, and each is noted as it comes: a checkout that is slow to answer holds back nobody else's.

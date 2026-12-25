@@ -411,6 +411,9 @@ test('a conflict between the version a file is built on and a third one is not t
   const told = await alice.heard(/does not merge with carol's/);
   assert.match(told, /bob's version of src\/cart\.ts, which yours is built on, does not merge with carol's unmerged version: 1 conflict, in `total` \(your line 2\)\. .*leave those lines as bob wrote them/);
   assert.doesNotMatch(told, /copy it exactly/);
+  // The same lines are hers once she no longer builds on his version: news, though neither file changed.
+  assert.equal((await alice.coop('adopt', '--drop', 'src/cart.ts')).code, 0);
+  assert.match(await alice.said('Stop'), /src\/cart\.ts as you have it now would not merge with carol's unmerged version: 1 conflict/);
   // One of her own there is told as any other.
   await carol.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 444').replace('return 2', 'return 5') });
   await alice.heard(/src\/cart\.ts as you have it now would not merge with carol's unmerged version: 2 conflicts/);
