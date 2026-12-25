@@ -3333,7 +3333,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if ('error' in disk || taken === null) continue;
         const [start, text] = [await fileAt(repo.root, fork, item.path), toLf(disk.text)];
         const is = text === null ? '' : textHash(text);
-        let steps: ReturnType<typeof fileSteps> | undefined;
         let asked: string | null = null;
         let guess = false;
         let proof: boolean | undefined;
@@ -3344,13 +3343,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const wentBack = async (before: string | null, taken: string, since: Adopted, version = ''): Promise<boolean> => {
           const exact = is !== '' && since.was === is;
           if (!exact && !isUndone(before, taken, text, true)) return false;
+          const seen = version !== '' && (exact || item.seen === version);
           asked = head;
           const has = (text: string | null): boolean => holds(before, taken, text);
           // A version that a commit of this branch has was built on, and what is gone of it since was taken out here; also when that commit was amended or squashed since.
-          if ((await (steps ??= fileSteps(repo.root, fork, 'HEAD', item.path))).some(({ after }) => has(after))) return false;
+          // Where the file was seen exactly as it was right before the version was taken, a commit older than that does not have it: it lacks the same lines for a reason of its own (#281).
+          // Over one version only: of one further back, an equal one may have been taken before, and taken out here.
+          const older = seen && since === at && since.mark ? await resolveCommit(repo.root, since.mark.split('\t', 1)[0] as string) : null;
+          if ((await fileSteps(repo.root, fork, 'HEAD', item.path, undefined, older)).some(({ after }) => has(after))) return false;
           const out = tookOut(await headMoves(repo.root, item.path, at.mark, at.at), has);
           if (out?.by === 'hand') return false;
-          const sure = exact || (version !== '' && item.seen === version) || out?.by === 'git' || (out?.by === 'reset' && out.text === text);
+          const sure = exact || seen || out?.by === 'git' || (out?.by === 'reset' && out.text === text);
           if (!sure && !out && !isUndone(before, taken, text)) return false;
           guess ||= !sure;
           proof = proof !== false && out?.by === 'git';

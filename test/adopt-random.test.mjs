@@ -293,8 +293,9 @@ async function story(w, seed, round, rand, seen, name) {
       assert.ok(lines.every((one) => times(lines, one) <= Math.max(1, times(onMain.get(path) ?? [], one))), `doubled in ${path}: ${dump}`);
       // Took out the very line that a teammate had rewritten, after undoing that: the file looks as if theirs was taken out.
       const both = [...meant[p.who].get(path)].some((one) => one.startsWith('main_') && !(onMain.get(path) ?? []).includes(one));
-      // Or went on by hand right beside the place that was undone.
-      const beside = (one, main = onMain.get(path)) => takenBack.has(one) && [-1, 1].some((by) => meant[p.who].get(path).has(main[main.indexOf(one) + by]));
+      // Or went on by hand right beside the place that was undone, or in it: a line of their own there looks like that one rewritten.
+      const inPlace = (next, by, mine = before.get(path) ?? []) => mine.includes(next) && mine[mine.indexOf(next) - by]?.startsWith(`${p.who}_`);
+      const beside = (one, main = onMain.get(path)) => takenBack.has(one) && [-1, 1].some((by) => meant[p.who].get(path).has(main[main.indexOf(one) + by]) || inPlace(main[main.indexOf(one) + by], by));
       for (const one of onMain.get(path) ?? []) {
         // Of a line that was always on main and that this branch does not have, a teammate's version of the file took it out.
         if (one.startsWith('main_') && !(before.get(path) ?? []).includes(one)) continue;
