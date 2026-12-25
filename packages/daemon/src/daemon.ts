@@ -2850,14 +2850,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
     if (!sources.size) return [];
     const recent = own.lights.filter((l) => l.kind === 'edit' && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
-    const consumers = recent.slice(0, MAX_STOP_TRIALS).map((l) => l.path);
+    const near = ({ path }: Light) => graph.code.reaches(path, sources) || graph.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
+    const consumers = recent.filter(near).slice(0, MAX_STOP_TRIALS).map((l) => l.path);
     if (edit) consumers.unshift(edit.path);
     const checks: Promise<BrokenImport[]>[] = [];
-    const pending = new Map<string, Promise<string | null>>();
+    const pending = new Map<string, Promise<{ was: string; reply: CodeReply } | null>>();
     for (const consumer of consumers) {
       if (!graph.isSupported(consumer) || unsafeToWrite(consumer)) continue;
-      const near = () => graph.code.reaches(consumer, sources) || graph.code.uses(consumer).some((id) => sources.has(splitNodeId(id).path));
-      if (consumer !== edit?.path && !near()) continue;
       const disk = readOwn(consumer);
       if ('error' in disk) continue;
       const text = consumer === edit?.path ? afterEdit(edit.tool, edit.call, disk.text) : disk.text;
@@ -2876,22 +2875,31 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             version = theirVersion(peer, light).then(async (reply) => {
               // Another file may have what a deleted one had: `settled` looks.
               if (!reply.ok || reply.truncated || !(reply.status === 'modified' || (reply.status === 'deleted' && movesFreely(source))) || reply.path !== source) return null;
-              // An older branch may simply never have had a name introduced on main.
-              if (reply.base !== ownBase && (!reply.base || (await fileAt(repo.root, reply.base, source)) !== local)) return null;
-              return reply.text;
+              // An older branch may simply never have had a name introduced on main: what counts is the file where theirs started.
+              const was = reply.base === ownBase ? local : reply.base ? await fileAt(repo.root, reply.base, source) : null;
+              return was === null ? null : { was, reply };
             });
             pending.set(key, version);
           }
           checks.push(
-            Promise.race([version, deadline]).then(async (there) => {
-              if (there == null) return [];
+            Promise.race([version, deadline]).then(async (found) => {
+              if (!found) return [];
+              const { reply } = found;
+              let [was, there] = [found.was, reply.text];
               const told = (names: string[]) => names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) };
               const against = async (uses: ImportInfo[], as: string): Promise<BrokenImport[]> => {
-                const { missing, gained } = await misfit(graph, { path: consumer, text: as }, source, local, there, uses, peer, deadline);
+                const { missing, gained } = await misfit(graph, { path: consumer, text: as }, source, was, there, uses, peer, deadline);
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
-              const hits = await against(imports, text);
+              let hits = await against(imports, text);
+              // This branch is on a newer main: what counts is what git makes of that one and theirs. A conflict between the two is theirs to solve, when they merge main.
+              if (hits.length && was !== local && mainCommits.commits.has(reply.base.slice(0, 12))) {
+                const trial = await trialMerge(local, was, there);
+                if (conflictCount(trial)) return [];
+                [was, there] = [local, trial.merged ?? there];
+                hits = await against(imports, text);
+              }
               const both = hits.length ? peer.lights.find((l) => l.kind === 'edit' && l.path === consumer) : undefined;
               if (!both) return hits;
               // They changed the consumer too, and may have brought these very lines up to date: what counts is what the merge makes of it.
