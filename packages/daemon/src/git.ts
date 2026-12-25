@@ -1,4 +1,4 @@
-import { execFile, type ExecFileException, type ExecFileOptions } from 'node:child_process';
+import { execFile, type ExecFileException, type ExecFileOptions, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
@@ -54,6 +54,11 @@ function startGit(args: string[], options: ExecFileOptions, done: (error: ExecFi
     }
     done(error, stdout, stderr);
   });
+  // Git for Windows' git.exe is a launcher: ended alone, by a time limit or a signal, it leaves the real git running (#330).
+  if (process.platform === 'win32') {
+    const kill = child.kill.bind(child);
+    child.kill = (signal) => spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true }).status === 0 || kill(signal);
+  }
   // What a hook left running in the background holds git's output open: without a time limit nothing else ends the wait.
   if (options.timeout === 0) {
     child.once('exit', () => setTimeout(() => {
