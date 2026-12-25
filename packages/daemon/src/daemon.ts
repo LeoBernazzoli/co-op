@@ -1262,9 +1262,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       scannedAt = started;
       // What teammates' boards say about this branch could not be read before the branch was known.
       if (switched) for (const peer of peers.values()) noteBuilder(peer);
-      // Nor whether what it took has moved since (#350). What was found on another branch is about the version that one took.
+      // Nor whether what it took has moved since (#350). What was found on another branch is about the version that one took. While they are offline nothing can be looked for again.
       if (switched) for (const { from, path } of stack.adopted(branch)) {
-        forgetTaken(from, path);
+        if (peers.get(from)?.online) forgetTaken(from, path);
         queueAdoptedCheck(from, path);
       }
       publish();

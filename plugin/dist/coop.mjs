@@ -1196,7 +1196,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+617940fd0b" : "dev";
+var BUILD = true ? "1.5.0+f28c303aaa" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5187,7 +5187,7 @@ ${state2}`;
       scannedAt = started;
       if (switched) for (const peer of peers.values()) noteBuilder(peer);
       if (switched) for (const { from, path } of stack.adopted(branch)) {
-        forgetTaken(from, path);
+        if (peers.get(from)?.online) forgetTaken(from, path);
         queueAdoptedCheck(from, path);
       }
       publish();
