@@ -735,8 +735,19 @@ function parseHunks(diff2, maxAreas, maxLength) {
   return files;
 }
 var MAX_FILES_PER_DIFF = 200;
-async function fileAt(root, commit, path) {
-  return tryGit(root, ["show", `${commit}:${path}`]);
+var textsAt = /* @__PURE__ */ new Map();
+var MAX_TEXTS_AT = 200;
+var MAX_TEXT_KEPT = 1e5;
+function fileAt(root, commit, path) {
+  const key2 = `${root}|${commit}|${path}`;
+  const known = textsAt.get(key2);
+  if (known) return known;
+  const text2 = tryGit(root, ["show", `${commit}:${path}`]);
+  if (!/^[0-9a-f]{40,}$/.test(commit)) return text2;
+  textsAt.set(key2, text2);
+  if (textsAt.size > MAX_TEXTS_AT) textsAt.delete(textsAt.keys().next().value);
+  void text2.then((found) => (found === null || found.length > MAX_TEXT_KEPT) && textsAt.delete(key2));
+  return text2;
 }
 var filtered = /* @__PURE__ */ new Map();
 async function checkedOutAt(root, commit, path) {
@@ -1165,7 +1176,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+ab669e04fd" : "dev";
+var BUILD = true ? "1.5.0+40c83eca18" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1871,6 +1882,7 @@ ${text2}
 var MAX_FILES = 8e3;
 var MAX_SOURCE_BYTES = 512 * 1024;
 var MAX_BASE_VERSIONS = 400;
+var MAX_CHECKED = 128;
 var SLICE_MS = 25;
 var MAX_RELATED_SYMBOLS = 30;
 var MAX_PLAN_NAMES = 60;
@@ -2111,7 +2123,7 @@ var LocalGraph = class _LocalGraph {
       info = this.extract(path, text2, check);
     } catch {
     }
-    if (this.checked.size >= 32) this.checked.delete(this.checked.keys().next().value);
+    if (this.checked.size >= MAX_CHECKED) this.checked.delete(this.checked.keys().next().value);
     this.checked.set(key2, info);
     return info;
   }
@@ -6384,13 +6396,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const pending = /* @__PURE__ */ new Map();
     let asked2 = 0;
     let next;
-    const mergeWith = togetherOnce(deadline2, () => next);
+    const [mergeAfter, mergeNow] = [togetherOnce(deadline2, () => next), togetherOnce(deadline2)];
+    const mergeFor = (consumer, peer) => (consumer === edit?.path || edit && (!existsSync4(join9(repo.root, edit.path)) || peer.lights.some((light) => light.path === edit.path)) ? mergeAfter : mergeNow)(peer);
     const looked = /* @__PURE__ */ new Set();
     const lookFor = async (consumer, peer) => {
       const key3 = `${peer.clientId}|${consumer}`;
       if (movesFreely(consumer) || looked.has(key3)) return [];
       looked.add(key3);
-      const all = await mergeWith(peer);
+      const all = await mergeFor(consumer, peer);
       const lost = all ? await leadNowhere(graph2, all, consumer, "ours", peer) : [];
       return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [""], movedTo: all?.moved.get(source) ?? movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...at ? { at } : {}, ...pathTo(peer.clientId, clientId) ? { follows: true } : {} }));
     };
@@ -6446,7 +6459,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
                 hits = await against(imports, text2);
               }
               if (!hits.length || reply2.base === ownBase && toLf(await checkedOutAt(repo.root, reply2.base, source)) !== toLf(local)) return [];
-              const all = await crossed(peer, deadline2) ? await mergeWith(peer) : void 0;
+              const all = await crossed(peer, deadline2) ? await mergeFor(consumer, peer) : void 0;
               const placed = all && inMerge(all, consumer);
               if (placed) return against(graph2.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at);
               const both = peer.lights.find((l) => l.kind === "edit" && l.path === consumer);

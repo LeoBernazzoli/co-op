@@ -20,6 +20,8 @@ import type { Repo } from './repo.ts';
 const MAX_FILES = 8000;
 const MAX_SOURCE_BYTES = 512 * 1024;
 const MAX_BASE_VERSIONS = 400;
+/** One look at twelve files reads each as it is here, at the base and in the merge, and the next look the same ones. */
+const MAX_CHECKED = 128;
 /** How long one slice of background indexing may keep the daemon busy. */
 const SLICE_MS = 25;
 const MAX_RELATED_SYMBOLS = 30;
@@ -348,7 +350,7 @@ export class LocalGraph {
     } catch {
       // Even if parsing fails, the normal trial merge and edit policy must still run.
     }
-    if (this.checked.size >= 32) this.checked.delete(this.checked.keys().next().value as string);
+    if (this.checked.size >= MAX_CHECKED) this.checked.delete(this.checked.keys().next().value as string);
     this.checked.set(key, info);
     return info;
   }

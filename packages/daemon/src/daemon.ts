@@ -2946,14 +2946,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const pending = new Map<string, Promise<{ was: string; reply: CodeReply } | null>>();
     let asked = 0;
     let next: { path: string; text: string } | undefined;
-    const mergeWith = togetherOnce(deadline, () => next);
+    const [mergeAfter, mergeNow] = [togetherOnce(deadline, () => next), togetherOnce(deadline)];
+    // An edit of a file that is here, and that they have not touched, decides nothing about the others: those are looked for in the merge without it, which may be there already (#325).
+    const mergeFor = (consumer: string, peer: Presence) =>
+      (consumer === edit?.path || (edit && (!existsSync(join(repo.root, edit.path)) || peer.lights.some((light) => light.path === edit.path))) ? mergeAfter : mergeNow)(peer);
     const looked = new Set<string>();
     /** Once for each file and teammate: what the file imports and the merge does not have. */
     const lookFor = async (consumer: string, peer: Presence): Promise<BrokenImport[]> => {
       const key = `${peer.clientId}|${consumer}`;
       if (movesFreely(consumer) || looked.has(key)) return [];
       looked.add(key);
-      const all = await mergeWith(peer);
+      const all = await mergeFor(consumer, peer);
       const lost = all ? await leadNowhere(graph, all, consumer, 'ours', peer) : [];
       return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [''], movedTo: all?.moved.get(source) ?? movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...(at ? { at } : {}), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) }));
     };
@@ -3015,7 +3018,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               }
               // Changed here too a moment ago, which this checkout's own lights do not say yet.
               if (!hits.length || (reply.base === ownBase && toLf(await checkedOutAt(repo.root, reply.base, source)) !== toLf(local))) return [];
-              const all = (await crossed(peer, deadline)) ? await mergeWith(peer) : undefined;
+              const all = (await crossed(peer, deadline)) ? await mergeFor(consumer, peer) : undefined;
               const placed = all && inMerge(all, consumer);
               if (placed) return against(graph.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at);
               const both = peer.lights.find((l) => l.kind === 'edit' && l.path === consumer);

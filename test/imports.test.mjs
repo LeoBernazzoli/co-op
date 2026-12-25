@@ -1186,3 +1186,22 @@ test('TypeScript, Python: an import is judged where git puts the file, with what
   const last = (await bob.hook('Stop')).json?.reason ?? '';
   for (const file of told) assert.ok(last.includes(`alice's unmerged ${file} uses `), file);
 });
+
+test('what an edit does to the files that there are counts for what the others import too (#325)', async (t) => {
+  const def = (name) => `export const ${name} = 1;\n`;
+  const base = { 'src/util.ts': def('util'), 'src/size.ts': def('size'), 'src/other.ts': def('other') };
+  const { alice, bob, put, sees } = await goSetup(t, {}, base);
+  await put(alice, { 'src/use.ts': "import { util } from './util';\nimport { size } from './size';\nexport const sum = util + size;\n" });
+  const gone = { 'src/util.ts': null, 'src/size.ts': null };
+  await put(bob, gone);
+  await sees(alice, gone);
+  const lost = async (file, content) => {
+    const { additionalContext = '' } = (await alice.hook('PreToolUse', { tool: 'Write', file, session: file, toolInput: { content } })).json?.hookSpecificOutput ?? {};
+    return ['util', 'size'].filter((name) => additionalContext.includes(`src/use.ts uses src/${name}.ts, which bob's unmerged version no longer has`));
+  };
+  assert.deepEqual(await lost('src/other.ts', def('another')), ['util', 'size']);
+  assert.deepEqual(await lost('src/util/index.ts', def('util')), ['size'], 'the new file stands in for the one he deleted');
+  // Stopped first: the way out it names is in the stop.
+  assert.deepEqual(await lost('src/util.ts', def('util') + def('more')), []);
+  assert.deepEqual(await lost('src/util.ts', def('util') + def('more')), ['size'], 'changed here, the other is a conflict');
+});

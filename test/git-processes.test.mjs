@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileSteps, findGit, gitResult, headMark, isClean, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
+import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileAt, fileSteps, findGit, gitResult, headMark, isClean, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
 import { CLONE, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
@@ -70,6 +70,56 @@ test('a scan starts two git processes when nothing changed, four when something 
   await git(alice.clone, 'sparse-checkout', 'disable');
   await git(alice.clone, 'checkout', '-q', '--detach');
   assert.match((await scan()).branch, /^detached@[0-9a-f]{4,}$/);
+});
+
+test('an edit of a file that has nothing to do with one a teammate moved starts no merge, once there is one (#325)', async (t) => {
+  const world = await makeWorld({ [FILE]: START, 'src/moved.ts': START.replaceAll('return', 'return 1 +'), 'src/user.ts': START }, ['alice', 'bob']);
+  const relay = await startRelay(world.dir, 'git-token');
+  const trace = join(world.dir, 'trace');
+  const alice = developer('alice', world.clones.alice, relay, 'git-token', { GIT_TRACE2: trace, COOP_SHARE_CODE: 'true' });
+  const bob = developer('bob', world.clones.bob, relay, 'git-token', { COOP_SHARE_CODE: 'true' });
+  t.after(async () => {
+    await Promise.allSettled([alice.stop(), bob.stop()]);
+    await relay.stop();
+    world.cleanup();
+  });
+  await Promise.all([alice.hook('SessionStart'), bob.hook('SessionStart')]);
+  await waitFor(async () => (await alice.who()).graph.indexed === 3, { what: 'the code graph' });
+  // She changes the file that he moves, and one that imports it.
+  writeFileSync(join(alice.clone, 'src/moved.ts'), START.replaceAll('return', 'return 1 +').replace('one', 'first'));
+  writeFileSync(join(alice.clone, 'src/user.ts'), `import { two } from './moved';\n${START}`);
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  mkdirSync(join(bob.clone, 'src/new'));
+  renameSync(join(bob.clone, 'src/moved.ts'), join(bob.clone, 'src/new/moved.ts'));
+  await bob.hook('PostToolUse', { tool: 'Bash' });
+  await waitFor(async () => (await alice.who()).peers.some((peer) => peer.lights.length === 2), { what: 'what he moved' });
+
+  const merges = () => (existsSync(trace) ? readFileSync(trace, 'utf8').split('\n').filter((line) => / start .*fast-import/.test(line)).length : 0);
+  const edit = (to) => alice.hook('PreToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: 'return 1', new_string: `return ${to}` } });
+  assert.match((await edit(5)).stdout, /src\/user\.ts uses src\/moved\.ts, which bob's unmerged version no longer has/);
+  const before = merges();
+  assert.ok(before > 0);
+  for (const to of [6, 7]) await edit(to);
+  assert.equal(merges(), before);
+});
+
+test('a file is read once at a commit, and again at a name that moves or a commit that was not here yet (#325)', async (t) => {
+  const world = await makeWorld({ [FILE]: START }, ['alice']);
+  t.after(() => world.cleanup());
+  const { alice } = world.clones;
+  const seed = join(world.dir, 'seed');
+  const next = START.replace('return 1', 'return 5');
+  writeFileSync(join(seed, FILE), next);
+  await git(seed, '-c', 'user.name=Seed', '-c', 'user.email=seed@example.invalid', 'commit', '-qam', 'next');
+  const [first, second] = [await baseCommit(alice), (await git(seed, 'rev-parse', 'HEAD')).trim()];
+  const read = () => Promise.all([first, second, 'HEAD'].map((commit) => fileAt(alice, commit, FILE)));
+  assert.deepEqual(await read(), [START, null, START]);
+  await git(seed, 'push', '-q', 'origin', 'HEAD:main');
+  await git(alice, 'pull', '-q', '--rebase', 'origin', 'main');
+  assert.deepEqual(await read(), [START, next, next]);
+  // Without its repository git answers nothing.
+  renameSync(join(alice, '.git'), join(alice, 'away'));
+  assert.deepEqual(await read(), [START, next, null]);
 });
 
 test('one git status gives branch, HEAD and new files, in a repository without commits and in a merge with conflicts too', async (t) => {
