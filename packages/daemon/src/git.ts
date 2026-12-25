@@ -813,6 +813,19 @@ export async function fileSteps(root: string, from: string, to: string, path: st
   return commits.map((commit, i) => ({ commit, before: texts[i] as string | null, after: texts[i + 1] as string | null }));
 }
 
+/**
+ * Whether all that `newest`, a branch from `common`, did to `path` after its commit `landed` was written after `main` last changed any file of that branch.
+ * If not, it may have been handed in too, and taken out by a review: that leaves no trace in the file on main.
+ * shortcut: it goes by dates, so old lines committed again under a new one (git reset --soft) pass for new. Ask the forge if that is ever met.
+ */
+export async function writtenSince(root: string, common: string, main: string, newest: string, landed: string, path: string): Promise<boolean> {
+  const files = splitNul(await tryGit(root, ['log', '--no-renames', '--name-only', '-z', '--format=', `${common}..${newest}`]));
+  const last = await tryGit(root, ['--literal-pathspecs', 'log', '-1', '--first-parent', '--format=%ct', `${common}..${main}`, '--', ...new Set(files)]);
+  // The author's date: a rebase or an amend changes the other one. No --first-parent: what a merge of another branch brought is older than the merge.
+  const later = await tryGit(root, ['--literal-pathspecs', 'log', '--format=%at', `${landed}..${newest}`, '--', path]);
+  return !!last && later !== null && later.split('\n').filter(Boolean).every((at) => Number(at) > Number(last));
+}
+
 /** The newest commits of `base..head`, the newest first, and which of them last changed each file, and when. Names cut to 12 digits, for the board. */
 export async function branchCommits(root: string, base: string, head: string): Promise<{ commits: string[]; last: Map<string, { commit: string; at: number }> }> {
   // -c: a merge counts for the files it made different from both sides.

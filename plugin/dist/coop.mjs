@@ -783,6 +783,12 @@ async function fileSteps(root, from, to, path, most = 50, older = null) {
   if (!texts) return [];
   return commits.map((commit, i) => ({ commit, before: texts[i], after: texts[i + 1] }));
 }
+async function writtenSince(root, common, main2, newest, landed, path) {
+  const files = splitNul(await tryGit(root, ["log", "--no-renames", "--name-only", "-z", "--format=", `${common}..${newest}`]));
+  const last = await tryGit(root, ["--literal-pathspecs", "log", "-1", "--first-parent", "--format=%ct", `${common}..${main2}`, "--", ...new Set(files)]);
+  const later = await tryGit(root, ["--literal-pathspecs", "log", "--format=%at", `${landed}..${newest}`, "--", path]);
+  return !!last && later !== null && later.split("\n").filter(Boolean).every((at) => Number(at) > Number(last));
+}
 async function branchCommits(root, base, head) {
   const log = await tryGit(root, ["log", "--topo-order", "-n", String(LIMITS.maxCommits), "-c", "--no-renames", "--name-only", "--format=%x00%H %ct", `${base}..${head}`]);
   const commits = [];
@@ -1156,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+a3bd3725b4" : "dev";
+var BUILD = true ? "1.4.1+5f5e589af5" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3955,9 +3961,24 @@ function putTwice(fork, main2, result, diff2) {
     return lineCounts(block).size > 2 || result.includes(block + block);
   });
 }
-async function onNewerMain(ancestor, fork, version, flags) {
-  const result = await mergeFile(fork, ancestor, version, flags);
-  return { ...result, twice: !result.conflicts && putTwice(ancestor, fork, result.merged, await diffTexts(version, result.merged)) };
+async function onNewerMain(ancestor, fork, version, flags, landed = async () => null) {
+  const from = async (base2) => {
+    const result2 = await mergeFile(fork, base2, version, flags);
+    return { ...result2, twice: !result2.conflicts && putTwice(ancestor, fork, result2.merged, await diffTexts(version, result2.merged)) };
+  };
+  const result = ancestor === null ? { conflicts: 1, merged: "", twice: false } : await from(ancestor);
+  const base = result.conflicts || result.twice ? await landed() : null;
+  return base === null ? result : from(base);
+}
+async function landedWhole(ancestor, fork, version, own, steps) {
+  let [text2, at] = [ancestor, -1];
+  for (const { before, after } of steps) {
+    const alone2 = after === null ? null : await mergeFile(text2 ?? "", before ?? "", after).catch(() => null);
+    const next = alone2 && !alone2.conflicts ? own.findIndex((step, i) => i > at && step.after === alone2.merged) : -1;
+    if (next >= 0) [text2, at] = [own[next]?.after ?? null, next];
+  }
+  if (text2 === null || at < 0 || landedScore(ancestor, text2, fork) < 1 || landedScore(text2, version, fork) > 0) return null;
+  return landedScore(ancestor, text2, version) < LANDED ? null : own[at] ?? null;
 }
 function madeOf(fork, versions, target) {
   if (target === null) return false;
@@ -6734,6 +6755,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!common) return fail(`cannot find a common base with ${peer.user}: ${await fetchMain(repo.root)} and try again`, who3);
       const writes = [];
       const conflicts = [];
+      const theirNewest = peers.get(peer.clientId)?.commits?.[0];
+      const newest = theirNewest ? await resolveCommit(repo.root, theirNewest) : null;
       for (const [path, { reply: reply2, because }] of got) {
         const mine = readOwn(path);
         if ("error" in mine) return fail(`your ${path} is ${mine.error}`, who3);
@@ -6748,7 +6771,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const atShared = shared2 ? await adoptionFile(shared2, path) : atFork;
         if (atShared === void 0) return fail(`cannot read ${path} at ${shared2.slice(0, 10)}, a commit both branches have: nothing was taken`, who3);
         let base = before ? asFile(previous) : atShared;
-        if (shared2 && atFork !== ancestor && atFork !== null && ancestor !== null && atShared !== null) {
+        if (shared2 && atShared === ancestor) base = atFork;
+        else if (shared2 && atFork !== ancestor && atFork !== null && ancestor !== null && atShared !== null) {
           const aligned2 = await mergeFile(atFork, ancestor, atShared);
           if (!aligned2.conflicts) base = aligned2.merged;
         }
@@ -6785,13 +6809,20 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
         let onFork = reply2.text;
         if (atFork !== ancestor && atFork !== reply2.text) {
-          if (atFork === null || ancestor === null) {
+          if (atFork === null || ancestor === null && under.length) {
             conflicts.push({ path, count: 1, upstream: true });
             continue;
           }
-          const aligned2 = await onNewerMain(ancestor, atFork, reply2.text, flags);
+          let unfetched = false;
+          const aligned2 = await onNewerMain(ancestor, atFork, reply2.text, flags, async () => {
+            unfetched = !!theirNewest && !newest && landedScore(ancestor, reply2.text, atFork) > 0;
+            if (!newest) return null;
+            const most = Math.min(50, Math.max(1, Math.floor(MAX_STEPS_BYTES / (atFork.length + 1)) - 1));
+            const landed = await landedWhole(ancestor, atFork, reply2.text, await fileSteps(repo.root, common, newest, path, most), await fileSteps(repo.root, common, fork, path, most));
+            return landed && await writtenSince(repo.root, common, await mainRef(repo.root) ?? fork, newest, landed.commit, path) ? landed.after : null;
+          });
           if (aligned2.conflicts || aligned2.twice) {
-            conflicts.push({ path, count: aligned2.conflicts, upstream: true });
+            conflicts.push({ path, count: aligned2.conflicts, upstream: true, ...unfetched ? { unfetched } : {} });
             continue;
           }
           onFork = aligned2.merged;
@@ -8513,6 +8544,7 @@ async function adopt(args) {
     lines2.push(...left);
     for (const conflict of r.conflicts) lines2.push(`  ${safeName(conflict.path)}: ${conflict.count ? count(conflict.count, "conflict") : "main has part of their version already, and git puts that in twice, without a conflict"}`);
     if (r.conflicts.some((conflict) => conflict.upstream)) {
+      if (r.conflicts.some((conflict) => conflict.unfetched)) lines2.push(`If an earlier pull request of ${r.user}'s was merged, first git fetch and run this again: with all the commits of their branch here it may fit as it is. If it says the same, ask ${r.user} to push them first.`);
       lines2.push(
         r.conflicts.every((conflict) => conflict.count) ? `Their version conflicts with changes already on main. Ask ${r.user} to update their branch from main and resolve the conflict before you try again.` : `Their version does not fit what is already on main. Ask ${r.user} to update their branch from main, and to resolve the conflict or take out what git put in twice there, before you try again.`
       );

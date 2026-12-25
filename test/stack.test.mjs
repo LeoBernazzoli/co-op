@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gateEdit, hitsOn, newSessionState } from '../packages/daemon/src/policy.ts';
-import { LANDED, goNeeds, importSpecifiers, landedScore, putTwice, rustNeeds, siblingsOf, snapshotHash, typeNeeds } from '../packages/daemon/src/stack.ts';
+import { LANDED, goNeeds, importSpecifiers, landedScore, landedWhole, putTwice, rustNeeds, siblingsOf, snapshotHash, typeNeeds } from '../packages/daemon/src/stack.ts';
 import { resolveAmong } from '../packages/graph/src/resolve.ts';
 import { LIMITS, sanitizeCodeRequest, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
@@ -291,4 +291,23 @@ test('what a merge puts in twice: half of a block is here already, and the line 
   assert.equal(putTwice('main()\n', `main()\n${second}${first}`, `main()\n${second}${first}`, `@@ -1,0 +2,6 @@\n${second.replace(/^/gm, '+')}`), false);
   // The bracket that closes both is nobody's.
   assert.equal(twice(text('"open": {', '  "type": "object",', '  "required": ["id"],', '  "size": 1', '},'), text('"save": {', '  "type": "object",', '  "required": ["id"],', '  "path": "x",', '  "keep": true', '},')), false);
+});
+
+test('which of a teammate\'s commits is on main as it was: the base of what they wrote after it, or none when that cannot be told (#277)', async () => {
+  const unit = (name) => text(`function ${name}() {`, `  open${name}()`, `  close${name}()`, '}', '');
+  const file = (...names) => names.map(unit).join('');
+  const steps = (...main) => main.slice(1).map((after, i) => ({ before: main[i], after }));
+  const old = file('A', 'B', 'C', 'D');
+  const [one, two] = [file('A', 'New', 'B', 'C', 'D'), file('A', 'New', 'More', 'B', 'C', 'D')];
+  const his = file('A', 'New', 'More', 'Last', 'B', 'C', 'D');
+  const others = (version) => version.replace('closeD()', 'closeAll()');
+  const base = async (main, own, version = his) => (await landedWhole(main[0], main.at(-1), version, own.map((after) => ({ after })), steps(...main)))?.after ?? null;
+  assert.equal(await base([old, one], [one, two]), one);
+  assert.equal(await base([old, others(old), others(one), others(two)], [one, two, his]), two, 'rebased, on the main of somebody else');
+  const reviewed = one.replace('closeNew()', 'shut()');
+  assert.equal(await base([old, reviewed], [one]), null, 'changed in review');
+  assert.equal(await base([old, one, reviewed], [one]), null, 'changed on main since');
+  assert.equal(await base([old, one, file('A', 'New', 'More', 'B', 'D')], [one]), null, 'some of what came after it is there');
+  assert.equal(await base([old, one], [one], file('A', 'B', 'Last', 'C', 'D')), null, 'the version has nothing of it');
+  assert.equal(await base([null, one], [one]), one, 'a new file');
 });

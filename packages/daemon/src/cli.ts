@@ -722,6 +722,7 @@ async function adopt(args: string[]): Promise<void> {
     lines.push(...left);
     for (const conflict of r.conflicts) lines.push(`  ${safeName(conflict.path)}: ${conflict.count ? count(conflict.count, 'conflict') : 'main has part of their version already, and git puts that in twice, without a conflict'}`);
     if (r.conflicts.some((conflict) => conflict.upstream)) {
+      if (r.conflicts.some((conflict) => conflict.unfetched)) lines.push(`If an earlier pull request of ${r.user}'s was merged, first git fetch and run this again: with all the commits of their branch here it may fit as it is. If it says the same, ask ${r.user} to push them first.`);
       lines.push(
         r.conflicts.every((conflict) => conflict.count)
           ? `Their version conflicts with changes already on main. Ask ${r.user} to update their branch from main and resolve the conflict before you try again.`
