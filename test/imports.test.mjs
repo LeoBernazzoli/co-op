@@ -1025,6 +1025,10 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
   const files = {
     'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }\n',
     'packages/ui/package.json': '{ "name": "@acme/ui", "exports": { ".": "./src/index.ts" } }',
+    'packages/built/package.json': '{ "name": "@acme/built", "exports": { "./button": "./dist/button.ts" } }',
+    'packages/kit/package.json': '{ "name": "@acme/kit", "exports": { "./*": "./src/*.ts" } }',
+    'packages/plain/package.json': '{ "name": "@acme/plain", "main": "dist/index.js" }',
+    ...all(['packages/built/src/button.ts', 'packages/kit/src/button.ts', 'packages/plain/button.ts'], ts),
     ...all(['src/lib.ts', 'src/folder.ts', 'src/phone.ts', 'src/jsx.ts', 'src/data.js', 'src/both.ts', 'src/both/index.ts', 'src/hers.ts', 'packages/ui/src/index.ts'], ts),
     'src/other/lib.ts': ts,
     'src/barrel.ts': "export { kindLabel } from './lib';\n",
@@ -1111,6 +1115,13 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
     await put(bob, { [settings]: null });
     await waitFor(async () => !(await alice.who()).peers.some((p) => p.lights.some((l) => l.path === settings)));
   }
+  // What is built is made from wherever its build says; one that package.json leads to in git is gone (#333).
+  const buttons = { 'packages/built/src/button.ts': null, 'packages/built/src/forms/button.ts': ts, 'packages/kit/src/button.ts': null, 'packages/plain/button.ts': null };
+  await put(bob, buttons);
+  await sees(alice, buttons);
+  const button = (name) => again(`for ${name}`, `src/${name}.ts`, `import { kindLabel } from '@acme/${name}/button';\nexport const x = kindLabel(1);\n`);
+  for (const source of ['packages/kit/src/button.ts', 'packages/plain/button.ts']) assert.match(await button(source.split('/')[1]), new RegExp(`uses ${source}, which bob's unmerged version no longer has`));
+  assert.doesNotMatch(await button('built'), /built\.ts uses/);
   const entry = { 'packages/ui/package.json': files['packages/ui/package.json'].replace('src/index', 'lib/main'), 'packages/ui/lib/main.ts': ts, 'packages/ui/src/index.ts': null };
   await put(bob, entry);
   await sees(alice, entry);

@@ -1512,6 +1512,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **TypeScript and JavaScript**
 
 - What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`. Only when the whole file is gone does co-op tell, at the end of the turn.
+- An import by a package's name (`@acme/ui/button`) whose source was moved or deleted, when the file that `package.json` names is built and not in git. Only the build says where the sources are.
 
 **TypeScript**
 

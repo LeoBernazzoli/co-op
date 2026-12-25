@@ -1169,7 +1169,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+a29406fa31" : "dev";
+var BUILD = true ? "1.5.0+237efda7dd" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1502,7 +1502,7 @@ function besideScript(from, specifier, has, declares) {
   const [file, init] = [`${module}.py`, "__init__.py"].map((name) => posix.join(posix.dirname(from), name));
   return file !== from && declares(file, specifier.slice(cut + 1)) && !has(init) ? file : null;
 }
-function resolveAmong(from, specifier, candidates, aliases, known = candidates) {
+function resolveAmong(from, specifier, candidates, aliases, known = candidates, sure = false) {
   if (from.endsWith(".go")) return goPackage(from, specifier, aliases.modules);
   if (from.endsWith(".rs")) return rustModule(from, specifier, candidates, aliases.crates);
   if (byNamespace(from)) return null;
@@ -1521,6 +1521,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates) 
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
     const follow = (among) => {
       for (const alias of among) {
+        if (sure && alias.guess) continue;
         if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
         if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
         const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
@@ -1958,7 +1959,14 @@ function packages(root, files) {
     const targets = (value) => typeof value === "string" ? [posix2.join(posix2.dirname(file), value)] : value && typeof value === "object" ? Object.values(value).flatMap(targets) : [];
     const { exports } = config;
     const parts = exports && typeof exports === "object" && Object.keys(exports).some((key2) => key2.startsWith(".")) ? Object.entries(exports) : [[".", exports]];
-    found[name] = [...parts.map(([key2, value]) => aliasOf(posix2.join(name, key2), targets(value))), aliasOf(name, targets([config.types, config.main, "src/index", "index"])), aliasOf(`${name}/*`, targets(["*", "src/*"]))];
+    found[name] = [
+      ...parts.map(([key2, value]) => aliasOf(posix2.join(name, key2), targets(value))),
+      // Without `main` it is the index, and without `exports` any file can be imported by its path.
+      aliasOf(name, targets([config.types, config.main ?? (exports ? [] : "index")])),
+      aliasOf(`${name}/*`, targets(exports ? [] : "*")),
+      { ...aliasOf(name, targets(["src/index", "index"])), guess: true },
+      { ...aliasOf(`${name}/*`, targets(["*", "src/*"])), guess: true }
+    ];
   }
   return found;
 }
@@ -2575,7 +2583,7 @@ var LocalGraph = class _LocalGraph {
     for (const { from, names } of this.inspect(path, text2, "imports")?.modules ?? []) {
       const add = (file) => (from.startsWith(".") || !elsewhere(file, from)) && found.add(file);
       const now = this.graph.resolve(path, from, among);
-      const whole = now ? null : this.graph.resolve(was, from, before);
+      const whole = now ? null : this.graph.resolve(was, from, before, true);
       if (whole && !names.length && !isPackage(whole)) add(whole);
       for (const name of names) {
         if (this.graph.resolve(path, `${from}/${name}`, among)) continue;
