@@ -123,6 +123,7 @@ import {
   personName,
   quoted,
   safeName,
+  sameName,
   shellName,
   shellPath,
   trialCount,
@@ -2272,7 +2273,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
     const onDisk = readOwn(request.path);
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
-    if (justEmptied(request.path, onDisk)) return send({ error: `${me} is writing ${request.path}, or has just emptied it: try again in a moment` });
+    const emptied = justEmptied(request.path, onDisk);
     // What is built on needs the base of this very moment. Of a file that is not on disk git has nothing to say but whether it is in conflict (#327).
     const [ignored, unmerged, fork] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits()]);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored` });
@@ -2282,6 +2283,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (unmerged) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
     const base = fork ?? '';
     const before = base && disk.text !== null ? await fileAt(repo.root, base, request.path) : null;
+    // A new `__init__.py` is complete with nothing in it (#336).
+    if (emptied && (before !== null || basename(request.path) !== '__init__.py')) return send({ error: `${me} is writing ${request.path}, or has just emptied it: try again in a moment` });
     // As git stores it: with CRLF, as Windows checks files out, it would be written so where others have LF, and every line of it would have changed.
     // shortcut: a new file that only .gitattributes gives its line ends goes as it is on disk; ask `git check-attr text eol` if that is missed.
     const converted = disk.text !== null && lineEnds(disk.text) === 'crlf' && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ['config', 'core.autocrlf'])).stdout.trim()) : lineEnds(before) !== 'crlf');
@@ -2992,7 +2995,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       looked.add(key);
       const all = await mergeFor(consumer, peer);
       const lost = all ? await leadNowhere(graph, all, consumer, 'ours', peer) : [];
-      return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [''], movedTo: all?.moved.get(source) ?? movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...(at ? { at } : {}), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) }));
+      return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [''], movedTo: movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...(at ? { at } : {}), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) }));
     };
     for (const consumer of consumers) {
       if (!graph.isSupported(consumer) || unsafeToWrite(consumer)) continue;
@@ -3452,7 +3455,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
   const movedNote = (peer: Presence, path: string): string => {
     const place = movedTo(peer, path);
-    return place ? ` Their branch has ${safeName(place)}.` : '';
+    return place ? ` (${sameName(place)})` : '';
   };
 
   /** Why `path` cannot be taken from that teammate because it is here from another one; null when it can. */
@@ -3679,7 +3682,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (item.hash === GONE_HASH) return;
       return say(
         'deleted',
-        `coop: ${peer.user} deleted ${path}, which your branch is built on.${movedNote(peer, path)} To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} ` +
+        `coop: ${peer.user} deleted ${path}, which your branch is built on${movedNote(peer, path)}. To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} ` +
           `(your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`,
       );
     }

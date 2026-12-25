@@ -122,7 +122,8 @@ test('a file added without an overlap says nothing; one deleted or moved while a
 
 test('a note after an edit, and the end of the turn held once', async () => {
   const quiet = patchOf(update('quiet', 5, 55));
-  assert.equal((await codexHook('PreToolUse', quiet)).stdout, '');
+  // That the file moved above merges by now may be told here, or before.
+  assert.doesNotMatch((await codexHook('PreToolUse', quiet)).stdout, /quiet|deny/);
   apply(quiet);
   assert.equal((await claude.coop('msg', 'send', 'codex', 'constants are frozen tonight')).code, 0);
   await waitFor(async () => (await codex.who()).notes.some((note) => /frozen/.test(note.text)), { what: 'the note' });

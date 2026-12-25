@@ -127,7 +127,7 @@ function aliasesIn(root: string, dir: string): Aliases | null {
 
 /**
  * What an import by the name of a package of this repository (npm, pnpm, Yarn or Bun workspaces) leads to: what its `exports`,
- * `types` or `main` say, and where that is built and not in git, the sources: `src/index` or `index`, for `name/a` `a` or `src/a`.
+ * `types` or `main` say, and where that is built and not in git, the sources by a guess: `src/index` or `index`, for `name/a` `a` or `src/a`.
  */
 function packages(root: string, files: readonly string[]): NonNullable<Aliases['packages']> {
   const found: NonNullable<Aliases['packages']> = {};
@@ -144,7 +144,14 @@ function packages(root: string, files: readonly string[]): NonNullable<Aliases['
     const targets = (value: unknown): string[] => (typeof value === 'string' ? [posix.join(posix.dirname(file), value)] : value && typeof value === 'object' ? Object.values(value).flatMap(targets) : []);
     const { exports } = config;
     const parts = exports && typeof exports === 'object' && Object.keys(exports).some((key) => key.startsWith('.')) ? Object.entries(exports) : [['.', exports] as const];
-    found[name] = [...parts.map(([key, value]) => aliasOf(posix.join(name, key), targets(value))), aliasOf(name, targets([config.types, config.main, 'src/index', 'index'])), aliasOf(`${name}/*`, targets(['*', 'src/*']))];
+    found[name] = [
+      ...parts.map(([key, value]) => aliasOf(posix.join(name, key), targets(value))),
+      // Without `main` it is the index, and without `exports` any file can be imported by its path.
+      aliasOf(name, targets([config.types, config.main ?? (exports ? [] : 'index')])),
+      aliasOf(`${name}/*`, targets(exports ? [] : '*')),
+      { ...aliasOf(name, targets(['src/index', 'index'])), guess: true },
+      { ...aliasOf(`${name}/*`, targets(['*', 'src/*'])), guess: true },
+    ];
   }
   return found;
 }
@@ -862,7 +869,8 @@ export class LocalGraph {
     for (const { from, names } of this.inspect(path, text, 'imports')?.modules ?? []) {
       const add = (file: string) => (from.startsWith('.') || !elsewhere(file, from)) && found.add(file);
       const now = this.graph.resolve(path, from, among);
-      const whole = now ? null : this.graph.resolve(was, from, before);
+      // A package that is built takes its sources from where its build says: one gone from where they were guessed to be is no loss (#333).
+      const whole = now ? null : this.graph.resolve(was, from, before, true);
       // A folder without its __init__.py is a package still, as long as it has a file.
       if (whole && !names.length && !isPackage(whole)) add(whole);
       for (const name of names) {

@@ -8,8 +8,8 @@ import { posix } from 'node:path';
 /** Import aliases from tsconfig: `baseUrl` and `paths`, already relative to the repository root. */
 export interface Aliases {
   baseUrl: string | null;
-  /** `@/*` -> prefix `@/`, suffix ``, targets `src/*`. A pattern without `*` is `exact`. */
-  paths: { prefix: string; suffix: string; targets: string[]; exact?: boolean }[];
+  /** `@/*` -> prefix `@/`, suffix ``, targets `src/*`. A pattern without `*` is `exact`. `guess`: no file of the repository says so. */
+  paths: { prefix: string; suffix: string; targets: string[]; exact?: boolean; guess?: boolean }[];
   /** Per-package configs, `[folder, its aliases]`, deepest folder first: a file takes those of the nearest folder above it. */
   nested?: [string, Aliases][];
   /** The packages of this repository by the name in their package.json, each with what it leads to: after a file's own `paths` and `baseUrl`. */
@@ -142,9 +142,9 @@ export function besideScript(from: string, specifier: string, has: (path: string
 
 /**
  * The file among `candidates` that `specifier`, written in `from`, names; null when it names none of them. In Go it names
- * a folder: see `goPackage`. `known`: where Python's `__init__.py` files are looked for, when `candidates` is only a part.
+ * a folder: see `goPackage`. `known`: where Python's `__init__.py` files are looked for, when `candidates` is only a part. `sure`: no guess.
  */
-export function resolveAmong(from: string, specifier: string, candidates: ReadonlySet<string>, aliases: Aliases, known = candidates): string | null {
+export function resolveAmong(from: string, specifier: string, candidates: ReadonlySet<string>, aliases: Aliases, known = candidates, sure = false): string | null {
   if (from.endsWith('.go')) return goPackage(from, specifier, aliases.modules);
   if (from.endsWith('.rs')) return rustModule(from, specifier, candidates, aliases.crates);
   if (byNamespace(from)) return null;
@@ -165,6 +165,7 @@ export function resolveAmong(from: string, specifier: string, candidates: Readon
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
     const follow = (among: Aliases['paths']): void => {
       for (const alias of among) {
+        if (sure && alias.guess) continue;
         if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
         if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
         const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);

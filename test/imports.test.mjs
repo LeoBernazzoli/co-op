@@ -1025,6 +1025,10 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
   const files = {
     'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }\n',
     'packages/ui/package.json': '{ "name": "@acme/ui", "exports": { ".": "./src/index.ts" } }',
+    'packages/built/package.json': '{ "name": "@acme/built", "exports": { "./button": "./dist/button.ts" } }',
+    'packages/kit/package.json': '{ "name": "@acme/kit", "exports": { "./*": "./src/*.ts" } }',
+    'packages/plain/package.json': '{ "name": "@acme/plain", "main": "dist/index.js" }',
+    ...all(['packages/built/src/button.ts', 'packages/kit/src/button.ts', 'packages/plain/button.ts'], ts),
     ...all(['src/lib.ts', 'src/folder.ts', 'src/phone.ts', 'src/jsx.ts', 'src/data.js', 'src/both.ts', 'src/both/index.ts', 'src/hers.ts', 'packages/ui/src/index.ts'], ts),
     'src/other/lib.ts': ts,
     'src/barrel.ts': "export { kindLabel } from './lib';\n",
@@ -1082,7 +1086,7 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
   assert.doesNotMatch(await propose('src/carried.ts', "import { kindLabel } from './lib';\n" + files['src/carried.ts'].replace('last = 1', 'last = kindLabel(1)')), /no longer has/);
 
   const told = await propose('src/new.ts', "import { kindLabel } from './lib';\nexport const x = kindLabel(1);\n");
-  assert.match(told, /src\/new\.ts uses src\/lib\.ts, which bob's unmerged version no longer has \(it has src\/core\/lib\.ts\)\. git will merge the two branches without a conflict, and the result will not build\..*coop show src\/core\/lib\.ts --from bob --diff.*`coop adopt --all --from bob`/);
+  assert.match(told, /src\/new\.ts uses src\/lib\.ts, which bob's unmerged version no longer has \(their branch has a file of the same name, src\/core\/lib\.ts: look whether it is the same code\)\. git will merge the two branches without a conflict, and the result will not build\..*coop show src\/core\/lib\.ts --from bob --diff.*`coop adopt --all --from bob`/);
   const again = (session, file, content) => alice.hook('PreToolUse', { session, tool: 'Write', file, toolInput: { content } }).then((answer) => answer.stdout);
   const loud = {
     'src/alias.js': "import { kindLabel } from '@/lib';\n",
@@ -1110,6 +1114,13 @@ test('TypeScript, JavaScript, Python: an import of a file a teammate deleted or 
     await put(bob, { [settings]: null });
     await waitFor(async () => !(await alice.who()).peers.some((p) => p.lights.some((l) => l.path === settings)));
   }
+  // What is built is made from wherever its build says; one that package.json leads to in git is gone (#333).
+  const buttons = { 'packages/built/src/button.ts': null, 'packages/built/src/forms/button.ts': ts, 'packages/kit/src/button.ts': null, 'packages/plain/button.ts': null };
+  await put(bob, buttons);
+  await sees(alice, buttons);
+  const button = (name) => again(`for ${name}`, `src/${name}.ts`, `import { kindLabel } from '@acme/${name}/button';\nexport const x = kindLabel(1);\n`);
+  for (const source of ['packages/kit/src/button.ts', 'packages/plain/button.ts']) assert.match(await button(source.split('/')[1]), new RegExp(`uses ${source}, which bob's unmerged version no longer has`));
+  assert.doesNotMatch(await button('built'), /built\.ts uses/);
   const entry = { 'packages/ui/package.json': files['packages/ui/package.json'].replace('src/index', 'lib/main'), 'packages/ui/lib/main.ts': ts, 'packages/ui/src/index.ts': null };
   await put(bob, entry);
   await sees(alice, entry);
@@ -1165,7 +1176,7 @@ test('TypeScript, Python: an import is judged where git puts the file, with what
   for (const ext of ['ts', 'py']) {
     const { root } = languages[ext];
     const [consumer, place] = [`${root}/consumer.${ext}`, `${root}/place.${ext}`];
-    assert.match(await propose(consumer, sides.new[consumer]), new RegExp(`${consumer} uses ${root}/source.${ext}, which bob's unmerged version no longer has \\(it has ${root}/core/source.${ext}\\)`));
+    assert.match(await propose(consumer, sides.new[consumer]), new RegExp(`${consumer} uses ${root}/source.${ext}, which bob's unmerged version no longer has \\(their branch has a file of the same name, ${root}/core/source.${ext}: look`));
     assert.match(await propose(place, sides.new[place]), new RegExp(`${place} uses ${root}/lib.${ext} by a path that leads nowhere from ${root}/core/place.${ext}, where bob's unmerged version has it`));
   }
   // His rename is hers to follow; what she wrote there a moment ago is there on her side only, and no scan has seen it.

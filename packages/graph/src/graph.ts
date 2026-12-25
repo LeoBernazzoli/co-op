@@ -319,8 +319,8 @@ export class CodeGraph {
   // ---- names to nodes ------------------------------------------------------------------------
 
   /** Resolve an import even when the importing file has not been written yet. */
-  resolve(from: string, specifier: string, among: ReadonlySet<string> = this.universe): string | null {
-    return resolveAmong(from, specifier, among, this.aliases, this.universe);
+  resolve(from: string, specifier: string, among: ReadonlySet<string> = this.universe, sure = false): string | null {
+    return resolveAmong(from, specifier, among, this.aliases, this.universe, sure);
   }
 
   /** The same for an import of which the name is known too. */
