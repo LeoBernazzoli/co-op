@@ -1156,7 +1156,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+7ac356a824" : "dev";
+var BUILD = true ? "1.4.1+79e88be977" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2737,7 +2737,7 @@ import { tmpdir as tmpdir2 } from "node:os";
 import { join as join6 } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 var linesOf = (text2) => text2.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-async function changesBetween(before, after) {
+async function diffTexts(before, after) {
   mkdirSync3(tmpdir2(), { recursive: true });
   const dir = mkdtempSync2(join6(tmpdir2(), "coop-delta-"));
   try {
@@ -2745,16 +2745,19 @@ async function changesBetween(before, after) {
     writeFileSync2(join6(dir, "after"), after, { mode: 384 });
     const diff2 = await gitResult(dir, ["-c", "core.autocrlf=false", "diff", "--no-index", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--", "before", "after"]);
     if (diff2.code !== 0 && diff2.code !== 1) throw new Error(`git diff failed (${diff2.code})`);
-    const lines = linesOf(after);
-    return [...diff2.stdout.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(([, at, removed = "1", from, added = "1"]) => [
-      // Of nothing removed, git names the line before.
-      Number(at) - (removed === "0" ? 0 : 1),
-      Number(removed),
-      added === "0" ? "" : lines.slice(Number(from) - 1, Number(from) - 1 + Number(added)).join("")
-    ]);
+    return diff2.stdout;
   } finally {
     rmSync3(dir, { recursive: true, force: true });
   }
+}
+async function changesBetween(before, after) {
+  const lines = linesOf(after);
+  return [...(await diffTexts(before, after)).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(([, at, removed = "1", from, added = "1"]) => [
+    // Of nothing removed, git names the line before.
+    Number(at) - (removed === "0" ? 0 : 1),
+    Number(removed),
+    added === "0" ? "" : lines.slice(Number(from) - 1, Number(from) - 1 + Number(added)).join("")
+  ]);
 }
 async function pack(base, versions) {
   const changes = await Promise.all(versions.map((version, i) => changesBetween(versions[i - 1] ?? base, version)));
@@ -3951,6 +3954,10 @@ function putTwice(fork, main2, result, diff2) {
     if ([...hunk.matchAll(/^-\s*(\S.+)/gm)].some(([, line = ""]) => block.includes(line.trim()))) return false;
     return lineCounts(block).size > 2 || result.includes(block + block);
   });
+}
+async function onNewerMain(ancestor, fork, version, flags) {
+  const result = await mergeFile(fork, ancestor, version, flags);
+  return { ...result, twice: !result.conflicts && putTwice(ancestor, fork, result.merged, await diffTexts(version, result.merged)) };
 }
 function madeOf(fork, versions, target) {
   if (target === null) return false;
@@ -6734,8 +6741,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (atFork !== ancestor && atFork !== null && ancestor !== null) {
           for (const [i, version2] of under.entries()) {
             if (version2 === GONE || version2 === atFork) continue;
-            const aligned2 = await mergeFile(atFork, ancestor, version2, flags);
-            if (aligned2.conflicts) {
+            const aligned2 = await onNewerMain(ancestor, atFork, version2, flags);
+            if (aligned2.conflicts || aligned2.twice) {
               conflicts.push({ path, count: aligned2.conflicts, upstream: true });
               break;
             }
@@ -6762,8 +6769,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
             conflicts.push({ path, count: 1, upstream: true });
             continue;
           }
-          const aligned2 = await mergeFile(atFork, ancestor, reply2.text, flags);
-          if (aligned2.conflicts) {
+          const aligned2 = await onNewerMain(ancestor, atFork, reply2.text, flags);
+          if (aligned2.conflicts || aligned2.twice) {
             conflicts.push({ path, count: aligned2.conflicts, upstream: true });
             continue;
           }
@@ -6785,7 +6792,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       }
       if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who3, skipped });
       if (conflicts.length > 0) {
-        return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(", ")} does not merge with ${peer.user}'s`, { ...who3, conflicts, skipped });
+        return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(", ")} does not merge cleanly with ${peer.user}'s`, { ...who3, conflicts, skipped });
       }
       const mark = await headMark(repo.root);
       if (await branchNow(repo.root) !== branch) return fail(`${branch} is not checked out any more: nothing was taken`, who3);
@@ -8478,9 +8485,11 @@ async function adopt(args) {
   if (!r.ok) {
     const lines2 = [`${r.error ?? "no answer"}${/code sharing/.test(r.error ?? "") ? `. ${HOW_TO_SHARE}` : ""}`];
     lines2.push(...left);
-    for (const conflict of r.conflicts) lines2.push(`  ${safeName(conflict.path)}: ${count(conflict.count, "conflict")}`);
+    for (const conflict of r.conflicts) lines2.push(`  ${safeName(conflict.path)}: ${conflict.count ? count(conflict.count, "conflict") : "main has part of their version already, and git puts that in twice, without a conflict"}`);
     if (r.conflicts.some((conflict) => conflict.upstream)) {
-      lines2.push(`Their version conflicts with changes already on main. Ask ${r.user} to update their branch from main and resolve the conflict before you try again.`);
+      lines2.push(
+        r.conflicts.every((conflict) => conflict.count) ? `Their version conflicts with changes already on main. Ask ${r.user} to update their branch from main and resolve the conflict before you try again.` : `Their version does not fit what is already on main. Ask ${r.user} to update their branch from main, and to resolve the conflict or take out what git put in twice there, before you try again.`
+      );
     } else if (r.conflicts.length) {
       lines2.push(
         `Both sides of each: coop merge-check ${shellPath(r.conflicts[0]?.path ?? "")}. Make your version merge first (move your change off their lines, or undo it and make it again once you have theirs), then run this again.` + (r.conflicts.some((conflict) => !rest.includes(conflict.path)) ? " To take only the files you name, without what they import: --no-deps." : "")
