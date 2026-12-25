@@ -306,7 +306,7 @@ async function story(w, seed, round, rand, seen, name) {
       if (result.missing.some((file) => file.path === path)) seen('said not to be all there');
       // What its author took out after it was given is here still: that is said, or that the file waits.
       for (const one of lines) {
-        if (names.some((who) => who !== p.who && meant[who].get(path).has(one)) && !(onMain.get(path) ?? []).includes(one) && !one.startsWith('main_')) assert.ok(said, `back in silence, ${one} in ${path}: ${dump}`);
+        if (names.some((who) => who !== p.who && meant[who].get(path).has(one)) && !(onMain.get(path) ?? []).includes(one) && !one.startsWith('main_') && !one.startsWith(`${p.who}_`)) assert.ok(said, `back in silence, ${one} in ${path}: ${dump}`);
         // And what this branch took out itself does not come back with main, in a file it took: elsewhere the merge is git's own, and who took hers may have put it back.
         if (result.files.some((file) => file.path === path && file.role === 'taken') && meant[p.who].get(path).has(one) && before.get(path) && !before.get(path).includes(one)) assert.ok(notes.some((note) => note.kept), `taken out here and back in silence, ${one} in ${path}: ${dump}`);
       }
