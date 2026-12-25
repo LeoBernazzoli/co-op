@@ -1165,7 +1165,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+fe94b0be6c" : "dev";
+var BUILD = true ? "1.5.0+8936a2972b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1561,9 +1561,33 @@ var MARKER = 15;
 var OURS = `${"<".repeat(MARKER)} `;
 var SPLIT = "=".repeat(MARKER);
 var THEIRS = `${">".repeat(MARKER)} `;
-var LOOKAHEAD = 80;
+var onceIn = (lines) => {
+  const [first, twice] = [/* @__PURE__ */ new Map(), /* @__PURE__ */ new Set()];
+  for (const [at, line] of lines.entries()) first.has(line) ? twice.add(line) : first.set(line, at);
+  for (const line of twice) first.delete(line);
+  return first;
+};
+function inOrder(places2) {
+  const before = [];
+  const ends = [];
+  for (const [i, place] of places2.entries()) {
+    let [low, high] = [0, ends.length];
+    while (low < high) {
+      const middle = low + high >> 1;
+      if (places2[ends[middle]] < place) low = middle + 1;
+      else high = middle;
+    }
+    before[i] = ends[low - 1];
+    ends[low] = i;
+  }
+  const kept = /* @__PURE__ */ new Set();
+  for (let i = ends.at(-1); i !== void 0; i = before[i]) kept.add(places2[i]);
+  return kept;
+}
 function parseMerged(merged, mine) {
-  const own = mine.split("\n");
+  const [own, lines] = [mine.split("\n"), merged.split("\n")];
+  const [here, there] = [onceIn(own), onceIn(lines)];
+  const unmoved = inOrder([...there.keys()].flatMap((line) => here.get(line) ?? []));
   const conflicts = [];
   let side = "none";
   let current = { lines: null, ours: [], theirs: [] };
@@ -1578,7 +1602,7 @@ function parseMerged(merged, mine) {
     }
     return null;
   };
-  for (const line of merged.split("\n")) {
+  for (const line of lines) {
     if (side === "none" && line.startsWith(OURS)) {
       side = "ours";
       current = { lines: null, ours: [], theirs: [] };
@@ -1591,8 +1615,8 @@ function parseMerged(merged, mine) {
     else if (side === "theirs") current.theirs.push(line);
     else if (own[cursor] === line) cursor++;
     else {
-      const ahead = own.slice(cursor, cursor + LOOKAHEAD).indexOf(line);
-      if (ahead >= 0) cursor += ahead + 1;
+      const at = there.has(line) ? here.get(line) : void 0;
+      if (at !== void 0 && at >= cursor && unmoved.has(at)) cursor = at + 1;
     }
   }
   return conflicts;
