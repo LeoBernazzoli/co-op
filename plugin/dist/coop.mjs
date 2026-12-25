@@ -1186,7 +1186,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+644593dc62" : "dev";
+var BUILD = true ? "1.5.0+1d5817249a" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2130,10 +2130,6 @@ var LocalGraph = class _LocalGraph {
   }
   get code() {
     return this.graph;
-  }
-  /** Whether git listed the file at the last look: not one that was made since. */
-  knows(path) {
-    return this.known.includes(path);
   }
   isSupported(path) {
     return this.supported(path);
@@ -6435,15 +6431,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     let asked2 = 0;
     let next;
     const [mergeAfter, mergeNow] = [togetherOnce(deadline2, () => next), togetherOnce(deadline2)];
-    const gives = (peer) => edit !== void 0 && (!existsSync4(join9(repo.root, edit.path)) || !graph2.knows(edit.path) || basename2(edit.path) === "__init__.py" || peer.lights.some((light) => light.path === edit.path));
-    const mergeFor = (consumer, peer) => (consumer === edit?.path || gives(peer) ? mergeAfter : mergeNow)(peer);
+    const mergeFor = (consumer, peer) => (consumer === edit?.path || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
     const looked = /* @__PURE__ */ new Set();
     const lookFor = async (consumer, peer) => {
       const key3 = `${peer.clientId}|${consumer}`;
       if (movesFreely(consumer) || looked.has(key3)) return [];
       looked.add(key3);
       const all = await mergeFor(consumer, peer);
-      const lost = all ? await leadNowhere(graph2, all, consumer, "ours", peer) : [];
+      const lost = all ? await leadNowhere(graph2, all, consumer, "ours", peer, next?.path) : [];
       return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [""], movedTo: movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...at ? { at } : {}, ...pathTo(peer.clientId, clientId) ? { follows: true } : {} }));
     };
     for (const consumer of consumers) {
@@ -6514,8 +6509,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return (await Promise.all(checks)).flat();
   };
-  const leadNowhere = async (graph2, all, consumer, whose2, peer) => {
-    const changed = [...peer.lights, ...own.lights].map((light) => light.path);
+  const leadNowhere = async (graph2, all, consumer, whose2, peer, edited) => {
+    const changed = [...peer.lights, ...own.lights].map((light) => light.path).concat(edited ?? []);
     if (!graph2.nowhere(all, consumer, whose2, changed, null).length) return [];
     const base = ownBase && await fileAt(repo.root, ownBase, consumer);
     return graph2.nowhere(all, consumer, whose2, changed, base).filter(({ source }) => sharedSnapshot(source, peer) === void 0);

@@ -2971,10 +2971,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     let asked = 0;
     let next: { path: string; text: string } | undefined;
     const [mergeAfter, mergeNow] = [togetherOnce(deadline, () => next), togetherOnce(deadline)];
-    // Any other edit decides nothing about what the rest imports: that is looked for in the merge without it, which may be there already (#325).
-    const gives = (peer: Presence): boolean =>
-      edit !== undefined && (!existsSync(join(repo.root, edit.path)) || !graph.knows(edit.path) || basename(edit.path) === '__init__.py' || peer.lights.some((light) => light.path === edit.path));
-    const mergeFor = (consumer: string, peer: Presence) => (consumer === edit?.path || gives(peer) ? mergeAfter : mergeNow)(peer);
+    // An edit of a file that they have not touched decides nothing about what git makes of the others: those are looked for in the merge without it, which may be there already (#325).
+    const mergeFor = (consumer: string, peer: Presence) =>
+      (consumer === edit?.path || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
     const looked = new Set<string>();
     /** Once for each file and teammate: what the file imports and the merge does not have. */
     const lookFor = async (consumer: string, peer: Presence): Promise<BrokenImport[]> => {
@@ -2982,7 +2981,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (movesFreely(consumer) || looked.has(key)) return [];
       looked.add(key);
       const all = await mergeFor(consumer, peer);
-      const lost = all ? await leadNowhere(graph, all, consumer, 'ours', peer) : [];
+      const lost = all ? await leadNowhere(graph, all, consumer, 'ours', peer, next?.path) : [];
       return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [''], movedTo: movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...(at ? { at } : {}), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) }));
     };
     for (const consumer of consumers) {
@@ -3061,9 +3060,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return (await Promise.all(checks)).flat();
   };
 
-  /** `LocalGraph.nowhere`, but for the files that either branch is built on: `coop restack` looks for those by their name. */
-  const leadNowhere = async (graph: LocalGraph, all: Together, consumer: string, whose: 'ours' | 'theirs', peer: Presence): Promise<{ source: string; at?: string }[]> => {
-    const changed = [...peer.lights, ...own.lights].map((light) => light.path);
+  /** `LocalGraph.nowhere`, but for the files that either branch is built on: `coop restack` looks for those by their name. `edited`: a file about to change, which can give what is looked for. */
+  const leadNowhere = async (graph: LocalGraph, all: Together, consumer: string, whose: 'ours' | 'theirs', peer: Presence, edited?: string): Promise<{ source: string; at?: string }[]> => {
+    const changed = [...peer.lights, ...own.lights].map((light) => light.path).concat(edited ?? []);
     if (!graph.nowhere(all, consumer, whose, changed, null).length) return [];
     const base = ownBase && (await fileAt(repo.root, ownBase, consumer));
     return graph.nowhere(all, consumer, whose, changed, base).filter(({ source }) => sharedSnapshot(source, peer) === undefined);

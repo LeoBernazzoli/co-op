@@ -342,11 +342,6 @@ export class LocalGraph {
     return this.graph;
   }
 
-  /** Whether git listed the file at the last look: not one that was made since. */
-  knows(path: string): boolean {
-    return this.known.includes(path);
-  }
-
   isSupported(path: string): boolean {
     return this.supported(path);
   }
