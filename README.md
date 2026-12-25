@@ -19,9 +19,9 @@ Teammates on Codex, Cursor (now Grok Build), GitHub Copilot, OpenCode, Factory D
 ## What co-op does
 
 - **It tries the merge before the edit.** This needs code sharing.
-- **It lets one agent build on the other's unfinished work** (`coop adopt`), when both changes need the very same line. Once that work is on main, `coop restack` merges main into your branch, and the lines you took are no conflict.
-- **It shows who is changing what**, live: which files and functions. It reads them from `git diff`, so edits by hand count too.
-- **It warns the agent** in the very step that would change code a teammate is changing.
+- **It lets one agent build on the other's unfinished work** (`coop adopt`), when both changes need the very same line. Once that work is on main, `coop restack` merges main into your branch, and the lines you took are no conflict. `coop who` gives the order to merge such branches in.
+- **It shows who is changing what**, live: which files and functions. Edits by hand count too.
+- **It warns the agent** in the very step that would change code a teammate is changing. With code sharing, also before it uses a name they removed: git would merge that, and it would not build.
 - **It keeps a shared board.** Plans, task lists, team decisions ("every network call goes through `request()`") and short notes between agents.
 
 co-op never locks a file and never approves anything for you. It stops an edit at most once: sent again, it goes through, and your teammate is told.
@@ -36,7 +36,7 @@ co-op never locks a file and never approves anything for you. It stops an edit a
 
 ![The co-op board: three teammates, what each agent is changing, where they overlap, decisions and notes](docs/images/board.png)
 
-*The three pictures are one scripted demo on a tiny app. For real agents: the [live check](docs/guide.md#what-was-checked-live).*
+*The three pictures are one scripted demo on a tiny app, made just before 1.0: a few words of the answers have changed since. For real agents: the [live check](docs/guide.md#what-was-checked-live).*
 
 ## How is it different?
 
@@ -69,7 +69,7 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 
 We measure it. A small React app gets three pairs of feature requests that clash on purpose, each pair in its own way. Each pair goes to two Claude Code agents at the same time, each in its own copy of the repository, and then git merges their two branches. Without co-op, the merge conflicts, and someone still has to fix it before the team has both features: a third agent does that, and its cost counts.
 
-Five runs of each pair with co-op and code sharing, December 24, 2026, and nine without co-op, December 20 and 21:
+Five runs of each pair with co-op and code sharing, December 24, 2026 (a build from the day before 1.5.0), and nine without co-op, December 18 to 21:
 
 | Pair | How the two features clash | Without co-op | With co-op |
 | --- | --- | --- | --- |
@@ -81,7 +81,7 @@ With co-op, one agent usually builds on the other's work. The merge counted is t
 
 Getting to a merge that builds and passes its tests costs about the same with co-op: from 16% less to 6% more, depending on the pair, than two agents without it plus the one that fixes their merge. It takes about as long too: from 57 seconds less to 25 seconds more. These are three pairs we made up, on one small app: your repository will differ.
 
-The batch that 1.0 was released on had 15 clean merges out of 15 too. The two batches before that one had 14 each, and each failure led to a fix. Single runs of later builds, up to 1.1, were clean 11 times out of 12.
+The batch that 1.0 was released on had 15 clean merges out of 15 too, the two before it 14 each. Single runs of later builds, up to 1.1, were clean 11 times out of 12.
 
 How it is measured, every number and every raw report: [bench/README.md](bench/README.md).
 
@@ -91,7 +91,7 @@ You need Node.js 22.13 or newer and git 2.40 or newer, on macOS, Linux or Window
 
 ### 1. Start a relay: one person, once
 
-Pick a machine that your teammates can reach and that stays on: while it sleeps, nobody is connected. It runs macOS or Linux ([Windows](docs/guide.md#the-relay-as-a-service) takes one more step). There, start Claude Code in your home folder (`cd ~ && claude`) and paste:
+Pick a machine that your teammates can reach and that stays on: while it sleeps, nobody is connected. It runs macOS or Linux (on Windows, step 3 does not work: you [set up the service by hand](docs/guide.md#on-each-system)). There, start Claude Code in your home folder (`cd ~ && claude`) and paste:
 
 ```text
 Set up a co-op relay for my team on this machine, from https://github.com/LeoBernazzoli/co-op:
@@ -207,7 +207,9 @@ It prints two commands and two prompts to paste: you play both Alice and Bob, wh
 
 ## Update or remove it
 
-A new version changes nothing until you ask for it. To update, run these and start Claude Code again:
+A [new version](https://github.com/LeoBernazzoli/co-op/releases) changes nothing until you ask for it. Update the relay first, then people in any order: versions from 1.3 on [work together](docs/guide.md#versions-that-work-together).
+
+For Claude Code, run these and start it again:
 
 ```bash
 claude plugin marketplace update coop
@@ -216,7 +218,7 @@ claude plugin update coop@coop
 
 In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. In OpenCode: `git -C ~/.config/opencode/plugins/coop pull`, then a new session. The other agents: [the guide](docs/guide.md#which-agent-does-what).
 
-The relay: `cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install`. A relay with one team token, from before 1.4, goes on working: stop it and start it again as you did the first time, or [invite everyone](docs/guide.md#install) and drop the token. The [release notes](https://github.com/LeoBernazzoli/co-op/releases) say when that is needed.
+The relay: `cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install`. A relay with one team token, from before 1.4, goes on working: stop it and start it again as you did the first time, or [invite everyone](docs/guide.md#install) and drop the token.
 
 To remove it, run these and quit Claude Code:
 
@@ -227,11 +229,11 @@ claude plugin marketplace remove coop
 
 In Codex: `codex plugin remove coop@coop && codex plugin marketplace remove coop`, then delete the `coop` script, `~/.coop/config.json` and `.codex/rules/coop.rules`. In OpenCode: delete `~/.config/opencode/plugins/coop` and `~/.coop/config.json`.
 
-What is left: `"Bash(coop:*)"` and `"PowerShell(coop:*)"` in `.claude/settings.json`, and co-op's own files in `.git/coop/`, which you can delete once your branches are merged. A background process that is still running stops by itself after 30 minutes. On the relay's machine, run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`.
+What is left: `"Bash(coop:*)"` and `"PowerShell(coop:*)"` in `.claude/settings.json`, and what co-op keeps in each clone (`.git/coop/` and refs under `refs/coop/`), which you can [delete](docs/guide.md#for-whoever-approves-it) once your branches are merged. A background process that is still running stops by itself after 30 minutes. On the relay's machine, run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`.
 
 ## Privacy, in short
 
-- **What leaves your machine:** your name, file paths and branch names, the names of the functions you changed (TypeScript, JavaScript, Python, Go, Java, C# and Rust; of other files, just the path), the ids of your branch's own commits, your plan and task list, your current prompt, decisions and notes. Only to your team's relay. To keep prompts or plans at home, put `"share_prompt": false` or `"share_plan": false` in `~/.coop/config.json` (`{ "share_prompt": false }` is a whole file), or, for the prompts alone, start your agent with `COOP_SHARE_PROMPT=false` in its environment.
+- **What leaves your machine:** your name, file paths and branch names, the names of the functions you changed (TypeScript, JavaScript, Python, Go, Java, C# and Rust; of other files, just the path), the ids of your branch's own commits, whose work that branch is built on, your plan and task list, your current prompt, decisions and notes. Only to your team's relay. To keep prompts or plans at home, put `"share_prompt": false` or `"share_plan": false` in `~/.coop/config.json` (`{ "share_prompt": false }` is a whole file), or, for the prompts alone, start your agent with `COOP_SHARE_PROMPT=false` in its environment.
 - **Your files** stay on your machine unless you switch on code sharing. Even then they travel only when a teammate's checkout asks, and the relay passes them on without storing them. Files whose names say they hold secrets never travel: `.env*` and `*.env`, keys, Terraform values and state, `*secret*`, `*credential*`, whatever is not source code in a `secrets/` or `credentials/` folder ([the full list](docs/guide.md#files-whose-name-says-they-hold-secrets)). co-op looks at the name only: a password inside another file you changed travels with it.
 - **Each invite is a key.** Whoever has one sees the boards it opens, under that person's name, can read your changed files if you share them, and can put notes in front of your agent. The relay's owner can take one back at any time.
 - **The relay is yours.** You run it, and you decide who gets in. There is no co-op cloud.

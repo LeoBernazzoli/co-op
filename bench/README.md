@@ -226,7 +226,7 @@ Five runs in each of `toolbar`, `field-rename` and `module-split`, on a build of
 | `field-rename` | 5 of 5 | **5 of 5** | $1.69 | $2.02 | 164 s | 221 s | `2026-12-24T16-29-18Z` |
 | `module-split` | 0 of 5 | **5 of 5** | $2.27 | $2.15 | 304 s | 279 s | `2026-12-24T16-44-19Z` |
 
-The runs without co-op are those of December 20 and 21, in the table of 1.0 below: same model, same version of Claude Code, same machine, not the same day. In every run one session built its branch on the other's. A review of that build found defects that these runs did not meet (#263, #264).
+The runs without co-op are those of December 18 to 21, as in the table of 1.0 below: same model, same version of Claude Code, same machine, not the same day. In every run one session built its branch on the other's. A review of that build found defects that these runs did not meet (#263, #264).
 
 ### The batch 1.0 was released on, 2026-12-21
 
