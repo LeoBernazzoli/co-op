@@ -654,7 +654,8 @@ export async function landedAlone(fork: string | null, versions: readonly string
   for (const version of versions) {
     const brought = await Promise.all(
       steps.map(async ({ before, after }) => {
-        if (landedScore(before, version, after) === 0 || !madeOf(fork, [version, before ?? ''], after)) return false;
+        // More of it is there than before: a commit that only takes a line of somebody else out brings nothing.
+        if (landedScore(fork, version, after) <= landedScore(fork, version, before) || !madeOf(fork, [version, before ?? ''], after)) return false;
         // Lines are counted wherever they are: of a moved block, or of an equal line elsewhere, only git's merge tells that it is not there.
         const merges = await Promise.all([before, after].map((text) => mergeFile(text ?? '', fork ?? '', version).catch(() => null)));
         return merges.some((merge) => merge?.merged === after);

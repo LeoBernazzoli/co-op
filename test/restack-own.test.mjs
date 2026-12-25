@@ -173,6 +173,7 @@ test('which version of a branch is on main by itself', async () => {
   assert.equal(await at(HERS(three)), null, 'a teammate built on it');
   assert.equal(await at(all(HERS, swap('b3()', 'm3()'))(three)), null, 'and took something out');
   assert.equal(await at(one, HERS(three), HERS(one)), null, 'and somebody took it out after that');
+  assert.equal(await at(other(HERS(one)), HERS(one)), null, 'a teammate built on it and took the rest out; then a line of somebody else goes');
   assert.equal(await landedAlone(null, [two, one], two, [{ before: null, after: one }, { before: one, after: other(one) }]), one, 'a new file');
   const moved = LATER.moves(one);
   assert.equal(await landedAlone(MAIN, [moved, one], moved, steps(one, other(one))), one, 'a line moved since');

@@ -1156,7 +1156,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+7b08815e0a" : "dev";
+var BUILD = true ? "1.4.1+a3bd3725b4" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3972,7 +3972,7 @@ async function landedAlone(fork, versions, given, steps) {
   for (const version of versions) {
     const brought = await Promise.all(
       steps.map(async ({ before, after }) => {
-        if (landedScore(before, version, after) === 0 || !madeOf(fork, [version, before ?? ""], after)) return false;
+        if (landedScore(fork, version, after) <= landedScore(fork, version, before) || !madeOf(fork, [version, before ?? ""], after)) return false;
         const merges = await Promise.all([before, after].map((text2) => mergeFile(text2 ?? "", fork ?? "", version).catch(() => null)));
         return merges.some((merge) => merge?.merged === after);
       })
