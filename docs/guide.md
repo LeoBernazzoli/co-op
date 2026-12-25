@@ -55,15 +55,15 @@ Each message takes little of its context, the text its model reads: one line, or
 | --- | --- |
 | Its session starts, and teammates are online or have unmerged work | one block, once per session; nothing more until something overlaps |
 | Its plan names files others are changing or plan to change | one message as soon as the plan is written, with who and what |
-| It reads a file with someone's unmerged work | one line: "What you are reading does not include their work" |
+| It reads a file with someone's unmerged work | one line: "What you are reading may not include their work" |
 | It edits a declaration that someone online edited in the last 15 minutes | the edit is stopped once |
 | It edits code that uses, or is used by, declarations someone is changing | one line for all of those in one file, once |
-| It edits another declaration of a file someone is changing, or a file with older unmerged work or that of someone offline, or one that someone plans to change | one line, once |
+| It edits another declaration of a file someone is changing, or a file with older unmerged work or that of someone offline, or one that someone plans to change | one line, once; after a read that named them, only what a trial merge says of the edit |
 | Its file stops merging with the version of a teammate who shares code, by its change or theirs | one line: how many conflicts and in which declarations; one more when it merges again |
 | It writes or edits code that needs a name which a teammate who shares code has removed | which names, and the way out |
 | It reads or edits a file with a [decision](#decisions), or edits code one step away from it in the graph | the decision, with who recorded it and when, once per session |
 | A teammate's note arrives | the note, quoted, with who sent it |
-| It is about to end its turn, and since its last tool call one of these came up: a file of its own stopped merging with a sharing teammate's version; a note arrived; the other side went ahead with an overlapping edit | it is kept from finishing once and told; then it may finish |
+| It is about to end its turn, and since its last tool call one of these came up: a file of its own stopped merging with a sharing teammate's version; a note arrived; a teammate who shares no code went ahead with an overlapping edit | it is kept from finishing once and told; then it may finish |
 
 That is enough to start with. The rarer cases follow.
 
@@ -71,18 +71,21 @@ That is enough to start with. The rarer cases follow.
 
 The block names up to three teammates, each with the branch, up to four changed files and their task in their words. It is given as information from their side.
 
+First come those who changed a file that this branch changed too and with whom no [trial merge](#when-an-edit-is-stopped) can be made. Then come the others who share a file with it, then who is online.
+
 - **When it comes:** at the first prompt. If the session started that very moment and the board had not arrived, at the first tool call.
 - **Its own branch changes one of those files too**, and the teammate is offline or does not share code. No [trial merge](#when-an-edit-is-stopped) can be made then. The block says so, for the agent to repeat in its final answer.
+- **Work that is on `main` and in this branch by now** is not named, also while its author has not fetched yet. co-op knows it by its commits, in the last 500 of `main`. After a squash only its author's checkout can tell, so of someone offline the block says what was unmerged "when they went offline".
 
 #### When an edit is stopped
 
-The same edit sent again passes, and the other side is told. An edit moved to another declaration passes too, and nobody is told.
+The same edit sent again passes, and the other side is told: by its own trial merge when this checkout shares its code and the two do not merge, else that the file may conflict. An edit moved to another declaration passes too, and nobody is told.
 
 - **The teammate shares their code.** co-op first makes a **trial merge**: it takes the file as it would be after the edit, merges it with their version, and writes nothing. It stops the edit only if that would add a merge conflict, and shows their lines.
 - **Both rewrite the same lines**, so that no placement of the edit merges. The stop says to [build on their version](#building-on-a-teammates-unmerged-work) instead: `coop adopt --all` brings the files they changed into this checkout, merged with its own changes. It says this in full once per teammate.
 - **Others are changing the same code.** The stop names them too. Where they share code, it says whether the edit fails to merge with theirs.
 - **A plan** is stopped once, when it is presented, if its overlaps could not be told as it was written.
-- **A file stops merging later.** A session that starts after that hears of the conflict too, for as long as it stands.
+- **A file stops merging later.** A session that starts after that hears of the conflict too, for as long as it stands. While the teammate is offline nothing can be tried again, so it counts until the file changes here.
 - **That conflict is between two teammates.** The file is built on one teammate's version, and that version conflicts with another teammate's. The message says so, and tells the agent to leave those lines alone.
 
 #### When the merge is clean and does not build
@@ -1159,7 +1162,7 @@ Other files, and checkouts where the graph is [off](#settings), are handled per 
 
 - **Nodes** are top-level declarations and class members. A change outside any declaration (imports, top-level statements) is its own spot.
 - **Uses** are read from the syntax only: a use is "this name appears here". A local variable that has the name of an import still counts (not in Go).
-- **A call such as `x.save()`** cannot be tied to one class, so a method answers for its class.
+- **A call such as `x.save()`** cannot be tied to one class, so a method answers for its class. Which member makes the call is known: a teammate's change to another one of that class is not reported as using what you edit.
 - **A changed file** is compared with the commit where the branch left `main`, in its old and its new text. So a function that was renamed or removed is still named.
 
 #### Which branch counts as `main`
@@ -1273,7 +1276,7 @@ A stop is still never a lock: the same edit sent again goes through and she is t
 co-op tries the merge again after every change, on either side, made by any means. An agent is told when its file stops merging with hers and where, when it conflicts in more places, and when it merges again.
 
 - **To look for yourself**, run `coop merge-check` at any time. It shows both sides of each conflict.
-- **Many files stop merging, or merge again, at once**, for example after two formatters ran over the repository. The agent is told of a few one by one, and of the others how many there are, by teammate.
+- **Many files stop merging, or merge again, at once**, for example after two formatters ran over the repository. The agent is told of a few one by one, and of the others how many there are, by teammate, with their names when no more than three stop merging.
 
 #### The trial at the end of a turn
 
@@ -1281,7 +1284,7 @@ co-op can only speak to an agent at a tool call. An agent that has made its last
 
 - a file stopped merging: it gets the same message as above;
 - a teammate's note arrived in the meantime;
-- the other agent went ahead with an overlapping edit;
+- the agent of a teammate who shares no code went ahead with an overlapping edit;
 - its code still uses names that a teammate's version removed, and that version can be built on. The agent is held for this even if it was told of the names earlier;
 - a teammate's files use names this checkout removed, or leave out a prop or a parameter it made required. This counts when this branch is built on theirs, or when they have changed no file for a minute.
 
@@ -1291,6 +1294,7 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 
 - **It is a textual merge**, the one git does. Two changes can merge and still break each other. co-op catches only [some of these cases](#a-merge-that-is-clean-and-does-not-build). Examples are a name that one side removed or renamed, a parameter or a prop that is now required, and the same name added twice.
 - **It is between working trees**, including what is not committed yet. If her branch left `main` at a commit your clone has not fetched, your own base is used. It may then report a conflict that a fetch would dissolve.
+- **Only the branch a checkout is on counts.** Your teammate opens a pull request and starts the next branch: the first one is no longer on the board, and nobody is told of a conflict with it before it is on `main` and merged into their branch.
 - **Your branches share commits that are not on `main` yet.** Both checkouts and the relay need 1.4.1 or later. With an older one the trial starts from `main`, and may report a conflict that git does not have.
 - **With git older than 2.44** a trial cannot line up two versions exactly as `git merge` does. Where both sides moved or rewrote whole functions, it may miss a conflict.
 - **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. For a file she moved, the new path counts. A merge driver of your own is not run: the file is tried as text.
@@ -1330,6 +1334,8 @@ Your branch then contains his work, so his is merged first. After that you run `
 
 If one file does not merge with your changes, nothing is written at all. Make it merge first (`coop merge-check <file>` shows both sides), then run the command again.
 
+If a file of his conflicts with what is already on `main`, only he can solve that, by merging `main` into his branch. The command leaves that file out, takes the rest, and says so. It also names files it took that use something only his version of that one has. Your branch may not build meanwhile. The file comes when he has merged `main` and you run the command again, or with `coop restack` once his branch is on `main`. When it is a file you named, or there is nothing else to take, nothing is written.
+
 To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come.
 
 #### When your agent is told to build on a teammate
@@ -1339,7 +1345,7 @@ An agent is offered this only where it applies, and then as the thing to do. The
 - **Both rewrite the same lines.** No placement of the edit merges. The stop says so and gives the command. The agent is told to run it now, before it writes more of the file. Then it writes its edit again inside the teammate's lines. An edit of import lines only is not this case.
 - **Both add something at the same place**, such as a field at the end of the same type. The stop asks for another placement, one unchanged line away, and says nothing else.
 - **The edit adds into lines the teammate rewrote.** The stop asks for the same, and adds the command in one line in case no placement works. A second stop there says what the first case says.
-- **No placement merges, and the teammate's version cannot be taken.** The stop says that too. It asks the agent to go on with the edit if its task needs it, and to name the place in its final answer.
+- **No placement merges, and the teammate's version cannot be taken.** The stop says that too. It asks the agent to go on with the edit if its task needs it, and to name the place in its final answer. This is also so when you have not changed that file yet and the teammate's version of it conflicts with `main`.
 
 The agent whose edit is stopped is the one that builds on the other: its lines are not written yet. It is told to say in its final answer what this means for you. Your tree then holds the teammate's work, `coop diff` shows your own change alone, and the teammate's branch is merged first.
 
@@ -1379,7 +1385,7 @@ It was squashed or rebased, and bob went on without merging `main` into his bran
 - **That work is on `main` as he made it, and still whole.** It is not if a review changed it on its way.
 - **What he changed in the same file since then is newer than the last change on `main` to any file of his branch.** co-op compares the dates of the commits. If his is the older one, a review may have taken that change out, and nothing else tells.
 
-Otherwise git's merge of his whole branch decides. Where that conflicts, or would put lines in twice without a conflict, nothing is written. He has to merge `main` into his branch first. There he resolves the conflict, or takes out what git put in twice.
+Otherwise git's merge of his whole branch decides. Where that conflicts, or would put lines in twice without a conflict, `coop adopt` does not take the file. He has to merge `main` into his branch first. There he resolves the conflict, or takes out what git put in twice.
 
 #### When git undoes what you took
 
@@ -1434,7 +1440,7 @@ What is not told:
 
 #### What co-op compares
 
-co-op reads the file as it would be after the edit, and the files this checkout changed recently. For each name they use from another file, it compares two versions of that other file: the one here and the teammate's. In TypeScript, Python, Go, Java, C# and Rust, it also looks for calls without a parameter that has become required. The rest depends on the language.
+co-op reads the file as it would be after the edit, and the files this checkout changed recently. For each name they use from another file, it compares two versions of that other file: the teammate's, and the one at the commit where their branch left `main`. So what `main` itself added or removed is not taken for their change. In TypeScript, Python, Go, Java, C# and Rust, it also looks for calls without a parameter that has become required. The rest depends on the language.
 
 **TypeScript, JavaScript and Python**
 
@@ -1485,9 +1491,13 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **In any language**
 
 - A type or a result that changed under the same name. The compiler tells you that.
+- What is on `main` already. co-op compares with work that is not merged yet, so on a branch that stays open for days, merge `main` often and build.
 - A teammate's file that does not parse at that moment, or that re-exports with `export *`.
 - A declaring file that both sides changed, unless he moved or deleted it. The [trial merge](#unmerged-code-on-request) speaks only when the two changes collide. If they merge, your agent may hear nothing of a name that is gone.
+- A declaring file that a teammate changed on a newer `main` than your clone has: the version their change starts from is not here. `git fetch` brings it.
+- A declaring file where a teammate's change conflicts with the `main` your branch is on. That is theirs to resolve when they merge `main`, and it is compared from then on.
 - What is past the reading limits. They keep co-op's hooks short, the checks that your agent waits for:
+  - Of the files this checkout changed, co-op looks at the one being edited and at most 12 more: those changed last, among those that use a file a teammate changed.
   - At an edit, co-op reads teammates' versions of at most three of the files that the edited file imports.
   - At the end of a turn, it reads at most 12 changed files of teammates for each check, here and in the [next section](#a-teammate-deleted-or-moved-the-file-you-are-changing). Those you changed too, or that use what you changed, come first.
   - When bob has changed more than 100 files, or you 500, no import is told of a file that one of you deleted or moved.
@@ -1780,7 +1790,7 @@ Before you build on a teammate's branch, agree on whose is merged first. co-op o
 
 #### Which files `coop adopt` takes
 
-It takes only the files you name and the files your teammate changed that those import. `--all` takes every file they changed, their deletions included, and leaves out the ones co-op never writes. If they changed more than 40, it takes none and says so: name the files you need, up to 40 at a time. What counts as imported by a file depends on its language:
+It takes only the files you name and the files your teammate changed that those import. `--all` takes every file they changed, their deletions included, and leaves out the ones co-op never writes. If they changed more than 200, it takes none and says so: name the files you need, up to 200 at a time. What counts as imported by a file depends on its language:
 
 - **TypeScript, JavaScript and Python**: the files that its import lines name.
 - **Go**: files of its own package, and of the packages it imports, in which they changed a declaration that it names. When their checkout has no [code graph](#the-code-graph), all they changed in those packages.
@@ -1964,7 +1974,7 @@ What arrives is code nobody has reviewed, from anyone with access to the reposit
 
 - **What it does:** it writes source files that their checkout changed against `main`. It removes a file that their checkout deleted, when your copy of it has no change of yours; one you changed is left as it is. Nothing else.
 - **Your changes** stay in every file, except in a lock file that does not merge, which theirs replaces. The install that follows can run the install scripts of packages they added.
-- **You see all of it before anything is kept:** at most 40 files at a time, none of them committed or staged. `git diff` shows the changes and removals, `git status` the new files too. `git checkout -- <file>` brings a removed file back.
+- **You see all of it before anything is kept:** at most 200 files at a time, none of them committed or staged. `git diff` shows the changes and removals, `git status` the new files too. `git checkout -- <file>` brings a removed file back.
 - **What runs later:** the scripts of a `package.json`, a `Makefile`, the settings of a build or a test tool. They run at the next install, build or test, as they would on their branch. A file that your own instructions import is read with them.
 - **To switch it off:** `COOP_ADOPT=off` or the plugin option `adopt` for a checkout, `"adopt": false` in `.coop.json` for a repository.
 

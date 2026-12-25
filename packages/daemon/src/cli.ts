@@ -375,10 +375,10 @@ async function who(args: string[]): Promise<void> {
       .map((on) => `, builds on ${on.clientId === r.clientId ? 'your' : `${on.user}'s`} unmerged version of ${count(on.files.length, 'file')}`)
       .join('');
     lines.push('', `${peer.user}, branch ${peer.branch || 'unknown'}, ${peer.online ? 'online' : 'offline'}${peer.code ? ', shares code' : ''}${onTop}${task}`);
-    lines.push(...(peer.lights.length ? lightLines(peer.lights, r.now) : ['  (no unmerged changes)']));
+    lines.push(...(peer.lights.length ? lightLines(peer.lights, r.now) : ['  (no unmerged changes on this branch)']));
   }
   lines.push('', 'you');
-  lines.push(...(r.own.length ? lightLines(r.own, r.now) : ['  (no unmerged changes)']));
+  lines.push(...(r.own.length ? lightLines(r.own, r.now) : ['  (no unmerged changes on this branch)']));
   // The daemon of an earlier build does not say.
   if (r.mergeOrder?.length) lines.push('', mergeOrderLine(r.mergeOrder));
   console.log(lines.join('\n'));
@@ -717,7 +717,7 @@ async function adopt(args: string[]): Promise<void> {
   }
   const all = flags.has('--all');
   if (all ? rest.length > 0 || !flags.get('--from') : rest.length === 0) throw new Error(usage);
-  const r = await request<AdoptResult>(await daemonHere(), 'POST', '/adopt', { paths: rest, from: flags.get('--from') ?? '', deps: !flags.has('--no-deps'), all }, 90_000);
+  const r = await request<AdoptResult>(await daemonHere(), 'POST', '/adopt', { paths: rest, from: flags.get('--from') ?? '', deps: !flags.has('--no-deps'), all }, 300_000);
   if (flags.has('--json')) {
     console.log(JSON.stringify(r));
     if (!r.ok) process.exitCode = 1;
@@ -754,8 +754,9 @@ async function adopt(args: string[]): Promise<void> {
   lines.push(...left);
   if (r.lacking.length) {
     lines.push(
-      ...r.lacking.map(({ path, source, names }) => `  ${safeName(path)} uses ${nameList(names)}, which ${r.user}'s ${safeName(source)} has and the one here has not`),
-      `So the code and the tests that need them fail here until both branches are on main and you ran coop restack. Do not write them yourself, which would conflict: finish your task, and say so in your final answer.`,
+      ...r.lacking.slice(0, MAX_FILES_SHOWN).map(({ path, source, names }) => `  ${safeName(path)} uses ${nameList(names)}, which ${r.user}'s ${safeName(source)} has and the one here has not`),
+      ...(r.lacking.length > MAX_FILES_SHOWN ? [`  and ${r.lacking.length - MAX_FILES_SHOWN} more like these`] : []),
+      `So the code and the tests that need them fail here until ${r.user}'s branch is on main and you ran coop restack. Do not write them yourself, which would conflict: finish your task, and say so in your final answer.`,
     );
   }
   const orphans = r.files.filter((file) => file.state === 'orphan').map((file) => safeName(file.path));

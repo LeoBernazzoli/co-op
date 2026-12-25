@@ -112,6 +112,18 @@ test('each conflict is placed on the lines of this checkout\'s file, with both s
   assert.deepEqual(parseMerged('a\nb\n', 'a\nb\n'), []);
 });
 
+test('a conflict is placed on its lines when the other side added a function above it (#308)', async () => {
+  const f = (n, body = `  return ${n};`) => [`function f${n}() {`, ...(body ? [body] : []), '}', ''];
+  const base = text(...f(1), ...f(2), ...f(3), ...f(4));
+  const theirs = text(...f(0), ...f(1), ...f(2), ...f(3, '  return 30;'), ...f(4));
+  assert.deepEqual((await trialMerge(text(...f(1), ...f(2), ...f(3, '  return 33;'), ...f(4)), base, theirs)).conflicts, [{ lines: [10, 10], ours: ['  return 33;'], theirs: ['  return 30;'] }]);
+  // With no line of one's own left there, it is where the line was.
+  assert.deepEqual((await trialMerge(text(...f(1), ...f(2), ...f(3, ''), ...f(4)), base, theirs)).conflicts, [{ lines: [9, 9], ours: [], theirs: ['  return 30;'] }]);
+  // Nor does a function that they moved from right below to above it lead past it: to git it is part of the conflict.
+  const moved = text(...f(4), ...f(1), ...f(2), ...f(3, '  return 30;'));
+  assert.deepEqual((await trialMerge(text(...f(1), ...f(2), ...f(3, '  return 33;'), ...f(4)), base, moved)).conflicts[0].lines, [10, 14]);
+});
+
 test('with a measured forecast, an edit is stopped only when it would add a conflict', () => {
   const s = newSessionState();
   const clean = gateEdit(s, 'a.ts', hits(), NOW, ['Toolbar'], measured(0, 0, []));
@@ -160,10 +172,10 @@ test('"merges" is said only for a measured zero, and a file taken with coop adop
   // bob changed the file after it was taken and it no longer merges: said, without claiming his work is missing here.
   const moved = note({ ...measured(1, 1), builtOn: onBob }).note;
   assert.match(moved, LEFT);
-  assert.doesNotMatch(moved, /does not include their work/);
+  assert.doesNotMatch(moved, /not include their work/);
   // No trial for carol (she does not share code, and is on another declaration): her work is not in this copy, and that is still said.
   const unmeasured = note({ ...measured(0, 0, []), builtOn: onBob }, [bob(), bob({ clientId: 'client-carol', user: 'carol', code: false }, { symbols: ['Footer'] })]).note;
-  assert.match(unmeasured, /carol[\s\S]*Your copy does not include their work/);
+  assert.match(unmeasured, /carol[\s\S]*Your copy may not include their work/);
 });
 
 test('the same edit sent again goes through and they are told; a different one is tried afresh, a few times at most', () => {

@@ -203,7 +203,11 @@ test('an edit that would not merge with their version is stopped, with their lin
 
   const again = await editing(alice, 'alice-1', line('Save'), line('Save') + line('Share'));
   assert.equal(denied(again), '', 'the retry is the agent choosing to go ahead');
-  await waitFor(async () => /alice's agent was told you are changing src\/Toolbar\.tsx and is editing it anyway/.test(context(await bob.hook('PostToolUse', { session: 'bob-1', tool: 'Bash' }))), { what: 'bob to be told' });
+  // She shares her code: the trial merge tells bob, if what she writes does not merge. Nothing but a note sent after it would show that word of it came.
+  await alice.coop('msg', 'send', 'bob', 'after it');
+  let heard = '';
+  await waitFor(async () => /after it/.test((heard += context(await bob.hook('PostToolUse', { session: 'bob-1', tool: 'Bash' })))), { what: 'bob to hear of the note' });
+  assert.doesNotMatch(heard, /editing it anyway/);
 });
 
 test('rewritten so that it merges, the edit goes through unremarked, even in the declaration they are changing', async () => {

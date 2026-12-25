@@ -7,7 +7,7 @@ import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.m
 import { FLOW, NEW, NOTE, setup as three } from './three.mjs';
 
 const FILE = 'flow.ts';
-const ORIGINAL = 'prepare()\nvalidate()\nprocessData()\nfinish()\n';
+const ORIGINAL = 'prepare()\nvalidate()\nload()\nsort()\nprocessData()\nfinish()\n';
 const UPDATED = ORIGINAL.replace('prepare()', 'prepareV2()');
 const read = (dev) => readFileSync(join(dev.clone, FILE), 'utf8');
 const stack = async (dev) => JSON.parse((await dev.coop('stack', '--json')).stdout);
@@ -110,6 +110,58 @@ test('adopt leaves the whole batch untouched if main deleted a file the peer edi
   assert.doesNotMatch(result.stderr, /undo it/);
   assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
   assert.equal((await stack(alice)).builtOn, null);
+});
+
+test('adopt --all leaves out the file that conflicts with main, says what lacks it, and takes it once they merged main (#311)', async (t) => {
+  const { alice, bob, seed, publish } = await setup(t, 'alice');
+  const theirs = `${ORIGINAL.replace('prepare()', 'prepareOther()').replace('finish()', 'finishWithLog()')}export const extra = 1\n`;
+  const USES = "import { extra } from './flow'\n\nexport const twice = extra * 2\n";
+  writeFileSync(join(bob.clone, 'uses.ts'), USES);
+  writeFileSync(join(bob.clone, 'flow.test.ts'), 'flow()\n');
+  await publish(theirs);
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 3, { what: 'the new files' });
+
+  // At a stop in that very file the command would not help, and is not named.
+  const stop = (await alice.hook('PreToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: 'finish()', new_string: 'finishFast()' } })).json.hookSpecificOutput;
+  assert.equal(stop.permissionDecision, 'deny');
+  assert.doesNotMatch(stop.permissionDecisionReason, /coop adopt/);
+
+  const first = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(first.code, 0, first.stderr);
+  assert.match(first.stdout, /\n {2}not taken: flow\.ts \(does not fit main yet: bob has to merge main first, and until then the build here may fail for lack of it\)\n {2}uses\.ts uses `extra`, which bob's flow\.ts has and the one here has not\nSo the code .* fail here until bob's branch is on main and you ran coop restack\./);
+  assert.doesNotMatch(first.stdout, /also changed flow\.ts/);
+  assert.equal(read(alice), UPDATED);
+  const taken = async () => (await stack(alice)).builtOn.files.map((file) => file.path);
+  assert.deepEqual(await taken(), ['flow.test.ts', 'uses.ts']);
+  // That conflict is between bob and main: nothing for alice to solve before she ends her turn.
+  assert.equal((await alice.hook('Stop')).json, null);
+
+  await git(bob.clone, 'add', '-A');
+  await git(bob.clone, 'commit', '-qm', 'bob');
+  await git(bob.clone, 'fetch', '-q', 'origin');
+  await assert.rejects(git(bob.clone, 'merge', '-q', 'origin/main'));
+  const solved = theirs.replace('prepareOther()', 'prepareV2(other)');
+  writeFileSync(join(bob.clone, FILE), solved);
+  await git(bob.clone, 'commit', '-qam', 'merge main');
+  await waitFor(async () => (await bob.who()) && (await alice.coop('show', FILE, '--from', 'bob')).stdout.includes('prepareV2(other)'), { what: 'the merge on the board' });
+  const again = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(again.code, 0, again.stderr);
+  assert.doesNotMatch(again.stdout, /not taken/);
+  assert.equal(read(alice), solved);
+  assert.deepEqual(await taken(), ['flow.test.ts', FILE, 'uses.ts']);
+
+  await git(alice.clone, 'add', '-A');
+  await git(alice.clone, 'commit', '-qm', 'alice');
+  await git(bob.clone, 'push', '-q', 'origin', 'HEAD:feat/bob');
+  await git(seed, 'fetch', '-q', 'origin');
+  await git(seed, 'merge', '-q', '--squash', 'origin/feat/bob');
+  await git(seed, 'commit', '-qm', 'bob');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  const result = await alice.coop('restack', '--json');
+  assert.equal(JSON.parse(result.stdout).status, 'done', result.stdout);
+  assert.equal(read(alice), solved);
+  assert.equal(await git(alice.clone, 'diff', 'origin/main', 'HEAD'), '');
 });
 
 test('adopt refuses an unknown peer base before writing and succeeds after fetch', async (t) => {

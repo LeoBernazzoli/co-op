@@ -841,6 +841,11 @@ export async function branchCommits(root: string, base: string, head: string): P
   return { commits, last };
 }
 
+/** The newest commits of main up to `fork`, named as in `branchCommits`. shortcut: a teammate who has not fetched for that long still has their merged work called unmerged, raise it if that is met. */
+export async function commitsUpTo(root: string, fork: string): Promise<Set<string>> {
+  return new Set((await tryGit(root, ['rev-list', '-n', '500', fork]))?.split('\n').map((commit) => commit.slice(0, 12)));
+}
+
 export async function headCommit(root: string): Promise<string | null> {
   return (await tryGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD']))?.trim() || null;
 }

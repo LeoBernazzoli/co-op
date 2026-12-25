@@ -80,6 +80,30 @@ for (const older of ['alice', 'bob']) {
   });
 }
 
+test('more than the 40 files that 1.4.1 reads are taken from it: it is not stopped at its own lines in the one changed since (#311)', async (t) => {
+  const paths = Array.from({ length: 41 }, (_, i) => `src/f${10 + i}.ts`);
+  const last = paths.at(-1);
+  const world = await makeWorld(Object.fromEntries(paths.map((path) => [path, ORIGINAL])), ['alice', 'bob']);
+  const relay = await startRelay(world.dir, 'versions-token');
+  const [alice, bob] = [['alice', published(world.dir)], ['bob', COOP]].map(([name, plugin]) => developer(name, world.clones[name], relay, 'versions-token', { COOP_SHARE_CODE: 'true' }, plugin));
+  t.after(async () => {
+    for (const dev of [alice, bob]) await dev.stop();
+    await relay.stop();
+    world.cleanup();
+  });
+  for (const dev of [alice, bob]) await dev.hook('SessionStart');
+  for (const path of paths) writeFileSync(join(alice.clone, path), BOB);
+  await alice.hook('PostToolUse', { tool: 'Bash' });
+  await waitFor(async () => (await bob.who()).peers[0]?.lights.length === paths.length, { what: "alice's changes" });
+  const adopted = await bob.coop('adopt', '--all', '--from', 'alice');
+  assert.equal(adopted.code, 0, adopted.stderr);
+  writeFileSync(join(bob.clone, last), BOB.replace('flow()', 'flow(options)'));
+  await bob.hook('PostToolUse', { tool: 'Edit', file: last });
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.some((light) => light.path === last), { what: "bob's change on top" });
+  assert.equal((await alice.who()).peers[0].builtOn.files.length, 40);
+  assert.equal(denied(await alice.hook('PreToolUse', { tool: 'Edit', file: last, toolInput: { old_string: 'saveAll()', new_string: 'saveAll(all)' } })), '');
+});
+
 test('a command of 1.4.1 on the daemon of this build: coop restack changes nothing and says why, and so does merge-check when it did not run', async (t) => {
   const world = await makeWorld({ [FILE]: ORIGINAL }, ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'versions-token');

@@ -53,6 +53,25 @@ async function team(t, files, names = ['alice', 'bob'], share = true) {
   return { alice, bob, carol, sees };
 }
 
+/** Puts what `dev` committed on main, as a pull request does, and brings main into `into`'s branch; `resolve` writes what git could not merge. */
+async function land(dev, into, { squash = false, resolve } = {}) {
+  await git(dev.clone, 'push', '-qf', 'origin', 'HEAD');
+  const seed = join(dirname(dev.clone), 'seed');
+  await git(seed, 'pull', '-q', 'origin', 'main');
+  await git(seed, 'fetch', '-q');
+  const by = ['-c', 'user.name=S', '-c', 'user.email=s@example.invalid'];
+  await git(seed, ...by, 'merge', '-q', ...(squash ? ['--squash'] : ['--no-ff', '--no-edit']), `origin/feat/${dev.name}`);
+  if (squash) await git(seed, ...by, 'commit', '-qm', 'squashed');
+  await git(seed, 'push', '-q', 'origin', 'HEAD:main');
+  await git(into.clone, 'fetch', '-q');
+  await git(into.clone, 'merge', '-q', '--no-edit', 'origin/main').catch(() => resolve());
+}
+const prompt = (session) => ['UserPromptSubmit', { session, prompt: 'go on' }];
+const offline = async (dev, seenBy) => {
+  await dev.stop();
+  await waitFor(async () => !(await seenBy.who()).peers.find((peer) => peer.user === dev.name)?.online, { what: `${dev.name} to go offline` });
+};
+
 test('a teammate whose branch is built on this one follows its names: only they are held', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART, 'src/fmt.ts': 'export function money(n: number) {\n  return "$" + n\n}\n' });
   await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
@@ -234,7 +253,7 @@ test('three holds are the most for one prompt, not for a session', async (t) => 
 
 test('word that someone edits a file anyway ends with the change it was about, and comes again with the next one', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART }, undefined, false);
-  const anyway = /bob's agent was told you are changing src\/cart\.ts and is editing it anyway/;
+  const anyway = /bob's agent was told you are changing src\/cart\.ts and is editing it anyway\. It may conflict there at merge time;/;
   const goesOn = async (session) => {
     await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
     await sees(bob, 'src/cart.ts');
@@ -254,6 +273,102 @@ test('word that someone edits a file anyway ends with the change it was about, a
   await sees(bob, 'src/cart.ts', false);
   await goesOn('bob-2');
   await alice.heard(anyway);
+
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+  await sees(alice, 'src/cart.ts');
+  assert.match(await alice.said(...prompt('while')), anyway);
+  await git(bob.clone, 'checkout', '-q', '--', 'src/cart.ts');
+  await bob.put({});
+  await sees(alice, 'src/cart.ts', false);
+  assert.doesNotMatch(await alice.said(...prompt('undone')), anyway, 'he took his change back');
+});
+
+test('on a new branch no session is told of a conflict in a file that is as on main there; back on the old one, it is', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const conflict = /src\/cart\.ts as you have it now would not merge with bob's unmerged version/;
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+  await sees(alice, 'src/cart.ts');
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  await alice.heard(conflict);
+  await git(alice.clone, 'commit', '-qam', 'alice');
+  await git(alice.clone, 'checkout', '-q', '-b', 'feat/next', 'origin/main');
+  assert.doesNotMatch(await alice.said(...prompt('prompt')), conflict);
+  await git(alice.clone, 'checkout', '-q', 'feat/alice');
+  await alice.heard(conflict, { session: 'back' });
+  await git(alice.clone, 'reset', '-q', '--hard', 'origin/main');
+  assert.doesNotMatch(await alice.said('PostToolUse', { session: 'tool', tool: 'Bash' }), conflict);
+});
+
+test('that a conflict is gone is told to a session that heard of it, resumed too, and not to a new one', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+  await sees(alice, 'src/cart.ts');
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  await alice.heard(/would not merge with bob's unmerged version/, { session: 'first' });
+  await alice.hook('SessionEnd', { session: 'first' });
+  await git(bob.clone, 'checkout', '-q', '--', 'src/cart.ts');
+  await bob.put({});
+  await sees(alice, 'src/cart.ts', false);
+  assert.doesNotMatch(await alice.said(...prompt('new')), /That conflict is gone/);
+  await alice.hook('SessionStart', { session: 'first', extra: { source: 'resume' } });
+  assert.match(await alice.said(...prompt('first')), /That conflict is gone/);
+});
+
+test('work that is merged and here is nobody\'s unmerged work, with its author online or not; a commit both have only on their branches is', async (t) => {
+  const { alice, bob } = await team(t, { 'src/cart.ts': CART }, undefined, false);
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  await git(alice.clone, 'commit', '-qam', 'alice');
+  await alice.who();
+  await git(alice.clone, 'push', '-q', 'origin', 'HEAD');
+  await waitFor(async () => (await bob.who()).peers[0].lights[0]?.commit, { what: 'bob to see her commit' });
+  await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'merge', '-q', 'origin/feat/alice');
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7').replace('return 2', 'return 22') });
+  await offline(alice, bob);
+  assert.match(await bob.said(...prompt('shared')), /\n- alice \(branch feat\/alice\): unmerged changes in src\/cart\.ts when they went offline\n/, 'not that his own change there may conflict: he has hers');
+
+  await alice.who();
+  await waitFor(async () => (await bob.who()).peers[0].online, { what: 'alice to be back' });
+  await land(alice, bob);
+  assert.deepEqual((await bob.who()).peers[0].lights, []);
+  assert.match(await bob.said(...prompt('landed')), /\n- alice \(branch feat\/alice\): no unmerged changes on this branch\n/);
+  const about = (tool, toolInput) => ['PreToolUse', { session: 'landed', tool, file: 'src/cart.ts', toolInput }];
+  assert.equal(await bob.said(...about('Read')), '');
+  assert.equal((await bob.hook(...about('Edit', { old_string: 'sum = 7', new_string: 'sum = 8' }))).stdout, '');
+  await offline(alice, bob);
+  assert.equal(await bob.said(...prompt('offline')), '');
+});
+
+test('a conflict resolved while the teammate is offline is not told to later sessions; one that stands is', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const conflict = /src\/cart\.ts as you have it now would not merge with alice's unmerged version/;
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  await git(alice.clone, 'commit', '-qam', 'alice');
+  await sees(bob, 'src/cart.ts');
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+  await bob.heard(conflict);
+  await offline(alice, bob);
+  assert.match(await bob.said(...prompt('open')), conflict);
+  await git(bob.clone, 'commit', '-qam', 'bob');
+  const resolved = { 'src/cart.ts': CART.replace('sum = 0', 'sum = 107') };
+  await land(alice, bob, { squash: true, resolve: () => bob.put(resolved) });
+  await git(bob.clone, 'commit', '-qam', 'merge main');
+  assert.doesNotMatch(await bob.said(...prompt('resolved')), conflict);
+});
+
+test('of a class, only the member that uses what is edited is said to; one not here yet counts with its class', async (t) => {
+  const shop = "import { vat } from './vat'\nexport class Shop {\n  quote() {\n    return vat(1)\n  }\n  names() {\n    return ['a']\n  }\n}\n";
+  const { alice, bob, sees } = await team(t, { 'src/vat.ts': 'export function vat(n: number) {\n  return n * 2\n}\n', 'src/shop.ts': shop });
+  const edits = async (session) => {
+    await sees(bob, 'src/shop.ts');
+    return bob.said('PreToolUse', { session, tool: 'Edit', file: 'src/vat.ts', toolInput: { old_string: 'n * 2', new_string: 'n * 3' } });
+  };
+  await alice.put({ 'src/shop.ts': shop.replace("'a'", "'b'") });
+  assert.equal(await edits('names'), '');
+  await alice.put({ 'src/shop.ts': shop.replace('vat(1)', 'vat(3)') });
+  assert.match(await edits('quote'), /`vat`, which you are editing, is used by `Shop\.quote` in src\/shop\.ts/);
+  await alice.put({ 'src/shop.ts': shop.replace('  names()', '  total() {\n    return vat(4)\n  }\n  names()') });
+  assert.match(await edits('total'), /is used by `Shop\.total` in src\/shop\.ts/);
 });
 
 test('a stop about a deleted file says that the edit does not merge with a third version either', async (t) => {
