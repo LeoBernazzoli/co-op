@@ -15,7 +15,8 @@ type Change = [at: number, removed: number, text: string];
 /** With their line ends, so that joining them gives the text back. */
 const linesOf = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 
-async function changesBetween(before: string, after: string): Promise<Change[]> {
+/** git's diff of two texts, without context. */
+export async function diffTexts(before: string, after: string): Promise<string> {
   // The one of the session that started the daemon may have been deleted since.
   mkdirSync(tmpdir(), { recursive: true });
   const dir = mkdtempSync(join(tmpdir(), 'coop-delta-'));
@@ -25,16 +26,20 @@ async function changesBetween(before: string, after: string): Promise<Change[]> 
     // --no-index exits 1 when the files differ: that is the answer, not a failure.
     const diff = await gitResult(dir, ['-c', 'core.autocrlf=false', 'diff', '--no-index', '-U0', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '--', 'before', 'after']);
     if (diff.code !== 0 && diff.code !== 1) throw new Error(`git diff failed (${diff.code})`);
-    const lines = linesOf(after);
-    return [...diff.stdout.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(([, at, removed = '1', from, added = '1']) => [
-      // Of nothing removed, git names the line before.
-      Number(at) - (removed === '0' ? 0 : 1),
-      Number(removed),
-      added === '0' ? '' : lines.slice(Number(from) - 1, Number(from) - 1 + Number(added)).join(''),
-    ]);
+    return diff.stdout;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+async function changesBetween(before: string, after: string): Promise<Change[]> {
+  const lines = linesOf(after);
+  return [...(await diffTexts(before, after)).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(([, at, removed = '1', from, added = '1']) => [
+    // Of nothing removed, git names the line before.
+    Number(at) - (removed === '0' ? 0 : 1),
+    Number(removed),
+    added === '0' ? '' : lines.slice(Number(from) - 1, Number(from) - 1 + Number(added)).join(''),
+  ]);
 }
 
 /** Several versions of a file, each as what changed since the one before it, the first since `base`. */
