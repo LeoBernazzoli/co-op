@@ -123,6 +123,7 @@ import {
   personName,
   quoted,
   safeName,
+  sameName,
   shellName,
   shellPath,
   trialCount,
@@ -483,6 +484,8 @@ export interface AdoptResult {
   skipped: { path: string; why: string }[];
   /** Files taken that use names of a file that is here from another teammate, and has not those names. */
   lacking: { path: string; source: string; names: string[] }[];
+  /** Files taken that import a file which this branch deleted or moved. */
+  lost: { path: string; source: string }[];
   /**
    * Why nothing was taken: this checkout's version of these does not merge with theirs. `count` 0: git finds no conflict, and has lines twice.
    * `unfetched`: main has lines of theirs, and the newest commit of their branch is not in this repository to tell whether a pull request of theirs brought them.
@@ -2296,7 +2299,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
     const onDisk = readOwn(request.path);
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
-    if (justEmptied(request.path, onDisk)) return send({ error: `${me} is writing ${request.path}, or has just emptied it: try again in a moment` });
+    const emptied = justEmptied(request.path, onDisk);
     const ignored = await isIgnored(repo.root, request.path);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored` });
     // Taken out of git and still on disk: to the branch it is deleted, and what is on disk stays here.
@@ -2306,6 +2309,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // What is built on needs the base of this very moment.
     const base = (await (request.want === 'adopt' ? baseCommit(repo.root) : freshCommits())) ?? '';
     const before = base ? await fileAt(repo.root, base, request.path) : null;
+    // A new `__init__.py` is complete with nothing in it (#336).
+    if (emptied && (before !== null || basename(request.path) !== '__init__.py')) return send({ error: `${me} is writing ${request.path}, or has just emptied it: try again in a moment` });
     // As git stores it: with CRLF, as Windows checks files out, it would be written so where others have LF, and every line of it would have changed.
     // shortcut: a new file that only .gitattributes gives its line ends goes as it is on disk; ask `git check-attr text eol` if that is missed.
     const converted = disk.text !== null && lineEnds(disk.text) === 'crlf' && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ['config', 'core.autocrlf'])).stdout.trim()) : lineEnds(before) !== 'crlf');
@@ -2999,7 +3004,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       looked.add(key);
       const all = await mergeWith(peer);
       const lost = all ? await leadNowhere(graph, all, consumer, 'ours', peer) : [];
-      return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [''], movedTo: all?.moved.get(source) ?? movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...(at ? { at } : {}), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) }));
+      return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [''], movedTo: movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...(at ? { at } : {}), ...(pathTo(peer.clientId, clientId) ? { follows: true as const } : {}) }));
     };
     for (const consumer of consumers) {
       if (!graph.isSupported(consumer) || unsafeToWrite(consumer)) continue;
@@ -3459,7 +3464,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
   const movedNote = (peer: Presence, path: string): string => {
     const place = movedTo(peer, path);
-    return place ? ` Their branch has ${safeName(place)}.` : '';
+    return place ? ` (${sameName(place)})` : '';
   };
 
   /** Why `path` cannot be taken from that teammate because it is here from another one; null when it can. */
@@ -3686,7 +3691,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (item.hash === GONE_HASH) return;
       return say(
         'deleted',
-        `coop: ${peer.user} deleted ${path}, which your branch is built on.${movedNote(peer, path)} To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} ` +
+        `coop: ${peer.user} deleted ${path}, which your branch is built on${movedNote(peer, path)}. To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} ` +
           `(your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`,
       );
     }
@@ -3719,7 +3724,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * with their declarations and its own old callers does not build.
    */
   const adopt = async (wanted: string[], from: string, deps: boolean, all = false): Promise<AdoptResult> => {
-    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], conflicts: [], related: [], below: [] };
+    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], lost: [], conflicts: [], related: [], below: [] };
     const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error });
     if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)");
     if (!relay?.connected) return fail('not connected to the relay');
@@ -3995,6 +4000,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         files: writes.map(({ path, state, added, because }) => ({ path, state, added, because })),
         skipped,
         lacking: await lackingIn(peer, writes.map((write) => write.path), skipped.map((item) => item.path)),
+        lost: await lostIn(peer, writes.map((write) => write.path)).catch((error) => {
+          log(`could not check the imports of what was taken: ${String(error)}`);
+          return [];
+        }),
         conflicts: [],
         related,
         below: below.map((on) => ({ user: fromName(peers.get(on.clientId) ?? on), missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
@@ -4026,6 +4035,32 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
     }
     return lacking;
+  };
+
+  /** What the files `taken` from that teammate import of those that this branch deleted or moved (#326). Not what they deleted too: that is theirs to correct. */
+  const lostIn = async (peer: Presence, taken: string[]): Promise<AdoptResult['lost']> => {
+    const graph = code;
+    const lost: AdoptResult['lost'] = [];
+    const mine = own.lights.filter((light) => light.kind === 'edit').map((light) => light.path);
+    const gone = new Set(mine.filter((path) => {
+      const here = readOwn(path);
+      return 'text' in here && here.text === null;
+    }));
+    if (!graph || !gone.size) return lost;
+    for (const path of taken) {
+      const file = readOwn(path);
+      if ('error' in file || file.text === null || !graph.isSupported(path)) continue;
+      for (const source of graph.lost(path, file.text, gone, [...mine, ...taken])) {
+        const light = peer.lights.find((one) => one.kind === 'edit' && one.path === source);
+        if (light && (await theirVersion(peer, light)).status === 'deleted') continue;
+        // One that git ignores from now on, in the index still or not, is made by the build here.
+        if ((await gitResult(repo.root, ['check-ignore', '--no-index', '-q', '--', source])).code === 0) continue;
+        // Or a folder with an index that git ignores stands in for it.
+        if (['index.ts', 'index.tsx', 'index.js', '__init__.py'].some((name) => existsSync(join(repo.root, source.replace(/\.\w+$/, ''), name)))) continue;
+        lost.push({ path, source });
+      }
+    }
+    return lost;
   };
 
   /** Stop treating files as a teammate's: from here on they count as this branch's own changes. */

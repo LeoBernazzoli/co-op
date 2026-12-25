@@ -18,6 +18,9 @@ export const quoted = (words: string): string => `"${words.replace(/["\u201c-\u2
 /** A path or a name from another machine: as it is while it can only be read as one, else in quotes. */
 export const safeName = (name: string): string => (/[\s"`\u201c-\u201f\uff02]/.test(name) ? quoted(name) : name);
 
+/** Where the code of a file that a teammate deleted may be now, by its name alone: another feature can have one of that name (#335). */
+export const sameName = (path: string): string => `their branch has a file of the same name, ${safeName(path)}: look whether it is the same code`;
+
 /** The name of a declaration, as code. */
 const asCode = (name: string): string => `\`${name.replace(/`/g, "'")}\``;
 
@@ -390,7 +393,7 @@ export function gateEdit(
       const place = forecast(gone)?.movedTo;
       return {
         deny:
-          `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; their branch has ${safeName(place)}` : ''}. ` +
+          `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; ${sameName(place)}` : ''}. ` +
           `This edit conflicts at merge time.\n` +
           (adoptable.has(peer.clientId)
             ? buildOnRestructure(fromName(peer)) + ONLY_IF_NOT
@@ -584,7 +587,7 @@ export interface BrokenImport {
 const misfits = (hits: BrokenImport[], whose: string, where: string): string[] => {
   const files = new Map<string, Set<string>>();
   for (const { consumer, of, source, missing, movedTo, at } of hits) {
-    const what = at ? `${safeName(source)} by a path that leads nowhere from ${safeName(at)}, where ${where} version has it.` : missing.includes('') ? `${safeName(source)}, which ${where} version no longer has${movedTo ? ` (it has ${safeName(movedTo)})` : ''}.` : of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
+    const what = at ? `${safeName(source)} by a path that leads nowhere from ${safeName(at)}, where ${where} version has it.` : missing.includes('') ? `${safeName(source)}, which ${where} version no longer has${movedTo ? ` (${sameName(movedTo)})` : ''}.` : of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
     files.set(what, (files.get(what) ?? new Set()).add(safeName(consumer)));
   }
   return [...files].map(([what, those]) => `${whose}${[...those].sort().join(', ')} ${those.size === 1 ? 'uses' : 'use'} ${what}`);
@@ -1159,7 +1162,7 @@ export function noteTrial(
     return `${said}: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
   if (report.whole === 'deleted-there') {
-    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (their branch has ${safeName(movedTo)})` : ''}: that is a conflict at merge time.`;
+    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (${sameName(movedTo)})` : ''}: that is a conflict at merge time.`;
     if (after) return `coop: ${user} deleted ${path}, which you are changing. Their branch is built on yours, so yours is merged first: keep your change, it is theirs to carry over (coop msg send ${shellName(user)} "..." tells them what it is).`;
     if (adopt === 'again') return `${said} Same way out: ${adoptAll(fromName(report))}.`;
     return `${said} ${adopt === 'first' ? `${buildOnRestructure(fromName(report))} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(user)} "..."`;

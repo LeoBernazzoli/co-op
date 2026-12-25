@@ -296,6 +296,7 @@ function startGit(args, options, done, input = "") {
       }
       if (missing) return startGit(args, options, done, input);
     }
+    if (error?.killed) error.code = void 0;
     done(error, stdout, stderr);
   });
   if (process.platform === "win32") {
@@ -1172,7 +1173,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+7fdefbb9b3" : "dev";
+var BUILD = true ? "1.5.0+1d81132b71" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1505,7 +1506,7 @@ function besideScript(from, specifier, has, declares) {
   const [file, init] = [`${module}.py`, "__init__.py"].map((name) => posix.join(posix.dirname(from), name));
   return file !== from && declares(file, specifier.slice(cut + 1)) && !has(init) ? file : null;
 }
-function resolveAmong(from, specifier, candidates, aliases, known = candidates) {
+function resolveAmong(from, specifier, candidates, aliases, known = candidates, sure = false) {
   if (from.endsWith(".go")) return goPackage(from, specifier, aliases.modules);
   if (from.endsWith(".rs")) return rustModule(from, specifier, candidates, aliases.crates);
   if (byNamespace(from)) return null;
@@ -1524,6 +1525,7 @@ function resolveAmong(from, specifier, candidates, aliases, known = candidates) 
     const { paths, baseUrl } = aliases.nested?.find(([dir]) => from.startsWith(`${dir}/`))?.[1] ?? aliases;
     const follow = (among) => {
       for (const alias of among) {
+        if (sure && alias.guess) continue;
         if (alias.exact ? specifier !== alias.prefix : specifier.length < alias.prefix.length + alias.suffix.length) continue;
         if (!specifier.startsWith(alias.prefix) || !specifier.endsWith(alias.suffix)) continue;
         const star = specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
@@ -1961,7 +1963,14 @@ function packages(root, files) {
     const targets = (value) => typeof value === "string" ? [posix2.join(posix2.dirname(file), value)] : value && typeof value === "object" ? Object.values(value).flatMap(targets) : [];
     const { exports } = config;
     const parts = exports && typeof exports === "object" && Object.keys(exports).some((key2) => key2.startsWith(".")) ? Object.entries(exports) : [[".", exports]];
-    found[name] = [...parts.map(([key2, value]) => aliasOf(posix2.join(name, key2), targets(value))), aliasOf(name, targets([config.types, config.main, "src/index", "index"])), aliasOf(`${name}/*`, targets(["*", "src/*"]))];
+    found[name] = [
+      ...parts.map(([key2, value]) => aliasOf(posix2.join(name, key2), targets(value))),
+      // Without `main` it is the index, and without `exports` any file can be imported by its path.
+      aliasOf(name, targets([config.types, config.main ?? (exports ? [] : "index")])),
+      aliasOf(`${name}/*`, targets(exports ? [] : "*")),
+      { ...aliasOf(name, targets(["src/index", "index"])), guess: true },
+      { ...aliasOf(`${name}/*`, targets(["*", "src/*"])), guess: true }
+    ];
   }
   return found;
 }
@@ -2573,12 +2582,12 @@ var LocalGraph = class _LocalGraph {
     if (!gone.size && was === path) return found;
     const before = was === path ? gone : /* @__PURE__ */ new Set([...this.known, ...changed]);
     const among = changed.length ? new Set([...this.known, ...changed].filter((file) => !gone.has(file)).flatMap((file) => [file, file.replace(/\.(json|vue|svelte|pyx|(ios|android|native|web)\.\w+)$/, posix2.extname(path))])) : void 0;
-    const elsewhere = (file) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || other !== file && other.endsWith(`/${file.split("/").slice(-2).join("/")}`));
+    const elsewhere = (file, from) => changed.some((other) => /(^|\/)((package|[^/]*(config|base|paths)[^/]*|[^/]*configs?\/[^/]*)\.json|pyproject\.toml|setup\.(py|cfg)|Pipfile|requirements[^/]*\.txt)$/.test(other) || other !== file && other.endsWith(`/${file}`.slice(Math.max(0, `/${file}`.lastIndexOf(`/${from}`)))));
     const isPackage = (file) => file.endsWith("/__init__.py") && [...among ?? []].some((other) => other.startsWith(file.slice(0, -"__init__.py".length)));
     for (const { from, names } of this.inspect(path, text2, "imports")?.modules ?? []) {
-      const add = (file) => (from.startsWith(".") || !elsewhere(file)) && found.add(file);
+      const add = (file) => (from.startsWith(".") || !elsewhere(file, from)) && found.add(file);
       const now = this.graph.resolve(path, from, among);
-      const whole = now ? null : this.graph.resolve(was, from, before);
+      const whole = now ? null : this.graph.resolve(was, from, before, true);
       if (whole && !names.length && !isPackage(whole)) add(whole);
       for (const name of names) {
         if (this.graph.resolve(path, `${from}/${name}`, among)) continue;
@@ -3048,6 +3057,7 @@ function writeBatch(root, files, log) {
 // packages/daemon/src/policy.ts
 var quoted = (words) => `"${words.replace(/["\u201c-\u201f\uff02]/g, "'")}"`;
 var safeName = (name) => /[\s"`\u201c-\u201f\uff02]/.test(name) ? quoted(name) : name;
+var sameName = (path) => `their branch has a file of the same name, ${safeName(path)}: look whether it is the same code`;
 var asCode = (name) => `\`${name.replace(/`/g, "'")}\``;
 var WORD = String.raw`[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\u200d_.@+'’-]*[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f_@+'’-]`;
 var CAPITALISED = String.raw`(?:\p{Lu}\p{L}?\.|[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}\p{N}'’-]*)`;
@@ -3219,7 +3229,7 @@ Also changing this file: ${more2} more teammates.` : "");
       const { peer } = gone;
       const place = forecast(gone)?.movedTo;
       return {
-        deny: `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; their branch has ${safeName(place)}` : ""}. This edit conflicts at merge time.
+        deny: `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; ${sameName(place)}` : ""}. This edit conflicts at merge time.
 ` + (adoptable.has(peer.clientId) ? buildOnRestructure(fromName(peer)) + ONLY_IF_NOT : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.
 If this edit is still needed as it is, retry it: it will go through and they will be notified.`) + also([gone]),
         overlapWith: []
@@ -3329,7 +3339,7 @@ var seeName = (source, name, user) => `coop show ${shellPath(/^[\w$.]+$/.test(na
 var misfits = (hits, whose, where) => {
   const files = /* @__PURE__ */ new Map();
   for (const { consumer, of, source, missing, movedTo, at } of hits) {
-    const what = at ? `${safeName(source)} by a path that leads nowhere from ${safeName(at)}, where ${where} version has it.` : missing.includes("") ? `${safeName(source)}, which ${where} version no longer has${movedTo ? ` (it has ${safeName(movedTo)})` : ""}.` : of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
+    const what = at ? `${safeName(source)} by a path that leads nowhere from ${safeName(at)}, where ${where} version has it.` : missing.includes("") ? `${safeName(source)}, which ${where} version no longer has${movedTo ? ` (${sameName(movedTo)})` : ""}.` : of ? `${asCode(of)} without ${nameList(missing)}, which ${where} ${source} now requires.` : `${nameList(missing)}, which ${where} ${source} no longer has.`;
     files.set(what, (files.get(what) ?? /* @__PURE__ */ new Set()).add(safeName(consumer)));
   }
   return [...files].map(([what, those]) => `${whose}${[...those].sort().join(", ")} ${those.size === 1 ? "uses" : "use"} ${what}`);
@@ -3673,7 +3683,7 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
     return `${said}: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
   if (report.whole === "deleted-there") {
-    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (their branch has ${safeName(movedTo)})` : ""}: that is a conflict at merge time.`;
+    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (${sameName(movedTo)})` : ""}: that is a conflict at merge time.`;
     if (after) return `coop: ${user} deleted ${path}, which you are changing. Their branch is built on yours, so yours is merged first: keep your change, it is theirs to carry over (coop msg send ${shellName(user)} "..." tells them what it is).`;
     if (adopt2 === "again") return `${said} Same way out: ${adoptAll(fromName(report))}.`;
     return `${said} ${adopt2 === "first" ? `${buildOnRestructure(fromName(report))} Otherwise tell` : "Tell"} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
@@ -5939,13 +5949,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (secretFile(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
     const onDisk = readOwn(request2.path);
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
-    if (justEmptied(request2.path, onDisk)) return send({ error: `${me} is writing ${request2.path}, or has just emptied it: try again in a moment` });
+    const emptied = justEmptied(request2.path, onDisk);
     const ignored = await isIgnored(repo.root, request2.path);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored` });
     const disk = ignored ? { text: null } : onDisk;
     if (await isUnmerged(repo.root, request2.path)) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = await (request2.want === "adopt" ? baseCommit(repo.root) : freshCommits()) ?? "";
     const before = base ? await fileAt(repo.root, base, request2.path) : null;
+    if (emptied && (before !== null || basename2(request2.path) !== "__init__.py")) return send({ error: `${me} is writing ${request2.path}, or has just emptied it: try again in a moment` });
     const converted = disk.text !== null && lineEnds(disk.text) === "crlf" && (before === null ? /^(true|input)$/.test((await gitResult(repo.root, ["config", "core.autocrlf"])).stdout.trim()) : lineEnds(before) !== "crlf");
     const sent = converted ? toLf(disk.text) : disk.text;
     const status3 = disk.text === null ? "deleted" : before === null ? "added" : "modified";
@@ -6477,7 +6488,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       looked2.add(key3);
       const all = await mergeWith(peer);
       const lost = all ? await leadNowhere(graph2, all, consumer, "ours", peer) : [];
-      return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [""], movedTo: all?.moved.get(source) ?? movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...at ? { at } : {}, ...pathTo(peer.clientId, clientId) ? { follows: true } : {} }));
+      return lost.map(({ source, at }) => ({ consumer, source, peer, missing: [""], movedTo: movedTo(peer, source), adoptable: canAdoptFrom(peer, at ?? source), ...at ? { at } : {}, ...pathTo(peer.clientId, clientId) ? { follows: true } : {} }));
     };
     for (const consumer of consumers) {
       if (!graph2.isSupported(consumer) || unsafeToWrite(consumer)) continue;
@@ -6856,7 +6867,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const movedNote = (peer, path) => {
     const place2 = movedTo(peer, path);
-    return place2 ? ` Their branch has ${safeName(place2)}.` : "";
+    return place2 ? ` (${sameName(place2)})` : "";
   };
   const takenElsewhere = (peer, path) => {
     const here = stack.adopted(own.branch).find((item) => item.path === path);
@@ -7034,7 +7045,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (item.hash === GONE_HASH) return;
       return say(
         "deleted",
-        `coop: ${peer.user} deleted ${path}, which your branch is built on.${movedNote(peer, path)} To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} (your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`
+        `coop: ${peer.user} deleted ${path}, which your branch is built on${movedNote(peer, path)}. To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} (your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`
       );
     }
     const hash = snapshotHash(theirs.text);
@@ -7055,7 +7066,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return entry.code === 0 && !entry.stdout ? null : void 0;
   };
   const adopt2 = async (wanted, from, deps, all = false) => {
-    const blank = { ok: false, user: from, branch: "", files: [], skipped: [], lacking: [], conflicts: [], related: [], below: [] };
+    const blank = { ok: false, user: from, branch: "", files: [], skipped: [], lacking: [], lost: [], conflicts: [], related: [], below: [] };
     const fail = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)`);
     if (!relay?.connected) return fail("not connected to the relay");
@@ -7287,6 +7298,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
         files: writes.map(({ path, state: state2, added, because }) => ({ path, state: state2, added, because })),
         skipped,
         lacking: await lackingIn(peer, writes.map((write) => write.path), skipped.map((item) => item.path)),
+        lost: await lostIn(peer, writes.map((write) => write.path)).catch((error) => {
+          log(`could not check the imports of what was taken: ${String(error)}`);
+          return [];
+        }),
         conflicts: [],
         related,
         below: below.map((on) => ({ user: fromName(peers.get(on.clientId) ?? on), missing: on.files.filter((file) => !taken2.has(file.path) && !unsafeToWrite(file.path)).length }))
@@ -7316,6 +7331,28 @@ If it changes what you are about to hand over, deal with it now or say so in you
       }
     }
     return lacking;
+  };
+  const lostIn = async (peer, taken2) => {
+    const graph2 = code;
+    const lost = [];
+    const mine = own.lights.filter((light) => light.kind === "edit").map((light) => light.path);
+    const gone = new Set(mine.filter((path) => {
+      const here = readOwn(path);
+      return "text" in here && here.text === null;
+    }));
+    if (!graph2 || !gone.size) return lost;
+    for (const path of taken2) {
+      const file = readOwn(path);
+      if ("error" in file || file.text === null || !graph2.isSupported(path)) continue;
+      for (const source of graph2.lost(path, file.text, gone, [...mine, ...taken2])) {
+        const light = peer.lights.find((one) => one.kind === "edit" && one.path === source);
+        if (light && (await theirVersion(peer, light)).status === "deleted") continue;
+        if ((await gitResult(repo.root, ["check-ignore", "--no-index", "-q", "--", source])).code === 0) continue;
+        if (["index.ts", "index.tsx", "index.js", "__init__.py"].some((name) => existsSync4(join9(repo.root, source.replace(/\.\w+$/, ""), name)))) continue;
+        lost.push({ path, source });
+      }
+    }
+    return lost;
   };
   const dropAdopted = async (paths, all) => {
     await rescan();
@@ -8981,6 +9018,13 @@ async function adopt(args) {
       ...r.lacking.slice(0, MAX_FILES_SHOWN).map(({ path, source, names }) => `  ${safeName(path)} uses ${nameList(names)}, which ${r.user}'s ${safeName(source)} has and the one here has not`),
       ...r.lacking.length > MAX_FILES_SHOWN ? [`  and ${r.lacking.length - MAX_FILES_SHOWN} more like these`] : [],
       `So the code and the tests that need them fail here until ${r.user}'s branch is on main and you ran coop restack. Do not write them yourself, which would conflict: finish your task, and say so in your final answer.`
+    );
+  }
+  if (r.lost.length) {
+    lines.push(
+      ...r.lost.slice(0, MAX_FILES_SHOWN).map(({ path, source }) => `  ${safeName(path)} imports ${safeName(source)}, which your branch no longer has`),
+      ...r.lost.length > MAX_FILES_SHOWN ? [`  and ${r.lost.length - MAX_FILES_SHOWN} more like these`] : [],
+      `Correct ${r.lost.length === 1 ? "that import" : "those imports"} here before you finish: ${r.user}'s branch is merged first and cannot follow yours.`
     );
   }
   const orphans = r.files.filter((file) => file.state === "orphan").map((file) => safeName(file.path));

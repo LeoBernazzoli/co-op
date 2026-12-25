@@ -1357,6 +1357,8 @@ If a file of his conflicts with what is already on `main`, only he can solve tha
 
 To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come.
 
+A file you took can import one that your branch deleted or moved. In TypeScript, JavaScript and Python the command names each such import. Your agent is told to correct it, because his branch is merged first. An import that leads nowhere on his side too is not named: that one is his to correct.
+
 #### When your agent is told to build on a teammate
 
 An agent is offered this only where it applies, and then as the thing to do. The reason can be that it uses [a name that is gone](#a-merge-that-is-clean-and-does-not-build) or changes [a file that is gone](#a-teammate-deleted-or-moved-the-file-you-are-changing). Or one of its edits is stopped, because it would conflict with a teammate's version. For a stopped edit, co-op looks at how the two changes collide:
@@ -1529,6 +1531,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **TypeScript and JavaScript**
 
 - What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`. Only when the whole file is gone does co-op tell, at the end of the turn.
+- An import by a package's name (`@acme/ui/button`) whose source was moved or deleted, when the file that `package.json` names is built and not in git. Only the build says where the sources are.
 
 **TypeScript**
 
@@ -1586,7 +1589,7 @@ Besides every file bob added or changed, this takes his deletions:
 
 Your agent is told this at three moments:
 
-- **Before an edit to a file bob deleted**, unless git carries the edit over to where he moved the file. The stop says so and gives the command. It names the file of the same name on his branch, when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`), except for `index.*` and `__init__.py`, which any folder may have. The same edit sent again goes through, and leaves the conflict for the merge.
+- **Before an edit to a file bob deleted**, unless git carries the edit over to where he moved the file. The stop says so and gives the command. It names the file of the same name on his branch, when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`), except for `index.*` and `__init__.py`, which any folder may have. That file is a hint, by its name alone: the agent is told to look whether it is the same code. The same edit sent again goes through, and leaves the conflict for the merge.
 - **When bob deletes a file you have already changed**, with the same exception. The note that arrives says the same.
 - **At the end of a turn, with your change still in the old file.** The agent is kept from finishing, once, and given the command again, unless it has moved the change.
 
