@@ -115,10 +115,10 @@ test('a listed fork without the project as a remote is told what to add', async 
   await late.hook('SessionStart', { session: 'again' });
   await connected(late);
   assert.equal(await line(late, 'board'), join(world.dir, 'origin'));
-  // On the project's board with an invite made for something else: this one does need another.
+  // On the project's board with an invite made for something else: that access has to be opened to it.
   const wrong = developer('late', late.clone, relay, invites.elsewhere);
   await wrong.hook('SessionStart', { session: 'elsewhere' });
-  await waitFor(async () => /does not open this repository \(retrying; ask whoever runs the relay for a new invite with \S+origin in it/.test(await line(wrong, 'relay')), { what: 'the refusal on the board' });
+  await waitFor(async () => /does not open this repository \(retrying; ask whoever runs the relay to add \S+origin to your access with coop-server allow/.test(await line(wrong, 'relay')), { what: 'the refusal on the board' });
   await late.stop();
 });
 
