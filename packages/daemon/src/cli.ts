@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { visible, type Light, type PlanTask } from '@coop/protocol';
-import { ensureDaemon, ORIGINS, request, serves, type Origin } from './client.ts';
+import { ensureDaemon, ORIGINS, ping, request, serves, type Origin } from './client.ts';
 import { BUILD, keepsPrompt, resolveConfig, settingsDigest } from './config.ts';
 import { TOP_LEVEL } from '@coop/graph/model';
 import {
@@ -286,6 +286,11 @@ async function daemonHere() {
   const cursor = Boolean(process.env.CURSOR_SANDBOX);
   // Antigravity's keeps the daemon out of reach and `.git` read-only; no variable tells when it is on.
   const antigravity = Boolean(process.env.ANTIGRAVITY_AGENT);
+  // Without the plugin options this command could start none that reaches the relay: a session still open on an older version keeps its own.
+  const running = await ping(repo, 300);
+  if (running && running.origin !== 'command' && !serves(running.build) && !(await resolveConfig(repo)).token) {
+    throw new Error(`a session here still runs co-op ${safeName(running.build.split('+')[0] ?? '')}, older than this command (${BUILD.split('+')[0]}). Start that session again, or open any file in a newer one, then run this again`);
+  }
   // Long enough for a slow or busy machine: it waits only until the daemon answers.
   const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: 10_000, origin: 'command' }).catch((error) => {
     if (!sandboxed && !antigravity) throw error;
@@ -677,7 +682,7 @@ async function mergeCheck(args: string[]): Promise<void> {
       });
     }
   }
-  if (r.left) lines.push(`and ${r.left} more merge cleanly`);
+  if (r.clean) lines.push(`and ${r.clean} more merge cleanly`);
   if (conflicting) lines.push('', `${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   console.log(lines.join('\n'));
 }

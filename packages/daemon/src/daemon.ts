@@ -444,8 +444,8 @@ export interface MergeCheckReport {
   /** Why nothing could be tried: there is no connection, or nobody of that name. */
   error?: string;
   files: MergeCheckFile[];
-  /** Files that merge cleanly and are not in `files`, because there are too many. */
-  left?: number;
+  /** Files that merge cleanly and are not in `files`, because there are too many. Not `left`, which up to 1.4 meant files not tried. */
+  clean?: number;
 }
 
 export interface SendResult {
@@ -3178,7 +3178,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       files.push(...(await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check))));
     }
     const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
-    if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...(unlisted.size ? { left: unlisted.size } : {}) };
+    if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...(unlisted.size ? { clean: unlisted.size } : {}) };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : 'you have no unmerged changes', files };
     const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === 'edit' && paths.includes(light.path)));
     return {

@@ -1162,7 +1162,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.4.1+5df9626426" : "dev";
+var BUILD = true ? "1.4.1+95f37abe81" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6439,7 +6439,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       files.push(...await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check)));
     }
     const unlisted = new Set(files.filter((file) => !file.error && !file.whole && !file.conflicts.length).slice(MAX_GRAPH_LIST));
-    if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...unlisted.size ? { left: unlisted.size } : {} };
+    if (files.length > 0) return { files: files.filter((file) => !unlisted.has(file)), ...unlisted.size ? { clean: unlisted.size } : {} };
     if (paths.length === 0) return { note: wanted ? `you have no unmerged change to ${wanted}: there is nothing of yours to merge there` : "you have no unmerged changes", files };
     const silent = [...peers.values()].filter((peer) => !peer.code && peer.lights.some((light) => light.kind === "edit" && paths.includes(light.path)));
     return {
@@ -8185,6 +8185,10 @@ async function daemonHere() {
   const sandboxed = process.env.CODEX_SANDBOX_NETWORK_DISABLED === "1";
   const cursor = Boolean(process.env.CURSOR_SANDBOX);
   const antigravity = Boolean(process.env.ANTIGRAVITY_AGENT);
+  const running2 = await ping(repo, 300);
+  if (running2 && running2.origin !== "command" && !serves(running2.build) && !(await resolveConfig(repo)).token) {
+    throw new Error(`a session here still runs co-op ${safeName(running2.build.split("+")[0] ?? "")}, older than this command (${BUILD.split("+")[0]}). Start that session again, or open any file in a newer one, then run this again`);
+  }
   const daemon = await ensureDaemon(repo, { start: !cursor, timeoutMs: 1e4, origin: "command" }).catch((error) => {
     if (!sandboxed && !antigravity) throw error;
     return null;
@@ -8511,7 +8515,7 @@ async function mergeCheck(args) {
       });
     }
   }
-  if (r.left) lines.push(`and ${r.left} more merge cleanly`);
+  if (r.clean) lines.push(`and ${r.clean} more merge cleanly`);
   if (conflicting) lines.push("", `${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   console.log(lines.join("\n"));
 }
