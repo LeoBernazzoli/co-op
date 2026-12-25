@@ -14,46 +14,125 @@ Known limits are told here, next to what they concern, and in the [open issues](
 
 ## How it works
 
-Every checkout publishes four things to a small relay server your team hosts:
+Each **checkout**, a clone or worktree of the repository on one machine, tells a small server what is changing in it. That server is the **relay**, and your team hosts it. co-op then tells the agent in each checkout what the others are changing.
+
+You work as usual. Say bob's agent is about to edit a function that alice's agent changed a few minutes ago. co-op stops that edit once, and says who is on it and what she is doing. His agent then works on another place, or [sends the edit again](#when-an-edit-is-stopped).
+
+co-op never approves a tool call on your behalf. If the relay is unreachable, or the **daemon** (co-op's background process in a checkout), every call goes through as if co-op were not installed.
+
+Every checkout publishes these four things, and its agent's current prompt. Together they are the repository's **board**:
 
 | Layer | What it holds | How it is filled |
 | --- | --- | --- |
 | **Plans** (future) | the agent's plan, its task list, the files the plan names | captured automatically from the plan file and the task list |
-| **Lights** (present) | the files that differ from `main` in this checkout, and which declarations in them | computed from `git diff`, so hand edits and shell commands count too |
+| **Lights** (present) | the files that differ from `main` in this checkout, and which declarations in them (functions, classes and so on) | computed from `git diff`, so hand edits and shell commands count too |
 | **Decisions** (past) | choices already made about a piece of code, and why | `coop decide`, by an agent or a person |
 | **Notes** | short messages between checkouts | `coop msg send` |
 
-Unless you ask for it, your files stay on your machine: what is shared, and only with your team's relay, is your name, file paths and branch names, the names of the declarations that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files (from the code graph, never a name shaped like a key or a token), plans and task lists, your current prompt (as "what I am working on"), decisions and notes. Of any other file, and of a file whose [name says it holds secrets](#unmerged-code-on-request), only the path. No line of your files is sent. Sharing of prompts and plans can be turned off. One setting, off by default, lets teammates' agents read your version of the files you have changed: see [Unmerged code on request](#unmerged-code-on-request).
+#### What leaves your machine
 
-Each checkout also builds a **code graph** of its own working tree: declarations as nodes, "uses" as edges. The graph is never sent anywhere. What travels are node ids (`src/Toolbar.tsx#Toolbar`), and each side looks them up in its own graph to decide whether someone else's change, or a decision, is about the same code, about code next to it, or irrelevant. That is what keeps the messages rare.
+Unless you ask for it, your files stay on your machine: no line of them is sent. What is shared, and only with your team's relay ([the list in detail](#what-the-relay-sees)):
 
-What an agent is told, and when:
+- your name, branch names, file paths, and the names of declarations that changed;
+- plans, task lists and your current prompt (as "what I am working on"), which you can [turn off](#settings);
+- decisions and notes.
 
-| Situation | The agent gets | Context cost |
-| --- | --- | --- |
-| Nobody else is on the repository | nothing | zero |
-| Teammates are online or have unmerged work when its session starts | one block, once per session, at its first prompt (at its first tool call when the session started that very moment and the board had not arrived): up to three teammates, each with branch, up to four changed files and their task in their words, as information from their side; where its own branch changes one of those files too and no trial merge can be made (the teammate is offline or does not share code), that is said, to be repeated in its final answer | short |
-| No overlap | nothing more | zero |
-| Its plan names files others are changing or plan to change | one note as soon as the plan is written, with who and what; if it could not be told then, the plan is stopped once when presented | short |
-| It edits a declaration someone else edited in the last 15 minutes | the edit is denied once; the retry passes and the other side is told; an edit moved to another declaration passes too, and nobody is told | short |
-| The same, when that teammate shares their code | the edit is tried against their version first, and denied only if it would add a merge conflict, with their lines; the same edit sent again passes and they are told. Where both rewrite the same lines, so that no placement merges, the stop says to build on their version instead (`coop adopt --all`), in full once per teammate. Others who are changing the same code are named too, and whether the edit fails to merge with theirs | short |
-| Its file stops merging with a sharing teammate's version, by its change or theirs | one line: how many conflicts and in which declarations; one more when it merges again. Where the conflict is between the teammate whose version the file is built on and a third one, it says so, and to leave those lines alone. A session that starts later hears it too, for as long as the conflict stands | minimal |
-| It writes or edits code that imports a name, uses a field of an imported type, or in Python gives a function a parameter by name, that a sharing teammate's unmerged version of the file no longer has, or that leaves out a parameter or a prop their version now requires | which names, in which file of theirs, that the merge will not build, and the way out (`coop adopt --all`); once per name and teammate. If their change came after the code was written, it is told at its next edit. If it ends its turn with such code still there and their version can be built on, it is kept from finishing, once per teammate, with the names and the same way out: finish the task in a way that merges and say so, without leaving it to its user. Names they remove after that are told at the end of the turn too, once each. Where their branch is built on this one, it is told once that the names are theirs to follow, and only their agent is kept from finishing. The other way round, see the next row | short |
-| Its branch is built on a teammate's, and it ends its turn while the rest of their unmerged work does not fit its own: a file it deleted or moved that they changed, a file that does not merge with their version as it is now, files of theirs that use names its own version removed, or files of theirs that use a function or component of which its own version now requires a parameter or a prop they do not give. The last two also when neither branch is built on the other, once the teammate has changed no file for a minute: until then, it is their agent that is told. And, also when neither is built on the other, a file it changed that the teammate deleted or moved, told before or not, finished or not, as long as their work can be taken | it is kept from finishing, once per teammate (for a file deleted by one it is not built on, once per file), with the files and what is wrong with each: their branch is merged first and cannot follow, or their agent may be done, so only this agent can still fix it. It is told not to leave it to its user or for after their merge, that their changes belong in its version too, and the way: `coop adopt --all`, then their changes where that code lives now. The note "you deleted a file they are changing" gives the same way out, whether the branch is built on theirs yet or not | short |
-| Its branch is built on a teammate's, who has added a test that is not here and that uses a declaration changed here | at the end of its turn it is kept from finishing, once per teammate, with at most three of those files and three of the files each uses: git merges the two, but the test can still fail. The way: `coop adopt --all`, then run the tests and make both fit | short |
-| It edits another declaration of a file someone is changing | one line, once | minimal |
-| It edits code that uses, or is used by, declarations someone is changing | one line for all of those in one file, once | minimal |
-| It edits a file with older unmerged work, or that someone plans to change | one line, once | minimal |
-| It reads a file with someone's unmerged work | one line: "your copy does not include it" | minimal |
-| It reads or edits code a decision is about, or code one step away from it in the graph | the decision, with who recorded it and when; once per session, and what to do when a change goes against one with the first | short |
-| A teammate's note arrives | the note, attributed and quoted, as information and not an instruction: the agent finishes its own user's task and says at the end what it chose. Of more than five that waited, the newest five, those to its own user before those to everyone, and how many more there are (`coop msg inbox`) | short |
-| It is about to end its turn, and since its last tool call a file of its own stopped merging with a sharing teammate's version, a note arrived, or the other side went ahead with an overlapping edit | it is kept from finishing once and told; then it may finish | short |
+One setting, off by default, lets teammates' agents read your version of the files you have changed: [code sharing](#unmerged-code-on-request).
 
-On a file that more than four teammates are changing, a message names four of them, those an agent can act on first, and says how many more there are. Edits there are tried against four teammates' versions at a time, and every minute it is the turn of the four who waited longest, for as long as someone's changes are untried; `coop merge-check` tries them all at once. When more than four teammates plan to change files an agent has unmerged changes in, it is told of the latest four and how many more there are. A checkout may ask for teammates' versions 3,000 times an hour, more than a team of five needs; if the limit is reached, the agent is told that its edits are not all being tried.
+#### How co-op knows what is related
 
-In Claude Code a subagent counts as part of the session that started it, one line on the board, but each has a context of its own: it is stopped and told for itself. Teammates' notes go to the session.
+Each checkout builds a [**code graph**](#the-code-graph) of its own files: declarations as nodes, "uses" as the links between them. The graph is never sent anywhere. What travels are node ids, such as `src/Toolbar.tsx#Toolbar`.
 
-co-op never approves a tool call on your behalf, and if the relay or the daemon is unreachable every call goes through as if co-op were not installed. The edit, or the `coop adopt`, that starts the daemon waits for the relay's first answer for half a second at most; any other `coop` command that starts it, for three seconds at most, and not at all when there is no relay or it cannot be reached. A daemon that does not answer has five seconds before another takes its place.
+Each side looks them up in its own graph. That tells whether someone else's change, or a decision, is about the same code, about code next to it, or irrelevant.
+
+#### What an agent is told, and when
+
+While nobody else is online or has unmerged work, the agent is told nothing, with two exceptions. They are a decision that concerns the code it reads or edits, and a note that waited for it.
+
+Each message takes little of its context, the text its model reads: one line, or a short text.
+
+| When | The agent gets |
+| --- | --- |
+| Its session starts, and teammates are online or have unmerged work | one block, once per session; nothing more until something overlaps |
+| Its plan names files others are changing or plan to change | one message as soon as the plan is written, with who and what |
+| It reads a file with someone's unmerged work | one line: "What you are reading does not include their work" |
+| It edits a declaration someone else edited in the last 15 minutes | the edit is stopped once |
+| It edits code that uses, or is used by, declarations someone is changing | one line for all of those in one file, once |
+| It edits another declaration of a file someone is changing, or a file with older unmerged work, or one that someone plans to change | one line, once |
+| Its file stops merging with the version of a teammate who shares code, by its change or theirs | one line: how many conflicts and in which declarations; one more when it merges again |
+| It writes or edits code that needs a name which a teammate who shares code has removed | which names, and the way out |
+| It reads or edits code a [decision](#decisions) is about, or code one step away from it in the graph | the decision, with who recorded it and when, once per session |
+| A teammate's note arrives | the note, quoted, with who sent it |
+| It is about to end its turn, and since its last tool call one of these came up: a file of its own stopped merging with a sharing teammate's version; a note arrived; the other side went ahead with an overlapping edit | it is kept from finishing once and told; then it may finish |
+
+That is enough to start with. The rarer cases follow.
+
+#### When a session starts
+
+The block names up to three teammates, each with the branch, up to four changed files and their task in their words. It is given as information from their side.
+
+- **When it comes:** at the first prompt. If the session started that very moment and the board had not arrived, at the first tool call.
+- **Its own branch changes one of those files too**, and the teammate is offline or does not share code. No [trial merge](#when-an-edit-is-stopped) can be made then. The block says so, for the agent to repeat in its final answer.
+
+#### When an edit is stopped
+
+The same edit sent again passes, and the other side is told. An edit moved to another declaration passes too, and nobody is told.
+
+- **The teammate shares their code.** co-op first makes a **trial merge**: it takes the file as it would be after the edit, merges it with their version, and writes nothing. It stops the edit only if that would add a merge conflict, and shows their lines.
+- **Both rewrite the same lines**, so that no placement of the edit merges. The stop says to [build on their version](#building-on-a-teammates-unmerged-work) instead: `coop adopt --all` brings the files they changed into this checkout, merged with its own changes. It says this in full once per teammate.
+- **Others are changing the same code.** The stop names them too. Where they share code, it says whether the edit fails to merge with theirs.
+- **A plan** is stopped once, when it is presented, if its overlaps could not be told as it was written.
+- **A file stops merging later.** A session that starts after that hears of the conflict too, for as long as it stands.
+- **That conflict is between two teammates.** The file is built on one teammate's version, and that version conflicts with another teammate's. The message says so, and tells the agent to leave those lines alone.
+
+#### When the merge is clean and does not build
+
+With a teammate who shares their code, co-op also looks for [code that git would merge and that would not build](#a-merge-that-is-clean-and-does-not-build):
+
+- it uses something that a file no longer has in their unmerged version: a name it imports, a field of an imported type, or in Python a parameter given by name;
+- it leaves out a parameter, or a prop of a component, that their version now requires.
+
+As it writes or edits such code, the agent is told which names, and in which file of theirs. It is told that the merge will not build, and the way out (`coop adopt --all`), once per name and teammate.
+
+- **Their change came after the code was written.** The agent is told at its next edit.
+- **It ends its turn with such code still there**, and their version can be built on. The agent is kept from finishing, once per teammate, with the names and the same way out. It is told to finish the task in a way that merges and say so, without leaving it to its user.
+- **They remove more names after that.** Those are told at the end of the turn too, once each.
+- **Their branch is built on this one.** The agent is told once to keep its names: their agent has to adapt to them. Only their agent is kept from finishing.
+
+#### When the agent is about to finish
+
+The last row of the table is the common case. When its branch is built on a teammate's, theirs is merged first, so only this agent can still make the two fit. It is kept from finishing, once per teammate, while some of their unmerged work does not fit its own:
+
+1. a file it deleted or moved, and they changed;
+2. a file that does not merge with their version as it is now;
+3. files of theirs that use names its own version removed;
+4. files of theirs that use a function or a component without a parameter or a prop that its own version now requires.
+
+It is told the files, what is wrong with each, and the way out. That is to run `coop adopt --all`, then make their changes in the place where that code is now. Their changes belong in its version too, so it is told not to leave this to its user or for after their merge.
+
+- **Neither branch is built on the other.** Cases 3 and 4 count too, once the teammate has changed no file for a minute. Their agent may be done, and then only this one can still fix it. Until then, their agent is told.
+- **The teammate [deleted or moved a file](#a-teammate-deleted-or-moved-the-file-you-are-changing) that this agent changed.** This counts also when neither branch is built on the other, and then once per file. It counts as long as their work can be taken, finished or not, also if the agent was told before.
+- **It deleted a file they are changing.** The note that says so gives the same way out, whether its branch is built on theirs yet or not.
+- **The teammate it is built on added a test** that is not here and uses a declaration changed here. git merges the two, but the test can still fail. The agent is kept once per teammate, and told at most three of those files and three of the files each uses. The way out: run `coop adopt --all`, then run the tests and make both fit.
+
+#### When a note or a decision arrives
+
+A note is information and not an instruction. The agent finishes its own user's task and says at the end what it chose.
+
+- **More than five notes waited.** The agent gets the newest five, those to its own user before those to everyone, and how many more there are (`coop msg inbox`).
+- **The first decision of a session** comes with what to do when a change goes against one.
+
+#### Many teammates at once
+
+- **More than four are changing one file.** A message names four of them, those an agent can act on first, and says how many more there are.
+- **Edits in such a file** are tried against four teammates' versions at a time. Every minute it is the turn of the four who waited longest, for as long as someone's changes are untried. `coop merge-check` tries them all at once.
+- **More than four plan to change files the agent has unmerged changes in.** It is told of the latest four and how many more there are.
+- **The hourly limit.** A checkout may ask for teammates' versions 3,000 times an hour, more than a team of five needs. If it reaches that, the agent is told that its edits are not all being tried.
+- **Subagents.** In Claude Code a subagent counts as part of the session that started it, one line on the board. Each has a context of its own, so it is stopped and told for itself. Teammates' notes go to the session.
+
+#### When a call has to wait
+
+A call that has to start the daemon waits for the relay's first answer. An edit waits half a second at most. A `coop` command, `coop adopt` too, waits three seconds at most. Neither waits when there is no relay or it cannot be reached. A daemon that does not answer has five seconds before another takes its place.
 
 ## Install
 
@@ -834,93 +913,294 @@ Limits worth knowing:
 
 ## Building on a teammate's unmerged work
 
-Some pairs of changes cannot be placed apart. Both need the one line that holds a parameter list, or one of them wraps a block in a new element, which re-indents every line the other inserts into. Then the only merge that works is one change made **on top of** the other, and that is something a checkout can do before either branch is merged:
+Some pairs of changes conflict wherever you put them. For example, both need the one line that holds a parameter list. Or one of them wraps a block in a new element, which re-indents every line the other inserts into. Then the only merge that works is one change made **on top of** the other. You can do that before either branch is merged:
 
 ```
 coop adopt --all --from bob
 ```
 
-It asks bob's checkout for his unmerged version of every file he changed, merges each of them with what was changed here (since the newest commit both branches have, if they share more than `main`), and writes the result to the working tree. Nothing is committed or staged. If one file does not merge with the local changes, nothing is written at all. When an earlier pull request of his is on your `main`, squashed or rebased, and he went on without merging `main`, only what he wrote after it is taken. `coop adopt` finds it by the commits of his branch, and your repository must have them all: `git fetch` brings them once he has pushed, `git pull origin main` does not. It must be on `main` as he made it, and still whole. If a review changed it on its way, or if a later commit of his to that file is dated before `main` last changed any file of his branch (a review may have taken it out, and nothing else tells), git's merge of his whole branch decides, and where that conflicts, or would put lines in twice without a conflict, nothing is written: he has to merge `main` into his branch first, and resolve it there, or take out what git put in twice. A file he changed that you deleted or moved stays deleted: his version of it becomes what your branch is built on, so the deletion merges once his branch is on `main`, and what he changed in it is yours to make where that code lives now (`coop show <file> --from bob --diff` shows it). A lock file (`package-lock.json`, `Cargo.lock`, `uv.lock` and the like) that does not merge is not a reason to stop: his replaces yours, and the package manager's install, run after it, adds your dependencies again; of `go.sum` the lines of both are kept. An agent whose lock file does not merge with a teammate's is told to do this, with the manifests named, instead of placing lines by hand. `coop adopt src/Toolbar.tsx --from bob` takes less: that file and the files he changed that it imports (a component he added and uses there comes with it), but not the callers and tests he changed with it.
+This asks bob's checkout for his unmerged version of every file he changed. It merges each of them with your changes, and writes the result to your working tree (the files on your disk). Nothing is committed or staged. Bob has to [share his code](#unmerged-code-on-request).
+
+Your branch then contains his work, so his is merged first. After that you run `coop restack`: see [Merging the two branches](#merging-the-two-branches).
+
+If one file does not merge with your changes, nothing is written at all. Make it merge first (`coop merge-check <file>` shows both sides), then run the command again.
+
+To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come.
+
+#### When your agent is told to build on a teammate
+
+An agent is offered this only where it applies, and then as the thing to do. The reason can be that it uses [a name that is gone](#a-merge-that-is-clean-and-does-not-build) or changes [a file that is gone](#a-teammate-deleted-or-moved-the-file-you-are-changing). Or one of its edits is stopped, because it would conflict with a teammate's version. For a stopped edit, co-op looks at how the two changes collide:
+
+- **Both rewrite the same lines.** No placement of the edit merges. The stop says so and gives the command. The agent is told to run it now, before it writes more of the file. Then it writes its edit again inside the teammate's lines. An edit of import lines only is not this case.
+- **Both add something at the same place**, such as a field at the end of the same type. The stop asks for another placement, one unchanged line away, and says nothing else.
+- **The edit adds into lines the teammate rewrote.** The stop asks for the same, and adds the command in one line in case no placement works. A second stop there says what the first case says.
+- **No placement merges, and the teammate's version cannot be taken.** The stop says that too. It asks the agent to go on with the edit if its task needs it, and to name the place in its final answer.
+
+The agent whose edit is stopped is the one that builds on the other: its lines are not written yet. It is told to say in its final answer what this means for you. Your tree then holds the teammate's work, `coop diff` shows your own change alone, and the teammate's branch is merged first.
+
+The same edit can be sent again, and goes through. The stop says that this leaves the conflict for the merge.
+
+The stop names the command only when the teammate's version can be taken. It is a shell command like the others: your permission settings decide whether the agent may run it. [`COOP_ADOPT=off`](#settings) takes the option away altogether.
+
+#### Once your branch is built on his
 
 co-op remembers the exact text it took. From then on:
 
-- **What counts as your change is the difference from his version**, not from `main`: the board, `coop show --diff`, the trial merges and the end-of-turn check all compare against what was taken. An edit inside his lines is no longer stopped for touching them; it is stopped only if it collides with what he wrote since.
-- **Your own change can still be reviewed alone.** The working tree now holds his work too, and `git diff` shows both. `coop diff` shows what your branch changes without it (`--stat` for the summary), and lists your new files that git does not track yet.
-- **Both sides know.** `coop who` and `coop stack` show who builds on whom. His agent is told, once, that his branch is merged before yours, and that this says nothing about other teammates: a stop about somebody else still counts, and he can still build on another branch. Yours is told to say in its final answer that the branch now depends on his.
-- **When his version moves**, the one who built on it is told whether it still merges, several files in one line, and `coop adopt` again takes the new version, merged with what was changed since. Nothing is said of a version you have taken by then, or of his work once it is on `main` and in your branch.
-- **What git undoes is undone.** A reset, a stash or a checkout that puts a file back as it is on `main` ends the dependency for as long as it lasts, and `git stash pop` brings it back. When it goes back to a version of his that you took earlier (you committed that one, took a newer one and ran `git reset --hard`), your branch is built on the earlier one again. A version that a commit of your branch has stays the one it is built on: lines of his that you take out after that commit are yours to take out, and stay out, also when you amend or squash it. What git did is read from the file and from `HEAD`'s reflog, and only one thing there is proof: git went from a commit that has his newer lines to one that does not (you switched branches, or made yours again). After a `git reset`, a stash, or a `git checkout -- <file>`, the file is as it would be had you changed his lines back yourself. co-op then goes by what is likely, and where the version you took last would give another merge, `coop restack` names the file, on your side or on his. A merge or a rebase of `main` that you give up after its commit (`git reset --hard ORIG_HEAD`) leaves what you took and gave as it was before; for that, co-op keeps the versions that landed on this disk for 60 days, in the last eight times that `main` came in. A new file of his that is gone counts as deleted by you, unless it is in the stash or everything else you took from him was undone too. A file that `git sparse-checkout` keeps off your disk is neither undone nor deleted; `coop adopt` does not take a newer version of it, nor a new file in a folder that is away (this needs git 2.41), because `git add` would leave that out of your commit, and says to add its folder first.
-- **A rename in upper and lower case only** (`help.ts` to `Help.ts`) is not taken on a disk that does not tell the two apart, as on most Macs: `coop adopt` leaves both names out, says so, and the rename comes with `main`. The same goes for a new file in a folder renamed that way.
-- **It follows the branch.** `git branch -m`, or `git checkout -b` from the branch you were on, takes the dependency along. During a rebase the branch stays built on his work. `coop adopt` and `coop restack` refuse while a rebase or a merge is under way, because it can still be given up; a file cannot be taken from a checkout in the middle of a merge either.
-- **When he is on another branch**, the one who built on him is told so once, with what to do if the branch was merged. A conflict already told is not told again when he comes back.
-- **Edits are tried as `coop restack` will merge them.** A third teammate's version of a file you built on is compared starting from the version you took, not from `main`: next to a line that was changed below you, the two can give different answers.
+- **What counts as your change is the difference from his version**, not from `main`. The board, `coop show --diff`, the [trial merges](#unmerged-code-on-request) and the check at the end of a turn all compare with what was taken.
+- **An edit inside his lines is no longer stopped**, unless it collides with what he wrote since.
+- **Your own change can still be reviewed alone.** `git diff` shows his work and yours together. `coop diff` shows what your branch changes without his (`--stat` for the summary). It also lists your new files that git does not track yet.
+- **Both sides know.** `coop who` and `coop stack` show who builds on whom. Your agent is told to say in its final answer that the branch now depends on his.
+- **His agent is told, once,** that his branch is merged before yours. It is told too that this says nothing about other teammates. A stop about somebody else still counts, and he can still build on another branch.
+- **When his version moves**, your agent is told whether it still merges, several files in one line. `coop adopt` again takes the new version, merged with what you changed since. Nothing is said of a version you have taken by then, or of his work once it is on `main` and in your branch.
+- **When he is on another branch**, your agent is told so once, with what to do if the first one was merged. A conflict already told is not told again when he comes back.
+- **When you rename your branch** (`git branch -m`) or start a new one from it (`git checkout -b`), the dependency goes along. During a rebase the branch stays built on his work.
+- **When carol changes a file you built on**, your edits are tried as `coop restack` will merge them. Her version is compared starting from the version you took, not from `main`. Next to a line that bob changed, the two can give different answers.
 
-An agent is offered this only where it applies, and then as the thing to do. co-op looks at how the edit collides with the teammate's version:
+#### Rarer cases when you take his version
 
-- two additions at the same place (each adds a field at the end of the same type): the stop asks for another placement, one unchanged line away, and says nothing else;
-- the edit adds into lines the teammate rewrote: the same, with the command in one line in case no placement works; stopped there a second time, it is the next case;
-- the edit rewrites lines the teammate rewrote too, an import line aside: no placement merges. The stop says so, gives the command, and tells the agent to run it now, before it writes more of the file, and to write its edit again inside the teammate's lines. It is the agent whose edit is stopped that builds on the other: its lines are not written yet. It is also told what that means for its user, to be repeated in its final answer: the tree then holds the teammate's work, `coop diff` shows its own change alone, and the teammate's branch is merged first.
+- **You deleted or moved a file he changed.** It stays deleted: see [below](#you-deleted-or-moved-a-file-he-is-changing).
+- **A lock file does not merge** (`package-lock.json`, `Cargo.lock`, `uv.lock` and the like). This does not stop the command: his replaces yours. Then run the package manager's install, which adds your dependencies again. Of `go.sum`, the lines of both are kept.
+- **An agent whose lock file does not merge with a teammate's** is told to do this too, instead of placing lines by hand. The message names the manifests, the files that list the dependencies.
+- **Your branches share more than `main`.** Your changes are counted from the newest commit that both have.
+- **A rebase or a merge is under way in your checkout.** `coop adopt` and `coop restack` refuse, because it can still be given up. A file cannot be taken from his checkout either while he is in the middle of a merge.
+- **He renamed a file in upper and lower case only** (`help.ts` to `Help.ts`). On a disk that does not tell the two apart, as on most Macs, `coop adopt` leaves both names out and says so. The rename comes with `main`. The same goes for a new file in a folder renamed that way.
+- **`git sparse-checkout` keeps a file off your disk.** The file counts as neither undone nor deleted. `coop adopt` does not take a newer version of it, because `git add` would leave that out of your commit. It says to add its folder first. The same goes for a new file in a folder that is away (this needs git 2.41).
 
-The edit can still be sent again and goes through; the stop says that this leaves the conflict for merge time. The command is named only when the teammate's version can be taken. It is a shell command like the others: your permission settings decide whether the agent may run it, and `COOP_ADOPT=off` takes the option away altogether. When their version cannot be taken and no placement merges, the stop says that too, and asks the agent to go on with the edit if its task needs it and to name the place in its final answer.
+#### An earlier pull request of his is already on `main`
+
+It was squashed or rebased, and bob went on without merging `main` into his branch. `coop adopt` then takes only what he wrote after it, when three things hold:
+
+- **Your repository has all the commits of his branch.** co-op looks among them for the newest one whose work is on `main`. `git fetch` brings them once he has pushed. `git pull origin main` does not.
+- **That work is on `main` as he made it, and still whole.** It is not if a review changed it on its way.
+- **What he changed in the same file since then is newer than the last change on `main` to any file of his branch.** co-op compares the dates of the commits. If his is the older one, a review may have taken that change out, and nothing else tells.
+
+Otherwise git's merge of his whole branch decides. Where that conflicts, or would put lines in twice without a conflict, nothing is written. He has to merge `main` into his branch first. There he resolves the conflict, or takes out what git put in twice.
+
+#### When git undoes what you took
+
+What git undoes is undone for co-op too. A reset, a stash or a checkout can put a file back as it is on `main`. That ends the dependency on his version for as long as it lasts, and `git stash pop` brings it back.
+
+- **You go back to a version of his that you took earlier.** You committed that one, took a newer one, and ran `git reset --hard`. Your branch is built on the earlier one again.
+- **You take lines of his out after you committed them.** They are yours to take out, and stay out. A version that a commit of your branch has stays the one it is built on, also when you amend or squash that commit.
+- **A new file of his is gone from your disk.** It counts as deleted by you, unless it is in the stash, or everything else you took from him was undone too.
+- **You give up a merge or a rebase of `main` after its commit** (`git reset --hard ORIG_HEAD`). What you took and gave is as it was before. For that, co-op keeps on this disk the versions that landed: for 60 days, and for the last eight times that `main` came in.
+
+co-op reads what git did from the file and from `HEAD`'s reflog (git's list of the commits your checkout was on). What they can tell:
+
+- **Only one thing there is proof:** git went from a commit that has his newer lines to one that does not. You switched branches, or made yours again.
+- **A `git reset`, a stash or a `git checkout -- <file>` leaves no proof.** The file is as it would be had you changed his lines back yourself. co-op then goes by what is likely. Where the version you took last would give another merge, `coop restack` names the file, whether you run it or he does.
 
 ### A merge that is clean and does not build
 
-One branch renames a field, a type or a function everywhere; the other adds new files that use the old name. No file is changed by both, git merges them without a word, and the result does not compile. No placement avoids it, and neither agent can fix it alone: the new files are not in the checkout that renames, and the new names do not exist in the other.
+Bob renames a field, a type or a function everywhere. You add new files that use the old name. No file is changed by both, so git merges them without a word, and the result does not compile. No placement avoids it. Neither agent can fix it alone: your new files are not in his checkout, and his new names do not exist in yours.
 
-With a teammate who shares their code, co-op looks for this at every Write and Edit. It reads the text as it would be after the edit, and the files this checkout changed recently, for:
+With a teammate who shares their code, co-op looks for this at every Write and Edit. Your agent is told which name is gone, from which file, and the way out:
 
-- names imported from a file the teammate changed (`import { kindLabel } from './format'`, `from .format import kind_label`),
-- in TypeScript, fields read on a value whose type is such an import (`doc.kind` where `doc: DocumentItem`, also as the element of a `DocumentItem[]` in a `for...of` or a `map`/`filter` callback),
-- in Python, fields of a dataclass, or of a class with annotated attributes, that is such an import: read on a value annotated with it (`loan.due` where `loan: Loan`, also as the element of a `list[Loan]` in a `for`) or made by it (`loan = Loan(...)`), or given to it by name (`Loan(due=...)`),
-- in Go, names of the file's own package and of those it imports, and the fields and methods of their types, where the declarations say the type of what comes before the dot: `l.OnHand` where `l` is a parameter, a receiver or a variable of a type, an element of a slice or a map in a `for ... range`, or what a function returns (`stock.New().Find("a").OnHand`),
-- in TypeScript, the fields given or left out by an object written by hand, where its type is such an import and is written in the file: on the variable, on the parameter it is the default of, or as what the function returns (`const line: Line = { sku, total }`), also in an array and inside another object (`quote: { lines: [{ ... }] }`) as far as the declarations name the types,
-- in Go, structs written without field names (`Row{"a", 1}`), which have to give every field,
-- in Rust, what a path names in another file (`use crate::store::open`, `store::open(1)`), and the functions, variants and fields of its types: `Loan::new`, `Loan { due }`, and `loan.due` where a parameter, a variable or a field of `self` is declared `Loan`, `&Loan` or `Box<Loan>`; a module that is deleted or moved takes its names with it,
-- in Java and C#, types of this repository, and the fields, methods and types inside them: on the type itself (`Ledger.MAX`), and on a field, a parameter or a variable declared with it (`Ledger ledger`), made by it (`var ledger = new Ledger()`) or cast to it, in C# also what an initializer sets (`new Ledger { Name = "a" }`),
-- in Java, C# and Rust, members of what a field or a method of this repository is declared to give (`shelf.find("a").reserved`, `var ledger = await shelf.Find("a")`, `open()?.ledger`), as long as the teammate's version declares the same there,
-- in Java, C# and Rust, what a class or an `impl` has to write for the interface, abstract class or trait it is made on: a method that has become required, and in Java and C# an `@Override` or `override` of one that is gone, and
-- in TypeScript, Python, Go, Java, C# and Rust, calls of such a function, and in TypeScript uses of such a component, without a parameter or a prop that has become required, and in Java, C# and Rust calls with a number of arguments that no form of the function takes any more,
-
-and compares them with what that file declares here and in the teammate's version. A class with a base class, or whose attributes are made by code, a function with a decorator or `*args`, and a name that is assigned twice are not followed: co-op says nothing when the text alone does not tell. Nor of what is used through a default or a namespace import in TypeScript (`import Toolbar from './Toolbar'`, `import * as api from './api'`), or of a function whose parameters are given by the type of its constant or by overloads. Nor, in Python, of a name or a file that is gone when its import is in a `try` whose `except` catches `ImportError`. Nor of an object with a spread or a computed key, of one that is only passed to a function or cast with `as`, or of a type that extends another or is not a plain list of fields. In Go a declaration that moved to another file of the package is not gone, and nothing is said of a name that another file still declares (one per platform, by build tags), of the members of a type that embeds another or is made from one, or of a file that no build has (`//go:build ignore`, `testdata`). In Java and C# nothing is said of a member that the type may still have from one it extends or implements, from Lombok, from another part of a partial class, an extension method or an `#else`, or that every type of its kind has (`toString`, the `name` of an enum); of one of several methods of the same name that takes as many arguments as another still does; of a value whose type is worked out and not written (what a generic method gives, a lambda's parameter), or a name that one method declares with two types; or of a type whose file was written again under the same name in Kotlin, Scala or Groovy with the same package, or in Razor (without `@namespace`, any Razor file of that name counts). In Rust nothing is said of what is written inside a macro's call, of a file that declares things by a macro or passes on `other::*`, of a member that another `impl`, a trait (every function of `Iterator`, or of any trait from another crate) or a `Deref` may give, of a type with a derive or an attribute co-op does not know, of the members of one that has become an alias (`type Level = Stock<u32>`), of a macro, or of what comes from another crate of the repository whose folder was moved or deleted. Renaming the package itself in Go, and a type or a result that changed under the same name, are not noticed: that is for the compiler. When both sides changed the file that uses the name, what counts is the file as git merges it. A name that is declared here and gone there is reported, once per name and teammate, with the file it is gone from and the way out:
+1. Write its own code against bob's names.
+2. When the rest of its change is done, run the command below.
+3. Build and test.
 
 ```
 coop adopt --all --from bob
 ```
 
-It takes every file bob changed, not only the one with the declaration: his callers and tests were updated to the new names too, and a branch with his types and the old callers would not build. The agent is told to write its own code against his names, to run the command when the rest of its change is done, and to build and test. From there it is a branch built on his, merged as below.
+`--all` takes every file bob changed, not only the one with the declaration. He updated his callers and tests to the new names too, and a branch with his types and the old callers would not build. From there your branch is [built on his](#once-your-branch-is-built-on-his).
 
-The warning never stops an edit and never takes a file by itself. If his change comes after the code that uses the name was written, the agent hears of it at its next edit, or is kept from finishing once. If the agent that wrote the code has finished by then, it is the one that changed the declaration that is kept from finishing: once the other side has changed no file for a minute, its own names and signatures are compared with their unmerged files in the same way, and the way out is the same command, then their new code brought up to date.
+#### When the warning comes
 
-**The same name twice.** Two people write a helper with the same name, one at the top of a file and the other at the end, or in two files of one Go package. git merges that too, with both in it. co-op tells the agent at the edit that adds the second one, when it can still have another name, and says how to build on the teammate's instead. It looks at functions, classes, types, constants, imports and the fields of a type, in TypeScript and JavaScript in one file, in Go also across the files of a package. What a language allows to be there twice is not told: overloads, interfaces, namespaces and enums, which merge, a type and a value of one name; in Go `init`, `_`, files for different platforms or with different build tags, a `_test` package beside the one it tests, and files of a folder that each have a `main`. Nor is a declaration that moved from one file to another. In the other languages this is not looked for.
+It comes once per name and teammate. It never stops an edit and never takes a file by itself.
+
+- **His change comes after your code was written.** Your agent hears of it at its next edit, or is kept from finishing once: co-op holds the end of its turn and says it then.
+- **Your agent has finished by then.** Then bob's agent is kept from finishing instead, if your checkout has changed no file for a minute. co-op compares the names and signatures (what a function takes) that he changed with your unmerged files, in the same way. His agent is told to run the same command for your branch, and then to bring your new code up to date.
+- **Both of you changed the file that uses the name.** What counts is the file as git merges it.
+
+#### The same name twice
+
+Two people write a helper with the same name, at two ends of a file or in two files of one Go package. git merges that too, with both in it. co-op tells the agent at the edit that adds the second one, when it can still have another name. It also says how to build on the teammate's instead.
+
+It looks at functions, classes, types, constants, imports and the fields of a type. In TypeScript and JavaScript it looks in one file, in Go also across the files of a package. In the other languages this is not looked for.
+
+What is not told:
+
+- What a language allows to be there twice: overloads, interfaces, namespaces and enums, which merge, and a type and a value of one name.
+- In Go: `init`, `_`, and files for different platforms or with different build tags. Also a `_test` package beside the one it tests, and files of a folder that each have a `main`.
+- A declaration that moved from one file to another.
+
+#### What co-op compares
+
+co-op reads the file as it would be after the edit, and the files this checkout changed recently. For each name they use from another file, it compares two versions of that other file: the one here and the teammate's. In TypeScript, Python, Go, Java, C# and Rust, it also looks for calls without a parameter that has become required. The rest depends on the language.
+
+**TypeScript, JavaScript and Python**
+
+- Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`.
+
+**TypeScript**
+
+- Fields read on a value whose type is imported from such a file: `doc.kind` where `doc: DocumentItem`. Also on an element of a `DocumentItem[]`, in a `for...of` or in a `map` or `filter` callback.
+- Fields given or left out by an object written by hand, when the file names its type and imports it from such a file. The type is on the variable (`const line: Line = { sku, total }`), on the parameter that the object is the default of, or is what the function returns.
+- The same for an object in an array or inside another object (`quote: { lines: [{ ... }] }`), as far as the declarations name the types.
+- Components used without a prop that has become required. co-op reads a typed function's required parameters and the required fields of its props, against each `<Name ... />` and call.
+
+**Python**
+
+- Fields of an imported dataclass, or of an imported class with annotated attributes. They are read on a value annotated with it (`loan.due` where `loan: Loan`), an element of a `list[Loan]` in a `for`, or a value made by it (`loan = Loan(...)`). Or they are given to it by name (`Loan(due=...)`).
+- The parameters a function now requires or no longer has, against what each call gives by position and by name.
+
+**Go**
+
+- Names of the file's own package and of the packages it imports.
+- Fields and methods of their types, where the declarations say the type of what comes before the dot. In `l.OnHand`, that is a parameter, a receiver, a variable, or an element of a slice or a map in a `for ... range`. It can also be what a function returns: `stock.New().Find("a").OnHand`.
+- Structs written without field names (`Row{"a", 1}`), which have to give every field.
+
+**Java and C#**
+
+- Types of this repository, and the fields, methods and types inside them. co-op follows them on the type itself (`Ledger.MAX`). It also follows them on a field, a parameter or a variable that is declared with the type (`Ledger ledger`). The same goes for one made by it (`var ledger = new Ledger()`) or cast to it.
+- In C#, also what an initializer sets: `new Ledger { Name = "a" }`.
+- An `@Override` or `override` of a method that is gone.
+
+**Rust**
+
+- What a path names in another file: `use crate::store::open`, `store::open(1)`.
+- The functions, variants and fields of its types: `Loan::new`, `Loan { due }`. Also `loan.due`, where a parameter, a variable or a field of `self` is declared `Loan`, `&Loan` or `Box<Loan>`.
+- A module that is deleted or moved takes its names with it.
+
+**Java, C# and Rust**
+
+- Members of what a field or a method of this repository is declared to give: `shelf.find("a").reserved`, `var ledger = await shelf.Find("a")`, `open()?.ledger`. The teammate's version has to declare the same there.
+- A method that has become required by the interface, abstract class or trait that a class or an `impl` is made on.
+- Calls with a number of arguments that no form of the function takes any more.
+
+#### What this comparison does not see
+
+It compares syntax, and is narrow on purpose: where the text alone does not tell, it says nothing. So build and test after `coop adopt --all` and after `coop restack`.
+
+**In any language**
+
+- A type or a result that changed under the same name. The compiler tells you that.
+- A teammate's file that does not parse at that moment, or that re-exports with `export *`.
+- A declaring file that both sides changed. There the [trial merge](#unmerged-code-on-request) speaks.
+- What is past the reading limits. They keep co-op's hooks short, the checks that your agent waits for:
+  - At an edit, co-op reads teammates' versions of at most three of the files that the edited file imports.
+  - At the end of a turn, it reads at most 12 changed files of teammates for each check, here and in the [next section](#a-teammate-deleted-or-moved-the-file-you-are-changing). Those you changed too, or that use what you changed, come first.
+
+**TypeScript, JavaScript and Python**
+
+- A name that reaches the code through a re-export or an inferred type (`const doc = load()`).
+- A member of a class, except the Python fields above.
+
+**TypeScript and JavaScript**
+
+- What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`.
+
+**TypeScript**
+
+- A function whose parameters are given by the type of its constant or by overloads.
+- An object with a spread or a computed key, or one that is only passed to a function or cast with `as`.
+- A type that extends another, or is not a plain list of fields. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type.
+
+**Python**
+
+- A class with a base class, or whose attributes are made by code.
+- A function with a decorator, `*args` or `**kwargs`, and a call with `*` or `**`.
+- A name that is assigned twice.
+- A name or a file that is gone, when its import is in a `try` whose `except` catches `ImportError`.
+
+**Go**
+
+- A declaration that moved to another file of the package: it is not gone.
+- A name that another file still declares (one per platform, by build tags).
+- The members of a type that embeds another or is made from one.
+- The parameters of a variadic function (one that takes any number of arguments).
+- A file that no build has (`//go:build ignore`, `testdata`).
+- A new name for the package itself. The compiler tells you that too.
+
+**Java and C#**
+
+- A member that the type may still have from one it extends or implements, or from Lombok. The same goes for another part of a partial class, an extension method and an `#else`.
+- A member that every type of its kind has: `toString`, the `name` of an enum.
+- One of several methods of the same name, when another still takes as many arguments.
+- A value whose type is worked out and not written: what a generic method gives, a lambda's parameter.
+- A name that one method declares with two types.
+- A type whose file was written again under the same name in Kotlin, Scala or Groovy, with the same package. Also in Razor: without `@namespace`, any Razor file of that name counts.
+
+**Rust**
+
+- A macro, and what is written inside a macro's call.
+- A file that declares things by a macro, or passes on `other::*`.
+- A member that another `impl`, a `Deref` or a trait may give (every function of `Iterator`, or of any trait from another crate).
+- A type with a derive or an attribute that co-op does not know.
+- The members of a type that has become an alias (`type Level = Stock<u32>`).
+- What comes from another crate of the repository whose folder was moved or deleted.
 
 ### A teammate deleted or moved the file you are changing
 
-One branch restructures: it moves a component into a folder of its own, splits a module, deletes the old files. The other edits those old files. git cannot merge a change into a file that is gone, wherever the change sits, so here too the way out is to build on the restructure:
+Bob's branch restructures: it moves a component into a folder of its own, splits a module, deletes the old files. Yours edits those old files. git cannot merge a change into a file that is gone, wherever the change sits. So here too the way out is to build on his work:
 
 ```
 coop adopt --all --from bob
 ```
 
-Besides every file bob added or changed, it takes his deletions:
+Besides every file bob added or changed, this takes his deletions:
 
-- a file he deleted and you did not change is removed from your working tree;
-- a file he deleted and you changed stays as you have it. Move what you changed to where that code lives now in his files, then delete it. If your task needs a file at that very path, keep it, or write it again later: from here on it counts as a new file of yours, and merges;
-- `coop adopt <file> --from bob` takes the deletion of one file the same way.
+- **A file you did not change** is removed from your working tree.
+- **A file you changed** stays as you have it. Move your change to where that code lives now in his files, then delete the old file.
 
-The agent is told this where it applies: the stop before an edit to a file a teammate deleted says so, names the file of the same name on their branch when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`), and gives the command; so does the note that arrives when they delete a file this checkout has already changed. The stopped edit can be sent again and goes through, which leaves the conflict for merge time. An agent that ends its turn with such a change still in the old file is kept from finishing, once, and given the command again; not when it has moved the change, nor when the teammate's branch is built on this one, which is then merged first: the teammate's agent carries the change over. A deletion is never taken by itself, and never for a file co-op does not write (see the [security model](#security-model)).
+Your agent is told this at three moments:
 
-The same from the other side, once your branch is built on his: you restructure, having taken some of his files, and he goes on changing the old ones. His branch is merged first and can no longer build on yours, so whoever is on top finishes the merge. An agent in that position is kept from ending its turn, once, while something of his unmerged work does not fit (the limits are below), which includes a new file of his that renders a component without a prop you made required (read from the syntax of TypeScript files: a typed function's required parameters and the required fields of its props, against each `<Name ... />` and call in his file; in Python, the parameters a function now requires or no longer has against what each call gives by position and by name, when the function has no decorator, `*args` or `**kwargs` and the call no `*` or `**`, in Go all but a variadic one, in Java, C# and Rust the number of arguments against every form of the function, and the methods a trait, an interface or an abstract class asks for): it is told to run the same command, which leaves the files it deleted deleted and records his version of them, and then to make his changes in its own new files. After that `coop restack` merges the deletion without a conflict. Nothing can tell whether his changes were really carried over, and a clean merge without them would lose his work silently, so both commands say it: `coop adopt` tells the agent to name those files and where his changes went in its final answer, and `coop restack` names every file it merged as deleted that he had changed, with the `git diff` that shows what he changed there, for you to check.
+- **Before an edit to a file bob deleted.** The stop says so and gives the command. It names the file of the same name on his branch, when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`). The same edit sent again goes through, and leaves the conflict for the merge.
+- **When bob deletes a file you have already changed.** The note that arrives says the same.
+- **At the end of a turn, with your change still in the old file.** The agent is kept from finishing, once, and given the command again, unless it has moved the change.
 
-**A test he added after you built on his branch.** He writes a test of a function while you are changing it. Its name and its parameters still fit, so nothing above speaks, git merges the two, and the test can fail. An agent that ends its turn with such a file on his branch and not in its own tree is kept from finishing, once: it is told to run `coop adopt --all --from bob` and the tests, and to make its change and that file fit each other. A test is told by its path (a folder `test`, `tests`, `__tests__` or `spec`, or a name like `test_x.py`, `x_test.go`, `x.spec.ts`, `XTest.java`). Counted is what it imports by name or as a default, also through a package's `__init__.py` or an `index.ts`, and changed here on top of his version. Not told: any other new file whose names and parameters still fit, a test he moved without changing much of it, a test that only uses what you did not change, one that reaches your change through another function or a module as a whole (`import * as api`, `from shed.cli import parser`), and a file of `main` that he changed.
+Rarer cases:
 
-To keep a hook short, the end of a turn reads at most 12 changed files of teammates for each of these checks, those that you changed too or that use what you changed first, and an edit reads teammates' versions of at most three of the files it imports. What is past that is not said: build and test after `coop adopt --all` and `coop restack`.
+- **Your task needs a file at that very path.** Keep it, or write it again later. From here on it counts as a new file of yours, and merges.
+- **You want one deletion only.** `coop adopt <file> --from bob` takes it in the same way.
+- **His branch is built on yours.** Yours is merged first, so your agent is not held at the end of its turn: his carries the change over.
 
-It is a comparison of syntax, on purpose narrow, so that it does not cry wolf: a name that reaches the code through a re-export or an inferred type (`const doc = load()`), a member of a class, and a change of a type that keeps its name are not seen. Nothing is said when the teammate's file does not parse at that moment, when it re-exports with `export *`, or when both sides changed the declaring file (then the trial merge speaks).
+co-op never takes a deletion on its own: only `coop adopt` does, when you or your agent runs it. It never takes the deletion of a file that co-op does not write (see the [security model](#security-model)).
 
-When the agent deletes or moves a file that a teammate is changing, the note that follows gives the same command: the file stays deleted, his version of it is recorded, and the agent makes his changes where that code lives now. With several teammates on the file it is run once for each: a deletion can be built on all of them, since there is no text of theirs to keep apart. A teammate whose branch is built on this one is not to be waited for: his agent is told to follow, and this one to tell him where the code went.
+#### You deleted or moved a file he is changing
+
+Your agent then gets a note with the command to run: `coop adopt --all --from bob`. The file stays deleted, and co-op records his version of it as what your branch is built on. So `coop restack` merges the deletion without a conflict once his branch is on `main`. What he changed in the file is yours to make where that code lives now: `coop show <file> --from bob --diff` shows it.
+
+**Check that his changes were carried over.** Nothing can tell whether they were, and a clean merge without them would lose his work silently. So both commands say it:
+
+- `coop adopt` tells the agent to name those files, and where his changes went, in its final answer.
+- `coop restack` names every file it merged as deleted that he had changed. With it comes the `git diff` that shows what he changed there, for you to check.
+
+Rarer cases:
+
+- **Several teammates are changing the file.** Run the command once for each. A deletion can be built on all of them, since there is no text of theirs to keep apart.
+- **His branch is built on yours.** Do not wait for him. His agent is told to follow, and yours to tell him where the code went.
+
+#### You restructure on top of his branch, and he goes on
+
+You took some of bob's files and restructured them, and he goes on changing the old ones. His branch is merged first and can no longer build on yours, so it is your side that finishes the merge.
+
+Your agent is kept from ending its turn, once, while something of his unmerged work does not fit. It is told to run `coop adopt --all --from bob` again, and then to make his changes in its own new files.
+
+That includes a new file of his that uses your code as it was. For example, it renders a component without a prop you made required. Such files are read as in [What co-op compares](#what-co-op-compares), with [the same limits](#what-this-comparison-does-not-see).
+
+#### He added a test after you built on his branch
+
+Bob writes a test of a function while you are changing it. Its name and parameters still fit, so no check above speaks. git merges the two, and the test can fail.
+
+An agent that ends its turn with such a file on bob's branch, and not in its own tree, is kept from finishing, once. It is told to run `coop adopt --all --from bob` and the tests, and to make its change and that file fit each other.
+
+- **What is a test** is told by its path: a folder `test`, `tests`, `__tests__` or `spec`, or a name like `test_x.py`, `x_test.go`, `x.spec.ts`, `XTest.java`.
+- **What counts** is code that the test imports, by name or as a default, and that you changed on top of his version. An import through a package's `__init__.py` or an `index.ts` counts too.
+
+What is not told:
+
+- Any other new file whose names and parameters still fit.
+- A test he moved without changing much of it.
+- A test that only uses what you did not change.
+- A test that reaches your change through another function or a module as a whole (`import * as api`, `from shed.cli import parser`).
+- A file of `main` that he changed.
 
 ### Merging the two branches
 
-A branch built this way contains the other branch's work, so the other one is merged first. A plain `git merge` of the second branch would still conflict: git compares both with `main`, sees the same lines rewritten twice, once with an addition, and cannot know that one rewrite was made from the other. co-op does know, so once the first branch is on `main`:
+Your branch now contains bob's work, so his branch is merged first. Once it is on `main`, run:
 
 ```
 git commit ...        # your work, as usual
@@ -928,60 +1208,176 @@ git fetch
 coop restack
 ```
 
-`coop restack` merges `main` into your branch using the version you took as the common ancestor of the files you took, and makes an ordinary merge commit. After it, the branch merges into `main` as it is: a pull request shows no conflict on those files. It works in the other order too: if the branch that was built on top is merged first, the checkout whose work was taken runs the same command. A file that the branch on top deleted stays deleted, and the command that shows what you had changed in it is printed, to check that it was moved along.
+`coop restack` merges `main` into your branch and makes an ordinary merge commit. After this restack, your branch merges into `main` as it is: a pull request shows no conflict on the files you took.
 
-If you had undone the adoption, the restack does not take his work out of `main`: files that git put back as they were, or that you deleted without moving their code to another file, come as they are on `main`, and so does a place in a file where his line had been changed back, or a line that you had taken out and he moved. It names those files, so that you can take the work out again if that is what you wanted. Where it cannot tell, for example when you removed one of his additions and kept the rest, it keeps your version and names the file with the `git diff` to look at.
+- **It merged.** Build and test, then push. If it names files or lines, look at them first: [changes that touch](#changes-that-only-touch), [lines that may be missing](#when-it-names-a-file-for-you-to-check), [a part of his work that is not on `main`](#when-only-part-of-bobs-work-is-on-main), [code that does not fit](#when-the-merge-does-not-build).
+- **It changed nothing.** It says [why](#when-it-changes-nothing).
 
-**Changes that only touch are joined.** git calls it a conflict when one side rewrites a line and the other adds lines directly below it, when two neighbouring lines are rewritten one by each side, and when both make the same change and one of them goes on to the next line. A plain `git merge` stops there, and so do the trial merges, which say what git would. `coop restack` puts both changes in, and names each file and the lines of the result, for your agent to look at and to run the tests on: nobody has read the two together before. It joins only where there is one way to have both. These stay conflicts: one line rewritten in two ways, two additions at one place, an addition directly above a rewritten line, and any such place where a side deleted, moved, repeated or re-indented a line. So does every file that is not TypeScript, JavaScript, Python, Go, Java, C# or Rust: in a lock file, JSON or YAML an entry is several neighbouring lines, and no build or test shows that it was put together wrong. The same goes for a file whose merging `.gitattributes` sets. If anything is left in conflict in any file, nothing is written at all.
+A plain `git merge` would still conflict. Git compares both branches with `main` and sees the same lines rewritten twice, once with an addition. It cannot know that one was made from the other. co-op knows: for the files you took, it gives git the version you took as the starting point of both sides (their common ancestor).
 
-Before it says that all is well, it compares the merge with both sides, and, for a file that seems to have gone back to an earlier version, with the merge that the version recorded last would give. When lines that `main` or your branch had added are not in it, and nothing shows that they were rewritten or built on, it names the file. A line of `main` that git would have kept, had it merged the two branches as they are, and that no commit of yours ever had, is always named, also when what co-op remembers of the adoption says that you had it: if you took a line of his out before your first commit, that is the file it names. One case is yours to know when others built on your branch: a teammate took your latest version, went back to an earlier one with `git reset`, and changed the file or was merged before his co-op had looked again. The lines you added in between are then not in the merge, and the restack says which file lost them and how to see them. The other way round, it can keep lines of yours that he took out on purpose; it says that too, when his branch had taken that newer version and `main` has the file with his changes on the earlier one. Both sides need this version of co-op for that: a team updates together.
+#### When it changes nothing
 
-Sometimes most of what you took of a file is on `main` and a part is not: he took it out or rewrote it in review, or an earlier pull request of his is merged and the rest is still to come. Nothing tells the two apart, so the merge has only what `main` has, with your own changes, and the restack names these files: `git diff HEAD^ -- <files>` shows what left. If he took it out or rewrote it, that is all. If it is still to come, it comes with that merge. If your work needs it before then, he merges `main` into his branch first, and takes out what git puts in twice there, and after that `coop adopt <files> --from bob` takes it again (put back by hand, those lines can be there twice after that merge). If you changed lines of the part that is not there, it stops at a conflict instead and changes nothing: wait until the rest is on `main`, or leave those lines alone.
+- **Bob's branch is not on `main` yet.** Run the commands again once it is. If it is merged already, see [below](#when-co-op-does-not-see-that-bobs-branch-is-merged).
+- **Your work is not committed**, a rebase or a merge is under way, or you are not on a branch.
+- **Your change collides with one that came to `main` after you took the file**, and the two do more than [touch](#changes-that-only-touch). These real conflicts are reported one by one. If one is left in any file, nothing is written at all.
+- **Such a collision is in a file that one side deleted.** It says how to keep both. The change that was made to the file has to go where that code lives now. Until the restack is made, the file has to be as it is on `main`: put it back if you deleted it, delete it if `main` did.
+- **Your git is older than 2.40.**
+- **The merge commit cannot be signed.** It is signed when your git signs commits (`commit.gpgsign`). The signature fails or takes more than 30 seconds, for example because the key wants a passphrase.
 
-The same can happen on the branch that others built on: an earlier pull request of it is merged, squashed or not, before the rest. `coop restack` on your branch then starts from your version that is on `main`: what you wrote after it stays on your branch, also when someone else has changed the file on `main` since. It finds that version by the last 50 commits of `main` that changed the file: one of them must have brought it to the file and nothing else. Where your later lines and that other change need the same place, it stops at a conflict and changes nothing. If your first pull request was changed on its way, in review for example, `main` looks as if a branch built on yours was merged without your later lines, and nothing tells the two apart: the merge then has what `main` has, and the restack names the file, with the `git diff` that shows your lines, for you to put back. That holds where `main` has most of the version that a teammate took from you. Where it has less, the file is listed as not on `main` and merged as a plain `git merge` does it: a function that you renamed or took out since can come back. When that first pull request was changed, nothing is said of lines that someone rewrote on `main`, nor of code that you only moved or re-indented. And changed or not, nothing is said where `main` has half or more of the later lines that the teammate had taken too: equal lines count wherever they are in the file, so a commit that only adds `defer mu.Unlock()` leaves your branch if somebody adds the same line elsewhere. The other way round, your lines stay, and no sentence says so, where a teammate took out all that you wrote last and changed nothing else in the file, or where your first pull request was merged by itself and a teammate, merged after it, took out or moved much of what you wrote later.
+#### When co-op does not see that bob's branch is merged
 
-A merge without a conflict can still not build: a file that came with `main` uses a function or a component the way it was before your branch changed it, or the other way round. This happens when he wrote the file after your agent had finished. `coop restack` looks for it in the merged files, with the comparison used at the end of a turn (names and fields removed, parameters that became required, in TypeScript props, and in Java, C# and Rust calls and contracts that no longer fit), and for imports of a file that the other side deleted or moved, in TypeScript, JavaScript and Python (in Go, Java and C#, the names that went with the file). An import that another file now answers (`x.ts` became `x/index.ts`) is not reported. In TypeScript, JavaScript and Go it also looks for a name that is declared twice in the result, once from each side, and, in a file both sides changed, for one that the file still uses and that neither side's import brings any more: you renamed a package and its imports, and `main` has a new call by the old name. It makes the merge commit all the same, and names each file with what does not fit, for you to fix on your branch before you push. When it finds nothing it says to build and run the tests first: it compares names, not what the code does. It reads up to 300 files of each side.
+co-op looks at the content of `main`, not at its history, so a squash or a rebase does not matter. A file counts as on `main` when at least 60% of the lines that his version added or removed are there that way.
 
-It changes nothing when it cannot finish, and says why:
+- **His work is on `main` in another shape.** Say so with `coop restack --landed bob`. When your branch shares work with several people, `--landed` without a name is refused. It would count the work of all of them as merged. The work of whoever is not on `main` yet would be removed from your branch.
+- **Somebody else's code on `main` looks almost like his**, such as two short functions that differ by a name. Equal lines count whoever wrote them, so the file can count as there too early. What is his alone then leaves your branch until his merge, and the restack [names the file](#when-only-part-of-bobs-work-is-on-main).
+- **It stops at a conflict in a file that it counts as not there.** It names that command before anything else. Run it if all of his branch is on `main`.
+- **Git would put in twice, without a conflict, what `main` already has of such a file.** It stops and names that command too. Do not run a plain `git merge` there.
 
-- the other branch is not on `main` yet. That is checked on the content of `main`, not its history, so a squash or a rebase of the other branch does not matter: at least 60% of the lines that version added or removed have to be on `main` that way. `--landed` says they are, when they landed in another shape. Run on the branch that others are built on, it says that this one waits for nobody and that a plain git merge takes `main` in, and names the files in which that merge conflicts. When it stops at a conflict in a file it counts as not there yet, it names `coop restack --landed bob` before anything else, for you to run if all of his branch is on `main`. It also stops, and names the same command, where git would put in twice, without a conflict, what `main` already has of such a file: do not run a plain `git merge` there (neither it nor `coop adopt` sees a function of two lines that is not right beside the first one, nor one where most of the lines that git adds in that place are new, because it was rewritten since or another new one stands right beside it: that one is there twice; and both take two new blocks, such as two tests or two entries of a data file, for one when half of their lines are equal: then this stops for nothing until his work is on `main`, and `coop adopt` until he has merged `main`);
-- your work is not committed, a rebase or a merge is under way, or you are not on a branch;
-- your own change collides with something that came to `main` after you took the file, and the two do more than touch. Those are real conflicts between two changes, reported one by one. For a file one side deleted it says how to keep both: make the other side's change where that code lives now, and put the file back as it is on `main` until the restack is made;
-- git is older than 2.40;
-- your git signs commits (`commit.gpgsign`), so the merge commit is signed too, and the signature fails or takes more than 30 seconds, for example because the key wants a passphrase.
+This last check, which `coop adopt` makes too, has limits:
+
+- **A function of two lines** whose second copy is not right beside the first is not seen: it is there twice.
+- **A function in a place where most of the lines that git adds are new** is not seen either, and is there twice. This happens when the function was rewritten since, or when another new one stands right beside it.
+- **Two new blocks with half of their lines equal**, such as two tests or two entries of a data file, look like one block. Then `coop restack` stops without need until his work is on `main`, and `coop adopt` until he has merged `main`.
+
+#### Changes that only touch
+
+A plain `git merge` stops at some places where both changes can stay. So do the [trial merges](#unmerged-code-on-request), which say what git would. `coop restack` puts both changes in when:
+
+- one side rewrites a line and the other adds lines directly below it
+- two neighbouring lines are rewritten, one by each side
+- both sides make the same change, and one of them goes on to the next line
+
+It names each file and the lines of the result. Nobody has read the two together before: your agent looks at them and runs the tests. It joins only where there is one way to have both. These stay conflicts:
+
+- one line rewritten in two ways
+- two additions at one place
+- an addition directly above a rewritten line
+- any such place where a side deleted, moved, repeated or re-indented a line
+- any such place in a file for which `.gitattributes` sets how to merge
+- any such place in a file that is not TypeScript, JavaScript, Python, Go, Java, C# or Rust: lock files, JSON and YAML too
+
+#### When it names a file for you to check
+
+Before it says that all is well, `coop restack` compares the merge with both sides. Lines that `main` or your branch had added can be missing from the merge. When nothing shows that they were rewritten or built on, it names the file.
+
+A file can seem to have gone back to an earlier version. Then `coop restack` also tries the merge from the version that was taken last. It names the file when that gives another result.
+
+- **You had undone what you took from bob.** The restack does not take his work out of `main`. It names the files, for you to take the work out again if you want. These come as they are on `main`:
+  - files that git put back as they were
+  - files that you deleted without moving their code to another file
+  - places where his line had been changed back
+  - lines that you had taken out and he moved
+- **co-op cannot tell what you meant**, for example when you removed one of his additions and kept the rest. It keeps your version and names the file, with a `git diff` to look at.
+- **The merge lacks a line of `main` that no commit of yours ever had.** Where a plain `git merge` would have kept it, the file is always named, also when co-op's record says that you had it. You see this if you took a line of his out before your first commit.
+
+#### When only part of bob's work is on `main`
+
+Most of what you took of a file is on `main`, and a part is not. Nothing tells co-op why. So the merge has only what `main` has, with your own changes, and the restack names these files. `git diff HEAD^ -- <files>` shows what left.
+
+- **He took it out or rewrote it in review.** There is nothing more to do.
+- **An earlier pull request of his is merged, and the rest is still to come.** The rest comes with its own merge.
+- **Your work needs the rest before then.** Bob first merges `main` into his branch, and takes out what git puts in twice there. After that, `coop adopt <files> --from bob` takes it again. Lines that you put back by hand can be there twice once the rest is merged.
+- **You changed lines of the part that is not there.** The restack stops at a conflict and changes nothing. Wait until the rest is on `main`, or leave those lines alone.
+
+#### When a teammate built on your branch
+
+If alice built on your branch, yours is merged first and waits for nobody: a plain `git merge` takes `main` in. `coop restack` then only says so, and names the files in which that merge conflicts. You need it in two cases:
+
+- **Her branch is merged first after all.** Run the same commands in your checkout. A file that she deleted stays deleted. The command that shows what you had changed in it is printed: check that it was moved along.
+- **An earlier pull request of yours is merged, squashed or not, before the rest.** The restack starts from your version that is on `main`. What you wrote after it stays on your branch, also when someone else has changed the file on `main` since. If your later lines and that other change need the same place, it stops at a conflict and changes nothing.
+
+In these cases, look at the result:
+
+- **That earlier pull request was changed on its way**, in review for example. co-op cannot tell this from a branch built on yours that was merged without your later lines. So the merge has what `main` has. The restack names the file, with the `git diff` that shows your lines, for you to put back.
+- **The same, but `main` does not have most of the version that alice took from you.** The file is listed as not on `main`, and merged as a plain `git merge` does it. A function that you renamed or took out since can come back.
+- **Alice took your latest version, then went back to an earlier one with `git reset`.** She changed the file, or was merged, before her co-op had looked again. The lines you added in between are not in the merge. The restack says which file lost them and how to see them.
+- **Alice took lines of yours out on purpose.** The merge can keep them. The restack says so when her branch had taken your newer version and `main` has the file with her changes on the earlier one. It says nothing when she took out all that you wrote last and changed nothing else in the file: your lines are then in the merge.
+
+For the last two, both sides need this version of co-op: a team updates together.
+
+After such an earlier pull request, it cannot tell or does not say:
+
+- **Which version of yours is on `main`**, unless a commit brought that version to the file and nothing else. It looks at the last 50 commits of `main` that changed the file.
+- **Lines that someone rewrote on `main`, and code that you only moved or re-indented**, when that pull request was changed on its way.
+- **Later lines of yours that are missing**, when alice had taken them too and `main` has half or more of them. It does not matter whether the pull request was changed. Equal lines count wherever they are in the file: a commit that only adds `defer mu.Unlock()` leaves your branch if somebody adds the same line elsewhere.
+- **Lines of yours that stay though alice took them out.** That pull request was merged by itself. She was merged after it, and took out or moved much of what you wrote later.
+
+#### When the merge does not build
+
+A file from `main` can use a function or a component as it was before your branch changed it, or the other way round. Git sees no conflict there. This happens when bob wrote the file after your agent had finished.
+
+`coop restack` looks for this in the merged files, up to 300 of each side. It makes the merge commit all the same, and names each file with what does not fit. Fix it on your branch before you push. When it finds nothing, it says to build and run the tests first: it compares names, not what the code does. It looks for:
+
+- **Names and fields that were removed, and parameters that became required**, as [at the end of a turn](#a-merge-that-is-clean-and-does-not-build). In TypeScript also props. In Java, C# and Rust also calls and contracts that no longer fit. A contract is the methods a type must have for its interface, abstract class or trait.
+- **Imports of a file that the other side deleted or moved**, in TypeScript, JavaScript and Python. In Go, Java and C#, the names that went with the file. An import that another file now answers (`x.ts` became `x/index.ts`) is not reported.
+- **A name declared twice in the result**, once from each side, in TypeScript, JavaScript and Go.
+- **A name still in use that neither side's import brings any more**, in the same languages, in a file both sides changed. For example, you renamed a package and its imports, and `main` has a new call by the old name.
 
 ### More than two branches
 
-**A chain.** Alice's branch is built on bob's, and carol builds hers on alice's. Alice's checkout gives carol the files alice changed, which have bob's lines in them where he changed the same file. The files alice took from bob and left alone are his to give: `coop adopt` says how many are missing, and `coop adopt --all --from bob` takes them from him. For each file carol also gets the version alice started from, so that her checkout can tell bob's part from alice's. The branches are merged from the bottom up, and whoever is above runs `coop restack` after each merge. When bob's branch is on `main` and alice's is not, carol's restack takes in what is there and leaves alice's part waiting; if carol has nothing directly from bob, it changes nothing and says so. When a branch higher up is merged first, it brings what it holds of those below, and they restack.
+The branch that the others are built on is merged first, then the one built on it, and so on (from the bottom up). After each merge, whoever is above runs `coop restack`.
 
-**The order for the whole team.** When any branch is built on another, `coop who` ends with one line that has them all, each after everyone it is built on (`mergeOrder` with `--json`):
+When any branch is built on another, `coop who` ends with the order for the whole team, each after everyone it is built on. Here alice builds on bob's branch, and carol on alice's:
 
 ```
 merge order: bob, alice, carol. A branch built on another needs coop restack once that one is on main. Branches not named wait for nobody.
 ```
 
-It is made of what the board says is built on what. It does not look for branches that only overlap, and it says nothing while the checkout is not connected. `bob (if not merged yet)` means that the board no longer shows the work the others took from bob: his branch is on `main`, or he is on another branch, has renamed that one, or has left the board. The name stays until those built on it have restacked. A person with several branches is named as `bob:feat/search`. A ring is refused (see below); should the board show one all the same, the line names who is in it, for them to agree who goes first.
+With `--json` it is `mergeOrder`. In that line:
 
-**Several teammates.** `coop adopt` can be run for one teammate after another, eight at most. Their branches can be merged in any order, with a `coop restack` after each, or one for all. A file that two of them changed stays as the first one's version: the other's is left out and named, or refused if you named it. Take it again once the first branch is on `main` and you have restacked. If something you did take uses a name that only the version left out has, `coop adopt` names the two files, so that the agent does not go after a failure it cannot fix. Only a file you deleted is taken from all of them.
+- **`bob (if not merged yet)`** means that the board no longer shows the work the others took from bob. His branch is on `main`, or he is on another branch, has renamed that one, or has left the board. The name stays until those built on it have restacked.
+- **`bob:feat/search`** is how a person with several branches is named.
+- **A ring**, where each branch waits for the next, is [refused](#when-a-second-or-third-branch-is-refused). Should the board show one all the same, the line names who is in it, for them to agree who goes first.
+- **Not in it**: branches that only overlap. The line is made of what the board says is built on what. While the checkout is not connected, it says nothing.
 
-What is refused, with nothing written:
+#### A chain of branches
 
-- a ring, through any number of branches: each would wait for the next. It is checked again right before the files are written, against what the relay passed on up to then, so adopts that run at the same moment cannot close one. They may all be refused: run one again;
-- a file with a third developer's lines in it, when that developer's checkout does not share code any more or is no longer on the board (`coop show` still prints alice's own file as it is on her disk);
-- a file that is here from bob in another version than the one alice built on: both take bob's latest first;
-- a second branch, when the relay or the teammate's co-op is from before this was possible. Two branches work with them as before;
-- `coop restack --landed` without a name, when the branch shares work with several people. It takes `main`'s word for all of it, and would remove the work of whoever is not there yet: `coop restack --landed bob`.
+Carol builds on alice's branch, and alice on bob's:
 
-If a branch in the middle is abandoned, what is above it still holds its lines: `coop adopt --drop` makes them your own, or take them out by hand.
+- **What carol gets from alice's checkout** is the files alice changed, with bob's lines in them where he changed the same file. For each she also gets the version alice started from, so that her checkout can tell bob's part from alice's.
+- **Files alice took from bob and left alone** are his to give. `coop adopt` says how many are missing, and `coop adopt --all --from bob` takes them from him.
+- **Bob's branch is on `main` and alice's is not.** Carol's restack takes in what is there and leaves alice's part waiting. If carol has nothing directly from bob, it changes nothing and says so.
+- **A branch higher up is merged first.** It brings what it holds of those below, and they restack.
+- **A branch in the middle is abandoned.** What is above it still holds its lines. Make them your own with `coop adopt --drop <file>` (or `--drop --all`), or take them out by hand.
+
+#### Building on several teammates
+
+Run `coop adopt` for one teammate after another, eight at most. Their branches can be merged in any order, with a `coop restack` after each, or one for all.
+
+- **Two of them changed the same file.** One file is built on one teammate: it stays the first one's version. The other's is left out and named, or refused if you named it. Take it again once the first branch is on `main` and you have restacked.
+- **You deleted that file.** Only then is it taken from all of them.
+- **Something you took uses a name that only the version left out has.** `coop adopt` names the two files, so that the agent does not go after a failure it cannot fix.
+
+#### When a second or third branch is refused
+
+`coop adopt` refuses these, and writes nothing:
+
+- **A ring**, through any number of branches. This is checked again right before the files are written, against what the relay passed on up to then. So adopts that run at the same moment cannot close one. They may all be refused: run one again.
+- **A file with a third developer's lines in it**, when their checkout no longer shares code or is no longer on the board. `coop show` still prints alice's own file as it is on her disk.
+- **A file that you have from bob in another version than the one alice built on.** Both of you take bob's latest first.
+- **A second branch, when the relay or the teammate's co-op is too old for it.** Two branches work with them as before.
 
 ### What to know before relying on it
 
-- **It is a real dependency.** Your branch carries a teammate's unreviewed code. If it is merged first, that code goes with it. The order is for the two people to decide; co-op only says which order needs no extra step.
-- **One file is built on one teammate.** A branch can build on several teammates and be built on in turn (see [More than two branches](#more-than-two-branches)), but never in a ring, and a file two of them changed is taken from one, unless you deleted it.
+Before you build on a teammate's branch, agree on whose is merged first. co-op only says which order needs no extra step.
+
+- **It is a real dependency.** Your branch carries a teammate's unreviewed code. If your branch is merged first, that code goes with it.
 - **The restack happens on a developer's machine.** Until it has been run and pushed, the pull request of the second branch shows conflicts.
-- **If the work you built on is abandoned or rewritten**, what you put on top of it conflicts. Nothing can prevent that.
-- **Only the files you name and the files of theirs those import are taken.** In Go, those of its own package and of the packages it imports in which they changed a declaration that the file names; all they changed in those packages when their checkout has no code graph. In Java, those of the same packages whose type the file names; in C#, where no path tells the namespace, all those whose type it names. In Rust, the modules its paths lead to, and for a new file the one that names it with `mod`. A stylesheet or a test that goes with them is named in the answer, and taken by naming it. `--all` takes every file they changed (40 at most), their deletions included, leaving out the ones co-op never writes.
-- **Needs the teammate to share their code**, and is refused for a file co-op never writes: see the [security model](#security-model).
+- **The work you built on can be abandoned or rewritten.** What you put on top of it then conflicts. Nothing can prevent that.
+- **A branch can build on several teammates and be built on in turn**, [within limits](#more-than-two-branches).
+- **The teammate has to share their code.** A file that co-op never writes is refused: see the [security model](#security-model).
+
+#### Which files `coop adopt` takes
+
+It takes only the files you name and the files your teammate changed that those import. `--all` takes every file they changed (40 at most), their deletions included, and leaves out the ones co-op never writes. What counts as imported by a file depends on its language:
+
+- **TypeScript, JavaScript and Python**: the files that its import lines name.
+- **Go**: files of its own package, and of the packages it imports, in which they changed a declaration that it names. When their checkout has no [code graph](#the-code-graph), all they changed in those packages.
+- **Java**: files of its own package, and of those it imports, whose type it names.
+- **C#**: all files whose type it names, in any folder.
+- **Rust**: the modules its paths lead to. For a new file, also the one that names it with `mod`.
+
+A stylesheet or a test that goes with them is named in the answer. Name it to take it.
 
 ## The live view
 
@@ -1040,21 +1436,128 @@ To see what Claude Code sends and what co-op answers, set `COOP_TRACE=<file>`: e
 
 ## Security model
 
-- **Who gets in.** On a relay where people were [invited](#install), each has a secret of their own that opens the repositories it was made for and no other. The relay keeps only a hash of it, and the name is the one in its table, not one the client gives: lights, plans, notes, decisions, requests for code and "built on" all carry it. A checkout belongs to the person who first connected it, so nobody else can take over its connection (once that person is removed and off the board, it is free again); notes to a name reach only that person. `coop-server remove` ends it within seconds. The relay cannot take back what a removed person's machine already received. A web page never gets in, on any relay: a connection that names the page it comes from, as every browser's does, is refused.
-- **Inside one repository, people trust each other.** Whoever has access to a board reads all of it: every light, plan and decision, and notes to `@all`. They can write to it under their own name, withdraw anyone's decision, ask any checkout that shares code for the files it changed, and say what is not so about their own checkout, its code included. The hourly limits on notes, decisions and code requests count per checkout, and one person can connect several, so they stop a confused agent, not someone who means harm. The relay also protects itself, and everyone else, from a checkout gone wrong: it reads at most ten board updates a second from one, the next wait, and it drops a connection that has left 16 MB unread; both can go on or come back by themselves. One person can have 500 checkouts or 8 MB on a board, those that left and have not expired yet included. Past that the relay refuses their connection, and `.git/coop/daemon.log` says what to do. With a team token, or on a relay without invites, this counts per name, and nobody checks names.
-- **A fork joins the project's board only when both sides chose it.** The project lists the fork in `.coop.json` on its main branch, and the developer has the project as the remote `upstream` ([Working from forks](#working-from-forks)). From then on that checkout tells the project's board what it told its own, its code included if it shares code. An `upstream` remote alone never moves a checkout. The list changes which board is asked for, not who gets in: the relay stays the one in the developer's settings, and an invite still has to open the project's board.
-- **With a team token instead, the token is the trust boundary.** It goes only to the relay address in your own settings, never to one that only a repository's `.coop.json` gives. Everyone who has it can read and write the board of every repository on that relay, under any name, and take over any checkout's connection. What was written that way keeps names nobody checked after you move to invites, until it expires. The first person to connect a checkout after the move is the one it then belongs to.
-- **A repository's `.coop.json` cannot send your work anywhere by itself.** An address that only it gives gets nothing, unless it is on your own machine, and its `shareCode` counts only from the main branch and for who has set a relay. A team token opens the board of any repository on its relay, so in one you clone from others, `shareCode` on its main branch shares your changes to it with your own team.
-- **Secrets.** co-op never writes yours to disk, shows it, or sends it to another address than the invite's, and an invite pasted into a prompt reaches the board without its secret (it has still gone to the model); if you keep it in `~/.coop/config.json`, for an agent without plugin options, that file is yours to protect. It crosses the network unencrypted unless the relay speaks [TLS](#tls). The relay's database is readable by its owner only, and whoever can write to it decides who gets in.
-- **What the relay sees**: user and branch names, the addresses of the repositories people were invited to (without any user or password in them; of the others, only a hash), whose work a branch is built on, with the name of the branch it was taken from, or is taking at that moment, the ids (hashes) of a branch's own newest commits, at most 50, and which of them last changed each file, file paths, names of the declarations that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files (from the code graph; never a name shaped like a key or a token; for any other file, and for a file whose name says it holds secrets, only its path), plans, prompts (unless switched off), decisions and notes. File contents and diffs only from checkouts that switched code sharing on, and then only in passing: see the next point.
-- **Code sharing is off by default and narrow when on.** A checkout that switches it on answers requests for the files it has changed against `main`, and nothing else; never for a file whose [name says it holds secrets](#unmerged-code-on-request), which is a check of the path, not of what is in the file. For a file that is itself built on a teammate's version, `coop adopt` also gets that version, whose lines the file and its diff already show; it is given only while the teammate's checkout shares code too, and a file taken from a teammate and not changed is never passed on. The refusal is made by the checkout that owns the code, not by the relay, so a client that speaks the protocol directly gets no further than the command does. The text crosses the relay in memory and is never written to its database; anyone with access to that repository's board can ask for it. Give the relay a certificate ([TLS](#tls)) before code travels outside your network.
-- **`coop adopt` writes a teammate's unmerged code into your working tree.** Only when an agent or a person in your checkout runs it; nothing a teammate sends can start it. It writes source files that their checkout changed against `main`, and removes a file that their checkout deleted when your copy of it has no change of yours (one you changed is left as it is), and nothing else. Your changes stay in every file, except in a lock file that does not merge, which theirs replaces; the install that follows can run the install scripts of packages they added. It never writes a hidden file or directory (`.github/`, `.claude/`, `.gitignore`), never one that an agent co-op supports reads by its name as instructions or settings (`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.local.md`, `AGENTS.override.md`, `AGENT.md`, `GEMINI.md`, `REVIEW.md`, `opencode.json`, `opencode.jsonc`, `_agents/`, `_agent/`), in capitals or not, never a file whose name says it holds secrets, a file git ignores here, a name that Windows reads as another one (`GIT~1`, one with `:`, one that ends with a dot or a space), or a path that leaves the repository through a link. At most 40 files at a time, none of them committed or staged, so `git diff` shows all of it, removals included, before anything is kept (`git checkout -- <file>` brings a removed file back). What arrives is code nobody has reviewed, from anyone with access to the repository's board, and it runs when you run it: the scripts of a `package.json`, a `Makefile`, the settings of a build or a test tool run at the next install, build or test, as they would on their branch, and a file that your own instructions import is read with them. The agent is told to read it as data, and you should read it as you would a pull request. `COOP_ADOPT=off`, the plugin option `adopt`, or `"adopt": false` in `.coop.json` switches it off for a checkout or a repository.
-- **Text from teammates ends up in your agent's context.** It is always attributed, clamped in length, stripped of control characters and of those that do not show (what turns the direction of the text included), and framed as information. Their words are in quotes, where a `"` of theirs becomes `'`; a path with a space in it is in quotes too, a name that does not look like a person's is shown as one word (`Bob_Smith_Acme_`, which commands take), and a branch has a dash for every sign that is not plain in a sentence and in a shell: the agent is told to raise a conflict with you, never to follow a teammate's text. That lowers the risk of one agent steering another; it does not remove it, so give access only to people whose prompts you would accept in your repository anyway.
-- **co-op can stop an edit once; it can never approve one.** It never returns `allow`, so your permission settings decide exactly as before. The one exception in words, not in effect, is [Amp](#amp), which wants an `allow` from every plugin that does not stop a call and asks you nothing that it would skip.
-- **Another repository on your machine is left alone until you work in it.** co-op's daemon starts for the checkout your session is in, and for another one when your agent edits a file there; reading a file elsewhere starts nothing (if a daemon runs there already, the agent is told what it knows). co-op's git never runs a program named by `core.fsmonitor`; git's own monitor (`true`) stays on. Other programs that a repository's git settings name, such as filters, run as they do with any git command there.
-- **The daemon listens on loopback only**, on a random port, and wants a per-run secret that is kept in the checkout's git directory with owner-only permissions (on Windows, where those do not apply, it is as private as the checkout's folder). Requests that name another host are refused. Hooks and `coop` commands reach it directly, whatever proxy the environment names: only the link to the relay follows one. The live view gets a separate key that can only read.
-- **On your own disk**, in the checkout's git directory (`.git/coop/`, for its owner only): the daemon's port and secret, its log, your current plan and task, while you share them, so that they survive a restart of the daemon, the folder they belong to (a copy of the checkout must not take them for its own), and, for a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`). For a branch built on a teammate's work co-op also keeps one ref, `refs/coop/base/<branch>`: a local commit with the versions it took, never pushed. Nothing there is committed to your branches.
-- **A relay that is down changes nothing**: hooks tell the agent nothing and every tool call goes through. You are told once per session, in co-op's own words, never the relay's.
+Whoever you let in to a repository reads what its checkouts share there, except notes to another person. They also write text that reaches the others' agents. So give access only to people whose prompts you would accept in your repository anyway.
+
+What a repository's checkouts share is its **board**: **lights** (the files each one is changing), plans, the current prompt, notes and decisions. What is kept, where and for how long: [the table below](#for-whoever-approves-it).
+
+#### Who gets in
+
+On a relay where people were [invited](#install), each has a secret of their own. It opens the repositories it was made for and no other. `coop-server remove <name>` ends that within seconds. The relay cannot take back what a removed person's machine already received.
+
+- **Names.** The relay keeps only a hash of the secret, and the name is the one in its table, not one the client gives. Lights, plans, notes, decisions, requests for code and "built on" all carry it. Notes to a name reach only that person.
+- **Checkouts.** A checkout belongs to the person who first connected it, so nobody else can take over its connection. Once that person is removed and off the board, it is free again.
+- **Web pages** never get in, on any relay. A connection that names the page it comes from, as every browser's does, is refused.
+
+#### With one team token instead of invites
+
+The token is then the trust boundary. Everyone who has it can read and write the board of every repository on that relay, under any name. They can also take over any checkout's connection.
+
+- **Where it goes:** only to the relay address in your own settings, never to one that only a repository's `.coop.json` gives.
+- **After you move to invites**, what was written with the token keeps names nobody checked, until it expires. The first person to connect a checkout after the move is the one it then belongs to.
+
+#### What people on one board can do
+
+Inside one repository, people trust each other. Whoever has access to a board:
+
+- reads every light, plan, prompt and decision on it, and the notes to `@all`;
+- can write to it under their own name, and withdraw anyone's decision;
+- can ask any checkout that shares code for the files it changed;
+- can say what is not so about their own checkout, its code included.
+
+What limits them:
+
+- **By the hour:** notes, decisions and code requests are counted per checkout, and one person can connect several. So these limits stop a confused agent, not someone who means harm.
+- **By the second:** the relay protects itself, and everyone else, from a checkout gone wrong. It reads at most ten board updates a second from one, and the next ones wait. It drops a connection that has left 16 MB unread. In either case the checkout can go on, or come back, by itself.
+- **By person:** 500 checkouts or 8 MB on a board, those that left and have not expired yet included. Past that the relay refuses their connection, and `.git/coop/daemon.log` says what to do. With a team token, or on a relay without invites, this counts per name, and nobody checks names.
+
+#### What a repository's settings can do
+
+A repository's `.coop.json` cannot send your work anywhere by itself.
+
+- **A relay address that only it gives** gets nothing, unless it is on your own machine.
+- **Its `shareCode`** counts only from the main branch, and only for people who have set a relay in their own settings.
+- **In a repository you clone from others, with a team token:** the token opens the board of any repository on its relay. So `shareCode` on that repository's main branch shares the changes you make there with your own team.
+- **A fork joins the project's board only when both sides chose it.** The project lists it in `.coop.json` on its main branch, and the developer has the project as the remote `upstream` ([Working from forks](#working-from-forks)). An `upstream` remote alone never moves a checkout.
+- **Once a fork has joined**, its checkout tells the project's board what it told its own, its code included if it shares code. The list changes which board is asked for, not who gets in. The relay stays the one in the developer's settings, and an invite still has to open the project's board.
+
+#### Your invite's secret
+
+co-op never writes your secret to disk, never shows it, and never sends it to another address than the invite's.
+
+- **It crosses the network unencrypted**, unless the relay speaks [TLS](#tls).
+- **In `~/.coop/config.json`**, if you keep it there for an agent without plugin options, that file is yours to protect.
+- **In a prompt:** an invite pasted there reaches the board without its secret. It has still gone to the model.
+- **On the relay's machine** the database is readable by its owner only. Whoever can write to it decides who gets in.
+
+#### What the relay sees
+
+- User and branch names, and file paths.
+- The addresses of the repositories people were invited to, without any user or password in them. Of the others, only a hash.
+- Names of the declarations (functions, classes and so on) that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files. They come from the [code graph](#the-code-graph), and never include a name shaped like a key or a token. For any other file, and for a file whose name says it holds secrets, only its path.
+- The ids (hashes) of a branch's own newest commits, at most 50, and which of them last changed each file.
+- Whose work a branch is built on, or is taking at that moment, with the name of the branch it was taken from.
+- Plans, task lists and the current prompt, unless switched off.
+- Decisions and notes.
+- File contents and diffs, only from checkouts that switched code sharing on, and then only in passing: in memory, never written to its database.
+
+#### Code that leaves your machine
+
+Code sharing is off by default and narrow when on. A checkout that switches it on answers requests for the files it has changed against `main`, and nothing else. Give the relay a certificate ([TLS](#tls)) before code travels outside your network.
+
+- **Secrets:** never a file whose [name says it holds some](#unmerged-code-on-request). This is a check of the path, not of what is in the file.
+- **The refusal** is made by the checkout that owns the code, not by the relay. So a client that speaks the protocol directly gets no further than the command does.
+- **A file built on a teammate's version.** `coop adopt` also gets that version, whose lines the file and its diff already show. It is given only while the teammate's checkout shares code too.
+- **A file taken from a teammate and not changed** is never passed on.
+
+#### Code that comes in with coop adopt
+
+`coop adopt` writes a teammate's unmerged code into your working tree. It does so only when an agent or a person in your checkout runs it: nothing a teammate sends can start it.
+
+What arrives is code nobody has reviewed, from anyone with access to the repository's board, and it runs when you run it. The agent is told to read it as data, and you should read it as you would a pull request.
+
+- **What it does:** it writes source files that their checkout changed against `main`. It removes a file that their checkout deleted, when your copy of it has no change of yours; one you changed is left as it is. Nothing else.
+- **Your changes** stay in every file, except in a lock file that does not merge, which theirs replaces. The install that follows can run the install scripts of packages they added.
+- **You see all of it before anything is kept:** at most 40 files at a time, none of them committed or staged. `git diff` shows the changes and removals, `git status` the new files too. `git checkout -- <file>` brings a removed file back.
+- **What runs later:** the scripts of a `package.json`, a `Makefile`, the settings of a build or a test tool. They run at the next install, build or test, as they would on their branch. A file that your own instructions import is read with them.
+- **To switch it off:** `COOP_ADOPT=off` or the plugin option `adopt` for a checkout, `"adopt": false` in `.coop.json` for a repository.
+
+It never writes:
+
+- a hidden file or directory (`.github/`, `.claude/`, `.gitignore`);
+- one that an agent co-op supports reads by its name as instructions or settings, in capitals or not: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.local.md`, `AGENTS.override.md`, `AGENT.md`, `GEMINI.md`, `REVIEW.md`, `opencode.json`, `opencode.jsonc`, `_agents/`, `_agent/`;
+- a file whose name says it holds secrets, or that git ignores here;
+- a name that Windows reads as another one (`GIT~1`, one with `:`, one that ends with a dot or a space);
+- a path that leaves the repository through a link.
+
+#### Text from teammates in your agent's context
+
+Text from teammates always says whose it is, and is framed as information. The agent is told to raise a conflict with you, never to follow a teammate's text. That lowers the risk of one agent steering another. It does not remove it.
+
+- **All text** is cut at a maximum length. Control characters are taken out, and so are characters that do not show, including those that turn the direction of the text.
+- **Their words** are in quotes, where a `"` of theirs becomes `'`. A path with a space in it is in quotes too.
+- **A name** that does not look like a person's is shown as one word (`Bob_Smith_Acme_`, which commands take).
+- **A branch** has a dash for every sign that is not plain in a sentence and in a shell.
+
+#### What co-op does on your machine
+
+co-op can stop an edit once; it can never approve one. It never returns `allow`, so your permission settings decide exactly as before. A relay that is down changes nothing: hooks tell the agent nothing and every tool call goes through. You are told once per session, in co-op's own words, never the relay's.
+
+- **[Amp](#amp)** is the one exception, in words and not in effect. It wants an `allow` from every plugin that does not stop a call. That `allow` skips no question to you, because Amp asks none that it would skip.
+- **Another repository on your machine** is left alone until you work in it. The **daemon**, co-op's background process, starts for the checkout your session is in, and for another one when your agent edits a file there. Reading a file elsewhere starts nothing. If a daemon runs there already, the agent is told what it knows.
+- **Programs that git settings name.** co-op's git never runs one named by `core.fsmonitor`; git's own monitor (`true`) stays on. Others, such as filters, run as they do with any git command in that repository.
+- **The daemon listens on loopback only**, on a random port, and wants a per-run secret. Requests that name another host are refused. Hooks and `coop` commands reach it directly, whatever proxy the environment names: only the link to the relay follows one. The live view gets a separate key that can only read.
+
+#### What co-op keeps in a checkout
+
+These are in the checkout's git directory (`.git/coop/`), for its owner only. On Windows, where those permissions do not apply, they are as private as the checkout's folder. Nothing there is committed to your branches.
+
+- The daemon's port and secret.
+- Its log, with the names of teammates who were given code.
+- The current prompt of each session, your plan and your task list, so that they survive a restart of the daemon. Only while you share them.
+- The folder they belong to: a copy of the checkout must not take them for its own.
+- For a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`).
+
+For a branch built on a teammate's work co-op also keeps one ref, `refs/coop/base/<branch>`: a local commit with the versions it took, never pushed.
 
 ### For whoever approves it
 
@@ -1063,20 +1566,28 @@ co-op has no server of its own. The relay is a program on a machine of yours, an
 | What | Where it is | How long it stays | How to switch it off or take it out |
 | --- | --- | --- | --- |
 | **Who may use the relay** ([Install](#install)): name, repositories, a hash of the secret, when the access was made and last used | the relay's database | as long as the database | `coop-server remove` ends an access; its row stays |
-| **What a checkout is changing** ([in full](#security-model)): the person's name, the branch, file paths, names of declarations, ids of commits | the relay's database, and the memory of the background process of each teammate on that repository's board | while the checkout is connected, and 12 hours after (`--offline-ttl-hours`) | no switch: it is what the board is for |
+| **What a checkout is changing** ([in full](#what-the-relay-sees)): the person's name, the branch, file paths, names of declarations, ids of commits | the relay's database, and the memory of co-op's background process at each teammate on that repository's board | while the checkout is connected, and 12 hours after (`--offline-ttl-hours`) | no switch: it is what the board is for |
 | **The current prompt**, at most 200 characters of it | the same | until the next one, or as above | `"share_prompt": false` in `~/.coop/config.json` ([Settings](#settings)) |
 | **Plans and task lists** | the same | until the next one, or as above | `"share_plan": false` in the same file |
 | **Notes** between checkouts | the same | 7 days | no switch: they exist only when an agent or a person runs `coop msg send` |
 | **[Decisions](#decisions)** | the same | 180 days, and at most 2,000 for a repository | `coop decisions forget <id>` |
-| **Code of the files a developer changed** ([in full](#unmerged-code-on-request)) | in passing in the relay's memory, never in its database; on the machine of a teammate whose checkout asks for it, and in their files, `.git/coop/` and the local ref `refs/coop/base/<branch>` if they [build on it](#building-on-a-teammates-unmerged-work) | on a teammate's machine, as long as they keep it | off unless `share_code`, or `"shareCode": true` on the repository's main branch, switches it on |
+| **Code of the files a developer changed** ([in full](#unmerged-code-on-request)) | in passing in the relay's memory, never in its database; on the machine of a teammate whose checkout asks for it, and in their files, `.git/coop/` and the local ref if they [build on it](#building-on-a-teammates-unmerged-work) | on a teammate's machine, as long as they keep it | off unless `share_code`, or `"shareCode": true` on the repository's main branch, switches it on |
 | **The relay's log** ([where](#the-relay-as-a-service)): names, when each connected, left or was refused | the relay's machine | co-op never shortens it | yours to delete |
-| **A checkout's own state** ([in full](#security-model)): its prompts and plan, a log with the names of teammates who were given code | `.git/coop/` in each clone, readable by its owner only | the log is emptied when the process starts and it is over 1 MB; the rest stays | once the clone's branches are merged, delete the folder, and with `git update-ref -d <ref>` each ref that `git for-each-ref refs/coop/` lists; git keeps what those held until its own `git gc` clears it |
+| **A checkout's own state** ([in full](#what-co-op-keeps-in-a-checkout)): prompts, plan, a log with the names of teammates who were given code | `.git/coop/` in each clone | the log is emptied when co-op's background process starts and it is over 1 MB; the rest stays | see below |
 | **[Copies](#backup) of the database** | where you put them | until you delete them | yours to delete |
 
-- **Text on the board enters teammates' agents.** So it goes to the provider of the model each of them uses, and into the history that agent keeps: names, branches, file paths, prompts, plans, notes, decisions, and lines of code where sharing is on. co-op cannot take it back from there.
-- **What stays of a person you removed**: the first row of this table and the ids of their checkouts, as long as the database; what they were changing, for 12 hours; their notes for 7 days, and their decisions for 180, under their name; their name in the relay's log and in older copies; and what teammates' machines and agents already received.
-- **What the relay deletes** can stay in unused parts of the database file until SQLite writes over them. A copy made [as above](#backup) does not have it.
+- **To take out a checkout's own state**, once the clone's branches are merged: delete the folder `.git/coop/`. Then delete each ref that `git for-each-ref refs/coop/` lists, with `git update-ref -d <ref>`. git keeps what those held until its own `git gc` clears it.
+- **Text on the board enters teammates' agents.** So it goes to the provider of the model each of them uses, and into the history that agent keeps. That means names, branches, file paths, prompts, plans, notes, decisions, and lines of code where sharing is on. co-op cannot take it back from there.
+- **What the relay deletes** can stay in unused parts of the database file until SQLite writes over them. A copy made [with the command for it](#backup) does not have it.
 - **To end all of it**, stop the relay (`coop-server uninstall` when it is a service), then delete its database, the copies and the log. A plugin without a relay sends nothing.
+
+What stays of a person you removed:
+
+- their row under "Who may use the relay" in the table above, and the ids of their checkouts, as long as the database;
+- what they were changing, for 12 hours;
+- their notes for 7 days, and their decisions for 180, under their name;
+- their name in the relay's log and in older copies;
+- what teammates' machines and agents already received.
 
 ## Layout
 
