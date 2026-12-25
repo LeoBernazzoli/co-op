@@ -1196,7 +1196,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+4446cf5de0" : "dev";
+var BUILD = true ? "1.5.0+c34dcfbbf1" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4902,7 +4902,7 @@ async function runDaemon(repo, origin) {
     let one = s.subagents?.get(id);
     if (!one) {
       const seen = /* @__PURE__ */ new Set(["team", ...[...s.seen].filter((key3) => key3.startsWith("notice|"))]);
-      one = { ...s, ...newSessionState(), began: Date.now(), seen, filesTold: void 0, toldLast: void 0, subagents: void 0, isSubagent: true };
+      one = { ...s, ...newSessionState(), began: Date.now(), seen, filesTold: void 0, toldLast: void 0, heard: new Map(s.heard), subagents: void 0, isSubagent: true };
       (s.subagents ??= /* @__PURE__ */ new Map()).set(id, one);
     }
     return one;
@@ -5279,7 +5279,7 @@ ${state2}`;
         toldTrial.delete(key3);
         triedAt.delete(key3);
         if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
-          addNotice(`trial|${key3}|${++trialSeq}`, `coop: ${peer.user} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.`);
+          addNotice(`trial|${key3}|${++trialSeq}`, `coop: ${peer.user} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.`, false, { tried: { of: `${told.on}|${key3}`, state: "" } });
         }
       }
     }
@@ -5622,9 +5622,10 @@ ${state2}`;
     return !peer || peer.branch !== branch || buildsOn(peer).some((on) => on.clientId === clientId);
   };
   const isBuiltOn = (n) => n.id.startsWith("builder|") ? stack.builders(own.branch).some((item) => n.id.startsWith(`builder|${item.to}|`) && buildsHere(item)) : !n.id.startsWith("taken|") || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
+  const isNews = (s, n) => !s.seen.has(`notice|${n.id}`) && !(n.tried?.state && s.heard?.get(n.tried.of) === n.tried.state);
   const unheardBy = (s) => {
     const endedBefore = (n) => n.at < s.began && !n.hold && n.id.startsWith("trial|") && !toldTrial.has(n.id.slice("trial|".length, n.id.lastIndexOf("|")));
-    return notices.filter((n) => !s.seen.has(`notice|${n.id}`) && isCurrent(n) && isBuiltOn(n) && !endedBefore(n));
+    return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !endedBefore(n));
   };
   const scanBeforeNews = async (s) => {
     if (unheardBy(s).some((n) => /^(trial|overlap)\|/.test(n.id))) await Promise.race([rescan(), sleep2(TRIAL_WAIT_MS)]);
@@ -5640,7 +5641,10 @@ ${state2}`;
       return false;
     });
     const unheard = unheardBy(s);
-    for (const n of unheard) s.seen.add(`notice|${n.id}`);
+    for (const n of unheard) {
+      s.seen.add(`notice|${n.id}`);
+      if (n.tried) (s.heard ??= /* @__PURE__ */ new Map()).set(n.tried.of, n.tried.state);
+    }
     const fresh = unheard.flatMap((n) => {
       const all = unheard.flatMap(({ moved }) => moved && moved.peerId === n.moved?.peerId ? moved : []);
       if (all.length < 2) return [n];
@@ -5844,7 +5848,7 @@ ${state2}`;
         const told = [holdImports(s, broken), onTop].filter(Boolean).join("\n");
         const stale = [told, holdAdded(s, above.added, told)].filter(Boolean).join("\n");
         const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join("\n");
-        const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && !s.seen.has(`notice|${n.id}`));
+        const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && isNews(s, n));
         if (!news && !warning && !stale) return null;
         s.holds += 1;
         const arrived = (news || warning) && `coop: before you finish, this arrived since your last step:
@@ -6435,7 +6439,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (note) {
         const prefix = `trial|${key3}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
-        addNotice(`${prefix}${++trialSeq}`, note, count2 > 0 && !(after && report.whole === "deleted-there"));
+        addNotice(`${prefix}${++trialSeq}`, note, count2 > 0 && !(after && report.whole === "deleted-there"), { tried: { of: `${on}|${key3}`, state: count2 > 0 ? digest(JSON.stringify([text2, theirs.status, theirs.text, between])) : "" } });
       }
     };
     await Promise.all(sharingOn(path).map((one) => tryOne(one).catch((error) => log(`trial merge of ${path} with ${one.peer.user} failed: ${String(error)}`))));
