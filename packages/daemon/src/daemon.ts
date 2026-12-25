@@ -1184,12 +1184,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // One built on a teammate's work has their lines in it.
     if (!mainTip || fork === tip || stack.adopted(branch).length) return read;
     const authors = (...of: string[]) => gitResult(repo.root, ['log', '--no-merges', '--format=<%ae>', ...of, `${fork}..${tip}`]);
-    const [{ commits, last }, me, all, onIt, merged, changed, unlanded] = await Promise.all([
+    const asIs = (commit: string) => ({ parents: [commit], files: new Map<string, string | null>() });
+    const [{ commits, last }, me, all, onIt, merged, mainTree, changed, unlanded] = await Promise.all([
       branchCommits(repo.root, fork, tip),
       gitResult(repo.root, ['var', 'GIT_AUTHOR_IDENT']),
       authors(),
       authors('--first-parent'),
-      gitResult(repo.root, ['merge-tree', '--write-tree', '--no-messages', mainTip, tip]),
+      mergeBranches(repo.root, asIs(mainTip), asIs(tip)),
+      gitResult(repo.root, ['rev-parse', '--verify', `${mainTip}^{tree}`]),
       filesBetween(repo.root, fork, tip),
       filesBetween(repo.root, mainTip, tip),
     ]);
@@ -1199,7 +1201,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return by.filter((one) => me.stdout.includes(one)).length * 2 > by.length;
     });
     // One that conflicts with main landed with a change by the review, or cannot be built on as it is: git cannot tell which.
-    if (!isHers || merged.code !== 0 || !(await filesBetween(repo.root, mainTip, merged.stdout.trim()))?.length) return read;
+    if (!isHers || !merged || merged.conflicts.size || merged.tree === mainTree.stdout.trim()) return read;
     const files = (changed ?? []).filter((path) => unlanded?.includes(path)).slice(0, LIMITS.maxLights);
     const { hunks } = await fileHunks(repo.root, fork, files, [tip]);
     const work: Light[] = [];
@@ -1508,6 +1510,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!update || !user || typeof raw.clientId !== 'string') return;
     const peer: Presence = { ...update, branch: branchName(update.branch), ...(update.builtOn ? { builtOn: named(update.builtOn) } : {}), clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0 };
     const previous = peers.get(peer.clientId);
+    // A relay that hears from a checkout again gives its last word without the commits, until it speaks.
+    if (previous?.version === peer.version && previous.commits) peer.commits ??= previous.commits;
     peers.set(peer.clientId, peer);
     if (previous && previous.user !== user) nameApart(previous.user);
     nameApart(user);
@@ -2117,14 +2121,25 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     left.map(({ clientId, branch, lights, commits, at }) => ({ clientId, user: ownName() ?? '', branch, as: `${ownName()}:${branch}`, what: '', lights, commits, version: 0, online: links.get(clientId)?.connected === true, updatedAt: at, left: true }));
   /** The board without what is on main by now, until its author fetches: a commit both branches have is unmerged all the same. */
   const unmerged = (): Presence[] => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
-  /** Whether this very version of the file is told of as another branch of the same person: the one this branch is built on, or the one merged first. */
+  /** Of what two branches of one person have alike, the lowest tells: the one this branch is built on, else the one merged first. */
+  const rank = ({ clientId, commits = [] }: Presence): number => (stack.adopted(own.branch).some((item) => item.from === clientId) ? -1 : commits.length);
+  /** Whether this very version of the file is told of as another branch of the same person. Of one that they moved, the version where it is now counts too. */
   const isTwice = (peer: Presence, light: Light): boolean => {
     if (!peer.as || !light.commit) return false;
-    const rank = ({ clientId, commits = [] }: Presence): number => (stack.adopted(own.branch).some((item) => item.from === clientId) ? -1 : commits.length);
-    const same = [...peers.values()].filter((one) => one.online && one.user === peer.user && one.lights.some(({ path, commit }) => path === light.path && commit === light.commit));
+    // shortcut: where it is now is known from the first trial on, so a change of the other's is told after the first edit there, not before it; ask git earlier if that is missed.
+    const alike = (one: Presence, at: string): boolean => one.lights.find(({ path }) => path === at)?.commit === peer.lights.find(({ path }) => path === at)?.commit;
+    const same = [...peers.values()].filter((one) => one.online && one.user === peer.user && alike(one, light.path) && alike(one, moving.get(`${one.clientId}|${light.path}`) || light.path));
     return same.length > 1 && same.sort((a, b) => rank(a) - rank(b))[0]?.clientId !== peer.clientId;
   };
   const hitsOf = (path: string, now: number): Hit[] => hitsOn(path, peers.values(), now).filter(({ peer, light }) => !isHere(light) && !isTwice(peer, light));
+
+  /** What was found with the branches of teammates, without what another branch of the same person has too: `what` tells. */
+  const once = <T extends { peer: Presence }>(found: T[], what: (one: T) => unknown[]): T[] => {
+    const key = (one: T): string => JSON.stringify([one.peer.user, ...what(one)]);
+    const first = new Map([...found].sort((a, b) => rank(b.peer) - rank(a.peer)).map((one) => [key(one), one]));
+    return found.filter((one) => first.get(key(one)) === one);
+  };
+  const onceBroken = (hits: BrokenImport[]): BrokenImport[] => once(hits, ({ consumer, source, of, missing }) => [consumer, source, of, missing]);
 
   /** Files this checkout's plan names that other checkouts are changing or plan to change. */
   const planOverlaps = (now: number): PlanOverlap[] =>
@@ -2747,15 +2762,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const sharedSnapshot = (path: string, peer: Presence): string | null | undefined => {
     const mine = within(path);
     let hash = mine.find((on) => on.clientId === peer.clientId)?.hash;
+    // Or from another branch of theirs, which this one is made from (#314).
+    const isBelow = (id: string | undefined, user: string | undefined, commits: string[] = []): boolean => [...peers.values(), ...leftHere()].some((one) => one.clientId === id && one.user === user && one.commits?.some((commit) => commits.includes(commit)));
     // Both took it from the same third one, at different times: the version taken here is closer than main, which may have none (#175).
-    let near: string | undefined;
+    let near = mine.find((on) => isBelow(on.clientId, peer.user, peer.commits))?.hash;
     // Down from their copy: to a version of this checkout, or to one that both took from a third.
     const seen = new Set<string>();
     for (let at: Presence | undefined = peer; at && !hash && !seen.has(at.clientId); ) {
       seen.add(at.clientId);
       const on: BuiltOn | undefined = buildsOn(at).find((item) => item.files.some((file) => file.path === path));
       const version = on?.files.find((file) => file.path === path)?.hash;
-      if (on?.clientId === clientId || mine.some((item) => item.hash === version)) hash = version;
+      if (on?.clientId === clientId || mine.some((item) => item.hash === version) || isBelow(on?.clientId, ownName(), ownCommits.commits)) hash = version;
       near ??= mine.find((item) => item.clientId === on?.clientId)?.hash;
       at = on && peers.get(on.clientId);
     }
@@ -3260,7 +3277,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** An extra look that must never cost the agent its tool call: any failure is "nothing to say". */
   const checkImports = (deadline: Promise<void>, edit?: { path: string; tool: string; call: Record<string, unknown> }): Promise<BrokenImport[]> =>
-    findBrokenImports(deadline, edit).catch((error) => {
+    findBrokenImports(deadline, edit).then(onceBroken).catch((error) => {
       log(`could not check imports against teammates' versions: ${String(error)}`);
       return [];
     });
@@ -3385,7 +3402,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       );
     }
     await Promise.all([...checks, ...gone, ...stranded]);
-    return found;
+    return { ...found, hits: onceBroken(found.hits), unfit: once(found.unfit, ({ path, whole, to }) => [path, whole, to]) };
   };
 
   // git asks for half of the larger one: a little more here, since a hold too many costs a turn and one too few the merge.

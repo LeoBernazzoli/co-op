@@ -349,6 +349,8 @@ export interface Branch {
 
 /** What git makes of two branches. */
 export interface Together {
+  /** The id of all of it, which is that of one side when nothing comes of the other. */
+  tree: string;
   /** Every file that either changed, as the merge has it: null when it is not there. */
   files: Map<string, string | null>;
   /** Where the merge has a file that one side changed or added and the other moved, alone or with its folder. */
@@ -446,7 +448,7 @@ async function joinBranches(root: string, ours: Branch, theirs: Branch): Promise
       const to = paths[texts.slice(paths.length).findIndex((text) => text?.includes(`${mark} ${i + 1};`))];
       if (to && to !== path) moved.set(path, to);
     }
-    return { files: new Map(paths.map((path, i) => [path, texts[i] ?? null])), moved, conflicts, ours: ours.files, theirs: theirs.files };
+    return { tree, files: new Map(paths.map((path, i) => [path, texts[i] ?? null])), moved, conflicts, ours: ours.files, theirs: theirs.files };
   } finally {
     dropFolder(dir);
   }

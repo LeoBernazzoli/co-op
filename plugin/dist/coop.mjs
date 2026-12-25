@@ -1170,7 +1170,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+f37e0daa05" : "dev";
+var BUILD = true ? "1.5.0+37dc3f01ad" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1866,7 +1866,7 @@ ${text2}
       const to = paths[texts.slice(paths.length).findIndex((text2) => text2?.includes(`${mark} ${i + 1};`))];
       if (to && to !== path) moved.set(path, to);
     }
-    return { files: new Map(paths.map((path, i) => [path, texts[i] ?? null])), moved, conflicts, ours: ours.files, theirs: theirs.files };
+    return { tree, files: new Map(paths.map((path, i) => [path, texts[i] ?? null])), moved, conflicts, ours: ours.files, theirs: theirs.files };
   } finally {
     dropFolder(dir);
   }
@@ -4994,12 +4994,14 @@ async function runDaemon(repo, origin) {
     const read = { work: [], commits: [], tip, main: trunk?.ref ?? "", mainTip, named: graph2 !== null, fork };
     if (!mainTip || fork === tip || stack.adopted(branch).length) return read;
     const authors = (...of) => gitResult(repo.root, ["log", "--no-merges", "--format=<%ae>", ...of, `${fork}..${tip}`]);
-    const [{ commits, last }, me, all, onIt, merged, changed, unlanded] = await Promise.all([
+    const asIs = (commit) => ({ parents: [commit], files: /* @__PURE__ */ new Map() });
+    const [{ commits, last }, me, all, onIt, merged, mainTree, changed, unlanded] = await Promise.all([
       branchCommits(repo.root, fork, tip),
       gitResult(repo.root, ["var", "GIT_AUTHOR_IDENT"]),
       authors(),
       authors("--first-parent"),
-      gitResult(repo.root, ["merge-tree", "--write-tree", "--no-messages", mainTip, tip]),
+      mergeBranches(repo.root, asIs(mainTip), asIs(tip)),
+      gitResult(repo.root, ["rev-parse", "--verify", `${mainTip}^{tree}`]),
       filesBetween(repo.root, fork, tip),
       filesBetween(repo.root, mainTip, tip)
     ]);
@@ -5007,7 +5009,7 @@ async function runDaemon(repo, origin) {
       const by = stdout.split("\n").filter(Boolean);
       return by.filter((one) => me.stdout.includes(one)).length * 2 > by.length;
     });
-    if (!isHers || merged.code !== 0 || !(await filesBetween(repo.root, mainTip, merged.stdout.trim()))?.length) return read;
+    if (!isHers || !merged || merged.conflicts.size || merged.tree === mainTree.stdout.trim()) return read;
     const files = (changed ?? []).filter((path) => unlanded?.includes(path)).slice(0, LIMITS.maxLights);
     const { hunks } = await fileHunks(repo.root, fork, files, [tip]);
     const work = [];
@@ -5097,10 +5099,10 @@ ${state2}`;
       if (cut) {
         if (!wasCut) log(`${files.length} changed files, and the board holds ${LIMITS.maxLights}: untracked ones no agent wrote are left out first, then the ones changed longest ago`);
         const loose = new Set(untracked);
-        const rank = (path) => written.has(path) ? 0 : loose.has(path) ? 2 : 1;
-        const timed = files.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_TIMED);
+        const rank2 = (path) => written.has(path) ? 0 : loose.has(path) ? 2 : 1;
+        const timed = files.sort((a, b) => rank2(a) - rank2(b)).slice(0, MAX_TIMED);
         const changedAt = new Map(timed.map((path) => [path, statSync4(join9(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
-        files = timed.sort((a, b) => rank(a) - rank(b) || changedAt.get(b) - changedAt.get(a)).slice(0, LIMITS.maxLights);
+        files = timed.sort((a, b) => rank2(a) - rank2(b) || changedAt.get(b) - changedAt.get(a)).slice(0, LIMITS.maxLights);
       }
       wasCut = cut;
       const { hunks: read, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
@@ -5261,6 +5263,7 @@ ${state2}`;
     if (!update || !user || typeof raw.clientId !== "string") return;
     const peer = { ...update, branch: branchName(update.branch), ...update.builtOn ? { builtOn: named2(update.builtOn) } : {}, clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0 };
     const previous = peers.get(peer.clientId);
+    if (previous?.version === peer.version && previous.commits) peer.commits ??= previous.commits;
     peers.set(peer.clientId, peer);
     if (previous && previous.user !== user) nameApart(previous.user);
     nameApart(user);
@@ -5737,13 +5740,20 @@ ${state2}`;
   const isHere = (light) => light.commit !== void 0 && (ownCommits.commits.includes(light.commit) || mainCommits.commits.has(light.commit));
   const leftHere = () => left.map(({ clientId: clientId2, branch, lights, commits, at }) => ({ clientId: clientId2, user: ownName() ?? "", branch, as: `${ownName()}:${branch}`, what: "", lights, commits, version: 0, online: links.get(clientId2)?.connected === true, updatedAt: at, left: true }));
   const unmerged = () => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
+  const rank = ({ clientId: clientId2, commits = [] }) => stack.adopted(own.branch).some((item) => item.from === clientId2) ? -1 : commits.length;
   const isTwice = (peer, light) => {
     if (!peer.as || !light.commit) return false;
-    const rank = ({ clientId: clientId2, commits = [] }) => stack.adopted(own.branch).some((item) => item.from === clientId2) ? -1 : commits.length;
-    const same = [...peers.values()].filter((one) => one.online && one.user === peer.user && one.lights.some(({ path, commit }) => path === light.path && commit === light.commit));
+    const alike2 = (one, at) => one.lights.find(({ path }) => path === at)?.commit === peer.lights.find(({ path }) => path === at)?.commit;
+    const same = [...peers.values()].filter((one) => one.online && one.user === peer.user && alike2(one, light.path) && alike2(one, moving.get(`${one.clientId}|${light.path}`) || light.path));
     return same.length > 1 && same.sort((a, b) => rank(a) - rank(b))[0]?.clientId !== peer.clientId;
   };
   const hitsOf = (path, now) => hitsOn(path, peers.values(), now).filter(({ peer, light }) => !isHere(light) && !isTwice(peer, light));
+  const once = (found, what) => {
+    const key3 = (one) => JSON.stringify([one.peer.user, ...what(one)]);
+    const first = new Map([...found].sort((a, b) => rank(b.peer) - rank(a.peer)).map((one) => [key3(one), one]));
+    return found.filter((one) => first.get(key3(one)) === one);
+  };
+  const onceBroken = (hits) => once(hits, ({ consumer, source, of, missing }) => [consumer, source, of, missing]);
   const planOverlaps = (now) => (ownPlan?.nodes ?? []).map((node) => ({ path: node, hits: hitsOf(node, now) })).filter((o) => o.hits.length > 0);
   const nearHits = (path, targets) => {
     const relations = code?.relations(path, targets) ?? [];
@@ -6235,13 +6245,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const sharedSnapshot = (path, peer) => {
     const mine = within(path);
     let hash = mine.find((on) => on.clientId === peer.clientId)?.hash;
-    let near;
+    const isBelow = (id, user, commits = []) => [...peers.values(), ...leftHere()].some((one) => one.clientId === id && one.user === user && one.commits?.some((commit) => commits.includes(commit)));
+    let near = mine.find((on) => isBelow(on.clientId, peer.user, peer.commits))?.hash;
     const seen = /* @__PURE__ */ new Set();
     for (let at = peer; at && !hash && !seen.has(at.clientId); ) {
       seen.add(at.clientId);
       const on = buildsOn(at).find((item) => item.files.some((file) => file.path === path));
       const version2 = on?.files.find((file) => file.path === path)?.hash;
-      if (on?.clientId === clientId || mine.some((item) => item.hash === version2)) hash = version2;
+      if (on?.clientId === clientId || mine.some((item) => item.hash === version2) || isBelow(on?.clientId, ownName(), ownCommits.commits)) hash = version2;
       near ??= mine.find((item) => item.clientId === on?.clientId)?.hash;
       at = on && peers.get(on.clientId);
     }
@@ -6627,7 +6638,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const base = ownBase && await fileAt(repo.root, ownBase, consumer);
     return graph2.nowhere(all, consumer, whose2, changed, base).filter(({ source }) => sharedSnapshot(source, peer) === void 0);
   };
-  const checkImports = (deadline2, edit) => findBrokenImports(deadline2, edit).catch((error) => {
+  const checkImports = (deadline2, edit) => findBrokenImports(deadline2, edit).then(onceBroken).catch((error) => {
     log(`could not check imports against teammates' versions: ${String(error)}`);
     return [];
   });
@@ -6731,7 +6742,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       );
     }
     await Promise.all([...checks, ...gone, ...stranded]);
-    return found;
+    return { ...found, hits: onceBroken(found.hits), unfit: once(found.unfit, ({ path, whole, to }) => [path, whole, to]) };
   };
   const mostlySame = (one, other) => Math.min(landedScore(null, one, other), landedScore(null, other, one)) >= LANDED;
   const isMoved = async (peer, path, text2, deadline2) => {

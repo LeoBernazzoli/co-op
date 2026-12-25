@@ -1,11 +1,12 @@
 // A pushed branch that waits for its review, while its developer is on the next one (#314): what teammates see and hear
 // of it, what those who built on it hear, whose branch counts, and when it leaves the board.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { repoKey, roomFor } from '../packages/daemon/src/git.ts';
 import { developer, git, startRelay, waitFor } from './helpers.mjs';
-import { FILES, FLOW, HELP, LIST, NOTE, said, setup, TOKEN } from './three.mjs';
+import { FILES, FLOW, HELP, LIST, NEW, NOTE, said, setup, TOKEN } from './three.mjs';
 
 const HERS = FILES[FLOW].replace('  save()\n', '  saveAll()\n');
 /** What `dev` sees of the branches of `user`: the files each changes, the ones without any too. */
@@ -102,11 +103,14 @@ test('who built on a branch hears nothing false while its owner goes on, back, u
   const { alice, bob } = w;
   const g = (...args) => git(alice.clone, ...args);
   await w.write(alice, NOTE, 'export const note = 2\n');
+  // On main there is none: what he took is all that the two versions of it come from.
+  await w.write(alice, NEW, FILES[LIST]);
   await w.commit(alice);
   await w.write(alice, FLOW, HERS);
   await w.commit(alice);
   await w.adopt(bob, '--all', '--from', 'alice');
   await w.write(bob, FLOW, HERS.replace('  load()\n', '  log()\n  load()\n'));
+  await w.write(bob, NEW, FILES[LIST].replace('first', 'his'));
   await w.commit(bob);
   await said(bob);
   const { clientId } = await alice.who();
@@ -115,8 +119,8 @@ test('who built on a branch hears nothing false while its owner goes on, back, u
     await shows(alice, bob, wanted);
     heard += (await reads(bob)) + (await reads(bob, 'another')) + (await said(bob));
   };
-  const waiting = { 'feat/alice': [FLOW, NOTE] };
-  const top = { 'feat/on-top': [FLOW, HELP, NOTE] };
+  const waiting = { 'feat/alice': [FLOW, NEW, NOTE] };
+  const top = { 'feat/on-top': [FLOW, HELP, NEW, NOTE] };
   // One made from it before it is pushed goes on in its place, as if she had never left. Back on it, it is the one he built on.
   await g('switch', '-qc', 'feat/on-top');
   await w.write(alice, HELP, 'export const help = 2\n');
@@ -130,6 +134,12 @@ test('who built on a branch hears nothing false while its owner goes on, back, u
   assert.equal(await idOf(bob, 'feat/alice'), clientId, 'back through main, the branch he built on has the id he knows');
   await g('switch', '-q', 'feat/on-top');
   await step({ ...waiting, ...top });
+  await w.write(alice, NEW, FILES[LIST].replace('fifth', 'hers'));
+  await push(alice);
+  const merges = async (dev, whose) => assert.match((await dev.coop('merge-check')).stdout, new RegExp(`src/new\\.ts with ${whose}'s unmerged version: merges cleanly`));
+  await merges(alice, 'bob');
+  await merges(bob, 'alice:feat/on-top');
+  await step({ ...waiting, ...top });
   await g('switch', '-qc', 'feat/next', 'origin/main');
   await g('branch', '-qD', 'feat/on-top');
   await step({ ...waiting, 'feat/next': [] });
@@ -137,14 +147,14 @@ test('who built on a branch hears nothing false while its owner goes on, back, u
   assert.deepEqual((await bob.who()).mergeOrder, [{ name: 'alice:feat/alice' }, { name: 'bob' }]);
   // Merged into the next one, which has all of it then.
   await g('merge', '-q', 'feat/alice');
-  await step({ ...waiting, 'feat/next': [FLOW, NOTE] });
+  await step({ ...waiting, 'feat/next': [FLOW, NEW, NOTE] });
   await g('reset', '-q', '--hard', 'origin/main');
   await step({ ...waiting, 'feat/next': [] });
   // An older commit of it, and its last one, on no branch.
   await g('checkout', '-q', 'feat/alice~1');
-  await step({ ...waiting, [`detached@${(await g('rev-parse', 'HEAD')).slice(0, 7)}`]: [NOTE] });
+  await step({ ...waiting, [`detached@${(await g('rev-parse', 'HEAD')).slice(0, 7)}`]: [NEW, NOTE] });
   await g('checkout', '-q', 'feat/alice~0');
-  await step({ ...waiting, [`detached@${(await g('rev-parse', 'HEAD')).slice(0, 7)}`]: [FLOW, NOTE] });
+  await step({ ...waiting, [`detached@${(await g('rev-parse', 'HEAD')).slice(0, 7)}`]: [FLOW, NEW, NOTE] });
   assert.equal(await idOf(bob, 'feat/alice'), clientId);
   assert.doesNotMatch(heard, /include their work|not merge|no longer|another branch|after you built/);
 
@@ -192,6 +202,76 @@ test('of two branches one made from the other each is shown whole, and what is t
   const adopted = await bob.coop('adopt', '--all', '--from', 'alice:feat/on-top');
   assert.equal(adopted.code, 0, adopted.stderr);
   assert.deepEqual([w.read(bob), w.read(bob, HELP)], [HERS, 'export const help = 2\n'], 'all it changes, what the lower one has too');
+});
+
+test('what two branches of one person both moved is asked of each and said once, and a change in one of them to the file where it is now counts (#297)', async (t) => {
+  const MOVED = 'src/lists.ts';
+  const w = await setup(t, ['alice', 'bob'], { ...FILES, 'old/one.ts': 'export const one = 1\n', 'old/two.ts': 'export const two = 2\n' });
+  const { alice, bob } = w;
+  const g = (...args) => git(alice.clone, ...args);
+  await g('mv', LIST, MOVED);
+  await g('mv', 'old', 'new');
+  writeFileSync(join(alice.clone, HELP), 'export const aid = 1\n');
+  const uses = "import { note } from './note'\nexport const used = note\n";
+  writeFileSync(join(alice.clone, 'src/used.ts'), uses);
+  // Quiet for a while: only then does a teammate look at what her files take from his.
+  process.env.GIT_COMMITTER_DATE = `@${Math.floor(Date.now() / 1000) - 300} +0000`;
+  t.after(() => delete process.env.GIT_COMMITTER_DATE);
+  await push(alice);
+  const files = ['new/one.ts', 'new/two.ts', 'old/one.ts', 'old/two.ts', HELP, LIST, MOVED, 'src/used.ts'];
+  await shows(alice, bob, { 'feat/alice': files });
+  await g('switch', '-qc', 'feat/on-top');
+  writeFileSync(join(alice.clone, HELP), 'export const aid = 2\n');
+  await push(alice);
+  writeFileSync(join(alice.clone, MOVED), FILES[LIST].replace('fifth', 'hers'));
+  writeFileSync(join(alice.clone, 'src/used.ts'), `${uses}export const more = 1\n`);
+  await push(alice);
+  await shows(alice, bob, { 'feat/on-top': files });
+  await g('switch', '-q', 'feat/alice');
+  writeFileSync(join(alice.clone, FLOW), HERS);
+  await push(alice);
+  await shows(alice, bob, { 'feat/alice': [FLOW, ...files].sort(), 'feat/on-top': files });
+  await g('switch', '-qc', 'feat/next', 'origin/main');
+  await shows(alice, bob, { 'feat/alice': [FLOW, ...files].sort(), 'feat/on-top': files, 'feat/next': [] });
+  await waitFor(async () => (await bob.who()).graph.indexed > 0, { what: 'the code graph' });
+  writeFileSync(join(bob.clone, 'src/use.ts'), "import { help } from './help'\nexport const use = help\n");
+  writeFileSync(join(bob.clone, 'old/three.ts'), 'export const three = 3\n');
+  // git carries this one over to where the file is now, in both.
+  const mine = FILES[LIST].replace('first', 'his');
+  writeFileSync(join(bob.clone, LIST), mine);
+  writeFileSync(join(bob.clone, NOTE), 'export const remark = 1\n');
+  await waitFor(async () => (await bob.who()).own.length === 4, { what: 'his changes' });
+  const { reason } = (await bob.hook('Stop')).json;
+  assert.deepEqual([...reason.matchAll(/uses `(?:help|note)`|renamed the folder of your new old\/three\.ts|coop adopt --all --from [^`]*/g)].map(String), ['uses `help`', 'coop adopt --all --from alice:feat/alice', 'renamed the folder of your new old/three.ts', 'uses `note`', 'coop adopt --all --from alice:feat/alice']);
+  // Of the two only the upper one changed that line, in the file under its new name.
+  writeFileSync(join(bob.clone, LIST), mine.replace('fifth', 'his'));
+  let heard = '';
+  await waitFor(async () => /alice deleted src\/list\.ts, which you are changing.* coop adopt --all --from alice:feat\/on-top/.test((heard += await said(bob))), { what: 'the conflict with the upper one' });
+  assert.equal(heard.match(/alice deleted/g).length, 1);
+});
+
+test('whether a branch has landed is asked of git without a trace in the repository, or a program of the developer (#314)', async (t) => {
+  const w = await setup(t, ['alice', 'bob'], { ...FILES, '.gitattributes': '*.ts merge=own\n' });
+  const { alice, bob, seed } = w;
+  const ran = join(w.world.dir, 'ran');
+  await git(alice.clone, 'config', 'merge.own.driver', `echo driver >> '${ran}'; false`);
+  await w.write(alice, LIST, FILES[LIST].replace('fifth', 'hers'));
+  await push(alice);
+  // main changes the same file, so that git has to make a new one of the two.
+  const change = (from, to) => writeFileSync(join(seed, LIST), readFileSync(join(seed, LIST), 'utf8').replace(from, to));
+  change('first', 'one');
+  await git(seed, 'commit', '-qam', 'main goes on');
+  await git(seed, 'push', '-q', 'origin', 'HEAD:main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  const objects = () => git(alice.clone, 'count-objects', '-v');
+  const before = await objects();
+  await git(alice.clone, 'switch', '-qc', 'feat/next', 'origin/main');
+  await shows(alice, bob, { 'feat/alice': [LIST], 'feat/next': [] });
+  assert.equal(await objects(), before);
+  assert.equal(existsSync(ran), false);
+  // On main, which changed that file once more: it differs, and nothing in it is still to come.
+  await squash(w, 'feat/alice', () => change('second', 'two'));
+  await shows(alice, bob, { 'feat/next': [] });
 });
 
 test('of the branches left only those of this developer are shown, while they are pushed and have not landed', async (t) => {
@@ -284,6 +364,15 @@ test('branches left come back with the daemon on the same board alone, and each 
     await waitFor(async () => (await bob.who()).peers.every((peer) => !peer.online), { what: 'alice to be offline' });
   };
   await stop();
+  // One that is back and has not spoken yet: the relay's word on it is without its commits.
+  const id = before['feat/alice'];
+  const greeting = JSON.stringify({ t: 'hello', v: 1, room: roomFor(await repoKey(alice.clone)), token: TOKEN, clientId: id, user: 'alice' });
+  const socket = new WebSocket(w.relay.url);
+  socket.onopen = () => socket.send(greeting);
+  const back = async () => (await bob.who()).peers.find((peer) => peer.clientId === id && peer.online);
+  assert.equal((await waitFor(back, { what: 'the relay to say that she is back' })).commits?.length, 1);
+  socket.close();
+  await waitFor(async () => !(await back()), { what: 'alice to be offline again' });
   // Another relay is told nothing of what this one was.
   const saved = readFileSync(join(alice.clone, '.git/coop/left.json'), 'utf8');
   const other = await startRelay(join(w.world.dir, 'seed'), TOKEN);

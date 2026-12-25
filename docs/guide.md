@@ -54,7 +54,7 @@ What she had not committed goes along with her checkout.
 
 - **To end it yourself**, rename or delete the branch in that clone: `git branch -m`, `git branch -D`.
 - **On her side**, `coop status` names it in a `left:` line, and `coop who` lists it. Her own agents do not hear of it, and `coop adopt` does not take it: it is in her clone, for git to merge. One exception: when a teammate's agent goes on over a stop about it, hers is told.
-- **A branch made from another** has all of its work. While both are shown, a version of a file that both have is told of once, for the one that is merged first. One that is contained in another branch of hers on the board is not shown beside it, unless somebody built on it.
+- **A branch made from another** has all of its work. While both are shown, a version of a file that both have is told of once, for the one that is merged first. So is a change that breaks your code in both. One that is contained in another branch of hers on the board is not shown beside it, unless somebody built on it.
 
 What it leaves out:
 
