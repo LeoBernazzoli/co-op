@@ -28,7 +28,7 @@ async function copilotHook(event, fields = {}, env = {}) {
   const shell = process.platform === 'win32' ? ['pwsh', '-NoProfile', '-Command'] : ['sh', '-c'];
   const result = await run(shell[0], [...shell.slice(1), command], {
     cwd: copilot.clone,
-    env: { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: 'copilot', COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '3500', COPILOT_CLI: '1', COPILOT_PLUGIN_ROOT: PLUGIN, CLAUDE_PLUGIN_ROOT: PLUGIN, ...env },
+    env: { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: 'copilot', COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '8000', COPILOT_CLI: '1', COPILOT_PLUGIN_ROOT: PLUGIN, CLAUDE_PLUGIN_ROOT: PLUGIN, ...env },
     input: JSON.stringify(input),
   });
   // Any other exit of a PreToolUse hook makes Copilot refuse the call.

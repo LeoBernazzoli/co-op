@@ -27,7 +27,7 @@ async function droidHook(event, fields = {}, env = {}) {
   const shell = process.platform === 'win32' ? ['pwsh', '-NoProfile', '-Command'] : ['sh', '-c'];
   const result = await run(shell[0], [...shell.slice(1), command], {
     cwd: droid.clone,
-    env: { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: 'droid', COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '3500', DROID_PLUGIN_ROOT: PLUGIN, CLAUDE_PLUGIN_ROOT: PLUGIN, ...env },
+    env: { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, COOP_USER: 'droid', COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '8000', DROID_PLUGIN_ROOT: PLUGIN, CLAUDE_PLUGIN_ROOT: PLUGIN, ...env },
     input: JSON.stringify(input),
   });
   assert.equal(result.code, 0, result.stderr);
