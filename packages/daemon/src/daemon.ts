@@ -1038,11 +1038,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Changed and adopted files that a sparse checkout keeps off the disk, as HEAD has them. */
   let hidden = new Map<string, string | null>();
   let hiddenKey = '';
+  /** Another one each time git writes the index, as a commit, a reset or a switch of branch does: after the files, and until then there is a lock. */
+  const indexStamp = (): string => {
+    const index = statSync(join(repo.gitDir, 'index'), { throwIfNoEntry: false });
+    return [index?.ino, index?.mtimeMs, index?.size].join();
+  };
   /** Asked at every scan: git's other signs that nothing changed are the same after `git sparse-checkout set`, which writes the index. */
   const findHidden = async (paths: string[]): Promise<void> => {
     const missing = [...new Set(paths)].filter((path) => !existsSync(join(repo.root, path))).sort();
-    const index = missing.length ? statSync(join(repo.gitDir, 'index'), { throwIfNoEntry: false }) : undefined;
-    const key = [head, index?.ino, index?.mtimeMs, index?.size, ...missing].join('\0');
+    const key = [head, missing.length ? indexStamp() : '', ...missing].join('\0');
     if (key === hiddenKey) return;
     const away = await hiddenFiles(repo.root, missing);
     // Not answered: as it was, and asked again at the next scan.
@@ -1088,6 +1092,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const started = Date.now();
     try {
       if (!isOurs()) return leave();
+      const index = indexStamp();
       const asked = treeStatus(repo.root);
       const [{ branch, rebasing, head: at, untracked, state }, trunk] = await Promise.all([asked, trunkOf(repo.root, asked.then((status) => status.head))]);
       const fork = trunk?.base ?? null;
@@ -1134,7 +1139,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       wasCut = cut;
       const { hunks: read, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: new Map<string, FileHunks>(), complete: true };
       if (!known) await findHidden([...recorded, ...files]);
-      diffed = tracked && complete && !cut ? { key, files, gone, hunks: read } : null;
+      // Not when git wrote the files meanwhile, or still does: the status is of one branch then, and the differences may be of another (#338).
+      diffed = tracked && complete && !cut && !existsSync(join(repo.gitDir, 'index.lock')) && indexStamp() === index ? { key, files, gone, hunks: read } : null;
       const hunks = new Map(read);
       if (taken.length > 0) {
         // A file of theirs that git does not track here yet: git would call it deleted, so it is compared by hand.
@@ -2843,7 +2849,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const onTop = report.whole !== 'deleted-there' && count > 0 && canAdoptFrom(peer, path);
       const after = report.whole !== undefined && pathTo(peer.clientId, clientId) !== null;
       const said = restructure ? toldRestructure : toldOnTop;
-      const note = noteTrial(report, before, { between, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
+      // Built on their deletion, a file that is still here holds a change that is still to be moved: that it merges is no news (#297).
+      const note = shared === null && theirs.status === 'deleted' ? undefined : noteTrial(report, before, { between, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, adopt: restructure || onTop ? (said.has(peer.clientId) ? 'again' : 'first') : 'no', after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
       if (note && (restructure || (onTop && !report.whole && !isLockFile(path)))) said.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, between: between !== undefined && (note !== undefined || told?.between === true), text });

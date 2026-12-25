@@ -62,7 +62,8 @@ test('the other side deleted the file: the stop and the note offer its restructu
   const text = (await alice.coop('adopt', '--all', '--from', 'bob')).stdout;
   assert.match(text, /src\/lib\/documents\.ts: deleted on their side, changed on yours, so still here/);
 
-  // Her change to it is still to be moved: what she took is no news that it merges (#297).
+  // Her change to it is still to be moved: what she took is no news that it merges (#297). At the end of a turn it is tried for certain.
+  await alice.hook('Stop');
   for (const wait of [1500, 0]) {
     assert.doesNotMatch((await alice.hook('PostToolUse', { tool: 'Bash' })).stdout, /merges? cleanly/);
     await new Promise((done) => setTimeout(done, wait));
