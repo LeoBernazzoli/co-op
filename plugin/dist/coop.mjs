@@ -1196,7 +1196,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+85c0d24d52" : "dev";
+var BUILD = true ? "1.5.0+cd318ae430" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5865,13 +5865,15 @@ ${state2}`;
             return [];
           })
         ]);
-        const unfit2 = above.unfit.filter(({ path: path2 }) => own.lights.some((light) => light.kind === "edit" && light.path === path2));
+        const unfit2 = above.unfit.filter(({ path: path2, count: count2 }) => count2 > 0 && own.lights.some((light) => light.kind === "edit" && light.path === path2));
         const onTop = holdAbove(s, above.hits, unfit2);
-        if (onTop) notices = notices.filter((n) => !unfit2.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`)));
+        const isTrialOf = (n, files) => files.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`));
+        if (onTop) notices = notices.filter((n) => !isTrialOf(n, unfit2));
+        const mains = above.unfit.filter(({ count: count2 }) => count2 === 0);
         const told = [holdImports(s, broken), onTop].filter(Boolean).join("\n");
         const stale = [told, holdAdded(s, above.added, told)].filter(Boolean).join("\n");
         const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join("\n");
-        const news = inbox.length > 0 || notices.some((n) => n.hold && isCurrent(n) && isNews(s, n));
+        const news = inbox.length > 0 || notices.some((n) => n.hold && !isTrialOf(n, mains) && isCurrent(n) && isNews(s, n));
         if (!news && !warning && !stale) return null;
         s.holds += 1;
         const arrived = (news || warning) && `coop: before you finish, this arrived since your last step:
@@ -6699,12 +6701,20 @@ If it changes what you are about to hand over, deal with it now or say so in you
             const here = readOwn(light.path);
             const shared2 = await sharedBase(light.path, reply2, peer);
             if (!item && sameText(shared2, reply2)) return;
-            const trial = "error" in here ? null : await tryMerge(light.path, here.text, reply2, peer, void 0, deadline2);
+            const start = startOf(light.path);
+            const trial = "error" in here ? null : await tryMerge(light.path, here.text, reply2, peer, start, deadline2);
             isNew = !apart && shared2 === null && !("error" in here) && here.text === null;
             text2 = trial?.merged ?? text2;
             if (trial?.merged !== void 0 && "text" in here) sides = [here.text ?? "", reply2.text];
             if (trial && conflictCount(trial) > 0 && apart) return;
-            if (trial && conflictCount(trial) > 0) found.unfit.push({ peer, path: light.path, count: conflictCount(trial), ...trial.whole ? { whole: trial.whole } : {} });
+            if (trial && conflictCount(trial) > 0) {
+              const before2 = item ? asFile(stack.snapshot(item.baseHash) ?? GONE) : sharedCommit(peer) ? null : (await start()).text;
+              const without = trial.whole || before2 === null ? void 0 : await Promise.race([tryMerge(light.path, before2, reply2, peer, start, deadline2), deadline2]);
+              const both = ({ ours, theirs }) => JSON.stringify([ours, theirs]);
+              const left = trial.conflicts.map(both);
+              for (const one of without?.conflicts ?? []) if (left.includes(both(one))) left.splice(left.indexOf(both(one)), 1);
+              found.unfit.push({ peer, path: light.path, count: left.length, ...trial.whole ? { whole: trial.whole, count: 1 } : {} });
+            }
           }
           if (item || !graph2?.isSupported(light.path) || reply2.status === "deleted") return;
           if (isNew && isTest(light.path) && canAdoptFrom(peer, light.path)) {

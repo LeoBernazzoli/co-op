@@ -108,7 +108,7 @@ As it writes or edits such code, the agent is told which names, and in which fil
 The last row of the table is the common case. When its branch is built on a teammate's, theirs is merged first, so only this agent can still make the two fit. It is kept from finishing, once per teammate, while some of their unmerged work does not fit its own:
 
 1. a file it deleted or moved, and they changed;
-2. a file that does not merge with their version as it is now;
+2. a file where a change of its own does not merge with their version as it is now (a conflict between `main` and their version is theirs to solve, when they merge `main`);
 3. files of theirs that use names its own version removed;
 4. files of theirs that use a function or a component without a parameter or a prop that its own version now requires.
 
