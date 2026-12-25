@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileAt, fileSteps, findGit, gitResult, headMark, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
+import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileAt, fileSteps, findGit, gitResult, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
 import { CLONE, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
@@ -416,6 +416,63 @@ test('a base commit downloads nothing in a partial clone, and a lock left by a k
   const commit = await commitWithFiles(clone, 'HEAD', new Map([['a.txt', 'theirs\n']]), 'base', index);
   assert.equal(await git(clone, 'show', `${commit}:a.txt`), 'theirs\n');
   assert.equal(await missing(), 1);
+});
+
+test('a base commit has each file as it was given, with one git process more for each and a few for all of them (#352)', async (t) => {
+  const odd = process.platform === 'win32' ? [] : [':odd.sh', '"q" y.sh', 'new\nline.sh', '*.sh'];
+  const kept = ['src/plain.ts', 'run.sh', 'a,b.sh', 'é.sh', '-n.sh', ...odd];
+  const world = await makeWorld(Object.fromEntries([...kept, 'gone.ts', 'was/a.ts', 'was/b.ts', 'flat'].map((name) => [name, `old ${name}\n`])), ['alice']);
+  const { alice } = world.clones;
+  const trace = join(world.dir, 'trace');
+  t.after(() => {
+    delete process.env.GIT_TRACE2;
+    world.cleanup();
+  });
+  await git(alice, 'update-index', '--chmod=+x', '--', ...kept.slice(1));
+  const link = (await git(alice, 'rev-parse', 'HEAD:flat')).trim();
+  await git(alice, 'update-index', '--add', '--cacheinfo', `120000,${link},link`);
+  await git(alice, 'commit', '-qm', 'modes');
+  const many = Array.from({ length: 300 }, (_, i) => `many/${'long '.repeat(20)}/${i}.ts`);
+  const files = new Map([...kept, 'link', 'new.sh', 'flat/in.ts'].map((name) => [name, `theirs ${name}\n`]));
+  for (const name of ['gone.ts', 'never.ts', 'was/a.ts', 'was/b.ts', 'flat']) files.set(name, null);
+  // A file where a folder was, all of which is gone.
+  files.set('was', 'now a file\n');
+  const index = join(alice, '.git', 'test.index');
+  // The first git of a process is preceded by one that asks for core.fsmonitor.
+  await gitResult(alice, ['version']);
+  process.env.GIT_TRACE2 = trace;
+  const commit = await commitWithFiles(alice, 'HEAD', files, 'base', index);
+  const started = readFileSync(trace, 'utf8').split('\n').filter((line) => / start /.test(line) && !line.includes('hash-object'));
+  assert.equal(started.length, 6, 'read-tree, ls-tree, update-index for what is gone and for what is not, write-tree, commit-tree');
+  // The hash of a text is what git stores it under: mode and hash say all of a file.
+  const listed = (await git(alice, 'ls-tree', '-r', '-z', commit)).split('\0').filter(Boolean).map((line) => [line.slice(line.indexOf('\t') + 1), line.slice(0, line.indexOf('\t'))]);
+  const modes = { link: '120000', ...Object.fromEntries(kept.slice(1).map((name) => [name, '100755'])) };
+  const expected = [];
+  for (const [name, text] of files) if (text !== null) expected.push([name, `${modes[name] ?? '100644'} blob ${(await gitResult(alice, ['hash-object', '--stdin'], { input: text })).stdout.trim()}`]);
+  assert.deepEqual(new Map(listed), new Map(expected));
+  // More names than one command line holds.
+  const next = await commitWithFiles(alice, commit, new Map(many.map((name, i) => [name, `${i % 9}\n`])), 'many', index);
+  assert.equal((await git(alice, 'ls-tree', '-r', '--name-only', next)).split('\n').filter((name) => name.startsWith('many/')).length, 300);
+  // All of them, or no commit.
+  assert.equal(await commitWithFiles(alice, 'HEAD', new Map([['src/plain.ts', 'x\n'], ['flat/in.ts', 'in a file that stays\n']]), 'base', index), null);
+});
+
+test('what is done a few at a time comes in order, and the first failure is that of the first item', async () => {
+  const [items, begun] = [['a', 'b', 'c', 'd', 'e'], []];
+  const ends = new Map();
+  const turns = inTurn(items, (item) => new Promise((resolve, reject) => (begun.push(item), ends.set(item, { resolve, reject }))), 3);
+  const first = turns.next();
+  assert.deepEqual(begun, ['a', 'b', 'c']);
+  // The later ones end first, one of them badly.
+  ends.get('c').reject(new Error('c'));
+  ends.get('b').resolve(2);
+  ends.get('a').resolve(1);
+  assert.deepEqual((await first).value, ['a', 1]);
+  items.push('f');
+  assert.deepEqual((await turns.next()).value, ['b', 2]);
+  assert.deepEqual(begun, ['a', 'b', 'c', 'd']);
+  ends.get('d').reject(new Error('d'));
+  await assert.rejects(turns.next(), /^Error: c$/);
 });
 
 test('a scan of a partial clone downloads nothing of what main changed since the branch left it', async (t) => {

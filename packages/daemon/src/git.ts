@@ -40,6 +40,20 @@ export function runGit(args: string[], options: ExecFileOptions, done: (error: E
   else waiting.push(start);
 }
 
+/** `work` on each of `items`, also those added meanwhile, `most` of them at a time. What comes of each, a failure too, is given in their order, as if one were done after the other. */
+export async function* inTurn<T, R>(items: readonly T[], work: (item: T, i: number) => Promise<R>, most = MAX_GIT_AT_ONCE): AsyncGenerator<[T, R]> {
+  const started: Promise<R>[] = [];
+  for (const [i, item] of items.entries()) {
+    for (let next = started.length; next < Math.min(items.length, i + most); next++) {
+      const result = work(items[next] as T, next);
+      // Whoever stops at an earlier one never looks at it: a failure that nobody handles would end the daemon.
+      result.catch(() => {});
+      started.push(result);
+    }
+    yield [item, await (started[i] as Promise<R>)];
+  }
+}
+
 function startGit(args: string[], options: ExecFileOptions, done: (error: ExecFileException | null, stdout: string, stderr: string) => void, input = ''): void {
   const used = program;
   const child = execFile(used, args, { ...options, encoding: 'utf8', windowsHide: true }, (error, stdout, stderr) => {
@@ -498,6 +512,20 @@ export const mainRef = async (root: string): Promise<string | null> => (await tr
 
 /** How long the paths on one command line may be together: Windows takes 32,767 characters for all of it. */
 const MAX_PATHS_LENGTH = 24_000;
+/** `args` in as few parts as command lines hold. */
+function commandLines(args: string[]): string[][] {
+  const lines: string[][] = [];
+  let left = 0;
+  for (const arg of args) {
+    left -= arg.length + 1;
+    if (left < 0) {
+      lines.push([]);
+      left = MAX_PATHS_LENGTH - arg.length;
+    }
+    (lines.at(-1) as string[]).push(arg);
+  }
+  return lines;
+}
 
 /**
  * Every tracked path that differs from `base` in the working tree, committed or not; null when git cannot tell.
@@ -990,17 +1018,25 @@ export async function commitWithFiles(root: string, parent: string, files: Reado
   // Left by a git that was killed: this index is co-op's own, and nobody else would remove it.
   rmSync(`${indexFile}.lock`, { force: true });
   if ((await gitResult(root, ['read-tree', parent], { env })).code !== 0) return null;
-  for (const [path, text] of files) {
-    if (text === null) {
-      // The file does not exist in that version.
-      if ((await gitResult(root, ['update-index', '--force-remove', '--', path], { env })).code !== 0) return null;
-      continue;
-    }
-    const blob = await gitResult(root, ['hash-object', '-w', '--stdin'], { input: text });
+  // First what does not exist in that version: a file may be where a folder was.
+  for (const paths of commandLines([...files].flatMap(([path, text]) => (text === null ? [path] : [])))) {
+    if ((await gitResult(root, ['update-index', '--force-remove', '--', ...paths], { env })).code !== 0) return null;
+  }
+  const texts = [...files].flatMap(([path, text]) => (text === null ? [] : [{ path, text }]));
+  // An executable stays one; anything else is a plain file.
+  const modes = new Map<string, string>();
+  for (const paths of commandLines(texts.map(({ path }) => path))) {
+    const listed = await tryGit(root, ['--literal-pathspecs', 'ls-tree', '-z', parent, '--', ...paths]);
+    if (listed === null) return null;
+    for (const line of splitNul(listed)) if (line.slice(7, 12) === 'blob ') modes.set(line.slice(line.indexOf('\t') + 1), line.slice(0, 6));
+  }
+  const entries: string[] = [];
+  for await (const [{ path }, blob] of inTurn(texts, ({ text }) => gitResult(root, ['hash-object', '-w', '--stdin'], { input: text }))) {
     if (blob.code !== 0) return null;
-    // An executable stays one; anything else is a plain file.
-    const mode = /^(\d{6}) blob /.exec((await tryGit(root, ['ls-tree', parent, '--', path])) ?? '')?.[1] ?? '100644';
-    if ((await gitResult(root, ['update-index', '--add', '--cacheinfo', `${mode},${blob.stdout.trim()},${path}`], { env })).code !== 0) return null;
+    entries.push(`${modes.get(path) ?? '100644'},${blob.stdout.trim()},${path}`);
+  }
+  for (const some of commandLines(entries)) {
+    if ((await gitResult(root, ['update-index', '--add', ...some.flatMap((entry) => ['--cacheinfo', entry])], { env })).code !== 0) return null;
   }
   // Without --missing-ok a partial clone downloads every file it left out.
   const tree = await gitResult(root, ['write-tree', '--missing-ok'], { env });

@@ -285,6 +285,18 @@ function runGit(args, options, done, input = "") {
   if (running < MAX_GIT_AT_ONCE) start();
   else waiting.push(start);
 }
+async function* inTurn(items, work, most = MAX_GIT_AT_ONCE) {
+  const started = [];
+  for (const [i, item] of items.entries()) {
+    for (let next = started.length; next < Math.min(items.length, i + most); next++) {
+      const result = work(items[next], next);
+      result.catch(() => {
+      });
+      started.push(result);
+    }
+    yield [item, await started[i]];
+  }
+}
 function startGit(args, options, done, input = "") {
   const used = program;
   const child = execFile(used, args, { ...options, encoding: "utf8", windowsHide: true }, (error, stdout, stderr) => {
@@ -590,6 +602,19 @@ ${listed}`;
 var baseCommit = async (root) => (await trunkOf(root))?.base ?? null;
 var mainRef = async (root) => (await trunkOf(root))?.ref ?? null;
 var MAX_PATHS_LENGTH = 24e3;
+function commandLines(args) {
+  const lines = [];
+  let left = 0;
+  for (const arg of args) {
+    left -= arg.length + 1;
+    if (left < 0) {
+      lines.push([]);
+      left = MAX_PATHS_LENGTH - arg.length;
+    }
+    lines.at(-1).push(arg);
+  }
+  return lines;
+}
 async function changedFiles(root, base, among = []) {
   const names = among.join(" ");
   const paths = names.length > MAX_PATHS_LENGTH || names.includes("\uFFFD") || names !== names.normalize("NFC") ? [] : among;
@@ -911,15 +936,23 @@ async function commitWithFiles(root, parent, files, message, indexFile) {
   const env2 = { GIT_INDEX_FILE: indexFile };
   rmSync(`${indexFile}.lock`, { force: true });
   if ((await gitResult(root, ["read-tree", parent], { env: env2 })).code !== 0) return null;
-  for (const [path, text2] of files) {
-    if (text2 === null) {
-      if ((await gitResult(root, ["update-index", "--force-remove", "--", path], { env: env2 })).code !== 0) return null;
-      continue;
-    }
-    const blob = await gitResult(root, ["hash-object", "-w", "--stdin"], { input: text2 });
+  for (const paths of commandLines([...files].flatMap(([path, text2]) => text2 === null ? [path] : []))) {
+    if ((await gitResult(root, ["update-index", "--force-remove", "--", ...paths], { env: env2 })).code !== 0) return null;
+  }
+  const texts = [...files].flatMap(([path, text2]) => text2 === null ? [] : [{ path, text: text2 }]);
+  const modes = /* @__PURE__ */ new Map();
+  for (const paths of commandLines(texts.map(({ path }) => path))) {
+    const listed = await tryGit(root, ["--literal-pathspecs", "ls-tree", "-z", parent, "--", ...paths]);
+    if (listed === null) return null;
+    for (const line of splitNul(listed)) if (line.slice(7, 12) === "blob ") modes.set(line.slice(line.indexOf("	") + 1), line.slice(0, 6));
+  }
+  const entries = [];
+  for await (const [{ path }, blob] of inTurn(texts, ({ text: text2 }) => gitResult(root, ["hash-object", "-w", "--stdin"], { input: text2 }))) {
     if (blob.code !== 0) return null;
-    const mode = /^(\d{6}) blob /.exec(await tryGit(root, ["ls-tree", parent, "--", path]) ?? "")?.[1] ?? "100644";
-    if ((await gitResult(root, ["update-index", "--add", "--cacheinfo", `${mode},${blob.stdout.trim()},${path}`], { env: env2 })).code !== 0) return null;
+    entries.push(`${modes.get(path) ?? "100644"},${blob.stdout.trim()},${path}`);
+  }
+  for (const some of commandLines(entries)) {
+    if ((await gitResult(root, ["update-index", "--add", ...some.flatMap((entry) => ["--cacheinfo", entry])], { env: env2 })).code !== 0) return null;
   }
   const tree = await gitResult(root, ["write-tree", "--missing-ok"], { env: env2 });
   if (tree.code !== 0) return null;
@@ -1214,7 +1247,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+fd24ab840e" : "dev";
+var BUILD = true ? "1.5.0+f2efd16b8c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
