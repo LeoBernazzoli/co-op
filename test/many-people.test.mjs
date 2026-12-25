@@ -491,20 +491,20 @@ test('a client that says too much is slowed down, and nothing it says is lost or
   assert.deepEqual(versions, Array.from({ length: 30 }, (_, i) => i + 1));
 });
 
-test('on a file more than four others change, everyone has a turn, and is asked once for what stays as it is', async (t) => {
+test('on a file more than twelve others change, everyone has a turn, and is asked once for what stays as it is', async (t) => {
   const { alice, teammate } = await setup(t, { [FILE]: START }, { COOP_TURN_MS: '700' });
   const asked = [];
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 14; i++) {
     const user = `dev${i}`;
-    await teammate(user, { [FILE]: START.replace(`  row${i === 9 ? 45 : i * 3},`, `  ${user},`) }, { answer: () => void asked.push(user) });
+    await teammate(user, { [FILE]: START.replace(`  row${i === 13 ? 45 : i * 3},`, `  ${user},`) }, { answer: () => void asked.push(user) });
   }
   writeFileSync(join(alice.clone, FILE), START.replace('  row45,', '  mine,'));
   await alice.hook('PostToolUse', { tool: 'Edit', file: FILE });
-  assert.equal(new Set(asked).size, 4, 'four at a time');
+  assert.equal(new Set(asked).size, 12, 'twelve at a time');
   // The last on the board, with nobody changing anything any more.
-  await waitFor(async () => /dev9.*would not merge|would not merge.*dev9/.test(JSON.stringify((await alice.hook('PostToolUse', { tool: 'Bash' })).json)), { timeoutMs: 20_000, what: 'alice to hear of the tenth' });
-  await waitFor(() => new Set(asked).size === 10, { what: 'everyone to be asked' });
-  assert.equal(asked.length, 10, asked.join());
+  await waitFor(async () => /dev13.*would not merge|would not merge.*dev13/.test(JSON.stringify((await alice.hook('PostToolUse', { tool: 'Bash' })).json)), { timeoutMs: 20_000, what: 'alice to hear of the last' });
+  await waitFor(() => new Set(asked).size === 14, { what: 'everyone to be asked' });
+  assert.equal(asked.length, 14, asked.join());
 });
 
 test('of many teammates who plan to change the same file four are named, and a plan is told once as it is carried out', async (t) => {

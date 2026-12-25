@@ -41,13 +41,29 @@ One setting, off by default, lets teammates' agents read your version of the fil
 
 #### A branch left for the next one
 
-Alice commits on `feat/export`, opens the pull request and starts the next branch in the same checkout. While `feat/export` waits, it stays on the board like another checkout of hers. Teammates are told of it and stopped for it, and can [build on it](#building-on-a-teammates-unmerged-work), as when she was on it.
+Alice pushes `feat/export`, opens the pull request and starts the next branch in the same checkout. While `feat/export` waits, it stays on the board like another checkout of hers. Teammates are told of it and stopped for it, and can [build on it](#building-on-a-teammates-unmerged-work), as when she was on it.
 
-- **What counts** is what its last commit in her clone changes against `main`. What she had not committed goes along with her checkout. What somebody else pushes to the branch counts once her own copy of the branch has it.
-- **It ends** once its changes are on `main` as her clone knows it, merged, rebased or squashed. It also ends when another worktree is on the branch, which then speaks for it, and after 14 days. A checkout keeps the five it left last.
+A branch she left is shown whole, by its last commit in her clone, or not at all. It is shown while all of this holds:
+
+- **It is pushed:** her clone has a remote branch of the same name (`origin/feat/export`). One deleted on the server ends at her next `git fetch --prune`.
+- **It is hers:** more than half of its commits have her address (`user.email`), and so do more than half of those made on it rather than merged into it. A colleague's branch she reviewed is not shown, nor a release branch with one fix of hers, nor a `staging` that takes in everybody's.
+- **It merges with `main` without a conflict, and brings something to it**, as her clone knows `main`. So it ends when it has landed, by a merge, a rebase or a squash, and when it landed with a change by the review that conflicts with hers. One that conflicts with `main` for another reason is not shown either, until she has updated it. This takes git 2.38 or later in her checkout.
+- **She left it in the last 14 days**, and at most four others after it.
+
+What she had not committed goes along with her checkout.
+
 - **To end it yourself**, rename or delete the branch in that clone: `git branch -m`, `git branch -D`.
-- **On her side**, `coop status` names it in a `left:` line, and `coop who` lists it. Her own agent is told of it where the two collide, as of a branch "which this checkout left unmerged".
-- **A branch made from it** shows the work of both, once.
+- **On her side**, `coop status` names it in a `left:` line, and `coop who` lists it. Her own agents do not hear of it, and `coop adopt` does not take it: it is in her clone, for git to merge. One exception: when a teammate's agent goes on over a stop about it, hers is told.
+- **A branch made from another** has all of its work. While both are shown, a version of a file that both have is told of once, for the one that is merged first. One that is contained in another branch of hers on the board is not shown beside it, unless somebody built on it.
+
+What it leaves out:
+
+- **Her own two branches can conflict** with each other, and nobody says so.
+- **`coop msg send`** counts each of them as an online checkout when it says how many it reached. The note arrives once.
+- **A branch built on a teammate's unmerged work** is shown only while she is on it.
+- **One that is not shown when she leaves it**, or stops being shown, comes back only once she has been on it again. So it is with a branch pushed after she left it, and with one left through another made from it (`git switch -c next`, then `git rebase --onto origin/main feat/export`).
+- **A branch merged after the review took a part of it out** stays until it is gone from the server and she has fetched with `--prune`, or until she deletes it.
+- **Two worktrees that both left one branch** show it twice when nobody worked in the first one meanwhile, and `coop adopt` cannot tell them apart. Renaming the branch ends both.
 
 #### How co-op knows what is related
 
@@ -138,7 +154,7 @@ A note is information and not an instruction. The agent finishes its own user's 
 #### Many teammates at once
 
 - **More than four are changing one file.** A message names four of them, those an agent can act on first, and says how many more there are.
-- **Edits in such a file** are tried against four teammates' versions at a time. Every minute it is the turn of the four who waited longest, for as long as someone's changes are untried. `coop merge-check` tries them all at once.
+- **Edits in such a file** are tried against twelve versions at a time, those of [branches that wait](#a-branch-left-for-the-next-one) among them. When there are more, every minute it is the turn of the twelve that waited longest, for as long as someone's changes are untried. `coop merge-check` tries them all at once.
 - **More than four plan to change files the agent has unmerged changes in.** It is told of the latest four and how many more there are.
 - **The hourly limit.** A checkout may ask for teammates' versions 3,000 times an hour, more than a team of five needs. If it reaches that, the agent is told that its edits are not all being tried.
 - **Subagents.** In Claude Code a subagent counts as part of the session that started it, one line on the board. Each has a context of its own, so it is stopped and told for itself. Teammates' notes go to the session.
@@ -1304,7 +1320,7 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 
 - **It is a textual merge**, the one git does. Two changes can merge and still break each other. co-op catches only [some of these cases](#a-merge-that-is-clean-and-does-not-build). Examples are a name that one side removed or renamed, a parameter or a prop that is now required, and the same name added twice.
 - **It is between working trees**, including what is not committed yet. If her branch left `main` at a commit your clone has not fetched, your own base is used. It may then report a conflict that a fetch would dissolve.
-- **A branch counts while a checkout is on it, and [after it left it for another](#a-branch-left-for-the-next-one).** Of one whose worktree was removed, or that a checkout was on only while the relay was out of reach, nobody is told of a conflict before it is on `main` and merged into their branch.
+- **A branch counts while a checkout is on it**, and a pushed one also [after its developer went on to the next](#a-branch-left-for-the-next-one). Of any other, such as one whose worktree was removed or one that was on a checkout only while the relay was out of reach, nobody is told of a conflict before it is on `main` and merged into their branch.
 - **Your branches share commits that are not on `main` yet.** Both checkouts and the relay need 1.4.1 or later. With an older one the trial starts from `main`, and may report a conflict that git does not have.
 - **With git older than 2.44** a trial cannot line up two versions exactly as `git merge` does. Where both sides moved or rewrote whole functions, it may miss a conflict.
 - **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. A merge driver of your own is not run: the file is tried as text.
@@ -1373,7 +1389,7 @@ co-op remembers the exact text it took. From then on:
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. Your agent is told to say in its final answer that the branch now depends on his.
 - **His agent is told, once,** that his branch is merged before yours, and once more if co-op's background process started again since. It is told too that this says nothing about other teammates. A stop about somebody else still counts, and he can still build on another branch.
 - **When his version moves**, your agent is told whether it still merges, several files in one line. `coop adopt` again takes the new version, merged with what you changed since. Nothing is said of a version you have taken by then, or of his work once it is on `main` and in your branch.
-- **When he goes on to another branch**, what he committed [stays on the board](#a-branch-left-for-the-next-one), and nothing changes for you. If he had committed nothing, or is on 1.5.0 or older, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back.
+- **When he goes on to another branch**, the one you built on [stays on the board](#a-branch-left-for-the-next-one) if it is pushed, and nothing changes for you. If it does not stay, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back.
 - **When you rename your branch** (`git branch -m`) or start a new one from it (`git checkout -b`), the dependency goes along. During a rebase the branch stays built on his work.
 - **When carol changes a file you built on**, your edits are tried as `coop restack` will merge them. Her version is compared starting from the version you took, not from `main`. Next to a line that bob changed, the two can give different answers.
 
@@ -1752,7 +1768,7 @@ merge order: bob, alice, carol. A branch built on another needs coop restack onc
 
 With `--json` it is `mergeOrder`. In that line:
 
-- **`bob (if not merged yet)`** means that the board no longer shows the work the others took from bob. His branch is on `main`, or he has renamed or deleted it, went to another one without a commit, or has left the board. The name stays until those built on it have restacked.
+- **`bob (if not merged yet)`** means that the board no longer shows the work the others took from bob. His branch is on `main`, or he has renamed it, or is on another branch and that one [does not stay on the board](#a-branch-left-for-the-next-one), or he has left the board. The name stays until those built on it have restacked.
 - **`bob:feat/search`** is how a person with several branches is named.
 - **`you`** is your own branch, when the relay is an older one that does not say what name the others see.
 - **A ring**, where each branch waits for the next, is [refused](#when-a-second-or-third-branch-is-refused). Should the board show one all the same, the line names who is in it, for them to agree who goes first.
@@ -1962,7 +1978,7 @@ co-op never writes your secret to disk, never shows it, and never sends it to an
 - Names of the declarations (functions, classes and so on) that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files. They come from the [code graph](#the-code-graph), and never include a name shaped like a key or a token. For any other file, and for a file whose name says it holds secrets, only its path.
 - The ids (hashes) of a branch's own newest commits, at most 50, and which of them last changed each file.
 - Whose work a branch is built on, or is taking at that moment, with the name of the branch it was taken from.
-- The same of the branches a checkout [left for the next one](#a-branch-left-for-the-next-one), five at most, as their last commits have it.
+- The same of the branches a checkout [left for the next one](#a-branch-left-for-the-next-one), five at most, as their last commits have it: only while the branch is pushed, and only if most of its commits are of its developer.
 - Plans, task lists and the current prompt, unless switched off.
 - Decisions and notes.
 - File contents and diffs, only from checkouts that switched code sharing on, and then only in passing: in memory, never written to its database.
@@ -2022,7 +2038,7 @@ These are in the checkout's git directory (`.git/coop/`), for its owner only. On
 - Its log, with the names of teammates who were given code.
 - The current prompt of each session, your plan and your task list, so that they survive a restart of the daemon. Only while you share them.
 - The folder they belong to: a copy of the checkout must not take them for its own.
-- The names of the branches it left for the next one (`left.json`).
+- The names of the branches it left for the next one, and its ids on the board (`left.json`). Another relay or board is told nothing of them.
 - For a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`).
 
 For a branch built on a teammate's work co-op also keeps one ref, `refs/coop/base/<branch>`: a local commit with the versions it took, never pushed.

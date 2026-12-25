@@ -74,12 +74,21 @@ for (const older of ['alice', 'bob']) {
       // He is on the next branch while that one waits (#314): to 1.4.1 it is a checkout like any other, and the one she built on.
       const said = async () => (await alice.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'true' } })).stdout + (await alice.hook('PreToolUse', { tool: 'Read', file: FILE })).stdout;
       await said();
+      await git(bob.clone, 'push', '-q', 'origin', 'HEAD');
       await git(bob.clone, 'switch', '-qc', 'feat/next', 'origin/main');
       await waitFor(async () => (await bob.who()) && (await alice.who()).peers.length === 2, { what: 'both branches of bob' });
       assert.match((await alice.coop('merge-check')).stdout, /src\/flow\.ts with bob's unmerged version: merges cleanly/);
       assert.equal(await said(), '');
+      // Up to one made from it and down again: 1.4.1 does not say which branch hers is built on, and his keeps the id she knows.
+      const back = () => waitFor(async () => bob.who().then((board) => board.branch === 'feat/bob' && board), { what: 'bob to be back' });
       await git(bob.clone, 'switch', '-q', 'feat/bob');
-      await waitFor(async () => (await bob.who()).branch === 'feat/bob', { what: 'bob to be back' });
+      const { clientId } = await back();
+      await git(bob.clone, 'switch', '-qc', 'feat/on-top');
+      await git(bob.clone, 'commit', '-q', '--allow-empty', '-m', 'on top');
+      await git(bob.clone, 'push', '-q', 'origin', 'HEAD');
+      await waitFor(async () => (await bob.who()).branch === 'feat/on-top', { what: 'bob to be on the upper one' });
+      await git(bob.clone, 'switch', '-q', 'feat/bob');
+      assert.equal((await back()).clientId, clientId);
     }
     await git(bob.clone, 'push', '-q', 'origin', 'HEAD:main');
     await git(alice.clone, 'fetch', '-q', 'origin');

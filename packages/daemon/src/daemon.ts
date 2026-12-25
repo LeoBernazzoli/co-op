@@ -33,6 +33,7 @@ import {
   type PlanTask,
   type BuiltOn,
   type Presence,
+  type PresenceUpdate,
   type ServerMessage,
 } from '@coop/protocol';
 import { ping, readState, type Origin } from './client.ts';
@@ -199,8 +200,8 @@ const DONE_AFTER_MS = 60_000;
 const MAX_MERGED_READ = 300;
 /** A session is kept from finishing at most this many times for each prompt: an agent can always end its turn. */
 const MAX_STOP_HOLDS = 3;
-/** Everyone else in a team of five. On a file more people share, they take turns of TURN_MS. */
-const MAX_TRIAL_PEERS = 4;
+/** Everyone else in a team of five, with two more branches each that wait. On a file more of them share, they take turns of TURN_MS. */
+const MAX_TRIAL_PEERS = 12;
 const TURN_MS = Number(process.env.COOP_TURN_MS) || 60_000;
 /** Bound the extra work per edit, even for one that imports hundreds of files. The end of a turn has time for MAX_STOP_TRIALS. */
 const MAX_IMPORT_SOURCES = 3;
@@ -226,10 +227,10 @@ const MAX_THEIR_BYTES = 40 * 1024 * 1024;
 const MAX_FILE_STEPS = 40;
 /** Of more changed files than the board holds, how many are asked when they were changed: about 50 ms. */
 const MAX_TIMED = 10_000;
-/** Of the branches a checkout left with work that is not on main, how many it goes on showing, the latest left first, and for how long. */
+/** Of the branches a checkout left, how many it goes on showing, the latest left first, and for how long. */
 const MAX_LEFT = 5;
 const LEFT_MS = 14 * 24 * 60 * 60_000;
-/** How long the board still names a branch left that has nothing to show any more: teammates who built on it are told, and look for it a moment later. */
+/** How long a branch that is no longer shown is still online: a teammate who built on it looks for it a moment later, and is told. */
 const ENDED_MS = 10_000;
 /** The most text of a large lock file's history that is read at once: within what one git answer may be. */
 const MAX_STEPS_BYTES = 24 * 1024 * 1024;
@@ -327,34 +328,29 @@ export interface BoardReport {
 }
 
 /**
- * A branch this checkout left with commits that are not on main, as one whose pull request waits for a review (#314).
- * The board goes on showing it, by its last commit here, as another checkout of the same person. It keeps the link and the
- * id it had, which the branches built on it name; this checkout goes on under another.
+ * A branch this checkout left, whose pull request may wait for a review (#314). While it is pushed, is this developer's
+ * and has not landed, the board goes on showing it, by its last commit here, as another checkout of the same person. It
+ * keeps the id that the branches built on it name; this checkout goes on under another.
  */
 interface Left {
   branch: string;
   clientId: string;
   /** When it was left. */
   at: number;
-  /** When it had nothing to show any more; 0 until then. */
-  ended: number;
-  link: Relay | null;
   /** What its link last told, as `lastPublished`. */
   said: string;
-  /** What the board shows of `work`: not what another branch shown has too. */
   lights: Light[];
-  /** What it has and main has not, read from its last commit `tip` when `main` was at `mainTip`, and whether the code graph could name it. */
+  /** What it changes from `fork`, where it left `main`, to its last commit `tip`: empty unless it is to be shown. It is read again when one of the last four is another. */
   work: Light[];
   commits: string[];
+  fork: string;
   tip: string;
   main: string;
   mainTip: string | undefined;
+  /** Whether the code graph was there to name what changed. */
   named: boolean;
-  /** The commit it left main at, and the one its own changes are measured against. */
-  fork: string;
-  base: string;
 }
-const leftBranch = (saved: Pick<Left, 'branch' | 'clientId' | 'at'>, link: Relay | null = null): Left => ({ ...saved, link, ended: 0, said: '', lights: [], work: [], commits: [], tip: '', main: '', mainTip: '', named: false, fork: '', base: '' });
+const leftBranch = ({ branch, clientId, at }: Pick<Left, 'branch' | 'clientId' | 'at'>): Left => ({ branch, clientId, at, said: '', lights: [], work: [], commits: [], fork: '', tip: '', main: '', mainTip: '', named: false });
 
 /** Everything the local web page shows. */
 export interface ViewState extends ViewGraph {
@@ -746,8 +742,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const viewKey = randomBytes(18).toString('hex');
   const place = placeOf(repo);
   let clientId = loadClientId(repo, place);
-  /** Its ids on the board: one for the branch it is on, one for each it left and still shows. */
-  const ids = [clientId, ...Array.from({ length: MAX_LEFT }, (_, n) => createHash('sha256').update(`${clientId}:${n}`).digest('hex').slice(0, 24))];
+  /** Every id this checkout has used on the board: for the branch it is on, and for those it left. */
+  let ids = [clientId];
+  /** The link of each id in use. */
+  const links = new Map<string, Relay>();
   /** The branch that `relay` and `clientId` speak for: the one this checkout was last seen on. */
   let speaksFor = '';
   let left: Left[] = [];
@@ -932,7 +930,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const leftPath = join(stateDir(repo), 'left.json');
   let savedLeft = '';
   const saveLeft = (): void => {
-    const now = JSON.stringify({ id: ids[0], speaksFor, clientId, left: left.filter((item) => !item.ended).map(({ branch, clientId, at }) => ({ branch, clientId, at })) });
+    const now = JSON.stringify({ server: config?.server, key, speaksFor, clientId, ids, left: left.map(({ branch, clientId, at }) => ({ branch, clientId, at })) });
     if (now === savedLeft) return;
     try {
       writeFileSync(leftPath, now, { mode: 0o600 });
@@ -941,13 +939,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       log(`could not save which branches were left: ${String(error)}`);
     }
   };
-  try {
-    const saved = JSON.parse(readFileSync(leftPath, 'utf8')) as { id: string; speaksFor: string; clientId: string; left: Left[] };
-    // Of a checkout with another id: the folder was copied, or the id made anew.
-    if (saved.id === clientId) [speaksFor, clientId, left] = [saved.speaksFor, saved.clientId, saved.left.map((item) => leftBranch(item))];
-  } catch {
-    // None was left.
-  }
+  const loadLeft = (): void => {
+    try {
+      const saved = JSON.parse(readFileSync(leftPath, 'utf8')) as { server: string; key: string; speaksFor: string; clientId: string; ids: string[]; left: Left[] };
+      // Another relay or board is told nothing of it.
+      if (saved.server === config?.server && saved.key === key && saved.ids[0] === clientId) [speaksFor, clientId, ids, left] = [saved.speaksFor, saved.clientId, saved.ids, saved.left.map(leftBranch)];
+    } catch {
+      // None was left.
+    }
+  };
 
   const session = (id: string): LocalSession => {
     let s = sessions.get(id);
@@ -978,39 +978,51 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return latest?.prompt ?? '';
   };
 
-  /** What the others are told of whose unmerged work this branch, or one it left, is built on. */
-  const ownBuiltOn = ({ branch: on, lights }: Pick<Left, 'branch' | 'lights'> = own, main = ownMain): BuiltOn | undefined => {
-    const taken = stack.told(on);
-    const changed = new Set(lights.map((light) => light.path));
+  /** What the others are told of whose unmerged work this branch is built on. */
+  const ownBuiltOn = (): BuiltOn | undefined => {
+    const taken = stack.told(own.branch);
+    const changed = new Set(own.lights.map((light) => light.path));
     const [first, ...also] = [...new Set(taken.map((item) => item.from))].map((from) => {
       // Those changed here first: a relay or a teammate up to 1.5.0 reads no more than 40, and only of these does it try a merge.
       const files = taken.filter((item) => item.from === from).sort((a, b) => Number(changed.has(b.path)) - Number(changed.has(a.path)));
       const newest = [...files].sort((a, b) => b.at - a.at)[0];
       // Changes made on main itself: their owner has yet to make the branch that will be merged.
-      const branch = main?.endsWith(`/${newest?.branch}`) ? '' : (newest?.branch ?? '');
+      const branch = ownMain?.endsWith(`/${newest?.branch}`) ? '' : (newest?.branch ?? '');
       return { clientId: from, user: asSent(newest?.user ?? ''), branch, files: files.map(({ path, hash }) => ({ path, hash })) };
     });
     return first && { ...first, ...(also.length ? { also } : {}) };
   };
 
   /** Tells the board what a link speaks for, unless it was the last thing said (`said`). Gives what is said by then. */
-  const tellBoard = (link: Relay, said: string, builtOn: BuiltOn | undefined, commits: string[], content: Pick<Presence, 'branch' | 'what' | 'lights' | 'taking'>): string => {
-    let update = { ...content, ...(config?.shareCode ? { code: true } : {}), ...(builtOn ? { builtOn } : {}), ...(commits.length ? { commits } : {}) };
+  const tellBoard = (link: Relay | undefined, said: string, content: Omit<PresenceUpdate, 'version' | 'code'>): string => {
+    let update = { ...content, ...(config?.shareCode ? { code: true } : {}) };
     let body = JSON.stringify(update);
     // Too large for the relay: first without the declarations (the whole files are then assumed), then with fewer files.
     const tooLarge = () => Buffer.byteLength(body) > LIMITS.maxMessageBytes - 1024;
     if (tooLarge()) body = JSON.stringify((update = { ...update, lights: update.lights.map(({ symbols: _, ...light }) => light) }));
     while (tooLarge() && update.lights.length) body = JSON.stringify((update = { ...update, lights: update.lights.slice(0, update.lights.length >> 1) }));
-    return body !== said && link.send({ t: 'presence', ...update, version: ++version }) ? body : said;
+    return body !== said && link?.send({ t: 'presence', ...update, version: ++version }) ? body : said;
   };
 
   const publish = () => {
     // Between a switch of branch and the scan that sees to it, the link is still the other branch's.
     if (!relay?.connected || speaksFor !== own.branch) return;
-    lastPublished = tellBoard(relay, lastPublished, ownBuiltOn(), ownCommits.commits, { branch: own.rebasing ?? own.branch, what: currentWhat(), lights: own.lights, ...(adopting ? { taking: adopting } : {}) });
+    const builtOn = ownBuiltOn();
+    lastPublished = tellBoard(relay, lastPublished, { branch: own.rebasing ?? own.branch, what: currentWhat(), lights: own.lights, ...(builtOn ? { builtOn } : {}), ...(adopting ? { taking: adopting } : {}), ...(ownCommits.commits.length ? { commits: ownCommits.commits } : {}) });
   };
   const publishLeft = (item: Left): void => {
-    if (item.link) item.said = tellBoard(item.link, item.said, item.ended ? undefined : ownBuiltOn(item, item.main), item.commits, { branch: item.branch, what: '', lights: item.lights });
+    const { clientId: id, branch, lights, commits } = item;
+    const link = links.get(id);
+    // Not connected yet: its welcome comes here too.
+    if (!link?.connected) return;
+    // No longer shown, whatever the reason: to those who built on it this developer is on another branch now, and that is true.
+    item.said = tellBoard(link, item.said, lights.length ? { branch, what: '', lights, commits } : { branch: speaksFor, what: '', lights });
+    if (lights.length) return;
+    item.clientId = '';
+    setTimeout(() => {
+      link.stop();
+      if (links.get(id) === link) links.delete(id);
+    }, ENDED_MS).unref();
   };
 
   const publishPlan = () => {
@@ -1140,7 +1152,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       ownPlan = null;
       publish();
       publishPlan();
-      for (const item of left) publishLeft(Object.assign(item, { lights: [], ended: Date.now() }));
+      for (const item of left) publishLeft(Object.assign(item, { lights: [] }));
     }
     shutdown(true);
   };
@@ -1160,80 +1172,86 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return { nodeId: path, path, kind: 'edit', areas: [], ...(names ? { symbols: names } : {}), touchedAt: Math.round(modified + clockOffset), ...(commit ? { commit } : {}) };
   };
 
-  /** What a branch that is not checked out has in its last commit and main has not. */
-  const workOf = async ({ branch, at }: Left, tip: string): Promise<Pick<Left, 'work' | 'commits' | 'tip' | 'main' | 'mainTip' | 'named' | 'fork' | 'base'>> => {
+  /** What a branch that is not checked out changes, all of it, when it is this developer's and main has yet to get it. Nothing when that is in doubt. */
+  const workOf = async (branch: string, tip: string): Promise<Partial<Left>> => {
     const trunk = await trunkOf(repo.root, Promise.resolve(tip), []);
     const [fork, mainTip, graph] = [trunk?.base ?? tip, trunk?.tip ?? undefined, code];
-    const read = { work: [], commits: [], tip, main: trunk?.ref ?? '', mainTip, named: graph !== null, fork, base: fork };
-    if (!mainTip || fork === tip) return read;
-    const base = await stack.effectiveBase(branch, fork);
-    const [{ commits, last }, files, moved] = await Promise.all([branchCommits(repo.root, fork, tip), filesBetween(repo.root, base, tip), filesBetween(repo.root, fork, mainTip)]);
-    if (!files || !moved) throw new Error('git diff failed');
-    files.length = Math.min(files.length, LIMITS.maxLights);
-    const { hunks } = await fileHunks(repo.root, base, files, [tip]);
-    const look = async (path: string): Promise<Light | null> => {
-      if (moved.includes(path)) {
-        // By content, which stays when a branch is squashed or rebased on its way to main.
-        const [before, below, text, now] = await Promise.all([fork, base, tip, mainTip].map((commit) => adoptionFile(commit, path)));
-        const isRead = before !== undefined && below !== undefined && text !== undefined && now !== undefined;
-        if (isRead && landedShare(before, [...(below === before ? [] : [below ?? GONE]), text ?? GONE], now) >= LANDED) return null;
-      }
-      const by = last.get(path);
-      // Teammates tell two versions apart by when each was made, and git counts in seconds: two commits of one second differ too.
-      const made = by ? by.at + (Number.parseInt(by.commit, 16) % 1_000) : at;
-      return lightOf(path, hunks.has(path) ? await graph?.changedSymbols(path, base, hunks.get(path), tip) : undefined, made, by?.commit);
-    };
-    const work: (Light | null)[] = [];
-    for (let i = 0; i < files.length; i += MAX_GIT_AT_ONCE) work.push(...(await Promise.all(files.slice(i, i + MAX_GIT_AT_ONCE).map(look))));
-    return { ...read, work: work.filter((light) => light !== null), commits, base };
+    const read = { work: [], commits: [], tip, main: trunk?.ref ?? '', mainTip, named: graph !== null, fork };
+    // One built on a teammate's work has their lines in it.
+    if (!mainTip || fork === tip || stack.adopted(branch).length) return read;
+    const authors = (...of: string[]) => gitResult(repo.root, ['log', '--no-merges', '--format=<%ae>', ...of, `${fork}..${tip}`]);
+    const [{ commits, last }, me, all, onIt, merged, changed, unlanded] = await Promise.all([
+      branchCommits(repo.root, fork, tip),
+      gitResult(repo.root, ['var', 'GIT_AUTHOR_IDENT']),
+      authors(),
+      authors('--first-parent'),
+      gitResult(repo.root, ['merge-tree', '--write-tree', '--no-messages', mainTip, tip]),
+      filesBetween(repo.root, fork, tip),
+      filesBetween(repo.root, mainTip, tip),
+    ]);
+    // More than half of its commits, and of those made on it: a branch that several people's work is merged into is nobody's.
+    const isHers = [all, onIt].every(({ stdout }) => {
+      const by = stdout.split('\n').filter(Boolean);
+      return by.filter((one) => me.stdout.includes(one)).length * 2 > by.length;
+    });
+    // One that conflicts with main landed with a change by the review, or cannot be built on as it is: git cannot tell which.
+    if (!isHers || merged.code !== 0 || !(await filesBetween(repo.root, mainTip, merged.stdout.trim()))?.length) return read;
+    const files = (changed ?? []).filter((path) => unlanded?.includes(path)).slice(0, LIMITS.maxLights);
+    const { hunks } = await fileHunks(repo.root, fork, files, [tip]);
+    const work: Light[] = [];
+    for (const path of files) work.push(lightOf(path, hunks.has(path) ? await graph?.changedSymbols(path, fork, hunks.get(path), tip) : undefined, last.get(path)?.at ?? 0, last.get(path)?.commit));
+    return { ...read, work, commits };
   };
 
   /** Looks again at the branches this checkout left, the one it was on until now among them when it is on another. */
   const seeToLeft = async (branch: string): Promise<void> => {
     if (!relay?.connected) return;
     const now = Date.now();
-    const switched = branch !== speaksFor;
-    const from = switched && speaksFor ? leftBranch({ branch: speaksFor, clientId, at: now }, relay) : null;
+    const from = speaksFor && branch !== speaksFor ? leftBranch({ branch: speaksFor, clientId, at: now }) : null;
     const all = from ? [from, ...left] : left;
     if (all.length) {
-      const refs = await gitResult(repo.root, ['for-each-ref', '--format=%(refname) %(objectname) %(worktreepath)', ...all.flatMap((item) => [`refs/heads/${item.branch}`, ...(item.main ? [item.main] : [])])]);
-      if (refs.code !== 0) throw new Error('git for-each-ref failed');
-      const tips = new Map(refs.stdout.split('\n').map((line) => [line.split(' ')[0], line.split(' ').slice(1)]));
-      const tipOf = (item: Left): string => tips.get(`refs/heads/${item.branch}`)?.[0] ?? '';
-      // On a branch it had left again, or on one made from it: this checkout takes that one's place on the board back.
-      const back = from && (left.find((item) => item.branch === branch) ?? left.find((item) => ownCommits.commits.includes(tipOf(item).slice(0, 12))));
+      const listed = await gitResult(repo.root, ['for-each-ref', '--format=%(refname) %(objectname) %(worktreepath)', ...all.flatMap((item) => [`refs/heads/${item.branch}`, `refs/remotes/*/${item.branch}`, ...(item.main ? [item.main] : [])])]);
+      if (listed.code !== 0) throw new Error('git for-each-ref failed');
+      const refs = new Map(listed.stdout.split('\n').map((line) => [line.split(' ')[0] as string, line.split(' ').slice(1)]));
+      for (const [i, item] of all.entries()) {
+        const [tip = '', worktree] = refs.get(`refs/heads/${item.branch}`) ?? [];
+        if (tip && (item.tip !== tip || item.mainTip !== refs.get(item.main)?.[0] || item.named !== (code !== null))) Object.assign(item, await workOf(item.branch, tip));
+        const isPushed = [...refs.keys()].some((ref) => ref !== item.main && ref.startsWith('refs/remotes/') && ref.split('/').slice(3).join('/') === item.branch);
+        // Another worktree that is on it speaks for it.
+        item.lights = tip && isPushed && !worktree && item.branch !== branch && now - item.at < LEFT_MS && i < MAX_LEFT ? item.work : [];
+      }
+      left = all;
+      /** Whether somebody's branch is built on the one of that name, by that id. Before 1.5 checkouts and relays did not say the name: then it is one whose files they were given. */
+      const isKnown = (id: string, name: string): boolean =>
+        [...peers.values()].some((peer) => buildsOn(peer).some((on) => on.clientId === id && (on.branch ? on.branch === name : stack.served(name).some(({ to, hash }) => to === peer.clientId && on.files.some((file) => file.hash === hash)))));
+      // One contained in the present branch, or in another that is shown, is not shown too, unless somebody built on it.
       const shown = new Set(ownCommits.commits);
-      const kept: Left[] = [];
+      for (const item of [...all].sort((a, b) => b.commits.length - a.commits.length)) {
+        if (shown.has(item.tip.slice(0, 12)) && !isKnown(item.clientId, item.branch)) item.lights = [];
+        if (item.lights.length) for (const commit of item.commits) shown.add(commit);
+      }
+      if (from) {
+        // The id of a branch is the one that those who built on it know, else the one it had. A new one, when the branch left keeps its own.
+        const id = ids.find((one) => isKnown(one, branch)) ?? all.find((item) => item.branch === branch)?.clientId ?? (from.lights.length ? freeId() : clientId);
+        const had = all.find((item) => item.clientId === id);
+        if (had) Object.assign(had, { clientId: '', said: '' });
+        if (id !== clientId) {
+          // The plan goes on with this checkout.
+          relay.send({ t: 'plan', title: '', text: '', tasks: [], nodes: [], version: ++planVersion });
+          clientId = id;
+          relay = openLink(id, branch);
+          lostLink = true;
+        }
+        if (had?.lights.length) had.clientId = freeId();
+      }
+      speaksFor = branch;
       for (const item of all) {
-        if (item === back) continue;
-        const tip = tipOf(item);
-        // One that another worktree is on speaks for itself.
-        const counts = tip && !tips.get(`refs/heads/${item.branch}`)?.[1] && !shown.has(tip.slice(0, 12)) && now - item.at < LEFT_MS && kept.filter((one) => !one.ended).length < MAX_LEFT;
-        if (counts && (item.tip !== tip || item.mainTip !== tips.get(item.main)?.[0] || item.named !== (code !== null))) Object.assign(item, await workOf(item, tip));
-        const lights = counts ? item.work.filter((light) => !shown.has(light.commit ?? '')) : [];
-        if (lights.length) for (const commit of item.commits) shown.add(commit);
-        // Nothing is left to show of the branch it was on: the link goes on with this checkout.
-        else if (item === from && !back) continue;
-        kept.push(Object.assign(item, { lights, ended: lights.length ? 0 : item.ended || now }));
+        if (item.clientId && !links.has(item.clientId)) openLink(item.clientId, item.branch);
+        publishLeft(item);
       }
-      left = kept;
-      if (from && (back || kept.includes(from))) {
-        // The plan goes on with this checkout.
-        relay.send({ t: 'plan', title: '', text: '', tasks: [], nodes: [], version: ++planVersion });
-        back?.link?.stop();
-        clientId = back?.clientId ?? ids.find((id) => !kept.some((item) => item.clientId === id)) ?? randomBytes(12).toString('hex');
-        relay = openLink(clientId, branch);
-        lostLink = true;
-      }
+      left = all.filter((item) => item.clientId);
     }
-    if (switched) speaksFor = branch;
-    for (const item of left) {
-      item.link ??= openLink(item.clientId, item.branch);
-      publishLeft(item);
-    }
-    const over = left.filter((item) => item.ended && item.said && now - item.ended >= ENDED_MS);
-    for (const { link } of over) link?.stop();
-    left = left.filter((item) => !over.includes(item));
+    speaksFor = branch;
     saveLeft();
     if (!relay.connected) {
       joinedAt = now;
@@ -1477,12 +1495,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const acceptPeer = (raw: Presence): void => {
-    if (!raw || raw.clientId === clientId) return;
+    // The branches this checkout left are no news to its own agents.
+    if (!raw || ids.includes(raw.clientId)) return;
     // Never trust what comes off the wire, even from our own server.
     const update = sanitizePresenceUpdate(raw);
     const user = person(raw.user);
     if (!update || !user || typeof raw.clientId !== 'string') return;
-    const peer: Presence = { ...update, branch: branchName(update.branch), ...(update.builtOn ? { builtOn: named(update.builtOn) } : {}), clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0, ...(left.some((item) => item.clientId === raw.clientId) ? { left: true } : {}) };
+    const peer: Presence = { ...update, branch: branchName(update.branch), ...(update.builtOn ? { builtOn: named(update.builtOn) } : {}), clientId: raw.clientId, user, online: raw.online === true, updatedAt: Number(raw.updatedAt) || 0 };
     const previous = peers.get(peer.clientId);
     peers.set(peer.clientId, peer);
     if (previous && previous.user !== user) nameApart(previous.user);
@@ -1515,7 +1534,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         triedAt.delete(key);
         // Taken back or landed: their board looks the same, and only the first is all good news.
         if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
-          addNotice(`trial|${key}|${++trialSeq}`, `coop: ${peer.user} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.`);
+          addNotice(`trial|${key}|${++trialSeq}`, `coop: ${fromName(peer)} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.`);
         }
       }
     }
@@ -1575,8 +1594,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** Whose versions of `path` this checkout's copy contains, the one it was taken from first, with each version. */
-  const within = (path: string, taken = takenAt(path)): { clientId: string; hash: string }[] => {
-    const [item, ...beside] = taken;
+  const within = (path: string): { clientId: string; hash: string }[] => {
+    const [item, ...beside] = takenAt(path);
     if (!item) return [];
     const found = [{ clientId: item.from, hash: item.hash }];
     for (const hash of [...item.under].reverse()) {
@@ -1592,7 +1611,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const noteBuilder = (peer: Presence): void => {
     const mine = buildsOn(peer).find((on) => on.clientId === clientId);
     if (!mine || !own.branch) return;
-    let news = stack.confirm(own.branch, peer.clientId, peer.user, mine.files, peer.branch);
+    let news = stack.confirm(own.branch, peer.clientId, mine.files, peer.branch);
     // Confirmed in an earlier run of the daemon does not mean that an agent heard it: the first time in this run, all of it is said.
     const told = `builder|${peer.clientId}`;
     if (!noticeIds.has(told)) news = stack.builders(own.branch).filter((item) => item.to === peer.clientId && mine.files.some((file) => file.path === item.path)).map((item) => item.path);
@@ -1648,13 +1667,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     decisions.set(fields.id, { ...fields, author: person(raw.author) || 'someone', authorClientId: String(raw.authorClientId ?? ''), at: Number(raw.at) || serverNow() });
   };
 
-  const codeAsked = (message: Extract<ServerMessage, { t: 'code-request' }>, of?: Left): void => {
-    const request = sanitizeCodeRequest(message);
-    if (!request || typeof message.from !== 'string') return;
-    void answerCode(message.from, person(message.user) || 'someone', request, of).catch((error) => log(`code request failed: ${String(error)}`));
-  };
-
-  const onRelayMessage = (message: ServerMessage): void => {
+  /** `of`: it came for a branch this checkout left. */
+  const onRelayMessage = (message: ServerMessage, of?: Left): void => {
     switch (message.t) {
       case 'decision':
         acceptDecision(message.decision);
@@ -1665,9 +1679,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       case 'decided':
         awaitingDecided.get(message.id)?.(cleanText(message.error, 300));
         break;
-      case 'code-request':
-        codeAsked(message);
+      case 'code-request': {
+        const request = sanitizeCodeRequest(message);
+        if (request && typeof message.from === 'string') {
+          void answerCode(message.from, person(message.user) || 'someone', request, of).catch((error) => log(`code request failed: ${String(error)}`));
+        }
         break;
+      }
       case 'code-reply': {
         const answer = sanitizeCodeReply(message);
         const waiting = answer ? awaitingCode.get(answer.id) : undefined;
@@ -1737,13 +1755,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Several edits of one file are one piece of news, until it was dropped with the change it was about.
         const about = `overlap|${path}|${message.clientId}|`;
         // Their version can be had, whether this checkout shares its own or not: the trial merge says it, if it is so.
-        if (peers.get(message.clientId)?.code && !secretFile(path)) break;
+        if (!of && peers.get(message.clientId)?.code && !secretFile(path)) break;
         if (notices.some((n) => n.id.startsWith(about) && isCurrent(n))) break;
         addNotice(
           `${about}${++trialSeq}`,
-          `coop: ${user}'s agent was told you are changing ${safeName(path)} and is editing it anyway. ` +
+          `coop: ${user}'s agent was told ${of ? `your branch ${safeName(of.branch)} changes` : 'you are changing'} ${safeName(path)} and is editing it anyway. ` +
             `It may conflict there at merge time; tell your user if it matters.`,
-          true,
+          !of,
         );
         break;
       }
@@ -1908,7 +1926,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       };
       const timer = setTimeout(() => done({ ok: false, online: 0, error: 'the relay did not answer' }), SEND_TIMEOUT_MS);
       awaitingSent.set(id, done);
-      if (!relay?.send({ t: 'note', id, to: asSent(to), about, text })) done({ ok: false, online: 0, error: 'not connected to the relay' });
+      // The relay gives it to the branches this checkout left too, and it may be on one of them again.
+      noteIds.add(id);
+      if (!relay?.send({ t: 'note', id, to: asSent([...peers.values()].find((peer) => peer.as === to)?.user ?? to), about, text })) done({ ok: false, online: 0, error: 'not connected to the relay' });
     });
   };
 
@@ -2086,9 +2106,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** Whether a teammate's change is a commit this branch has too: the copy here is made from it. */
   const isHere = (light: Light): boolean => light.commit !== undefined && (ownCommits.commits.includes(light.commit) || mainCommits.commits.has(light.commit));
+  /** The branches this checkout left, as teammates see them. */
+  const leftHere = (): Presence[] =>
+    left.map(({ clientId, branch, lights, commits, at }) => ({ clientId, user: ownName() ?? '', branch, as: `${ownName()}:${branch}`, what: '', lights, commits, version: 0, online: links.get(clientId)?.connected === true, updatedAt: at, left: true }));
   /** The board without what is on main by now, until its author fetches: a commit both branches have is unmerged all the same. */
   const unmerged = (): Presence[] => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
-  const hitsOf = (path: string, now: number): Hit[] => hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light));
+  /** Whether this very version of the file is told of as another branch of the same person: the one this branch is built on, or the one merged first. */
+  const isTwice = (peer: Presence, light: Light): boolean => {
+    if (!peer.as || !light.commit) return false;
+    const rank = ({ clientId, commits = [] }: Presence): number => (stack.adopted(own.branch).some((item) => item.from === clientId) ? -1 : commits.length);
+    const same = [...peers.values()].filter((one) => one.online && one.user === peer.user && one.lights.some(({ path, commit }) => path === light.path && commit === light.commit));
+    return same.length > 1 && same.sort((a, b) => rank(a) - rank(b))[0]?.clientId !== peer.clientId;
+  };
+  const hitsOf = (path: string, now: number): Hit[] => hitsOn(path, peers.values(), now).filter(({ peer, light }) => !isHere(light) && !isTwice(peer, light));
 
   /** Files this checkout's plan names that other checkouts are changing or plan to change. */
   const planOverlaps = (now: number): PlanOverlap[] =>
@@ -2125,7 +2155,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
       }
     }
-    return hits;
+    return hits.filter(({ peer, light }) => !isTwice(peer, light));
   };
 
   const deny = (reason: string): object => ({
@@ -2371,14 +2401,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- teammates' unmerged code: read on request, and tried against this checkout's -----------
 
-  /** What the link of a branch this checkout left hears: requests for its code, and what still comes for this checkout from when the link was its own. */
-  const onLeftMessage = (link: Relay, message: ServerMessage): void => {
-    const item = left.find((one) => one.link === link);
+  /** What the link of a branch this checkout left hears, and what still comes for this checkout from when the link was its own. */
+  const onLeftMessage = (id: string, message: ServerMessage): void => {
+    const item = left.find((one) => one.clientId === id);
     if (item && message.t === 'welcome') {
       item.said = '';
       publishLeft(item);
-    } else if (item && message.t === 'code-request') codeAsked(message, item);
-    else if (message.t === 'code-reply' || message.t === 'sent' || message.t === 'decided') onRelayMessage(message);
+    } else if (['code-reply', 'sent', 'decided', ...(item ? ['code-request', 'overlap'] : [])].includes(message.t)) onRelayMessage(message, item);
   };
 
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -2428,7 +2457,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const { branch, lights } = of ?? own;
     const blank: CodeReply = { id: request.id, ok: false, error: '', path: request.path, symbol: request.symbol, status: 'modified', base: '', text: '', lines: null, truncated: false };
     const send = (answer: Partial<CodeReply>): void => {
-      (of?.link ?? relay)?.send({ t: 'code-reply', to: from, ...blank, ...answer });
+      (of ? links.get(of.clientId) : relay)?.send({ t: 'code-reply', to: from, ...blank, ...answer });
       if (answer.ok) log(`code: sent ${request.path}${request.symbol ? `#${request.symbol}` : ''} (${request.want}) to ${user}`);
     };
     const me = ownName() ?? 'that developer';
@@ -2481,15 +2510,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const all = stack.adopted(branch);
       const taken = all.find((item) => item.from === from) ?? (request.stack ? undefined : all[0]);
       if (taken) return send({ error: `${me}'s branch is itself built on ${taken.user}'s unmerged work: coop does not stack on a stack` });
-      if (!of && adopting !== null && (adopting !== from || clientId < from)) {
+      if (adopting !== null && (adopting !== from || clientId < from)) {
         return send({ error: `${me}'s checkout is taking a teammate's version at this very moment: only one of two branches can be built on the other. Try again in a moment, or settle who goes first with coop msg send` });
       }
-      if (!of && merging(repo.root).length) return send({ error: `${me} is in the middle of a merge: try again when it is done` });
+      if (merging(repo.root).length) return send({ error: `${me} is in the middle of a merge: try again when it is done` });
       const ring = all.find((item) => pathTo(item.from, from));
       if (ring) return send({ error: `${me}'s branch is built on yours, through ${ring.user}'s: yours goes first` });
       const item = all.find((entry) => entry.path === request.path);
       // The lines below are a third developer's. They go on only while that checkout shares its code too.
-      const silent = within(request.path, all.filter((entry) => entry.path === request.path)).find((on) => peers.get(on.clientId)?.code !== true);
+      const silent = within(request.path).find((on) => peers.get(on.clientId)?.code !== true);
       if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
       const under = item ? stack.versions(item.under, item.baseHash) : [];
       if (!under || (!isLockFile(request.path) && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) > LIMITS.maxUnderBytes)) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on main` });
@@ -2501,7 +2530,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
     if (request.want === 'symbol') {
       if (disk.text === null) return send({ error: `${me} deleted ${request.path}` });
-      if (!of) code?.refresh(request.path);
+      code?.refresh(request.path);
       const info = of ? await code?.baseVersion(of.tip, request.path) : code?.code.file(request.path);
       const found = info?.symbols.find((symbol) => symbol.name === request.symbol);
       if (!found) {
@@ -2516,7 +2545,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const snapshot = taken ? stack.snapshot(taken.baseHash) : null;
     if (request.want === 'diff' && (status === 'modified' || (taken && snapshot && snapshot !== GONE))) {
       // Against what this branch is built on: a teammate's lines in this file are not this checkout's change.
-      const diff = of ? ((await fileDiff(repo.root, of.base, request.path, [of.tip])) ?? '') : taken ? await diffBetween(repo.root, stack.snapshotPath(taken.baseHash), join(repo.root, request.path), request.path) : ((await fileDiff(repo.root, ownBase ?? base, request.path)) ?? '');
+      const diff = of ? ((await fileDiff(repo.root, of.fork, request.path, [of.tip])) ?? '') : taken ? await diffBetween(repo.root, stack.snapshotPath(taken.baseHash), join(repo.root, request.path), request.path) : ((await fileDiff(repo.root, ownBase ?? base, request.path)) ?? '');
       const cut = Buffer.byteLength(diff) > LIMITS.maxCodeBytes;
       // 'modified' is how the asker, older checkouts included, knows the text is a diff.
       return send({ ok: true, status: 'modified', base, text: cut ? diff.slice(0, LIMITS.maxCodeBytes / 4) : diff, truncated: cut });
@@ -2675,7 +2704,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const peer of peers.values()) {
       if (!peer.online || !peer.code) continue;
       const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
-      if (light) found.push({ peer, light });
+      if (light && !isTwice(peer, light)) found.push({ peer, light });
     }
     return found.length <= max ? found : onTurn(path, found);
   };
@@ -3165,7 +3194,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const { peer, light, apart } of files.sort((a, b) => a.rank - b.rank)) {
       // shortcut: only the first MAX_STOP_TRIALS files are read; raise it if a larger change is missed.
       if (checks.length >= MAX_STOP_TRIALS) break;
-      if (unsafeToWrite(light.path) || (apart && !canAdoptFrom(peer, light.path))) continue;
+      if (unsafeToWrite(light.path) || (apart && !canAdoptFrom(peer, light.path)) || isTwice(peer, light)) continue;
       checks.push(
         Promise.race([theirVersion(peer, light), deadline]).then(async (reply) => {
           const { hits } = found;
@@ -3688,7 +3717,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       return say(
         `gone|${item.hash}`,
-        `coop: ${peer.user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. ` +
+        `coop: ${fromName(peer)} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. ` +
           `If they dropped that work, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`,
       );
     }
@@ -4284,17 +4313,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (text !== null && text !== GONE) others.set(item.path, { user: item.user, given, text });
     };
     const elsewhere = (path: string) => () => addedElsewhere(path, ownBase ?? fork, untracked);
-    // One person's branches, built on different versions of a file: of those, the one that is on the target counts.
-    const shareThere = async ({ path, under, baseHash }: (typeof known)[number]): Promise<number> => {
-      const versions = stack.versions(under, baseHash);
-      return versions ? landedShare(await fileAt(repo.root, fork, path), versions, await fileAt(repo.root, theirs, path)) : 0;
-    };
-    for (const item of given) {
-      for (const other of given) {
-        if (other.path !== item.path || other.user !== item.user || other.hash === item.hash) continue;
-        if (known.includes(item) && (await shareThere(other)) > (await shareThere(item))) known.splice(known.indexOf(item), 1);
-      }
-    }
     for (const item of known) {
       const said = force && (!whose || item.user.toLowerCase() === whose.toLowerCase());
       const [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head, item.path)];
@@ -4563,7 +4581,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const builtOn = ownBuiltOn();
     const branch = branchName(cleanText(own.rebasing ?? own.branch, LIMITS.maxBranchLength));
     // An older relay does not say what name the others see: the one set here may be nobody to them.
-    return mergeOrder([{ clientId, user: person(knownAs || 'you'), branch, lights: own.lights, ...(builtOn ? { builtOn: named(builtOn) } : {}) }, ...peers.values()]);
+    return mergeOrder([{ clientId, user: person(knownAs || 'you'), branch, lights: own.lights, ...(builtOn ? { builtOn: named(builtOn) } : {}) }, ...leftHere(), ...peers.values()]);
   };
 
   const board = (): BoardReport => ({
@@ -4576,7 +4594,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     now: serverNow(),
     own: own.lights,
     ownPlan: ownPlan && config?.sharePlan ? { title: ownPlan.title, text: ownPlan.text, tasks: ownPlan.tasks, nodes: ownPlan.nodes } : null,
-    peers: unmerged(),
+    peers: [...unmerged(), ...leftHere()],
     mergeOrder: orderHere(),
     plans: [...plans.values()],
     notes: noteHistory,
@@ -4707,6 +4725,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- joining the board ---------------------------------------------------------------------
 
+  /** An id for one more branch: random, or somebody on the board could take it first. */
+  const freeId = (): string => {
+    const id = ids.find((one) => one !== clientId && !left.some((item) => item.clientId === one)) ?? randomBytes(12).toString('hex');
+    if (!ids.includes(id)) ids.push(id);
+    return id;
+  };
+
   /** A link to this repository's board, for the branch this checkout is on or for one it left. */
   const openLink = (id: string, branch: string): Relay => {
     const { server, token, user } = config as Config;
@@ -4714,7 +4739,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       server as string,
       { t: 'hello', v: PROTOCOL_VERSION, room: roomFor(key as string), token, clientId: id, user, changes: true, branch },
       {
-        onMessage: (message) => (link === relay ? onRelayMessage(message) : onLeftMessage(link, message)),
+        onMessage: (message) => (link === relay ? onRelayMessage(message) : onLeftMessage(id, message)),
         onDown: () => {
           // The relay takes one link per checkout: a daemon that took this one over has it now.
           if (!isOurs()) return leave();
@@ -4727,6 +4752,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         log,
       },
     );
+    links.get(id)?.stop();
+    links.set(id, link);
     link.start();
     return link;
   };
@@ -4746,6 +4773,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       key = name;
       joined = true;
       if (!config.server || config.serverProblem || !key) return;
+      loadLeft();
       // The branch of its id: on another by now, the first scan sees to it.
       relay = openLink(clientId, speaksFor || branch);
     })().finally(() => {
@@ -4855,7 +4883,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const shutdown = (keepFiles = false) => {
     if (stopping) return;
     stopping = true;
-    for (const { link } of [{ link: relay }, ...left]) link?.stop();
+    for (const link of links.values()) link.stop();
     if (!keepFiles) {
       for (const path of [statePath(repo), lockPath(repo)]) {
         try {

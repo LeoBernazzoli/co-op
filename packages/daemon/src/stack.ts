@@ -433,20 +433,14 @@ export class Stack {
    * Their board says their branch is built on these versions. Returns the files
    * for which that is news; a version this checkout never gave is ignored.
    */
-  confirm(branch: string, to: string, user: string, files: readonly { path: string; hash: string }[], theirBranch: string): string[] {
+  confirm(branch: string, to: string, files: readonly { path: string; hash: string }[], theirBranch: string): string[] {
     const entry = this.branches.get(branch);
     if (!entry) return [];
     const news: string[] = [];
     let changed = false;
     for (const file of files) {
-      const same = entry.served.filter((item) => item.path === file.path && item.hash === file.hash);
-      let given = same.find((item) => item.to === to);
-      if (!given) {
-        // Taken on another branch of theirs, which kept the id they had then.
-        const before = same.find((item) => item.user === user && item.confirmedAt > 0);
-        if (!before) continue;
-        entry.served.push((given = { ...before, to, confirmedAt: 0 }));
-      }
+      const given = entry.served.find((item) => item.to === to && item.path === file.path && item.hash === file.hash);
+      if (!given) continue;
       const latest = entry.served.filter((item) => item.to === to && item.path === file.path).sort((a, b) => b.confirmedAt - a.confirmedAt)[0];
       if (latest === given && given.confirmedAt > 0 && given.branch === theirBranch) continue;
       if (latest !== given || given.confirmedAt === 0) news.push(file.path);

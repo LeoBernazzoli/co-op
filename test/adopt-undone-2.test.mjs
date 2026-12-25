@@ -173,21 +173,16 @@ test('a teammate on another branch for a moment: the work is not called gone, an
   for (let i = 0; i < 2; i++) {
     await git(alice.clone, 'checkout', '-q', 'main');
     await at('main');
-    heard += await said(bob);
+    if (!i) await waitFor(async () => /another branch now than the one your src\/help\.ts is built on/.test((heard += await said(bob))), { what: 'that she is on another branch' });
     await git(alice.clone, 'checkout', '-q', 'feat/alice');
     await at('feat/alice');
     await new Promise((resolve) => setTimeout(resolve, 1500));
     heard += await said(bob);
   }
-  assert.doesNotMatch(heard, /another branch now|no longer has|--drop|note\.ts/, 'what she committed there stays on the board');
+  assert.equal(heard.match(/another branch now/g).length, 1);
+  assert.doesNotMatch(heard, /no longer has|--drop|note\.ts/);
   // Dropped on that very branch, it is said.
   await git(alice.clone, 'reset', '-q', '--hard', 'main');
   await alice.who();
   await waitFor(async () => /no longer has unmerged changes to src\/help\.ts/.test(await said(bob)), { what: 'that it is gone' });
-  // Left with nothing committed, there is no version of it to show any more.
-  await w.write(alice, HELP, 'export const help = 3\n');
-  await w.adopt(bob, HELP, '--from', 'alice');
-  await git(alice.clone, 'checkout', '-q', '-f', '-b', 'feat/other', 'main');
-  await alice.who();
-  await waitFor(async () => /another branch now than the one your src\/help\.ts is built on/.test(await said(bob)), { what: 'that she is on another branch' });
 });

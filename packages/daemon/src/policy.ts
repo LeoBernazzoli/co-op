@@ -218,7 +218,7 @@ function describe(hit: Hit, now: number, session?: SessionState, stop = false): 
 
 function who(peer: Presence, light: Light, now: number): string {
   const when = light.touchedAt > 0 ? `, edited ${ago(now - light.touchedAt)} ago` : '';
-  return `${peer.user} (branch ${peer.branch || 'unknown'}${peer.left ? ', which this checkout left unmerged' : ''}${when}${peer.online ? '' : ', offline now'})`;
+  return `${peer.user} (branch ${peer.branch || 'unknown'}${when}${peer.online ? '' : ', offline now'})`;
 }
 
 /** A file path as a shell argument for the commands suggested to the agent; `./-x` for one that would read as an option, `<file>` for one that cannot be written so that every shell reads it. */
@@ -920,9 +920,11 @@ const MAX_TEAM_FILES = 4;
 export function noteTeam(session: SessionState, peers: Iterable<Presence>, isBoth: (light: Light) => boolean = () => false): string | undefined {
   const isTried = (peer: Presence) => peer.online && peer.code;
   const rank = (peer: Presence) => (peer.lights.some((light) => light.kind === 'edit' && isBoth(light)) ? (isTried(peer) ? 1 : 0) : peer.online ? 2 : 3);
-  const there = [...peers].filter((peer) => !peer.left && (peer.online || peer.lights.some((light) => light.kind === 'edit'))).sort((a, b) => rank(a) - rank(b));
+  const there = [...peers].filter((peer) => peer.online || peer.lights.some((light) => light.kind === 'edit')).sort((a, b) => rank(a) - rank(b));
   if (there.length === 0) return undefined;
-  const lines = there.slice(0, MAX_TEAM_SHOWN).map((peer) => {
+  // Everyone once, before anyone's second branch.
+  const people = there.filter((peer, i) => there.findIndex((one) => one.user === peer.user) === i);
+  const lines = [...new Set([...people, ...there])].slice(0, MAX_TEAM_SHOWN).map((peer) => {
     const pathsOf = (lights: Light[]) => [...new Set(lights.filter((light) => light.kind === 'edit').map((light) => light.path))];
     const files = pathsOf(peer.lights);
     const shown = files.slice(0, MAX_TEAM_FILES).map(safeName).join(', ') + (files.length > MAX_TEAM_FILES ? ` and ${files.length - MAX_TEAM_FILES} more` : '');
@@ -1121,7 +1123,7 @@ export function noteTrial(
 ): string | undefined {
   const count = trialCount(report);
   const { path, user } = report;
-  if (count === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version.` : undefined;
+  if (count === 0) return before ? `coop: ${path} now merges cleanly with ${fromName(report)}'s unmerged version.` : undefined;
   if (before !== undefined && count <= before) return undefined;
   if (report.whole === 'deleted-here') {
     const said = `coop: you deleted ${path}, which ${user} is changing`;
@@ -1156,7 +1158,7 @@ export function noteTrial(
     );
   }
   return (
-    `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
+    `coop: ${path} as you have it now would not merge with ${fromName(report)}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
     `${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. ` +
     `Both sides of each conflict: coop merge-check ${shellPath(path)}` +
     // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.

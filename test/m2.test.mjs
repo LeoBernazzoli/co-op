@@ -274,8 +274,8 @@ test('a plan that was carried out and merged is not planned any more, and its fi
   const present = (plan) => dana.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan } });
   const task = (tool, toolInput, toolResponse) => dana.hook('PostToolUse', { tool, toolInput, toolResponse });
   const lights = async () => {
-    const { clientId } = await dana.who();
-    return (await eli.who()).peers.find((p) => p.clientId === clientId)?.lights.map((l) => `${l.kind} ${l.path}`).sort().join(', ');
+    await dana.who();
+    return (await eli.who()).peers.find((p) => p.user === 'dana')?.lights.map((l) => `${l.kind} ${l.path}`).sort().join(', ');
   };
   const sees = (expected) => waitFor(async () => (await lights()) === expected, { what: `eli to see "${expected}"` });
   const planOf = async () => (await eli.coop('plan', 'dana')).stdout;

@@ -118,6 +118,7 @@ test('of a branch left behind goes out what went while on it: its commits, never
   write('src/aws.ts', 'REGION = 1;', 'REGION = 2;\nexport const AKIAIOSFODNN7EXAMPLE = 1;');
   write('src/secrets.ts', 'return 1', 'return 2');
   await git(ben.clone, 'commit', '-qam', 'bob');
+  await git(ben.clone, 'push', '-q', 'origin', 'HEAD');
   write('src/db.py', 'TIMEOUT = 10', 'TIMEOUT = 99');
   writeFileSync(join(ben.clone, 'notes.txt'), 'never committed\n');
   await waitFor(async () => (await ben.who()) && (await ann.who()).peers[0]?.lights.length === 5, { what: 'all of it on the board' });
