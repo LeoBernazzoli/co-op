@@ -4,7 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { WebSocketServer } from 'ws';
-import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const CART = 'export function total(items) {\n  let sum = 0\n  for (const i of items) sum += i.price\n  return sum\n}\n\nexport function b() {\n  return 2\n}\n';
 
@@ -332,6 +332,65 @@ test('on a new branch no session is told of a conflict in a file that is as on m
   assert.doesNotMatch(await alice.said('PostToolUse', { session: 'tool', tool: 'Bash' }), conflict);
 });
 
+test('a version given to a teammate is what both come from only on a branch that has it: on another, the trial says what git does (#351)', async (t) => {
+  const lines = (changed) => Array.from({ length: 12 }, (_, i) => `export const v${i + 1} = ${changed[i + 1] ?? i + 1}\n`).join('');
+  const { alice, bob } = await team(t, { 'src/a.ts': lines({}), 'src/b.ts': lines({}) });
+  await bob.put({ 'src/a.ts': lines({ 5: 50 }), 'src/b.ts': lines({ 5: 50 }) });
+  await waitFor(async () => (await alice.who()).peers[0].lights.length === 2, { what: "bob's files" });
+  await alice.adopt('--all', '--from', 'bob');
+  await alice.put({ 'src/a.ts': lines({ 5: 50, 6: 60 }), 'src/b.ts': lines({ 5: 50, 10: 100 }) });
+  await git(alice.clone, 'commit', '-qam', 'alice');
+  await waitFor(async () => { const [peer] = (await bob.who()).peers; return peer.builtOn && peer.lights.length === 2; }, { what: "alice's change on top" });
+  await git(bob.clone, 'commit', '-qam', 'bob');
+  const check = async (path) => /merges cleanly|\d conflict/.exec((await bob.coop('merge-check', path)).stdout)?.[0];
+
+  await git(bob.clone, 'checkout', '-q', '-b', 'feat/next', 'origin/main');
+  const edit = { tool: 'Edit', file: 'src/a.ts', toolInput: { old_string: 'v11 = 11', new_string: 'v11 = 110' } };
+  assert.equal((await bob.hook('PreToolUse', edit)).json?.hookSpecificOutput?.permissionDecision, undefined);
+  await bob.put({ 'src/a.ts': lines({ 11: 110 }), 'src/b.ts': lines({ 5: 55 }) });
+  assert.deepEqual([await check('src/a.ts'), await check('src/b.ts')], ['merges cleanly', '1 conflict']);
+  await git(bob.clone, 'commit', '-qam', 'next');
+  await git(bob.clone, 'fetch', '-q', alice.clone, 'feat/alice');
+  const byGit = await run('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', 'FETCH_HEAD'], { cwd: bob.clone });
+  assert.deepEqual(byGit.stdout.trim().split('\n').slice(1), ['src/b.ts'], 'what git makes of the two branches');
+
+  // Here with what was given, by whatever way: alice's `coop restack` starts from that.
+  for (const [branch, ...bring] of [['feat/merged', 'merge', '--no-edit'], ['feat/squashed', 'merge', '--squash'], ['feat/picked', 'cherry-pick', '--no-commit']]) {
+    await git(bob.clone, 'checkout', '-q', '-b', branch, 'origin/main');
+    await git(bob.clone, 'commit', '-q', '--allow-empty', '-m', 'first');
+    await bob.who();
+    await bob.hook('PreToolUse', edit); // looked at here before it is brought
+    await git(bob.clone, ...bring, 'feat/bob');
+    await bob.put({ 'src/a.ts': lines({ 5: 50, 11: 110 }) });
+    assert.equal(await check('src/a.ts'), 'merges cleanly', branch);
+    await git(bob.clone, 'commit', '-qam', 'more');
+    assert.equal(await check('src/a.ts'), 'merges cleanly', `${branch}, committed`);
+  }
+  await git(bob.clone, 'checkout', '-q', 'feat/bob');
+  await bob.put({ 'src/a.ts': lines({ 5: 50, 11: 110 }) });
+  assert.equal(await check('src/a.ts'), 'merges cleanly', 'back on the branch that gave it');
+});
+
+test('the way out of a conflict is said in full to a session that has not heard it, whatever another was told (#359)', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const [gone, again] = [/bob deleted src\/cart\.ts, which you are changing: that is a conflict at merge time\. /, /Same way out: coop adopt --all --from bob\./];
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  rmSync(join(bob.clone, 'src/cart.ts'));
+  await bob.put({});
+  assert.doesNotMatch(await alice.heard(gone, { session: 'first' }), again);
+  assert.match(await alice.said('Stop', { session: 'held' }), /you are about to finish, and bob deleted or moved src\/cart\.ts.*Run `coop adopt --all --from bob`/);
+  await bob.put({ 'src/cart.ts': CART });
+  await alice.heard(/That conflict is gone|merges cleanly/, { session: 'first' });
+  rmSync(join(bob.clone, 'src/cart.ts'));
+  await bob.put({});
+  await sees(alice, 'src/cart.ts');
+  await alice.heard(again, { session: 'first' });
+  await alice.heard(again, { session: 'held' });
+  const told = await alice.heard(gone, { session: 'second' });
+  assert.match(told, /Build on their restructure instead.*coop adopt --all --from bob/);
+  assert.doesNotMatch(told, again);
+});
+
 test('that a conflict is gone is told to a session that heard of it, resumed too, and not to a new one', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
   await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
@@ -381,7 +440,9 @@ test('a conflict resolved while the teammate is offline is not told to later ses
   await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
   await bob.heard(conflict);
   await offline(alice, bob);
-  assert.match(await bob.said(...prompt('open')), conflict);
+  const open = await bob.said(...prompt('open'));
+  assert.match(open, conflict);
+  assert.match(open, /- alice \(branch feat\/alice\): unmerged changes in src\/cart\.ts when they went offline\n/, 'not that it cannot be tried whether the two merge (#351)');
   await git(bob.clone, 'commit', '-qam', 'bob');
   const resolved = { 'src/cart.ts': CART.replace('sum = 0', 'sum = 107') };
   await land(alice, bob, { squash: true, resolve: () => bob.put(resolved) });

@@ -1297,7 +1297,7 @@ A stop is still never a lock: the same edit sent again goes through and she is t
 co-op tries the merge again after every change, on either side, made by any means. An agent is told when its file stops merging with hers and where, when it conflicts in more places, and when it merges again.
 
 - **To look for yourself**, run `coop merge-check` at any time. It shows both sides of each conflict. Of a file that one of you deleted or moved it waits longer than a note does for git to tell whether the change is carried over, and says "not tried" when git still has not.
-- **Many files stop merging, or merge again, at once**, for example after two formatters ran over the repository. The agent is told of a few one by one, and of the others how many there are, by teammate, with their names when no more than three stop merging.
+- **Many files stop merging, or merge again, at once**, for example after two formatters ran over the repository. The agent is told of a few one by one, and of the others how many there are, by teammate, with the names of the first four that stop merging.
 
 #### The trial at the end of a turn
 
@@ -1800,7 +1800,7 @@ Run `coop adopt` for one teammate after another, eight at most. Their branches c
 
 `coop adopt` refuses these, and writes nothing:
 
-- **A ring**, through any number of branches. This is checked again right before the files are written, against what the relay passed on up to then. So adopts that run at the same moment cannot close one. They may all be refused: run one again.
+- **A ring**, through any number of branches. This is checked again right before the files are written, against what the relay passed on up to then. So adopts that run at the same moment cannot close one. They may all be refused: run one again. Your checkout cannot tell whether a teammate who just asked for a file of yours took it. For a minute you cannot take theirs, and `coop adopt` says so.
 - **A file with a third developer's lines in it**, when their checkout no longer shares code or is no longer on the board. `coop show` still prints alice's own file as it is on her disk.
 - **A file that you have from bob in another version than the one alice built on.** Both of you take bob's latest first.
 - **A second branch, when the relay or the teammate's co-op is too old for it.** Two branches work with them as before.

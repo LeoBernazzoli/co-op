@@ -944,9 +944,9 @@ const MAX_TEAM_FILES = 4;
  * repeated by the later heads-ups; the files are, since those carry what to do there.
  * `isBoth`: whether this branch changed that file too. Where no trial merge can be made with
  * them now, nothing else would tell this session that the two may conflict (#6): they come first,
- * then the others who share a file with it, then who is online.
+ * then the others who share a file with it, then who is online. `clashes`: those that the same message tells of, as `clientId|path`.
  */
-export function noteTeam(session: SessionState, peers: Iterable<Presence>, isBoth: (light: Light) => boolean = () => false): string | undefined {
+export function noteTeam(session: SessionState, peers: Iterable<Presence>, isBoth: (light: Light) => boolean = () => false, clashes: ReadonlySet<string | null> = new Set()): string | undefined {
   const isTried = (peer: Presence) => peer.online && peer.code;
   const rank = (peer: Presence) => (peer.lights.some((light) => light.kind === 'edit' && isBoth(light)) ? (isTried(peer) ? 1 : 0) : peer.online ? 2 : 3);
   const there = [...peers].filter((peer) => peer.online || peer.lights.some((light) => light.kind === 'edit')).sort((a, b) => rank(a) - rank(b));
@@ -955,7 +955,7 @@ export function noteTeam(session: SessionState, peers: Iterable<Presence>, isBot
     const pathsOf = (lights: Light[]) => [...new Set(lights.filter((light) => light.kind === 'edit').map((light) => light.path))];
     const files = pathsOf(peer.lights);
     const shown = files.slice(0, MAX_TEAM_FILES).map(safeName).join(', ') + (files.length > MAX_TEAM_FILES ? ` and ${files.length - MAX_TEAM_FILES} more` : '');
-    const both = isTried(peer) ? [] : pathsOf(peer.lights.filter(isBoth));
+    const both = isTried(peer) ? [] : pathsOf(peer.lights.filter((light) => isBoth(light) && !clashes.has(`${peer.clientId}|${light.path}`)));
     const untried = both.length
       ? `; your branch changes ${both.slice(0, MAX_TEAM_FILES).join(', ')}${both.length > MAX_TEAM_FILES ? ` and ${both.length - MAX_TEAM_FILES} more` : ''} too, and coop cannot try now whether the two merge: say so in your final answer`
       : '';
@@ -1101,13 +1101,13 @@ export function noteUntried(path: string, user: string, why: string): string {
   return isBinary(why) ? `${said}, a binary file: git cannot merge it, so it will conflict. ${out}` : `${said}, and the two versions were not compared: ${why}. It may conflict at the merge. ${out}`;
 }
 
-const MAX_COUNTED_NAMED = 3;
+const MAX_COUNTED_NAMED = 4;
 
 /** Said of one teammate when there is news of more files than an agent can use one by one: how many of each kind, and which conflict when they are few. */
 export function noteMoreFiles(user: string, { conflicts, unsure, merged, untried, taken }: { conflicts: string[]; unsure: number; merged: number; untried: number; taken: number }): string {
   const files = (count: number) => `${count} more file${count === 1 ? '' : 's'}`;
   const parts = [
-    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? '' : ` (${conflicts.map(safeName).join(', ')})`}${unlessCarried(unsure, conflicts.length)}`,
+    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions (${conflicts.slice(0, MAX_COUNTED_NAMED).map(safeName).join(', ')}${conflicts.length > MAX_COUNTED_NAMED ? ` and ${conflicts.length - MAX_COUNTED_NAMED} more` : ''})${unlessCarried(unsure, conflicts.length)}`,
     merged && `${files(merged)} now merge${merged === 1 ? 's' : ''} cleanly`,
     untried && `${files(untried)} could not be compared`,
     taken && `${files(taken)} you built on moved on their side (coop stack)`,

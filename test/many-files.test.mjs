@@ -49,7 +49,7 @@ test('two formatters run over many files: a few conflicts in full, all the other
   // Each time a new session. A daemon that a busy machine holds up for a second gives a hook no answer, and may be replaced by one that tries the files again.
   let later = '';
   let asked = 0;
-  const all = /about alice: 26 more files here would not merge with their unmerged versions[.;].*coop merge-check --from alice/;
+  const all = /about alice: 26 more files here would not merge with their unmerged versions \((src\/\S+, ){3}src\/\S+ and 22 more\)[.;].*coop merge-check --from alice/;
   await waitFor(async () => all.test((later = context(await bob.hook('UserPromptSubmit', { session: `next ${++asked}`, prompt: 'go on' })))), { timeoutMs: 30_000, what: 'a later session to be told' }).catch(() => {});
   assert.match(later, all);
   assert.ok(later.length < 5000, `${later.length} characters`);

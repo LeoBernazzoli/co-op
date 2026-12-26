@@ -97,6 +97,27 @@ test('adopt --all from a teammate who built on this branch at the same moment sa
   assert.doesNotMatch(refused.stderr, /no unmerged change/);
 });
 
+test('a teammate whose coop adopt was refused has not built on this branch: that is not said, and one may have (#357)', async (t) => {
+  const { alice, bob, carol, write, adopt } = await setup(t);
+  await write(bob, HELP, 'export const help = 2\n');
+  await write(bob, NOTE, 'export const note = 2\n');
+  await write(alice, HELP, 'export const help = 3\n');
+  await adopt(carol, NOTE, '--from', 'bob');
+  await write(carol, FLOW, BOB);
+  const refused = await bob.coop('adopt', HELP, '--from', 'alice');
+  assert.match(refused.stderr, /nothing was taken: your version of src\/help\.ts does not merge cleanly with alice's/);
+  // Until alice's board has it that he takes nothing any more, he counts as building on her.
+  await waitFor(async () => (await alice.who()).peers.every((peer) => !peer.taking), { what: 'the end of his adopt' });
+
+  for (const [args, says] of [[[NOTE, '--from', 'bob'], /bob may just have taken work from you\. Two branches/], [[FLOW, '--from', 'carol'], /bob may just have taken work from you, and carol's branch is built on theirs\. Two branches/]]) {
+    const back = await alice.coop('adopt', ...args);
+    assert.equal(back.code, 1);
+    assert.match(back.stderr, says);
+    assert.match(back.stderr, /are never built on each other: try again in a minute/);
+    assert.doesNotMatch(back.stderr, /is built on your unmerged work/);
+  }
+});
+
 test("a teammate's base that moves, or a relay link that drops, while files are being taken: nothing is written", async (t) => {
   const w = await setup(t);
   const { alice } = w;

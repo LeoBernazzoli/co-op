@@ -354,6 +354,17 @@ test('of files that are only counted, a conflict that is not known is not told a
   assert.match(await told(alice, { tool: 'Edit', file: 'src/f1.ts', session: 'other' }), /bob deleted src\/f1\.ts, which you are changing: that is a conflict at merge time\. /);
 });
 
+test('known by the time an agent hears of it, it is not told as not known where the way out is said in short either (#353, #359)', async (t) => {
+  const { alice, bob, change } = await inDoubt(t, { 'src/f1.ts': '', 'src/f2.ts': '', 'src/other.ts': START }, { 'src/f1.ts': LINES, 'src/f2.ts': LINES });
+  change('src/f1.ts');
+  assert.match(await told(alice, { tool: 'Edit', file: 'src/f1.ts' }), /bob deleted src\/f1\.ts, .*, unless git carries .*Build on their restructure/);
+  change('src/f2.ts');
+  assert.match(await told(alice, { tool: 'Edit', file: 'src/f2.ts', session: 'other' }), /bob deleted src\/f2\.ts, .*, unless git carries .*Same way out/);
+  bob.says = {};
+  await told(alice, { tool: 'Edit', file: 'src/f2.ts', session: 'other' });
+  assert.match(await told(alice, { tool: 'Bash' }), /bob deleted src\/f2\.ts, which you are changing: that is a conflict at merge time\. Same way out: /);
+});
+
 /** A git that takes 14 seconds to merge two branches, once for each time that `busy` is written. */
 const slowGit = (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'coop-slow-'));
