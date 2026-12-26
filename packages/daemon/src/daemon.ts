@@ -2066,9 +2066,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path) && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
     const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
     if (decision.deny) {
-      // What the stop just said is not said again when the edit goes through as it is.
+      // What the stop just said is not said again when the edit goes through as it is. 0 for what it called not known yet, also when an earlier stop knew it (#353).
       for (const [peerClientId, forecast] of forecasts) {
-        if (forecast.after > forecast.before && (!forecast.unsure || decision.deny.includes('at merge time'))) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now(), from: forecast.from, to: forecast.to });
+        const said = !forecast.unsure || decision.deny.includes('This edit conflicts at merge time');
+        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: said ? forecast.after : 0, at: Date.now(), from: forecast.from, to: forecast.to });
       }
       return { path, deny: decision.deny, notes: [], overlapWith: [] };
     }
@@ -3484,7 +3485,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           return { path, user: fromName(peer), error: 'error' in mine ? `your ${path} is ${mine.error}` : (theirs?.error ?? 'no answer'), conflicts: [] };
         }
         const trial = await tryMerge(path, mine.text, theirs, peer, start, sleep(Math.max(CODE_TIMEOUT_MS, until - Date.now())));
-        if (trial.at === null) return { path, user: fromName(peer), error: 'it is not known yet whether git carries the change over to where that code is now', conflicts: [] };
+        if (trial.at === null && trial.whole) return { path, user: fromName(peer), error: 'it is not known yet whether git carries the change over to where that code is now', conflicts: [] };
         return { path, user: fromName(peer), ...(trial.whole ? { whole: trial.whole } : {}), conflicts: located(path, trial.conflicts) };
       };
       files.push(...(await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check))));

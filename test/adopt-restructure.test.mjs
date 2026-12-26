@@ -166,7 +166,10 @@ test('what is said about a deleted file, with and without a way to build on it',
   assert.match(noteMoreFiles('bob', { conflicts: ['a.ts', 'b.ts'], unsure: 1, merged: 0, untried: 0, taken: 0 }), /, 1 of them unless git carries the change over/);
   const changed = gateEdit(newSessionState(), 'src/Row.tsx', hitsOn('src/Row.tsx', [bob], 2000), 2000, null, { forecasts: new Map([['b', { ...unsure, before: 1 }]]), editKey: 'k' });
   assert.match(changed.note, /^coop: about src\/Row\.tsx: bob/);
-  assert.doesNotMatch(changed.note, /trial merge/);
+  assert.match(changed.note, /They deleted or moved this file: coop merge-check src\/Row\.tsx tells/);
+  assert.doesNotMatch(changed.note, /trial merge|coop show/);
+  const unfit = ['a.ts', 'b.ts'].map((path, i) => ({ peer: bob, path, count: 1, ...(i ? {} : { whole: 'deleted-there', unsure: true }) }));
+  assert.match(holdAbove(newSessionState(), [], unfit), /when your branch is merged, 1 of them unless git carries/);
 });
 
 test('a deletion counts as landed only when the file is gone from main', () => {

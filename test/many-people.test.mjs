@@ -389,6 +389,14 @@ test('merge-check has time for a file also when git took all of it for the one b
   assert.deepEqual(files.map((file) => file.whole ?? 'not known').sort(), ['deleted-here', 'not known']);
 });
 
+test('merge-check shows a file that both added also while he cannot give another of his files (#353)', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  await teammate('bob', { 'src/new.ts': START, 'src/other.ts': START }, { answer: ({ path }) => (path === 'src/new.ts' ? {} : { ok: false, error: 'bob is resolving merge conflicts in it', text: '' }) });
+  writeFileSync(join(alice.clone, 'src/new.ts'), LINES);
+  const [file] = JSON.parse((await alice.coop('merge-check', '--json')).stdout).files;
+  assert.deepEqual([file.path, file.error, file.conflicts.length], ['src/new.ts', undefined, 1]);
+});
+
 test('an edit of a file that he deleted, while git cannot say whether he moved it: stopped once without a word of a conflict, and told of it when there is one (#353)', async (t) => {
   const { alice, bob, edit, write } = await inDoubt(t, { 'src/other.ts': START });
   const stop = async () => (await alice.hook('PreToolUse', edit)).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
@@ -408,6 +416,19 @@ test('an edit of a file that he deleted, and that conflicts with a third person:
   assert.match(stop, /\nAlso changing this file: carol .* This edit does not merge with their version either/);
   assert.equal((await alice.hook('PreToolUse', edit)).json?.hookSpecificOutput?.permissionDecision, undefined);
   assert.doesNotMatch(await write(), /conflict at merge time/, 'the stop said it');
+});
+
+test('told that it is not known yet, after a stop that spoke of a conflict there: the conflict is still told once the edit is made (#353)', async (t) => {
+  const { alice, bob, teammate, edit } = await inDoubt(t, { 'src/other.ts': START });
+  await teammate('carol', { 'src/Moved.ts': LINES.replace("'six'", "'hers'") });
+  const stop = async (call) => (await alice.hook('PreToolUse', call)).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
+  assert.match(await stop(edit), /This edit conflicts at merge time, unless git carries it over/);
+  const other = { ...edit, toolInput: { old_string: "'one'", new_string: "'1'" } };
+  assert.match(await stop(other), /It is not known yet .* you are told if it conflicts\.$/);
+  assert.equal(await stop(other), '', 'the same edit sent again goes through');
+  bob.says = {};
+  writeFileSync(join(alice.clone, 'src/Moved.ts'), LINES.replace("'one'", "'1'"));
+  assert.match(await told(alice, other), /bob deleted src\/Moved\.ts, which you are changing: that is a conflict at merge time\. /);
 });
 
 test('what changed here while a teammate was offline is tried when they are back', async (t) => {

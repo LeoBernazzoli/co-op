@@ -515,7 +515,7 @@ export function gateEdit(
   // "Merges" is a measured zero. An edit that adds no conflict to a file that already has some is let through, not called clean.
   // Nor is it said of a teammate whose version was not tried.
   const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ' A trial merge says this edit, as written, merges with their version.' : '';
-  const left = tried.some((f) => f.after > 0 && !f.unsure) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : '';
+  const left = tried.some((f) => f.after > 0 && !f.unsure) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy may not include their work; keep this edit narrow to ease the merge.' : '';
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
@@ -687,6 +687,9 @@ export function holdImports(session: SessionState, hits: BrokenImport[]): string
 /** Said after "a conflict" of a file that one side deleted, when git has not told whether that side moved it (#353). */
 export const UNLESS_CARRIED = ', unless git carries the change over to where that code is now, which is not known yet (`coop merge-check` tells)';
 
+/** The same of `count` files, `unsure` of which it holds for. */
+const unlessCarried = (unsure: number, count: number): string => (unsure ? UNLESS_CARRIED.replace(',', unsure < count ? `, ${unsure} of them` : ',') : '');
+
 /** A file of a teammate's unmerged work that does not merge with this checkout's: deleted on one side, or `count` conflicts. */
 export interface Unfit {
   peer: Presence;
@@ -734,7 +737,7 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
     ].filter(Boolean);
     lines.push(
       `coop: you are about to finish, and ${reasons.join(' ')} ` +
-        (files.length ? `That is a conflict when your branch is merged${files.some((file) => file.unsure) ? UNLESS_CARRIED : ''}, and \`coop restack\` cannot solve it. ` : '') +
+        (files.length ? `That is a conflict when your branch is merged${unlessCarried(files.filter((file) => file.unsure).length, files.length)}, and \`coop restack\` cannot solve it. ` : '') +
         (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : '') +
         (files.some((file) => file.apart)
           ? `${peer.user}'s work can be taken as it is now, finished or not, also when other teammates build on your branch, and only you can still move your change into it. `
@@ -1104,7 +1107,7 @@ const MAX_COUNTED_NAMED = 3;
 export function noteMoreFiles(user: string, { conflicts, unsure, merged, untried, taken }: { conflicts: string[]; unsure: number; merged: number; untried: number; taken: number }): string {
   const files = (count: number) => `${count} more file${count === 1 ? '' : 's'}`;
   const parts = [
-    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? '' : ` (${conflicts.map(safeName).join(', ')})`}${unsure ? UNLESS_CARRIED.replace(',', unsure < conflicts.length ? `, ${unsure} of them` : ',') : ''}`,
+    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? '' : ` (${conflicts.map(safeName).join(', ')})`}${unlessCarried(unsure, conflicts.length)}`,
     merged && `${files(merged)} now merge${merged === 1 ? 's' : ''} cleanly`,
     untried && `${files(untried)} could not be compared`,
     taken && `${files(taken)} you built on moved on their side (coop stack)`,
