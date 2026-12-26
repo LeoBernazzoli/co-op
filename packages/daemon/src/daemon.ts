@@ -524,7 +524,7 @@ export interface StackReport {
   branch: string;
   /** Whether this checkout may build on a teammate's unmerged work at all. */
   adopt: boolean;
-  builtOn: { clientId: string; user: string; branch: string; online: boolean; files: { path: string; hash: string; at: number; added: boolean; changed: boolean }[]; on: string[] } | null;
+  builtOn: { clientId: string; user: string; branch: string; online: boolean; files: { path: string; hash: string; at: number; branch: string; added: boolean; changed: boolean }[]; on: string[] } | null;
   /** The same for the other teammates it is built on. */
   also: NonNullable<StackReport['builtOn']>[];
   /** `over`: it was, and their board no longer says so. They restacked, or theirs was merged first, which only a restack here makes merge. */
@@ -539,7 +539,8 @@ export interface RestackResult {
   /** The ref that was merged in, and the merge commit when one was made. */
   onto: string;
   commit?: string;
-  files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean }[];
+  /** `absent`: a new file taken from a teammate, and still here, that the target does not have. */
+  files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean; absent?: true }[];
   /** `deleted`: a conflict about the whole file, which this branch (`here`) or the target (`there`) deleted. `count` 0: git finds none, and has lines twice. */
   conflicts: { path: string; count: number; deleted?: 'here' | 'there' }[];
   /**
@@ -3079,8 +3080,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!sources.size) return [];
     const recent = own.lights.filter((l) => l.kind === 'edit' && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
     // `sources` has the files here that a teammate moved: from their new place, what they import may be elsewhere.
-    const near = ({ path }: Light) => sources.has(path) || graph.code.reaches(path, sources) || graph.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
-    const consumers = recent.filter(near).slice(0, MAX_STOP_TRIALS).map((l) => l.path);
+    const names = (path: string) => graph.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
+    const near = recent.map((l) => l.path).filter((path) => sources.has(path) || graph.code.reaches(path, sources) || names(path));
+    // In Go, Java and C# every file of the package is: those that name nothing of theirs come last (#389).
+    const rest = new Set(near.filter((path) => (path.endsWith('.go') || byNamespace(path)) && !names(path)));
+    const consumers = [...near.filter((path) => !rest.has(path)), ...rest].slice(0, MAX_STOP_TRIALS);
     if (edit) consumers.unshift(edit.path);
     const checks: Promise<BrokenImport[]>[] = [];
     const pending = new Map<string, Promise<{ was: string; reply: CodeReply } | null>>();
@@ -3579,10 +3583,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return place ? ` (${sameName(place)})` : '';
   };
 
-  /** Why `path` cannot be taken from that teammate because it is here from another one; null when it can. */
+  /** Why `path` cannot be taken from that teammate because it is here from another one, or from another branch of theirs; null when it can. */
   const takenElsewhere = (peer: Presence, path: string): string | null => {
+    const again = (what: string, files: string) => `once that branch is on main and you ran coop restack, take ${what} again. If they gave that branch up, or it was merged without that work, run coop adopt --drop ${files} first`;
+    // `hasLeft` does not know it of a lock file, which says nothing true without its manifest.
+    const manifest = isLockFile(path) && manifestsOf(path, peer.lights.map((light) => light.path)).find((one) => hasLeft(peer, one));
+    if (manifest) return `goes with ${safeName(manifest)}, which is here from another branch of theirs: ${again('both', `${shellPath(manifest)} ${shellPath(path)}`)}`;
     const here = stack.adopted(own.branch).find((item) => item.path === path);
-    if (!here || here.from === peer.clientId) return null;
+    if (!here) return null;
+    if (here.from === peer.clientId) return hasLeft(peer, path) ? `is here from another branch of theirs, whose work in it this would take out: ${again('it', '<file>')}` : null;
     // Deleted here after it was taken: with no text to keep, it can be built on what each of them changed.
     if (here.hash !== GONE_HASH && !existsSync(join(repo.root, path))) return null;
     if (within(path).some((on) => on.clientId === peer.clientId)) return `is here inside ${here.user}'s version, which is built on theirs: take it from ${here.user}`;
@@ -3601,7 +3610,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     peer.code === true &&
     !pathTo(peer.clientId, clientId) &&
     !takenElsewhere(peer, path) &&
-    !hasLeft(peer, path) &&
     !unsafeToWrite(path);
 
   /**
@@ -3796,7 +3804,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return say(
         `gone|${item.hash}`,
         `coop: ${peer.user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. ` +
-          `If they dropped that work, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`,
+          `If they dropped that work or renamed the file, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`,
       );
     }
     if (!theirs?.ok) return;
@@ -3915,6 +3923,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const away = !existsSync(join(repo.root, path)) && ((await hiddenFiles(repo.root, [path]))?.length || (await outsideSparse(repo.root, path)));
         const unsafe = unsafeToWrite(path);
         const other = unsafe ? undefined : sameFile(path);
+        // Only their checkout knows whether the version that is here is of the branch they are on now (#387).
+        for (const one of [path, ...manifestsOf(path, [...theirs])]) {
+          const light = takenAt(one).some(({ from }) => from === peer.clientId) && peer.lights.find((light) => light.kind === 'edit' && light.path === one);
+          if (light) await theirVersion(peer, light);
+        }
         const problem =
           unsafe ??
           (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ??
@@ -4347,7 +4360,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         user: files[0]?.user ?? '',
         branch: peer?.branch ?? '',
         online: peer?.online ?? false,
-        files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, added: item.added, changed: changed.has(item.path) })),
+        files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, branch: item.branch, added: item.added, changed: changed.has(item.path) })),
         on: peer ? buildsOn(peer).map((item) => item.user) : [],
       };
     });
@@ -4629,7 +4642,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // A new file that the target does not have is not there, whatever is said: as the base it would leave this branch too.
       const there = (said && (atFork !== null || atTarget !== null || text === GONE)) || share >= LANDED || (item.role === 'given' && atFork !== null && atTarget === null && text !== GONE && (await cameFirst(item.from)));
       if (there && item.role === 'given' && atTarget === null && text !== GONE) movedOn.add(item.path);
-      files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
+      const absent = item.role === 'taken' && !there && atFork === null && atTarget === null && atHead !== null;
+      files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there, ...(absent ? { absent } : {}) });
       if (there) {
         await put(text);
         await noteOther(item, atFork, atTarget);
