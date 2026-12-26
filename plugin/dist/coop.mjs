@@ -1265,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+acac437dc6" : "dev";
+var BUILD = true ? "1.6.0+87d233525f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2422,7 +2422,7 @@ var LocalGraph = class _LocalGraph {
       if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls, literals });
       else if (folder) this.followGo(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
       else {
-        if (!held && !steps.length) want(here, true, { imported: `${of}.${name}`, calls });
+        if (!held && !steps.length) want(here, true, { imported: `${of}.${name}`, calls: calls?.map((count2) => count2 - 1) });
         this.followGo(here, of, true, [name, ...steps], (to, imported, via) => want(to, to === here, { imported, calls, via }));
       }
     }
@@ -2765,8 +2765,9 @@ var LocalGraph = class _LocalGraph {
    * What an imported function asks for in `now` and not in `was`, and a use in the importing file does not give:
    * required props missing from a `<Name />`, required fields missing from a value of an imported type, required parameters past the arguments of a call that `was` accepted.
    * By imported name. Not for JavaScript, where a missing argument still runs.
+   * `most`: also the arguments of such a call that are too many for `now`, in TypeScript and Go. For the others `removed` tells them.
    */
-  gained(path, was, now, imports) {
+  gained(path, was, now, imports, most = false) {
     const found = /* @__PURE__ */ new Map();
     const from = /\.([mc]?tsx?|py|go|java|cs|rs)$/.test(path) ? this.inspect(path, was, "exports") : null;
     const before = from?.signatures;
@@ -2805,6 +2806,7 @@ var LocalGraph = class _LocalGraph {
         }
       } else for (const count2 of calls) {
         if (count2 < old.params.length) continue;
+        if (most && count2 <= (old.max ?? 0) && count2 > (next.max ?? Infinity)) parts.add(`argument ${count2}`);
         const short = next.params.slice(count2);
         for (const param of short.length === added.length ? added : short) parts.add(param);
       }
@@ -6628,7 +6630,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const misfit = async (graph2, file, source, was, now, uses, peer, deadline2, tree) => {
     const missing = graph2.removed(source, was, now, uses);
-    const gained = graph2.gained(source, was, now, uses);
+    const gained = graph2.gained(source, was, now, uses, tree && !/\.[cm]?jsx?$/.test(file.path) && !/\brequire\(/.test(file.text));
     if (!movesFreely(source) || !missing.length && !gained.size) return { missing, gained };
     const theirs = new Map(tree);
     const lost = missing.map((name) => name.replace(/\(.*/s, ""));
@@ -7504,7 +7506,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         writes = writes.filter(({ path }) => !sides.get(path)?.waits);
         for (const clash of conflicts.filter(({ path, upstream }) => !upstream && sides.get(path)?.waits)) {
           const { path, count: count2 } = clash;
-          skipped.push({ path, why: `waits for ${safeName(sides.get(path)?.waits ?? "")}, and your version does not merge with ${peer.user}'s (${count2} conflict${count2 === 1 ? "" : "s"}): move your change off their lines, coop merge-check shows both sides` });
+          skipped.push({ path, why: `waits for ${safeName(sides.get(path)?.waits ?? "")}, and your version does not merge with ${peer.user}'s (${count2} conflict${count2 === 1 ? "" : "s"}): move your change off their lines (coop merge-check shows both sides), or undo it, take this file by name and make it again there` });
           conflicts = conflicts.filter((conflict) => conflict !== clash);
           sides.delete(path);
         }
@@ -7515,7 +7517,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
         conflicts = conflicts.filter((conflict) => !late.includes(conflict));
       }
-      for (const [path, { waits }] of sides) if (waits && waits !== path) skipped.push({ path, why: `waits for ${safeName(waits)}: without that one the build here would fail; taken all the same when named` });
+      const wanted2 = (path) => Number([...sessions.values()].some((s) => s.stops.has(`${path}|${peer.clientId}`)) || own.lights.some((light) => light.kind === "edit" && light.path === path));
+      for (const [path, { waits }] of [...sides].sort(([a], [b]) => wanted2(b) - wanted2(a))) {
+        if (waits && waits !== path) skipped.push({ path, why: `waits for ${safeName(waits)}: without that one the build here would fail; taken all the same when named`, waits });
+      }
       if (conflicts.length > 0) {
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(", ")} does not merge cleanly with ${peer.user}'s`, { ...who3, conflicts, skipped });
       }
@@ -9292,6 +9297,8 @@ async function adopt(args) {
     const names = r.skipped.filter((one) => one.why === why).map((one) => safeName(one.path));
     return `  not taken: ${names.slice(0, MAX_FILES_SHOWN).join(", ")}${names.length > MAX_FILES_SHOWN ? ` and ${names.length - MAX_FILES_SHOWN} more` : ""} (${why})`;
   });
+  const waiting2 = r.skipped.find((one) => one.waits);
+  const byName = waiting2 ? [`If you were stopped on a file that waits, take it now, by name: coop adopt ${shellPath(waiting2.path)} --from ${shellName(r.user)}. The build here can then fail until ${safeName(waiting2.waits ?? "")} comes.`] : [];
   if (!r.ok) {
     const lines2 = [`${r.error ?? "no answer"}${/code sharing/.test(r.error ?? "") ? `. ${HOW_TO_SHARE}` : ""}`];
     lines2.push(...left);
@@ -9299,14 +9306,14 @@ async function adopt(args) {
     if (r.conflicts.some((conflict) => conflict.upstream)) {
       if (r.conflicts.some((conflict) => conflict.unfetched)) lines2.push(`If an earlier pull request of ${r.user}'s was merged, first git fetch and run this again: with all the commits of their branch here it may fit as it is. If it says the same, ask ${r.user} to push them first.`);
       lines2.push(
-        r.conflicts.every((conflict) => conflict.count) ? `Their version conflicts with changes already on main. Ask ${r.user} to update their branch from main and resolve the conflict before you try again.` : `Their version does not fit what is already on main. Ask ${r.user} to update their branch from main, and to resolve the conflict or take out what git put in twice there, before you try again.`
+        r.conflicts.every((conflict) => conflict.count) ? `Their version conflicts with changes already on main. Ask ${r.user} to update their branch from main and resolve the conflict before you run this again.` : `Their version does not fit what is already on main. Ask ${r.user} to update their branch from main, and to resolve the conflict or take out what git put in twice there, before you run this again.`
       );
     } else if (r.conflicts.length) {
       lines2.push(
         `Both sides of each: coop merge-check ${shellPath(r.conflicts[0]?.path ?? "")}. Make your version merge first (move your change off their lines, or undo it and make it again once you have theirs), then run this again.` + (r.conflicts.some((conflict) => !rest.includes(conflict.path)) ? " To take only the files you name, without what they import: --no-deps." : "")
       );
     }
-    throw new Error(lines2.join("\n"));
+    throw new Error([...lines2, ...byName].join("\n"));
   }
   const width = Math.min(48, Math.max(0, ...r.files.map((file) => file.path.length)));
   const lines = [`coop: your branch now builds on ${r.user}'s unmerged version of ${count(r.files.length, "file")} (their branch ${r.branch || "unknown"}):`];
@@ -9362,7 +9369,7 @@ async function adopt(args) {
   if (r.related.length) {
     lines.push(`${r.user} also changed ${r.related.map(safeName).join(", ")}, which ${r.related.length === 1 ? "goes" : "go"} with what you took: coop adopt ${shellPath(r.related[0] ?? "")} --from ${shellName(r.user)} takes it too.`);
   }
-  console.log(lines.join("\n"));
+  console.log([...lines, ...byName].join("\n"));
 }
 async function diff(args) {
   const stat = parseArgs(args, [], ["--stat"]).flags.has("--stat");
