@@ -188,7 +188,10 @@ test('what was taken out again of a commit that both branches have is a change m
   await git(alice.clone, 'pull', '-q', '--no-rebase', '--no-edit', bob.clone, 'feat/bob');
   writeFileSync(join(bob.clone, 'new.ts'), 'export const extra = 1\n');
   await publish(ORIGINAL.replace('finish()', 'finishWithMetrics()'));
-  await waitFor(async () => (await alice.coop('show', FILE, '--from', 'bob')).stdout.includes('finishWithMetrics') && (await alice.who()).peers[0]?.commits?.length, { what: "bob's commit and what he changed since" });
+  await waitFor(async () => {
+    const [him] = (await alice.who()).peers;
+    return him?.commits?.length && him.lights.some((light) => light.path === 'new.ts') && (await alice.coop('show', FILE, '--from', 'bob')).stdout.includes('finishWithMetrics');
+  }, { what: "bob's commit and what he changed since" });
   assert.equal((await alice.coop('adopt', 'new.ts', '--from', 'bob')).code, 0);
   writeFileSync(join(alice.clone, FILE), UPDATED.replace('sort()', 'sortFast()'));
   assert.match((await alice.hook('Stop')).json?.reason ?? '', /your flow\.ts does not merge with bob's unmerged version \(1 conflict\)/);
