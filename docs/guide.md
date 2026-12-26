@@ -87,7 +87,7 @@ The same edit sent again passes, and the other side is told: by its own trial me
 - **Others are changing the same code.** The stop names them too. Where they share code, it says whether the edit fails to merge with theirs.
 - **A plan** is stopped once, when it is presented, if its overlaps could not be told as it was written.
 - **A file stops merging later.** A session that starts after that hears of the conflict too, for as long as it stands. When you go back and forth between two of your branches that both conflict, a session hears of it once on each, until your file or the teammate's version changes. While the teammate is offline nothing can be tried again, so it counts until the file changes here.
-- **That conflict is between two teammates.** The file is built on one teammate's version, and that version conflicts with another teammate's. The message says so, and tells the agent to leave those lines alone.
+- **That conflict is not with your change.** The file is built on one teammate's version, and that version conflicts with another teammate's, or with what the first one does on another branch. The message says so, and tells the agent to leave those lines alone.
 
 #### When the merge is clean and does not build
 
@@ -1087,7 +1087,7 @@ coop decisions [file|file#Symbol|Symbol]   choices already made about that code
 coop show <file|file#Symbol> [--from user] [--diff]   a teammate's unmerged version, if they share it
 coop merge-check [file] [--from user]  a trial merge of your changed files with theirs: each conflict, both sides
 coop adopt <file>... --from <user> build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust)
-coop adopt --all --from <user>     build on their unmerged version of every file they changed
+coop adopt --all --from <user>     build on their unmerged version of the files they changed
     --from <user>:<branch>         the same commands, when that person has several checkouts
 coop adopt --drop <file>... | --drop --all   stop treating a file as theirs
 coop diff [--stat]                 what this branch changes, without the teammate's work it is built on
@@ -1354,7 +1354,7 @@ It merges each of them with your changes, and writes the result to your working 
 
 Your branch then contains his work, so his is merged first. After that you run `coop restack`: see [Merging the two branches](#merging-the-two-branches).
 
-If one file does not merge with your changes, nothing is written at all. Make it merge first (`coop merge-check <file>` shows both sides), then run the command again.
+If one file does not merge with your changes, nothing is written at all. Make it merge first (`coop merge-check <file>` shows both sides), then run the command again. With `--all`, one that waits for a file left out, as described next, does not stop the others: the answer says that it waits and that it conflicts.
 
 If a file of his conflicts with what is already on `main`, only he can solve that, by merging `main` into his branch. The command leaves that file out, and with it his other files that would not build here without it: a test of a function he added there, or a file where he renamed something that the one left out, as you have it, still uses. It takes the rest, and says which files wait for which. [What this comparison does not see](#what-this-comparison-does-not-see) can still keep your branch from building meanwhile. The files come when he has merged `main` and you run the command again, or with `coop restack` once his branch is on `main`. When there is nothing else to take, nothing is written.
 
@@ -1387,7 +1387,7 @@ co-op remembers the exact text it took. From then on:
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. Your agent is told to say in its final answer that the branch now depends on his.
 - **His agent is told, once,** that his branch is merged before yours, and once more if co-op's background process started again since. It is told too that this says nothing about other teammates. A stop about somebody else still counts, and he can still build on another branch.
 - **When his version moves**, your agent is told whether it still merges, several files in one line. `coop adopt` again takes the new version, merged with what you changed since. Nothing is said of a version you have taken by then, or of his work once it is on `main` and in your branch.
-- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back.
+- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back. What he does to such a file there is tried from `main`, as git will merge it, and taking it is not offered. Both checkouts and the relay need a version after 1.6.0. With an older one the trial starts from the version you took, and may be wrong until he is back.
 - **When you rename your branch** (`git branch -m`) or start a new one from it (`git checkout -b`), the dependency goes along. During a rebase the branch stays built on his work.
 - **When carol changes a file you built on**, your edits are tried as `coop restack` will merge them. Her version is compared starting from the version you took, not from `main`. Next to a line that bob changed, the two can give different answers.
 
@@ -1440,7 +1440,7 @@ With a teammate who shares their code, co-op looks for this at every Write and E
 coop adopt --all --from bob
 ```
 
-`--all` takes every file bob changed, not only the one with the declaration. He updated his callers and tests to the new names too, and a branch with his types and the old callers would not build. From there your branch is [built on his](#once-your-branch-is-built-on-his).
+`--all` takes the files bob changed, not only the one with the declaration. He updated his callers and tests to the new names too, and a branch with his types and the old callers would not build. From there your branch is [built on his](#once-your-branch-is-built-on-his).
 
 #### When the warning comes
 
@@ -1588,10 +1588,10 @@ Bob's branch restructures: it moves a component into a folder of its own, splits
 coop adopt --all --from bob
 ```
 
-Besides every file bob added or changed, this takes his deletions:
+Besides the files bob added or changed, this takes his deletions:
 
 - **A file you did not change** is removed from your working tree.
-- **A file you changed** stays as you have it. Move your change to where that code lives now in his files, then delete the old file.
+- **A file you changed** stays as you have it. Move your change to where that code lives now in his files, then delete the old file, and correct what still imports it here.
 
 Your agent is told this at three moments:
 
@@ -1821,7 +1821,7 @@ Before you build on a teammate's branch, agree on whose is merged first. co-op o
 
 #### Which files `coop adopt` takes
 
-It takes only the files you name and the files your teammate changed that those import. `--all` takes every file they changed, their deletions included, and leaves out the ones co-op never writes. If they changed more than 200, it takes none and says so: name the files you need, up to 200 at a time. What counts as imported by a file depends on its language:
+It takes only the files you name and the files your teammate changed that those import. `--all` takes the files they changed, their deletions included. It leaves out the ones co-op never writes, and those that [do not fit `main` yet](#building-on-a-teammates-unmerged-work). If they changed more than 200, it takes none and says so: name the files you need, up to 200 at a time. What counts as imported by a file depends on its language:
 
 - **TypeScript, JavaScript and Python**: the files that its import lines name.
 - **Go**: files of its own package, and of the packages it imports, in which they changed a declaration that it names. When their checkout has no [code graph](#the-code-graph), all they changed in those packages.
@@ -1997,6 +1997,7 @@ Code sharing is off by default and narrow when on. A checkout that switches it o
 - **Secrets:** never a file whose [name says it holds some](#files-whose-name-says-they-hold-secrets). This is a check of the path, not of what is in the file.
 - **The refusal** is made by the checkout that owns the code, not by the relay. So a client that speaks the protocol directly gets no further than the command does.
 - **A file built on a teammate's version.** `coop adopt` also gets that version, whose lines the file and its diff already show. It is given only while the teammate's checkout shares code too.
+- **A file a teammate took from you.** The answer, to whoever asks, names by its hash the version that was taken, when the branch you are on now does not have it.
 - **A file taken from a teammate and not changed** is never passed on.
 
 #### Code that comes in with coop adopt

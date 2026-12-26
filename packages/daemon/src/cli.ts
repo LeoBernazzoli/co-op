@@ -71,7 +71,7 @@ When both changes rewrite the same lines (one signature, markup one re-indents),
                                     Put their unmerged version of the files in your working tree, merged
                                     with what you changed in them, along with the files of theirs they
                                     import. Your branch then contains that work and is merged after theirs
-  coop adopt --all --from <user>    The same for every file they changed: when your code needs names their
+  coop adopt --all --from <user>    The same for the files they changed: when your code needs names their
                                     branch renames or removes, the callers they updated have to come too
   coop adopt --drop <file>... | --drop --all
                                     Stop treating files as theirs: they count as your own change again
@@ -775,7 +775,7 @@ async function adopt(args: string[]): Promise<void> {
   const orphans = r.files.filter((file) => file.state === 'orphan').map((file) => safeName(file.path));
   if (orphans.length) {
     lines.push(
-      `${orphans.join(', ')}: deleted on their side, changed on yours, so still here. Move what you changed there to where that code lives now in their files, then delete ${orphans.length === 1 ? 'it' : 'them'}. ` +
+      `${orphans.join(', ')}: deleted on their side, changed on yours, so still here. Move what you changed there to where that code lives now in their files, then delete ${orphans.length === 1 ? 'it, and correct what still imports it' : 'them, and correct what still imports them'} here. ` +
         `One your task needs at that very path can stay: it then counts as a new file of yours, and merges.`,
     );
   }

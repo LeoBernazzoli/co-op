@@ -40,7 +40,7 @@ test('stopped, retried, and about to finish: held once, though told before and h
 
   const held = (await alice.hook('Stop')).json;
   assert.equal(held?.decision, 'block');
-  assert.match(held.reason, /^coop: you are about to finish, and bob deleted or moved src\/components\/Row\.tsx, which you changed\. .*finished or not.*only you can still move your change.*`coop adopt --all --from bob`.*Then move what you changed in src\/components\/Row\.tsx to where that code lives now in their files, and delete the old file/);
+  assert.match(held.reason, /^coop: you are about to finish, and bob deleted or moved src\/components\/Row\.tsx, which you changed\. .*finished or not.*only you can still move your change.*`coop adopt --all --from bob`.*Then move what you changed in src\/components\/Row\.tsx to where that code lives now in their files, delete the old file, and correct what still imports it here/);
   assert.doesNotMatch(held.reason, /Your branch is built on|for a while|\n/);
   assert.equal((await alice.hook('Stop')).json, null, 'a session can always end');
 

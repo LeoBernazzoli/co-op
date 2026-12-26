@@ -157,6 +157,7 @@ function sanitizeCodeReply(raw) {
   const body = typeof r.text === "string" ? r.text : "";
   const delta = typeof r.delta === "object" && r.delta !== null ? r.delta : {};
   const under = (Array.isArray(r.under) ? r.under : []).map(String);
+  const apart = (Array.isArray(r.apart) ? r.apart : []).filter(isSnapshotHash).slice(0, LIMITS.maxAdopted);
   const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version2) => sum + Buffer.byteLength(version2), 0) <= LIMITS.maxUnderBytes;
   return {
     id,
@@ -171,7 +172,8 @@ function sanitizeCodeReply(raw) {
     truncated: r.truncated === true,
     ...r.stack === true ? { stack: true } : {},
     ...fits && under.length ? { under } : {},
-    ...isCommit(delta.from) && isSnapshotHash(delta.hash) ? { delta: { from: delta.from, hash: delta.hash } } : {}
+    ...isCommit(delta.from) && isSnapshotHash(delta.hash) ? { delta: { from: delta.from, hash: delta.hash } } : {},
+    ...apart.length ? { apart } : {}
   };
 }
 
@@ -1263,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+3ef01524a6" : "dev";
+var BUILD = true ? "1.6.0+2f6d100287" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3272,11 +3274,12 @@ function codeLines(lines, max = MAX_CODE_LINES) {
   return shown.join("\n");
 }
 var adoptAll = (user) => `coop adopt --all --from ${shellName(user)}`;
+var PUTS_FILES = "puts the files they changed in your working tree, but for those it names as not taken";
 var buildOnTop = (user) => `Both of you rewrite the same lines here, so no placement of this edit merges, and retrying it leaves a conflict that a person resolves by hand. Build on their version instead, now, before you write more of this file:
     ${adoptAll(user)}
-It puts every file they changed in your working tree, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines (this one, as written, would undo theirs). You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead. Your user still reviews your change alone: \`coop diff\` shows it without their work. Say in your final answer that their branch is merged first, and yours after it with \`coop restack\`.`;
+It ${PUTS_FILES}, merged with your changes, so your branch still builds on its own. Then write this edit again inside their lines (this one, as written, would undo theirs). You are the one to do it: their lines are written and yours are not yet, so do not ask them to take yours instead. Your user still reviews your change alone: \`coop diff\` shows it without their work. Say in your final answer that their branch is merged first, and yours after it with \`coop restack\`.`;
 var buildOnTopHint = (user) => `If no placement can merge (they rewrote or re-indented the lines yours goes into), build on their version: ${adoptAll(user)}, then make the edit inside their lines; \`coop diff\` still shows your change alone.`;
-var buildOnRestructure = (user) => `Build on their restructure instead, now, finished or not: coop adopt --all --from ${shellName(user)} takes every file they added or changed, merged with your changes, and their deletions (a file they deleted is removed here if you have not changed it; one you changed stays, for you to move that change to where the code lives now and then delete the file). Then make your change in their new files. Your user still reviews your change alone: \`coop diff\` shows it without their work. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.`;
+var buildOnRestructure = (user) => `Build on their restructure instead, now, finished or not: coop adopt --all --from ${shellName(user)} takes the files they added or changed, but for those it names as not taken, merged with your changes, and their deletions (a file they deleted is removed here if you have not changed it; one you changed stays, for you to move that change to where the code lives now and then delete the file, and correct what still imports it here). Then make your change in their new files. Your user still reviews your change alone: \`coop diff\` shows it without their work. Your branch then contains that work of theirs and is merged after theirs: say so in your final answer.`;
 var ONLY_IF_NOT = `
 Only if you cannot build on their version, retry this edit: it goes through, they are notified, and the conflict stays for merge time.`;
 var MID_CHANGE = `they are still mid-change: run it once more after your own last edit. Do not sleep or wait for them: if only their files still fail then, finish, and name those failures in your final answer.`;
@@ -3378,7 +3381,7 @@ ${who3}
     const hint = onTop && forecast(onTop)?.rewrite !== "apart" ? onTop : void 0;
     if (hint) session.seen.add(`tight|${pair(hint)}`);
     return {
-      deny: head + (stuck ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version cannot be taken here. If your task needs it, go on with it, and name this place in your final answer.` : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) + (see2.length ? ` Their version: ${see2.join(" ; ")}` : "") + (hint ? `
+      deny: head + (stuck ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version is not one to build on here. If your task needs it, go on with it, and name this place in your final answer.` : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) + (see2.length ? ` Their version: ${see2.join(" ; ")}` : "") + (hint ? `
 ${buildOnTopHint(fromName(hint.peer))}` : "") + `
 If this edit is still needed as it is, retry it: it will go through and they will be notified.` + also(measured),
       overlapWith: []
@@ -3476,7 +3479,7 @@ function noteImports(session, hits) {
     let how;
     if (session.seen.has(told)) how = adoptable ? `Same way out: their names, then \`${take}\`.` : `Same as before: settle it with ${peer.user}.`;
     else if (adoptable) {
-      how = `git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff); in files you have already written, change only the lines that use the old ones. When the rest of your change is done, run \`${take}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, ${MID_CHANGE} Their branch is then merged before yours; the command says what to tell your user.`;
+      how = `git will merge the two branches without a conflict, and the result will not build. The way out is to build on their version. Write your code against their names now (coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff); in files you have already written, change only the lines that use the old ones. When the rest of your change is done, run \`${take}\`: it ${PUTS_FILES}, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, ${MID_CHANGE} Their branch is then merged before yours; the command says what to tell your user.`;
     } else {
       how = `git will merge the two branches without a conflict, and the result will not build. Their names: coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff. Tell your user which branch has to follow the other's names, and settle it with ${peer.user} (coop msg send ${shellName(peer.user)} "...").`;
     }
@@ -3500,7 +3503,7 @@ function holdImports(session, hits) {
     session.seen.add(`import-stop|${peer.clientId}`);
     session.seen.add(`import-how|${peer.clientId}`);
     lines.push(
-      `coop: you are about to finish, and ${misfits(those, "", `${peer.user}'s unmerged`).join(" ")} git will merge the two branches without a conflict, and the result will not build. Do not stop to ask or leave this to your user: finish your user's task in a way that merges. Write your code against their names (coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff), changing only the lines that use the old ones, then run \`coop adopt --all --from ${shellName(fromName(peer))}\`: it puts every file they changed in your working tree, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, ${MID_CHANGE} Say in your final answer what you did; the command says what to tell your user.`
+      `coop: you are about to finish, and ${misfits(those, "", `${peer.user}'s unmerged`).join(" ")} git will merge the two branches without a conflict, and the result will not build. Do not stop to ask or leave this to your user: finish your user's task in a way that merges. Write your code against their names (coop show ${shellPath(source)} --from ${shellName(fromName(peer))} --diff), changing only the lines that use the old ones, then run \`coop adopt --all --from ${shellName(fromName(peer))}\`: it ${PUTS_FILES}, so that your branch builds alone and after the merge. Then build and test. If the build fails inside their files, ${MID_CHANGE} Say in your final answer what you did; the command says what to tell your user.`
     );
   }
   return lines.join("\n") || void 0;
@@ -3533,7 +3536,7 @@ function holdAbove(session, hits, unfit2 = []) {
       ...misfits(names, `${peer.user}'s unmerged `, "your")
     ].filter(Boolean);
     lines.push(
-      `coop: you are about to finish, and ${reasons.join(" ")} ` + (files.length ? `That is a conflict when your branch is merged${unlessCarried(files.filter((file) => file.unsure).length, files.length)}, and \`coop restack\` cannot solve it. ` : "") + (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : "") + (files.some((file) => file.apart) ? `${peer.user}'s work can be taken as it is now, finished or not, also when other teammates build on your branch, and only you can still move your change into it. ` : hits.some((hit) => hit.apart && hit.peer.clientId === peer.clientId) ? `${peer.user}'s agent has not changed a file for a while and may be done: only you can still fix this, by building on their version. ` : `Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow yours: only you can still fix this. `) + `Do not stop to ask, and do not leave it for after their merge, as a follow-up or to your user: finish your user's task in a way that merges. ` + (files.length ? `Their changes are in the branch that is merged first, so they belong in your version too, also where they change what users see: your user still reviews your change alone with \`coop diff\`. ` : "") + `Run \`coop adopt --all ${from}\`: it puts every file they changed in your working tree and keeps your own changes` + (gone.length ? `; a file you deleted stays deleted, and their version of it becomes what your branch is built on, so that the deletion merges. ` : ". ") + (theirs.length ? `Then move what you changed in ${theirs.join(", ")} to where that code lives now in their files, and delete the old file (one your task needs at that very path can stay, with your own additions only). ` : "") + (gone.length ? `Then make what they changed in each file you deleted (coop show <file> ${from} --diff) where that code lives now in your files. ` : "") + `If it says a file of yours does not merge with theirs, make yours fit (coop merge-check <file> shows both sides) and run it again. Then ${names.length ? `change their files to ${hits.some((hit) => hit.of || hit.missing.includes("")) ? "fit yours" : "your names"}, ` : ""}build and test. If the build fails inside their files for another reason, ${MID_CHANGE} Say in your final answer what you did; the command says what to tell your user.`
+      `coop: you are about to finish, and ${reasons.join(" ")} ` + (files.length ? `That is a conflict when your branch is merged${unlessCarried(files.filter((file) => file.unsure).length, files.length)}, and \`coop restack\` cannot solve it. ` : "") + (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : "") + (files.some((file) => file.apart) ? `${peer.user}'s work can be taken as it is now, finished or not, also when other teammates build on your branch, and only you can still move your change into it. ` : hits.some((hit) => hit.apart && hit.peer.clientId === peer.clientId) ? `${peer.user}'s agent has not changed a file for a while and may be done: only you can still fix this, by building on their version. ` : `Your branch is built on ${peer.user}'s, so theirs is merged first and cannot follow yours: only you can still fix this. `) + `Do not stop to ask, and do not leave it for after their merge, as a follow-up or to your user: finish your user's task in a way that merges. ` + (files.length ? `Their changes are in the branch that is merged first, so they belong in your version too, also where they change what users see: your user still reviews your change alone with \`coop diff\`. ` : "") + `Run \`coop adopt --all ${from}\`: it ${PUTS_FILES}, and keeps your own changes` + (gone.length ? `; a file you deleted stays deleted, and their version of it becomes what your branch is built on, so that the deletion merges. ` : ". ") + (theirs.length ? `Then move what you changed in ${theirs.join(", ")} to where that code lives now in their files, delete the old file, and correct what still imports it here (one your task needs at that very path can stay, with your own additions only). ` : "") + (gone.length ? `Then make what they changed in each file you deleted (coop show <file> ${from} --diff) where that code lives now in your files. ` : "") + `If it says a file of yours does not merge with theirs, make yours fit (coop merge-check <file> shows both sides) and run it again. Then ${names.length ? `change their files to ${hits.some((hit) => hit.of || hit.missing.includes("")) ? "fit yours" : "your names"}, ` : ""}build and test. If the build fails inside their files for another reason, ${MID_CHANGE} Say in your final answer what you did; the command says what to tell your user.`
     );
   }
   return lines.join("\n") || void 0;
@@ -3553,7 +3556,7 @@ function holdAdded(session, added, said) {
     const short = (list, by) => list.slice(0, MAX_ADDED_NAMED).join(by) + (list.length > MAX_ADDED_NAMED ? ` and ${list.length - MAX_ADDED_NAMED} more` : "");
     const uses = files.map((path) => `${safeName(path)} (uses ${short(items.filter((item) => item.path === path).map((item) => `${nameList(item.names)} of ${safeName(item.source)}`), ", ")})`);
     lines.push(
-      `coop: you are about to finish, and ${peer.user}, whose work your branch is built on, has added ${files.length === 1 ? "a test that is" : "tests that are"} not here and ${files.length === 1 ? "uses" : "use"} what you changed: ${short(uses, "; ")}. git will merge the two without a conflict, and ${files.length === 1 ? "that test" : "those tests"} can still fail with your change: nobody has run them together. Their branch is merged first, so only you can. Run ${take}: it puts every file they changed in your working tree and keeps your own changes. Then run the tests. One of theirs that fails because of your change is yours to settle now, in that test or in your code, whichever is right. One that fails for another reason is theirs, still mid-change: do not wait for them, name it in your final answer. Say in your final answer what you did; the command says what to tell your user.`
+      `coop: you are about to finish, and ${peer.user}, whose work your branch is built on, has added ${files.length === 1 ? "a test that is" : "tests that are"} not here and ${files.length === 1 ? "uses" : "use"} what you changed: ${short(uses, "; ")}. git will merge the two without a conflict, and ${files.length === 1 ? "that test" : "those tests"} can still fail with your change: nobody has run them together. Their branch is merged first, so only you can. Run ${take}: it ${PUTS_FILES}, and keeps your own changes. Then run the tests. One of theirs that fails because of your change is yours to settle now, in that test or in your code, whichever is right. One that fails for another reason is theirs, still mid-change: do not wait for them, name it in your final answer. Say in your final answer what you did; the command says what to tell your user.`
     );
   }
   return lines.join("\n") || void 0;
@@ -3800,7 +3803,7 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
   });
   const more2 = report.conflicts.length > where.length ? `, and ${report.conflicts.length - where.length} more` : "";
   if (between !== void 0) {
-    return `coop: ${between}'s version of ${path}, which yours is built on, does not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. That is between their two branches, not your change: leave those lines as ${between} wrote them, since copying ${user}'s would undo ${between}'s work, and say in your final answer that the two conflict there. Both sides of each conflict: coop merge-check ${shellPath(path)}`;
+    return `coop: the version of ${path} you took from ${between} does not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. That is between those two versions, not your change: leave those lines as you took them, since copying ${user}'s would undo that work, and say in your final answer that the two conflict there. Both sides of each conflict: coop merge-check ${shellPath(path)}`;
   }
   return `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. ${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. Both sides of each conflict: coop merge-check ${shellPath(path)}` + // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
   (adopt2 === "first" ? `
@@ -6172,7 +6175,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const cut = Buffer.byteLength(diff2) > LIMITS.maxCodeBytes;
       return send({ ok: true, status: "modified", base, text: cut ? diff2.slice(0, LIMITS.maxCodeBytes / 4) : diff2, truncated: cut });
     }
-    send(await whole(sent ?? ""));
+    const apart = isDetached(own.branch) ? [] : await lookForGiven(request2.path);
+    send({ ...await whole(sent ?? ""), ...apart.length ? { apart } : {} });
   };
   const rebuilt = async (peer, path, { delta, ...answer }) => {
     try {
@@ -6252,13 +6256,15 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const theirVersion = async (peer, light) => {
     const key3 = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key3);
-    if (kept?.touchedAt === light.touchedAt && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
+    const on = `${peer.branch}|${light.commit}`;
+    const same = kept?.touchedAt === light.touchedAt && (kept.reply.apart ? kept.on === on : !isDetached(kept.on) || isDetached(peer.branch));
+    if (same && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     const flight = `${key3}|${light.touchedAt}`;
     const asked2 = fetching.get(flight);
     if (asked2) return asked2;
     const keep = (reply2) => {
       theirVersions.delete(key3);
-      theirVersions.set(key3, { touchedAt: light.touchedAt, reply: reply2, at: Date.now() });
+      theirVersions.set(key3, { touchedAt: light.touchedAt, reply: reply2, at: Date.now(), on });
       let bytes = [...theirVersions.values()].reduce((sum, { reply: reply3 }) => sum + reply3.text.length, 0);
       for (const [old, { reply: reply3 }] of theirVersions) {
         if (bytes <= MAX_THEIR_BYTES) break;
@@ -6326,6 +6332,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const inCommits = /* @__PURE__ */ new Map();
   const givenKey = (path, hash = "") => `${own.branch}|${head}|${path}|${hash}`;
   const lookForGiven = async (path) => {
+    const apart = [];
     const given = [...peers.values()].flatMap(buildsOn).flatMap((on) => on.clientId === clientId ? on.files : []);
     for (const { hash } of given.filter((file) => file.path === path)) {
       const [key3, fork] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
@@ -6333,12 +6340,19 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const [start, version3] = [await fileAt(repo.root, fork, path), asFile(stack.snapshot(hash) ?? "")];
       if (!inCommits.has(key3)) inCommits.set(key3, (await fileSteps(repo.root, fork, "HEAD", path)).some(({ after }) => carries(start, version3, after)));
       const here = readOwn(path);
-      hasGiven.set(key3, inCommits.get(key3) || carries(start, version3, "text" in here ? here.text : null));
+      const has = inCommits.get(key3) || carries(start, version3, "text" in here ? here.text : null);
+      hasGiven.set(key3, has);
+      if (!has) apart.push(hash);
     }
+    return apart;
+  };
+  const hasLeft = (peer, path) => {
+    const apart = theirVersions.get(`${peer.clientId}|${path}`)?.reply.apart;
+    return apart !== void 0 && within(path).some((on) => on.clientId === peer.clientId && apart.includes(on.hash));
   };
   const sharedSnapshot = (path, peer) => {
     const mine = within(path);
-    let hash = mine.find((on) => on.clientId === peer.clientId)?.hash;
+    let hash = hasLeft(peer, path) ? void 0 : mine.find((on) => on.clientId === peer.clientId)?.hash;
     let near;
     const seen = /* @__PURE__ */ new Set();
     for (let at = peer; at && !hash && !seen.has(at.clientId); ) {
@@ -6547,7 +6561,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const last = toldTrial.get(key3);
       const told = last && (last.on === on || !last.on || !on || last.text === text2 || (await cameFrom(repo.root, on)).includes(last.on)) ? last : void 0;
       const same = told !== void 0 && (told.branch === peer.branch || isDetached(told.branch) || isDetached(peer.branch));
-      const item = takenAt(path).find((entry) => entry.from !== peer.clientId);
+      const item = takenAt(path).find((entry) => entry.from !== peer.clientId || hasLeft(peer, path));
       const below = item && count2 > 0 && !report.whole && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
       const sides = ({ ours, theirs: theirs2 }) => JSON.stringify([ours, theirs2]);
       const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(sides));
@@ -6817,7 +6831,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
             isNew = !apart && shared2 === null && !("error" in here) && here.text === null;
             text2 = trial?.merged ?? text2;
             if (trial?.merged !== void 0 && "text" in here) sides = [here.text ?? "", reply2.text];
-            if (trial && conflictCount(trial) > 0 && apart) return;
+            if (trial && conflictCount(trial) > 0 && (apart || hasLeft(peer, light.path))) return;
             if (trial && conflictCount(trial) > 0) {
               const before2 = item ? asFile(stack.snapshot(item.baseHash) ?? GONE) : sharedCommit(peer) ? null : (await start()).text;
               const without = trial.whole || before2 === null ? void 0 : await Promise.race([tryMerge(light.path, before2, reply2, peer, start, deadline2), deadline2]);
@@ -7075,7 +7089,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (theirs?.hash === here.hash) return null;
     return theirs ? `is here from ${here.user}, in another version than the one ${peer.user} built on: both of you take ${here.user}'s latest first (coop adopt ${shellPath(path)} --from ${shellName(fromName(peers.get(here.from) ?? here))})` : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on main and you ran coop restack, take it again`;
   };
-  const canAdoptFrom = (peer, path) => config?.adopt === true && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !unsafeToWrite(path);
+  const canAdoptFrom = (peer, path) => config?.adopt === true && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !hasLeft(peer, path) && !unsafeToWrite(path);
   const settleLanded = async (branch, fork) => {
     const at = `${branch}|${head}`;
     for (const main2 of settledAt === at ? [] : stack.cameIn(branch).reverse()) {
@@ -7223,9 +7237,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
       notices = notices.filter((n) => !n.id.startsWith(prefix));
       addNotice(prefix + id, text2, false, moved && { moved });
     };
-    if (!light) {
+    const theirs = light && await theirVersion(peer, light);
+    const left = theirs?.apart?.includes(item.hash);
+    if (!light || left) {
       if (isDetached(peer.branch)) return;
-      if (item.branch && item.branch !== peer.branch) {
+      if (left || item.branch && item.branch !== peer.branch) {
         return say(
           `away|${item.hash}`,
           `coop: ${peer.user} is on another branch now than the one your ${safeName(path)} is built on. If that branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. If not, nothing changes for you: keep what you took.`
@@ -7236,8 +7252,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         `coop: ${peer.user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. If they dropped that work, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`
       );
     }
-    const theirs = await theirVersion(peer, light);
-    if (!theirs.ok) return;
+    if (!theirs?.ok) return;
     if (theirs.status === "deleted") {
       if (item.hash === GONE_HASH) return;
       return say(
@@ -7480,13 +7495,19 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const sides = /* @__PURE__ */ new Map();
       if (all && late.length) {
         for (const { path, original, text: text2, remove } of writes) if (remove || text2 !== null) sides.set(path, { here: original, there: text2 });
-        for (const { path } of late) {
+        for (const { path, upstream } of conflicts) {
           const here = readOwn(path);
           const { status: status3, text: text2 } = got.get(path).reply;
-          sides.set(path, { here: "text" in here ? here.text : null, there: status3 === "deleted" ? null : text2, waits: path });
+          sides.set(path, { here: "text" in here ? here.text : null, there: status3 === "deleted" ? null : text2, waits: upstream ? path : void 0 });
         }
         await keepTogether(sides).catch((error) => log(`could not check what needs a file left out: ${String(error)}`));
         writes = writes.filter(({ path }) => !sides.get(path)?.waits);
+        for (const clash of conflicts.filter(({ path, upstream }) => !upstream && sides.get(path)?.waits)) {
+          const { path, count: count2 } = clash;
+          skipped.push({ path, why: `waits for ${safeName(sides.get(path)?.waits ?? "")}, and your version does not merge with ${peer.user}'s (${count2} conflict${count2 === 1 ? "" : "s"}): move your change off their lines, coop merge-check shows both sides` });
+          conflicts = conflicts.filter((conflict) => conflict !== clash);
+          sides.delete(path);
+        }
       }
       if (writes.length || late.length < conflicts.length) {
         for (const { path, unfetched } of late) {
@@ -8712,7 +8733,7 @@ When both changes rewrite the same lines (one signature, markup one re-indents),
                                     Put their unmerged version of the files in your working tree, merged
                                     with what you changed in them, along with the files of theirs they
                                     import. Your branch then contains that work and is merged after theirs
-  coop adopt --all --from <user>    The same for every file they changed: when your code needs names their
+  coop adopt --all --from <user>    The same for the files they changed: when your code needs names their
                                     branch renames or removes, the callers they updated have to come too
   coop adopt --drop <file>... | --drop --all
                                     Stop treating files as theirs: they count as your own change again
@@ -9295,7 +9316,7 @@ async function adopt(args) {
   const orphans = r.files.filter((file) => file.state === "orphan").map((file) => safeName(file.path));
   if (orphans.length) {
     lines.push(
-      `${orphans.join(", ")}: deleted on their side, changed on yours, so still here. Move what you changed there to where that code lives now in their files, then delete ${orphans.length === 1 ? "it" : "them"}. One your task needs at that very path can stay: it then counts as a new file of yours, and merges.`
+      `${orphans.join(", ")}: deleted on their side, changed on yours, so still here. Move what you changed there to where that code lives now in their files, then delete ${orphans.length === 1 ? "it, and correct what still imports it" : "them, and correct what still imports them"} here. One your task needs at that very path can stay: it then counts as a new file of yours, and merges.`
     );
   }
   const gone = r.files.filter((file) => file.state === "gone").map((file) => file.path);
