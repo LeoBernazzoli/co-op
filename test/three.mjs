@@ -25,8 +25,8 @@ export const BOB = 'export function flow(options) {\n  openStore(options)\n  loa
 export const ALICE = BOB.replace('  sortEverything(options)\n', '  sortEverything(options, byDate)\n  audit(options)\n');
 export const CAROL = ALICE.replace('  audit(options)\n', '  audit(options)\n  notify(options)\n');
 
-export async function setup(t, names = ['alice', 'bob', 'carol']) {
-  const world = await makeWorld(FILES, names);
+export async function setup(t, names = ['alice', 'bob', 'carol'], files = FILES) {
+  const world = await makeWorld(files, names);
   const seed = join(world.dir, 'seed');
   await git(seed, 'config', 'user.name', 'Seed');
   await git(seed, 'config', 'user.email', 'seed@example.invalid');

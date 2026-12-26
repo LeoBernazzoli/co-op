@@ -1253,7 +1253,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+de621a7132" : "dev";
+var BUILD = true ? "1.5.0+3bbaa8f70d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6719,11 +6719,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
               const all = await crossed(peer, deadline2) ? await mergeFor(consumer, peer) : void 0;
               const placed = all && inMerge(all, consumer);
               if (placed) return against(graph2.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at);
-              const both = peer.lights.find((l) => l.kind === "edit" && l.path === consumer);
-              if (!both) return hits;
-              const theirs = await Promise.race([theirVersion(peer, both), deadline2]);
+              const changed = (by) => by?.lights.find((l) => l.kind === "edit" && l.path === consumer);
+              const from = changed(peer) ? void 0 : buildsOn(peer).find((on) => on.clientId !== clientId && on.files.some((file) => file.path === consumer));
+              const holder = from ? peers.get(from.clientId) : peer;
+              const both = changed(holder);
+              if (!holder || !both) return from ? [] : hits;
+              const theirs = await Promise.race([theirVersion(holder, both), deadline2]);
               if (!theirs?.ok || theirs.truncated) return [];
-              const { merged } = await tryMerge(consumer, text2, theirs, peer, void 0, deadline2);
+              const { merged } = await tryMerge(consumer, text2, theirs, holder, void 0, deadline2);
               return merged === void 0 ? hits : against(graph2.mergedImports(consumer, merged, [text2, theirs.text]).get(source) ?? [], merged);
             })
           );

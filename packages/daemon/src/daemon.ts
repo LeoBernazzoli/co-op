@@ -3144,12 +3144,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               const all = (await crossed(peer, deadline)) ? await mergeFor(consumer, peer) : undefined;
               const placed = all && inMerge(all, consumer);
               if (placed) return against(graph.mergedImports(placed.at, placed.text, placed.sides).get(source) ?? [], placed.text, placed.at);
-              const both = peer.lights.find((l) => l.kind === 'edit' && l.path === consumer);
-              if (!both) return hits;
+              const changed = (by?: Presence) => by?.lights.find((l) => l.kind === 'edit' && l.path === consumer);
+              // Taken from a third and left as it was, it is not among their changes: their branch has it as that one does (#364).
+              const from = changed(peer) ? undefined : buildsOn(peer).find((on) => on.clientId !== clientId && on.files.some((file) => file.path === consumer));
+              const holder = from ? peers.get(from.clientId) : peer;
+              const both = changed(holder);
+              if (!holder || !both) return from ? [] : hits;
               // They changed the consumer too, and may have brought these very lines up to date: what counts is what the merge makes of it.
-              const theirs = await Promise.race([theirVersion(peer, both), deadline]);
+              const theirs = await Promise.race([theirVersion(holder, both), deadline]);
               if (!theirs?.ok || theirs.truncated) return [];
-              const { merged } = await tryMerge(consumer, text, theirs, peer, undefined, deadline);
+              const { merged } = await tryMerge(consumer, text, theirs, holder, undefined, deadline);
               return merged === undefined ? hits : against(graph.mergedImports(consumer, merged, [text, theirs.text]).get(source) ?? [], merged);
             }),
           );

@@ -2,6 +2,7 @@
 // taken to real merges into main. What must never happen is a clean merge that loses someone's lines.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { waitFor } from './helpers.mjs';
 import { BOB, FILES, FLOW, LIST, NOTE, setup } from './three.mjs';
 
 for (const order of [['bob', 'carol'], ['carol', 'bob']]) {
@@ -49,3 +50,33 @@ for (const order of [['bob', 'carol'], ['carol', 'bob']]) {
     assert.equal(await w.onMain(LIST), 'export const list = [\n  first,\n  bobs,\n  second,\n  third,\n  fourth,\n  fifth,\n  carols,\n]\n');
   });
 }
+
+test('what a teammate took from a third and left as it was is in their branch: the merge is judged with it (#364)', async (t) => {
+  const [MONEY, PAY] = ['src/money.ts', 'src/pay.ts'];
+  const files = { [MONEY]: 'export const total = 1\n\nexport const other = 1\n', [PAY]: "import { total } from './money'\n\nexport const pay = total\n\nconst day = 1\n" };
+  const w = await setup(t, undefined, files);
+  const { alice, bob, carol } = w;
+  for (const file of [MONEY, PAY]) await w.write(bob, file, files[file].replaceAll('total', 'sum'));
+  await w.adopt(alice, '--all', '--from', 'bob');
+  await w.write(alice, MONEY, w.read(alice, MONEY).replace('other = 1', 'other = 2'));
+  const told = async (session, file, content) =>
+    (await carol.hook('PreToolUse', { session, tool: 'Write', file, toolInput: { content } })).json?.hookSpecificOutput.additionalContext ?? '';
+  const gone = /src\/\w+\.ts uses `total`, which alice's unmerged src\/money\.ts no longer has\. git will merge the two branches without a conflict, and the result will not build/;
+  const elsewhere = files[PAY].replace('day = 1', 'day = 2');
+
+  // git takes the new name from what alice has of bob's.
+  assert.doesNotMatch(await told('elsewhere', PAY, elsewhere), /will not build/);
+  assert.match(await told('a new use', PAY, `${elsewhere}\nexport const twice = total\n`), gone);
+  assert.match(await told('her own file', 'src/new.ts', "import { total } from './money'\n\nexport const twice = total\n"), gone);
+
+  // His version of now cannot be had: nothing is known of the merge.
+  await w.write(bob, PAY, `${w.read(bob, PAY)}\nexport const more = 1\n`);
+  await bob.stop();
+  await waitFor(async () => (await carol.who()).peers.find((peer) => peer.user === 'bob')?.online === false, { what: 'bob to be offline' });
+  assert.doesNotMatch(await told('offline', PAY, elsewhere), /will not build/);
+
+  // A file of her own that alice took is as she has it herself.
+  await w.write(carol, 'src/late.ts', "import { total } from './money'\n\nexport const late = total\n");
+  await w.adopt(alice, 'src/late.ts', '--from', 'carol');
+  assert.match(await told('taken from her', 'src/late.ts', "import { total } from './money'\n\nexport const late = total + 1\n"), /src\/late\.ts uses `total`, which alice's unmerged src\/money\.ts no longer has\. Their branch is built on yours/);
+});
