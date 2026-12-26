@@ -812,6 +812,7 @@ function fileAt(root, commit, path) {
   return text2;
 }
 function keepText(key2, text2) {
+  textsAt.delete(key2);
   textsAt.set(key2, text2);
   if (textsAt.size > MAX_TEXTS_AT) textsAt.delete(textsAt.keys().next().value);
 }
@@ -854,6 +855,15 @@ async function filesAt(root, names, env2 = {}) {
     at = end + 1 + (size2 === void 0 ? 0 : Number(size2) + 1);
   }
   return texts.length === names.length ? texts : null;
+}
+async function* readTogether(root, commits, items) {
+  const most = Math.floor(MAX_TEXTS_AT / (commits.length + 1));
+  for (let at = 0; at < items.length; at += most) {
+    const some = items.slice(at, at + most);
+    const texts = await filesAt(root, some.flatMap(({ path }) => commits.map((commit) => `${commit}:${path}`)));
+    if (texts && !texts.some((text2) => text2?.includes("\uFFFD"))) for (const { path } of some) for (const commit of commits) knownAt(root, commit, path, texts.shift());
+    yield* some;
+  }
 }
 async function fileSteps(root, from, to, path, most = 50, older = null) {
   const log = await tryGit(root, ["--literal-pathspecs", "log", "--first-parent", "--reverse", "-n", String(most), "--format=%H", `${from}..${to}`, ...older ? [`^${older}`] : [], "--", path]);
@@ -1253,7 +1263,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+9822beeb0c" : "dev";
+var BUILD = true ? "1.5.0+88311b38d1" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7807,7 +7817,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (text2 !== null && text2 !== GONE) others.set(item.path, { user: item.user, given: given2, text: text2 });
     };
     const elsewhere = (path) => () => addedElsewhere(path, ownBase ?? fork, untracked);
-    for (const item of known) {
+    for await (const item of readTogether(repo.root, [fork, theirs, head2], known)) {
       const said = force && (!whose2 || item.user.toLowerCase() === whose2.toLowerCase());
       const [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head2, item.path)];
       const kept = stack.versions(item.under, item.baseHash);
@@ -7821,7 +7831,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (asFile(text2) !== atFork && !deleted) {
         const start = item.role === "taken" && item.fork && item.fork !== fork ? await fileAt(repo.root, item.fork, item.path) : atFork;
         const share2 = shareOf(item, atFork, versions, atTarget);
-        const stale = !movedHere && !await stillOn(item.fork, head2);
+        const stale = !movedHere && item.fork !== fork && !await stillOn(item.fork, head2);
         const back = item.role === "taken" && atHead !== null && !last.has(item.path) && !stack.adopted(branch).some((entry) => entry.path === item.path);
         while (versions.length && (stale || back || atHead === atFork || isUndone(versions.length > 1 ? asFile(versions.at(-2)) : start, versions.at(-1), atHead))) versions.pop();
         if (!versions.length) {
@@ -7956,7 +7966,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       ({ tree, joined: joined3 } = whole);
     } else if (merged.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return refuse(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim().split("\n")[0] ?? "no output"}`, { onto: name, files });
     const twice = [];
-    for (const path of /* @__PURE__ */ new Set([...bases.keys(), ...others.keys(), ...waits.keys(), ...joined3.map((file) => file.path)])) {
+    const merges = /* @__PURE__ */ new Set([...bases.keys(), ...others.keys(), ...waits.keys(), ...joined3.map((file) => file.path)]);
+    for await (const { path } of readTogether(repo.root, [ours, theirs, tree, fork], [...merges].map((path2) => ({ path: path2 })))) {
       const [mine, main2, now, atFork] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, theirs, path), await fileAt(repo.root, tree, path), await fileAt(repo.root, fork, path)];
       const from = mergedFrom.get(path);
       if (from && now === null && mine === null && main2 !== null && !carried.has(path) && files.some((file) => file.landed && file.user === from.user)) noteUndone(path, from.user, false);

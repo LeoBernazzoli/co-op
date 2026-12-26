@@ -79,6 +79,7 @@ import {
   MAX_GIT_AT_ONCE,
   mergeAttribute,
   merging,
+  readTogether,
   repoKey,
   resolveCommit,
   roomFor,
@@ -4476,7 +4477,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (text !== null && text !== GONE) others.set(item.path, { user: item.user, given, text });
     };
     const elsewhere = (path: string) => () => addedElsewhere(path, ownBase ?? fork, untracked);
-    for (const item of known) {
+    for await (const item of readTogether(repo.root, [fork, theirs, head], known)) {
       const said = force && (!whose || item.user.toLowerCase() === whose.toLowerCase());
       const [atFork, atTarget, atHead] = [await fileAt(repo.root, fork, item.path), await fileAt(repo.root, theirs, item.path), await fileAt(repo.root, head, item.path)];
       const kept = stack.versions(item.under, item.baseHash);
@@ -4495,7 +4496,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const start = item.role === 'taken' && item.fork && item.fork !== fork ? await fileAt(repo.root, item.fork, item.path) : atFork;
         const share = shareOf(item, atFork, versions, atTarget);
         // Taken or given on a main that this branch left again, and not put on this one: as the base it would take that main's lines out.
-        const stale = !movedHere && !(await stillOn(item.fork, head));
+        const stale = !movedHere && item.fork !== fork && !(await stillOn(item.fork, head));
         const back = item.role === 'taken' && atHead !== null && !last.has(item.path) && !stack.adopted(branch).some((entry) => entry.path === item.path);
         while (versions.length && (stale || back || atHead === atFork || isUndone(versions.length > 1 ? asFile(versions.at(-2) as string) : start, versions.at(-1) as string, atHead))) versions.pop();
         if (!versions.length) {
@@ -4652,7 +4653,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
     const twice: RestackResult['missing'] = [];
     // No side's lines go without a word: see `lostInMerge`.
-    for (const path of new Set([...bases.keys(), ...others.keys(), ...waits.keys(), ...joined.map((file) => file.path)])) {
+    const merges = new Set([...bases.keys(), ...others.keys(), ...waits.keys(), ...joined.map((file) => file.path)]);
+    for await (const { path } of readTogether(repo.root, [ours, theirs, tree, fork], [...merges].map((path) => ({ path })))) {
       const [mine, main, now, atFork] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, theirs, path), await fileAt(repo.root, tree, path), await fileAt(repo.root, fork, path)];
       const from = mergedFrom.get(path);
       // A deletion taken from a teammate whose other work is on the target, and the deletion is not.
