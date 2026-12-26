@@ -214,6 +214,38 @@ test('adopt --all takes nothing that would not build here without the file left 
   assert.doesNotMatch((await alice.coop('adopt', '--all', '--from', 'bob')).stdout, /waits for/);
 });
 
+test('adopt --all: a file that waits for one left out and conflicts with what was changed here does not stop the others (#371)', async (t) => {
+  const PAY = 'export const pay = 1\n\nconst day = 1\n', TEST = "import { pay } from './pay'\n\npay\n", USE = "import { pay } from './pay'\n\nexport const use = pay\n";
+  const { alice, bob, seed } = await setup(t, 'alice', { 'pay.ts': PAY, 'pay.test.ts': TEST, 'use.ts': USE });
+  writeFileSync(join(seed, 'pay.ts'), PAY.replace('day = 1', 'day = 2'));
+  await git(seed, 'commit', '-qam', 'the same line on main');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await git(alice.clone, 'merge', '--ff-only', 'origin/main');
+  writeFileSync(join(bob.clone, 'pay.ts'), `${PAY.replace('day = 1', 'day = 3')}export const extra = 1\n`);
+  writeFileSync(join(bob.clone, 'pay.test.ts'), `${TEST.replace('{ pay }', '{ pay, extra }')}extra\n`);
+  writeFileSync(join(bob.clone, 'use.ts'), USE.replace('= pay', '= pay + 1'));
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'edit' } });
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 3, { what: 'their files' });
+  writeFileSync(join(alice.clone, 'pay.test.ts'), `${TEST}pay + 2\n`);
+  const waits = /\n {2}not taken: pay\.test\.ts \(waits for pay\.ts, and your version does not merge with bob's \(1 conflict\): move your change off their lines, coop merge-check shows both sides\)\n/;
+
+  // Beside a conflict that is hers to solve, nothing is taken, and that one is named.
+  writeFileSync(join(alice.clone, 'use.ts'), USE.replace('= pay', '= pay + 2'));
+  const none = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(none.code, 1, none.stdout);
+  assert.match(none.stderr, /^coop: nothing was taken: your version of use\.ts does not merge cleanly with bob's\n/);
+  assert.match(none.stderr, waits);
+  assert.equal(await git(alice.clone, 'diff', '--name-only'), 'pay.test.ts\nuse.ts\n');
+
+  writeFileSync(join(alice.clone, 'use.ts'), USE);
+  const some = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(some.code, 0, some.stderr);
+  assert.match(some.stdout, waits);
+  assert.deepEqual((await stack(alice)).builtOn.files.map((file) => file.path), ['use.ts']);
+  assert.equal(readFileSync(join(alice.clone, 'pay.test.ts'), 'utf8'), `${TEST}pay + 2\n`);
+});
+
 test('the end of a turn waits for a conflict with what was changed here, not for one between main and the teammate built on (#349)', async (t) => {
   const { alice, bob, publish } = await setup(t, 'alice');
   writeFileSync(join(bob.clone, 'new.ts'), 'export const extra = 1\n');

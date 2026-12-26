@@ -133,7 +133,7 @@ test('what is said about a deleted file, with and without a way to build on it',
   assert.match(noteTrial(report, undefined), /bob deleted src\/Row\.tsx, which you are changing: that is a conflict at merge time\. Tell your user/);
   const first = noteTrial(report, undefined, { movedTo: 'src/list/Row.tsx', adopt: 'first' });
   assert.match(first, / \(their branch has a file of the same name, src\/list\/Row\.tsx: look whether it is the same code\): that is a conflict/);
-  assert.match(first, /coop adopt --all --from bob takes every file they added or changed/);
+  assert.match(first, /coop adopt --all --from bob takes the files they added or changed, but for those it names as not taken/);
   assert.equal(noteTrial(report, undefined, { adopt: 'again' }), 'coop: bob deleted src/Row.tsx, which you are changing: that is a conflict at merge time. Same way out: coop adopt --all --from bob.');
 
   const peer = { clientId: 'b', user: 'bob', branch: 'feat/bob', what: '', online: true, code: true, lights: [{ nodeId: 'src/Row.tsx', path: 'src/Row.tsx', kind: 'edit', areas: [], touchedAt: 1000 }], updatedAt: 1000 };

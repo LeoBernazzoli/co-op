@@ -4082,13 +4082,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const sides: Parameters<typeof keepTogether>[0] = new Map();
       if (all && late.length) {
         for (const { path, original, text, remove } of writes) if (remove || text !== null) sides.set(path, { here: original, there: text });
-        for (const { path } of late) {
+        for (const { path, upstream } of conflicts) {
           const here = readOwn(path);
           const { status, text } = (got.get(path) as { reply: CodeReply }).reply;
-          sides.set(path, { here: 'text' in here ? here.text : null, there: status === 'deleted' ? null : text, waits: path });
+          sides.set(path, { here: 'text' in here ? here.text : null, there: status === 'deleted' ? null : text, waits: upstream ? path : undefined });
         }
         await keepTogether(sides).catch((error) => log(`could not check what needs a file left out: ${String(error)}`));
         writes = writes.filter(({ path }) => !sides.get(path)?.waits);
+        // One of those that also conflicts with what was changed here is no reason to refuse the others (#371).
+        for (const clash of conflicts.filter(({ path, upstream }) => !upstream && sides.get(path)?.waits)) {
+          const { path, count } = clash;
+          skipped.push({ path, why: `waits for ${safeName(sides.get(path)?.waits ?? '')}, and your version does not merge with ${peer.user}'s (${count} conflict${count === 1 ? '' : 's'}): move your change off their lines, coop merge-check shows both sides` });
+          conflicts = conflicts.filter((conflict) => conflict !== clash);
+          sides.delete(path);
+        }
       }
       if (writes.length || late.length < conflicts.length) {
         for (const { path, unfetched } of late) {
