@@ -839,6 +839,8 @@ export function fileAt(root: string, commit: string, path: string): Promise<stri
   return text;
 }
 function keepText(key: string, text: Promise<string | null>): void {
+  // Read again, it is the last to go.
+  textsAt.delete(key);
   textsAt.set(key, text);
   if (textsAt.size > MAX_TEXTS_AT) textsAt.delete(textsAt.keys().next().value as string);
 }
@@ -896,6 +898,19 @@ export async function filesAt(root: string, names: string[], env: Record<string,
     at = end + 1 + (size === undefined ? 0 : Number(size) + 1);
   }
   return texts.length === names.length ? texts : null;
+}
+
+/** `items`, once what `fileAt` finds of each in these commits is read ahead, many files by one git process: one for each takes minutes where git is slow (#365). */
+export async function* readTogether<T extends { path: string }>(root: string, commits: string[], items: T[]): AsyncGenerator<T> {
+  // As many as are kept, with room for what else is read meanwhile.
+  const most = Math.floor(MAX_TEXTS_AT / (commits.length + 1));
+  for (let at = 0; at < items.length; at += most) {
+    const some = items.slice(at, at + most);
+    const texts = await filesAt(root, some.flatMap(({ path }) => commits.map((commit) => `${commit}:${path}`)));
+    // Where that cannot be told, `fileAt` asks for one after the other. Nor beside a file that is not UTF-8: the end of it could pass for the start of the next.
+    if (texts && !texts.some((text) => text?.includes('\ufffd'))) for (const { path } of some) for (const commit of commits) knownAt(root, commit, path, texts.shift() as string | null);
+    yield* some;
+  }
 }
 
 /** What each of the newest `most` commits of `from..to` that touched `path` made of it, the oldest first; a merge counts as one step. None that is in the history of `older`. */
