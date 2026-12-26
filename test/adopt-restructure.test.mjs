@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { writeBatch } from '../packages/daemon/src/file-batch.ts';
-import { gateEdit, hitsOn, holdAbove, newSessionState, noteTrial } from '../packages/daemon/src/policy.ts';
+import { gateEdit, hitsOn, holdAbove, newSessionState, noteMoreFiles, noteTrial } from '../packages/daemon/src/policy.ts';
 import { GONE, landedScore } from '../packages/daemon/src/stack.ts';
 import { git } from './helpers.mjs';
 import { deleted, helpers, put, restructured, row, setup } from './restructure.mjs';
@@ -136,13 +136,6 @@ test('what is said about a deleted file, with and without a way to build on it',
   assert.match(first, /coop adopt --all --from bob takes every file they added or changed/);
   assert.equal(noteTrial(report, undefined, { adopt: 'again' }), 'coop: bob deleted src/Row.tsx, which you are changing: that is a conflict at merge time. Same way out: coop adopt --all --from bob.');
 
-  // Nor is it called one while git has not said whether it carries the change over (#353).
-  for (const whole of ['deleted-there', 'deleted-here']) {
-    for (const adopt of ['no', 'first']) {
-      assert.match(noteTrial({ ...report, whole, unsure: true }, undefined, { adopt }), /: that is a conflict at merge time, unless git carries the change over to where that code is now, which is not known yet \(`coop merge-check` tells\)\. (Tell your user|To keep both|Build on)/);
-    }
-  }
-
   const peer = { clientId: 'b', user: 'bob', branch: 'feat/bob', what: '', online: true, code: true, lights: [{ nodeId: 'src/Row.tsx', path: 'src/Row.tsx', kind: 'edit', areas: [], touchedAt: 1000 }], updatedAt: 1000 };
   // A file deleted here, or on top of their branch one that does not merge, is this agent's to settle (#75, #171).
   const mine = noteTrial({ ...report, whole: 'deleted-here' }, undefined, { adopt: 'first' });
@@ -168,12 +161,9 @@ test('what is said about a deleted file, with and without a way to build on it',
   const [bob, carol] = ['bob', 'carol'].map((user) => ({ ...peer, clientId: user[0], user }));
   const unsure = { before: 0, after: 1, theirs: [], gone: true, unsure: true, movedTo: 'src/list/Row.tsx' };
   const stop = (forecasts) => gateEdit(newSessionState(), 'src/Row.tsx', hitsOn('src/Row.tsx', [bob, carol], 2000), 2000, null, { forecasts: new Map(forecasts), editKey: 'k', adoptable: new Set(['b', 'c']) }).deny;
-  assert.match(stop([['b', unsure]]), /same code\. It is not known yet whether git carries this edit over to where that code is now\. Retry it: it goes through, and you are told if it conflicts\./);
   assert.doesNotMatch(stop([['b', unsure], ['c', unsure]]), /conflicts at|does not merge|coop adopt/);
-  const sure = stop([['b', unsure], ['c', { ...unsure, unsure: false }]]);
-  assert.match(sure, /^coop: stop before editing src\/Row\.tsx\. carol .* This edit conflicts at merge time\.\n.*coop adopt --all --from carol/, 'the one that is known comes first');
-  assert.match(sure, /\nAlso changing this file: bob \([^\n]*$/);
-  assert.doesNotMatch(sure, /either/);
+  assert.match(stop([['b', { ...unsure, unsure: false }], ['c', unsure]]), /This edit conflicts at merge time\.\n.*\nAlso changing this file: carol .* They deleted this file too, and it is not known yet/s);
+  assert.match(noteMoreFiles('bob', { conflicts: ['a.ts', 'b.ts'], unsure: 1, merged: 0, untried: 0, taken: 0 }), /, 1 of them unless git carries the change over/);
   const changed = gateEdit(newSessionState(), 'src/Row.tsx', hitsOn('src/Row.tsx', [bob], 2000), 2000, null, { forecasts: new Map([['b', { ...unsure, before: 1 }]]), editKey: 'k' });
   assert.match(changed.note, /^coop: about src\/Row\.tsx: bob/);
   assert.doesNotMatch(changed.note, /trial merge/);

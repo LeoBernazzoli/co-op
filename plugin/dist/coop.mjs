@@ -1253,7 +1253,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+71cc6aa5ad" : "dev";
+var BUILD = true ? "1.5.0+3135ae14bc" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3306,19 +3306,21 @@ function gateEdit(session, path, hits, now, targets = null, {
     }
     const also = (named2) => shown.filter((hit) => !named2.includes(hit)).map((hit) => {
       const see3 = seeTheirs(path, targets, hit);
-      const clash = measured.includes(hit) ? ` This edit does not merge with their version either${see3 ? `: ${see3} --diff` : ""}.` : "";
+      const clash = forecast(hit)?.unsure ? " They deleted this file too, and it is not known yet whether git carries this edit over." : measured.includes(hit) ? ` This edit does not merge with their version either${see3 ? `: ${see3} --diff` : ""}.` : "";
       return `
 Also changing this file: ${describe(hit, now, session, true)}.${clash}`;
     }).join("") + (more2 ? `
 Also changing this file: ${more2} more teammates.` : "");
-    const gone = measured.length ? measured.find((hit) => forecast(hit)?.gone) : tested[0];
+    const gone = tested.find((hit) => forecast(hit)?.gone);
     if (gone) {
       const { peer } = gone;
       const { movedTo: place, unsure } = forecast(gone);
+      const head2 = `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; ${sameName(place)}` : ""}. `;
+      if (unsure && !measured.length) return { deny: `${head2}It is not known yet whether git carries this edit over to where that code is now. Retry it: it goes through, and you are told if it conflicts.${also([gone])}`, overlapWith: [] };
       return {
-        deny: `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; ${sameName(place)}` : ""}. ` + (unsure ? `It is not known yet whether git carries this edit over to where that code is now. Retry it: it goes through, and you are told if it conflicts.` : `This edit conflicts at merge time.
+        deny: `${head2}This edit conflicts at merge time${unsure ? ", unless git carries it over to where that code is now, which is not known yet" : ""}.
 ` + (adoptable.has(peer.clientId) ? buildOnRestructure(fromName(peer)) + ONLY_IF_NOT : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.
-If this edit is still needed as it is, retry it: it will go through and they will be notified.`)) + also([gone]),
+If this edit is still needed as it is, retry it: it will go through and they will be notified.`) + also([gone]),
         overlapWith: []
       };
     }
@@ -3737,7 +3739,7 @@ var MAX_COUNTED_NAMED = 3;
 function noteMoreFiles(user, { conflicts, unsure, merged, untried, taken: taken2 }) {
   const files = (count2) => `${count2} more file${count2 === 1 ? "" : "s"}`;
   const parts = [
-    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? "" : ` (${conflicts.map(safeName).join(", ")})`}${unsure ? UNLESS_CARRIED : ""}`,
+    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? "" : ` (${conflicts.map(safeName).join(", ")})`}${unsure ? UNLESS_CARRIED.replace(",", unsure < conflicts.length ? `, ${unsure} of them` : ",") : ""}`,
     merged && `${files(merged)} now merge${merged === 1 ? "s" : ""} cleanly`,
     untried && `${files(untried)} could not be compared`,
     taken2 && `${files(taken2)} you built on moved on their side (coop stack)`
@@ -3762,26 +3764,26 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
   const { path, user } = report;
   if (count2 === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version.` : void 0;
   if (before !== void 0 && count2 <= before) return void 0;
-  const conflict = `that is a conflict at merge time${report.unsure ? UNLESS_CARRIED : ""}.`;
+  const atMerge = `that is a conflict at merge time${report.unsure ? UNLESS_CARRIED : ""}.`;
   if (report.whole === "deleted-here") {
     const said = `coop: you deleted ${path}, which ${user} is changing`;
     const from = `--from ${shellName(fromName(report))}`;
     if (adopt2 !== "no") {
-      return `${said}: ${conflict} To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) where that code lives now in your files. Your branch is then merged after theirs: say so in your final answer.`;
+      return `${said}: ${atMerge} To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) where that code lives now in your files. Your branch is then merged after theirs: say so in your final answer.`;
     }
     if (after) return `${said}. Their branch is built on yours, so yours is merged first and their change is theirs to move: tell them where that code lives now (coop msg send ${shellName(user)} "...").`;
-    return `${said}: ${conflict} Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
+    return `${said}: ${atMerge} Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
   if (report.whole === "deleted-there") {
-    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (${sameName(movedTo)})` : ""}: ${conflict}`;
+    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (${sameName(movedTo)})` : ""}: ${atMerge}`;
     if (after) return `coop: ${user} deleted ${path}, which you are changing. Their branch is built on yours, so yours is merged first: keep your change, it is theirs to carry over (coop msg send ${shellName(user)} "..." tells them what it is).`;
     if (adopt2 === "again") return `${said} Same way out: ${adoptAll(fromName(report))}.`;
     return `${said} ${adopt2 === "first" ? `${buildOnRestructure(fromName(report))} Otherwise tell` : "Tell"} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
   if (isLockFile(path)) return noteLock(path, user, fromName(report), manifests, adopt2 !== "no");
-  const where = report.conflicts.slice(0, 4).map((conflict2) => {
-    const lines = conflict2.lines ? linesOf2(conflict2.lines) : "";
-    const names = conflict2.symbols.length ? nameList(conflict2.symbols.slice(0, 3)) : "";
+  const where = report.conflicts.slice(0, 4).map((conflict) => {
+    const lines = conflict.lines ? linesOf2(conflict.lines) : "";
+    const names = conflict.symbols.length ? nameList(conflict.symbols.slice(0, 3)) : "";
     return names && lines ? `${names} (your ${lines})` : names || (lines ? `your ${lines}` : "a place that could not be told");
   });
   const more2 = report.conflicts.length > where.length ? `, and ${report.conflicts.length - where.length} more` : "";
@@ -5744,7 +5746,7 @@ ${state2}`;
     });
     const planners = [...new Set(fresh.filter((n) => n.id.startsWith("intent|")).map((n) => n.id.split("|")[1]))];
     const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
-    const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id)).sort((a, b) => Number(b.hold) - Number(a.hold));
+    const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id));
     const ownEdit = (n) => edited.some((path) => `${n.id}|`.includes(`|${path}|`));
     const recent = (s.filesTold ?? []).filter((at) => at > Date.now() - FILES_TOLD_MS);
     const others = aboutFiles.filter((n) => !ownEdit(n)).slice(0, Math.max(0, MAX_FILES_TOLD - recent.length));
@@ -5761,7 +5763,7 @@ ${state2}`;
       const theirs = [...counted].filter((n) => n.id.split("|")[1] === id);
       lines.push(noteMoreFiles(fromName(peers.get(id) ?? { user: "a teammate" }), {
         conflicts: theirs.flatMap((n) => trialKey(n)?.slice(id.length + 1) ?? []),
-        unsure: theirs.some((n) => toldTrial.get(trialKey(n) ?? "")?.unsure),
+        unsure: theirs.filter((n) => n.text.includes(UNLESS_CARRIED)).length,
         merged: theirs.filter((n) => n.id.startsWith("trial|") && !n.hold).length,
         untried: theirs.filter((n) => n.id.startsWith("untried|")).length,
         taken: theirs.filter((n) => n.id.startsWith("taken|")).reduce((sum, n) => sum + (n.files ?? 1), 0)
@@ -5870,7 +5872,7 @@ ${state2}`;
     const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
     if (decision.deny) {
       for (const [peerClientId, forecast] of forecasts) {
-        if (forecast.after > forecast.before && !forecast.unsure) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now(), from: forecast.from, to: forecast.to });
+        if (forecast.after > forecast.before && (!forecast.unsure || decision.deny.includes("at merge time"))) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now(), from: forecast.from, to: forecast.to });
       }
       return { path, deny: decision.deny, notes: [], overlapWith: [] };
     }
@@ -6499,13 +6501,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (trial.at === void 0) moving.delete(key3);
       else moving.set(key3, trial.at ?? "");
       if (trial.at !== null) triedAt.set(key3, state2);
-      const unsure = trial.at === null && trial.whole !== void 0;
       const report = {
         path,
         user: peer.user,
         ...peer.as ? { as: peer.as } : {},
         conflicts: located(path, trial.conflicts).map(({ lines, symbols }) => ({ lines, symbols })),
-        ...trial.whole ? { whole: trial.whole, unsure } : {}
+        ...trial.whole ? { whole: trial.whole, unsure: trial.at === null } : {}
       };
       const count2 = trialCount(report);
       const last = toldTrial.get(key3);
@@ -6516,7 +6517,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const sides = ({ ours, theirs: theirs2 }) => JSON.stringify([ours, theirs2]);
       const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(sides));
       const between = without.size > 0 && trial.conflicts.every((one) => without.has(sides(one))) ? item?.user : void 0;
-      let before = same ? count2 > 0 && (told.between && !between || told.unsure && !unsure) ? 0 : told.count : void 0;
+      let before = same ? told.between && !between && count2 > 0 ? 0 : told.count : void 0;
       const warned = forewarned.get(key3);
       if (warned && warned.from !== text2) {
         forewarned.delete(key3);
@@ -6529,11 +6530,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const note = noteTrial(report, before, { between, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, adopt: restructure || onTop ? said.has(peer.clientId) ? "again" : "first" : "no", after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) });
       if (note && (restructure || onTop && !report.whole && !isLockFile(path))) said.add(peer.clientId);
       if (count2 === 0) toldTrial.delete(key3);
-      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, between: between !== void 0 && (note !== void 0 || told?.between === true), unsure: unsure && (note !== void 0 || told?.unsure === true), text: text2 });
+      else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, between: between !== void 0 && (note !== void 0 || told?.between === true), text: text2 });
+      if (trial.at !== null) {
+        for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) n.text = n.text.replace(UNLESS_CARRIED, "");
+      }
       if (note) {
         const prefix = `trial|${key3}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
-        addNotice(`${prefix}${++trialSeq}`, note, count2 > 0 && !(after && report.whole === "deleted-there"), { tried: { of: `${on}|${key3}`, state: count2 > 0 ? digest(JSON.stringify([text2, theirs.status, theirs.text, unsure || between])) : "" } });
+        addNotice(`${prefix}${++trialSeq}`, note, count2 > 0 && !(after && report.whole === "deleted-there"), { tried: { of: `${on}|${key3}`, state: count2 > 0 ? digest(JSON.stringify([text2, theirs.status, theirs.text, between])) : "" } });
       }
     };
     await Promise.all(sharingOn(path).map((one) => tryOne(one).catch((error) => log(`trial merge of ${path} with ${one.peer.user} failed: ${String(error)}`))));
@@ -6978,7 +6982,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const wanted = only.trim().replace(/^\.\//, "");
     const paths = own.lights.filter((light) => light.kind === "edit" && (!wanted || light.path === wanted)).map((light) => light.path);
     const files = [];
-    const deadline2 = sleep2(6 * CODE_TIMEOUT_MS);
+    const until = Date.now() + 6 * CODE_TIMEOUT_MS;
     for (const path of paths) {
       const start = startOf(path);
       const check = async ({ peer, light }) => {
@@ -6987,7 +6991,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if ("error" in mine || !theirs?.ok) {
           return { path, user: fromName(peer), error: "error" in mine ? `your ${path} is ${mine.error}` : theirs?.error ?? "no answer", conflicts: [] };
         }
-        const trial = await tryMerge(path, mine.text, theirs, peer, start, deadline2);
+        const trial = await tryMerge(path, mine.text, theirs, peer, start, sleep2(Math.max(CODE_TIMEOUT_MS, until - Date.now())));
         if (trial.at === null) return { path, user: fromName(peer), error: "it is not known yet whether git carries the change over to where that code is now", conflicts: [] };
         return { path, user: fromName(peer), ...trial.whole ? { whole: trial.whole } : {}, conflicts: located(path, trial.conflicts) };
       };

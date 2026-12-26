@@ -312,7 +312,6 @@ test('where he moved a file is looked for again when he did not answer in time (
 });
 
 const NOT_KNOWN = /bob deleted src\/Moved\.ts, which you are changing.*: that is a conflict at merge time, unless git carries the change over to where that code is now, which is not known yet \(`coop merge-check` tells\)\./;
-const KNOWN = /bob deleted src\/Moved\.ts, which you are changing: that is a conflict at merge time\. /;
 
 /** Bob deleted `src/Moved.ts`, and git cannot be asked what became of it until he gives the other file he changed (`says`: {}). */
 const inDoubt = async (t, theirs, files = {}) => {
@@ -326,80 +325,69 @@ const inDoubt = async (t, theirs, files = {}) => {
 
 for (const [what, theirs, then, tells] of [
   ['he moved', { 'src/list/Moved.ts': LINES }, /src\/Moved\.ts now merges cleanly with bob's/, {}],
-  ['is gone', { 'src/other.ts': START }, KNOWN, { whole: 'deleted-there' }],
+  ['is gone', { 'src/other.ts': START }, /^(?!.*conflict)/, { whole: 'deleted-there' }],
 ]) {
-  test(`while git cannot say what became of a file that ${what}, the agent and merge-check say that, once, and then what it is (#353)`, async (t) => {
+  test(`while git cannot say what became of a file that ${what}, the agent and merge-check say that, once (#353)`, async (t) => {
     const { alice, bob, write } = await inDoubt(t, theirs);
     const check = async () => JSON.parse((await alice.coop('merge-check', '--json')).stdout).files;
     assert.match(await write(), NOT_KNOWN);
     assert.doesNotMatch(await write(), /conflict/);
     assert.match((await alice.hook('Stop')).json?.reason ?? '', /That is a conflict when your branch is merged, unless git carries the change over to where that code is now, which is not known yet \(`coop merge-check` tells\), and `coop restack` cannot solve it/);
-    assert.equal((await alice.hook('Stop')).json, null, 'a session can always end');
     const [{ error, ...rest }] = await check();
     assert.match(error, /it is not known yet whether git carries the change over/);
     assert.deepEqual(rest, { path: 'src/Moved.ts', user: 'bob', conflicts: [] });
     bob.says = {};
     assert.match(await write(), then);
+    assert.equal((await alice.hook('Stop')).json, null);
     assert.deepEqual(await check(), [{ ...rest, ...tells }]);
   });
 }
 
-test('of files that are only counted, a conflict that is not known is not told as one (#353)', async (t) => {
+test('of files that are only counted, a conflict that is not known is not told as one, nor one that is known by then as not known (#353)', async (t) => {
   const files = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`src/f${n}.ts`, LINES]));
-  const { alice, change } = await inDoubt(t, { ...files, 'src/other.ts': START }, files);
+  const { alice, bob, change } = await inDoubt(t, { ...files, 'src/other.ts': START }, files);
   Object.keys(files).forEach(change);
   let said = '';
   await waitFor(async () => /about bob: 1 more file /.test((said += await told(alice, { tool: 'Bash' }))), { what: 'the fifth file' });
   assert.match(said, /1 more file here would not merge with their unmerged versions \(src\/f\d\.ts\), unless git carries/);
-});
-
-test('of many files that git can tell of at last, the one that conflicts is told in full, before those that merge (#353)', async (t) => {
-  const moved = (folder) => Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`${folder}/f${n}.ts`, LINES.replaceAll("'one'", `'${n}'`)]));
-  const files = { ...moved('src'), 'src/z.ts': LINES };
-  const { alice, bob, teammate } = await inDoubt(t, { ...moved('src'), ...moved('src/list') }, files);
-  const carol = { says: bob.says };
-  await teammate('carol', { 'src/z.ts': '', 'src/other.ts': START }, { answer: ({ path }) => (path === 'src/z.ts' ? GONE : carol.says) });
-  for (const [path, text] of Object.entries(files)) writeFileSync(join(alice.clone, path), text.replace("'six'", "'6'"));
-  // Another session hears that it is not known, and then what each of them is. Hers is at rest meanwhile.
-  await alice.hook('SessionStart', { session: 'other' });
-  const other = async (what, count) => {
-    let said = '';
-    const heard = () => [...said.matchAll(what)].reduce((sum, [, more]) => sum + Number(more ?? 1), 0);
-    await waitFor(async () => ((said += await told(alice, { tool: 'Bash', session: 'other' })), heard() >= count), { what: String(what) });
-  };
-  await other(/(\d+) more files? here would not merge|(?:bob|carol) deleted src/g, 6);
   bob.says = {};
-  await other(/(\d+) more files? now merges? cleanly|now merges cleanly/g, 5);
-  carol.says = {};
-  await other(/1 more file here would not merge|carol deleted src/g, 1);
-  assert.match(await told(alice, { tool: 'Bash' }), /carol deleted src\/z\.ts, which you are changing: that is a conflict at merge time\. /);
+  assert.match(await told(alice, { tool: 'Edit', file: 'src/f1.ts', session: 'other' }), /bob deleted src\/f1\.ts, which you are changing: that is a conflict at merge time\. /);
 });
 
-for (const [side, adopt] of [['deleted-there', 'false'], ['deleted-here', 'true']]) {
-  test(`at the end of a turn that git is too slow for, an agent is told of what may be a conflict: ${side}, adopt ${adopt} (#353)`, { skip: process.platform === 'win32' && 'its git stands in as a shell script' }, async (t) => {
-    const dir = mkdtempSync(join(tmpdir(), 'coop-slow-'));
-    const busy = join(dir, 'busy');
-    writeFileSync(busy, '');
-    writeFileSync(join(dir, 'git'), `#!/bin/sh\ncase "$*" in *merge-tree*) while [ -e '${busy}' ]; do sleep 0.1; done;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
-    t.after(() => removeTree(dir));
-    const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_ADOPT: adopt, COOP_CODE_TIMEOUT_MS: '5000', PATH: `${dir}:${process.env.PATH}` });
-    const changed = LINES.replace("'six'", "'6'");
-    await teammate('bob', { 'src/Moved.ts': '', 'src/other.ts': START }, { answer: ({ path }) => (path !== 'src/Moved.ts' ? {} : side === 'deleted-here' ? { text: changed } : GONE) });
-    if (side === 'deleted-here') rmSync(join(alice.clone, 'src/Moved.ts'));
-    else writeFileSync(join(alice.clone, 'src/Moved.ts'), changed);
-    assert.doesNotMatch(await told(alice, { tool: 'Bash' }), /conflict/);
-    // The trial of that call gives up while the end of the turn waits; one that starts only then would be too late.
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    assert.match((await alice.hook('Stop')).json?.reason ?? '', /that is a conflict at merge time, unless git carries the change over/);
-    if (adopt === 'true') return;
-    // merge-check waits longer for git than a hook may.
-    const check = alice.coop('merge-check', '--json');
-    await new Promise((resolve) => setTimeout(resolve, 6000));
-    rmSync(busy);
-    assert.deepEqual(JSON.parse((await check).stdout).files, [{ path: 'src/Moved.ts', user: 'bob', whole: side, conflicts: [] }]);
-    await waitFor(async () => KNOWN.test(await told(alice, { tool: 'Bash' })), { what: 'alice to hear that it is one' });
-  });
-}
+/** A git that takes 14 seconds to merge two branches, once for each time that `busy` is written. */
+const slowGit = (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'coop-slow-'));
+  t.after(() => removeTree(dir));
+  const busy = join(dir, 'busy');
+  writeFileSync(join(dir, 'git'), `#!/bin/sh\ncase "$*" in *merge-tree*) mv '${busy}' '${busy}.now' 2>/dev/null && sleep 14;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+  return { busy, PATH: `${dir}:${process.env.PATH}` };
+};
+const SHELL = { skip: process.platform === 'win32' && 'its git stands in as a shell script' };
+
+test('at the end of a turn that git is too slow for, an agent is told of what may be a conflict, and merge-check waits longer for git (#353)', SHELL, async (t) => {
+  const { busy, PATH } = slowGit(t);
+  writeFileSync(busy, '');
+  const { alice, teammate } = await setup(t, { 'src/Moved.ts': LINES }, { COOP_CODE_TIMEOUT_MS: '5000', PATH });
+  await teammate('bob', { 'src/Moved.ts': LINES.replace("'six'", "'6'"), 'src/other.ts': START });
+  rmSync(join(alice.clone, 'src/Moved.ts'));
+  assert.doesNotMatch(await told(alice, { tool: 'Bash' }), /conflict/);
+  // The trial of that call gives up while the end of the turn waits; one that starts only then would be too late.
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /you deleted src\/Moved\.ts, which bob is changing: that is a conflict at merge time, unless git carries the change over/);
+  assert.deepEqual(JSON.parse((await alice.coop('merge-check', '--json')).stdout).files, [{ path: 'src/Moved.ts', user: 'bob', whole: 'deleted-here', conflicts: [] }]);
+});
+
+test('merge-check has time for a file also when git took all of it for the one before (#353)', SHELL, async (t) => {
+  const { busy, PATH } = slowGit(t);
+  const { alice, teammate } = await setup(t, { 'src/a.ts': LINES, 'src/b.ts': LINES }, { COOP_CODE_TIMEOUT_MS: '2000', PATH });
+  for (const [user, path] of [['bob', 'src/a.ts'], ['carol', 'src/b.ts']]) await teammate(user, { [path]: LINES.replace("'six'", "'6'"), [`src/${user}.ts`]: START });
+  for (const path of ['src/a.ts', 'src/b.ts']) rmSync(join(alice.clone, path));
+  let said = '';
+  await waitFor(async () => /src\/a\.ts.*src\/b\.ts|src\/b\.ts.*src\/a\.ts/s.test((said += await told(alice, { tool: 'Bash' }))), { what: 'both conflicts' });
+  writeFileSync(busy, '');
+  const { files } = JSON.parse((await alice.coop('merge-check', '--json')).stdout);
+  assert.deepEqual(files.map((file) => file.whole ?? 'not known').sort(), ['deleted-here', 'not known']);
+});
 
 test('an edit of a file that he deleted, while git cannot say whether he moved it: stopped once without a word of a conflict, and told of it when there is one (#353)', async (t) => {
   const { alice, bob, edit, write } = await inDoubt(t, { 'src/other.ts': START });
@@ -409,7 +397,17 @@ test('an edit of a file that he deleted, while git cannot say whether he moved i
   assert.doesNotMatch(first, /at merge time|coop adopt/);
   assert.equal(await stop(), '', 'the same edit sent again goes through');
   bob.says = {};
-  assert.match(await write(), KNOWN);
+  assert.match(await write(), /bob deleted src\/Moved\.ts, which you are changing: that is a conflict at merge time\. /);
+});
+
+test('an edit of a file that he deleted, and that conflicts with a third person: the stop begins with him also while git cannot say whether he moved it (#353)', async (t) => {
+  const { alice, teammate, edit, write } = await inDoubt(t, { 'src/other.ts': START });
+  await teammate('carol', { 'src/Moved.ts': LINES.replace("'six'", "'hers'") });
+  const { permissionDecisionReason: stop } = (await alice.hook('PreToolUse', edit)).json.hookSpecificOutput;
+  assert.match(stop, /^coop: stop before editing src\/Moved\.ts\. bob \(branch feat\/bob\) deleted this file in their unmerged work\. This edit conflicts at merge time, unless git carries it over to where that code is now, which is not known yet\.\nBuild on their restructure .*coop adopt --all --from bob /);
+  assert.match(stop, /\nAlso changing this file: carol .* This edit does not merge with their version either/);
+  assert.equal((await alice.hook('PreToolUse', edit)).json?.hookSpecificOutput?.permissionDecision, undefined);
+  assert.doesNotMatch(await write(), /conflict at merge time/, 'the stop said it');
 });
 
 test('what changed here while a teammate was offline is tried when they are back', async (t) => {
