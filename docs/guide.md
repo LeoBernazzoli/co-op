@@ -1353,11 +1353,11 @@ It merges each of them with your changes, and writes the result to your working 
 
 Your branch then contains his work, so his is merged first. After that you run `coop restack`: see [Merging the two branches](#merging-the-two-branches).
 
-If one file does not merge with your changes, nothing is written at all. Make it merge first (`coop merge-check <file>` shows both sides), then run the command again.
+If one file does not merge with your changes, nothing is written at all. Make it merge first (`coop merge-check <file>` shows both sides), then run the command again. With `--all`, one that waits for a file left out, as described next, does not stop the others: the answer says that it waits and that it conflicts.
 
-If a file of his conflicts with what is already on `main`, only he can solve that, by merging `main` into his branch. The command leaves that file out, and with it his other files that would not build here without it: a test of a function he added there, or a file where he renamed something that the one left out, as you have it, still uses. One of those that also conflicts with your changes waits too, and the answer says both. It takes the rest, and says which files wait for which. [What this comparison does not see](#what-this-comparison-does-not-see) can still keep your branch from building meanwhile. The files come when he has merged `main` and you run the command again, or with `coop restack` once his branch is on `main`. When there is nothing else to take, nothing is written.
+If a file of his conflicts with what is already on `main`, only he can solve that, by merging `main` into his branch. The command leaves that file out, and with it his other files that would not build here without it: a test of a function he added there, or a file where he renamed something that the one left out, as you have it, still uses. It takes the rest, and says which files wait for which. [What this comparison does not see](#what-this-comparison-does-not-see) can still keep your branch from building meanwhile. The files come when he has merged `main` and you run the command again, or with `coop restack` once his branch is on `main`. When there is nothing else to take, nothing is written.
 
-To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come. What you name for the first time is taken even if a file it needs is left out for a conflict with `main`: the answer then names the two. A newer version of a file you have from him waits like the others, also when you name it. If the conflict is in the file you named, nothing is written.
+To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come. What you name is taken even if a file it needs is left out for a conflict with `main`: the answer then names the two. If the conflict is in the file you named, nothing is written.
 
 A file you took can import one that your branch deleted or moved. In TypeScript, JavaScript and Python the command names each such import. Your agent is told to correct it, because his branch is merged first. An import that leads nowhere on his side too is not named: that one is his to correct.
 
@@ -1589,7 +1589,7 @@ coop adopt --all --from bob
 Besides the files bob added or changed, this takes his deletions:
 
 - **A file you did not change** is removed from your working tree.
-- **A file you changed** stays as you have it. Move your change to where that code lives now in his files, then delete the old file, once no file here imports it any more.
+- **A file you changed** stays as you have it. Move your change to where that code lives now in his files, then delete the old file, and correct what still imports it here.
 
 Your agent is told this at three moments:
 

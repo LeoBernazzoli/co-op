@@ -4078,39 +4078,32 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who, skipped });
       // As above: left out when it was not named (#311). It waits for them to merge main, and the others do not have to.
       const late = conflicts.filter((conflict) => conflict.upstream && !paths.includes(conflict.path));
-      // Nor do those that would not build here without it (#363). One named for the first time is the agent's own choice; a newer version of one that is here is named by co-op itself (#371).
+      // Nor do those that would not build here without it (#363).
       const sides: Parameters<typeof keepTogether>[0] = new Map();
-      const had = new Set(stack.adopted(branch).filter((item) => item.from === peer.clientId).map((item) => item.path));
-      if (late.length) {
-        for (const conflict of conflicts) {
-          const { path } = conflict;
-          const waits = late.includes(conflict);
-          if (!waits && (conflict.upstream || !(all || had.has(path)))) continue;
+      if (all && late.length) {
+        for (const { path, original, text, remove } of writes) if (remove || text !== null) sides.set(path, { here: original, there: text });
+        for (const { path, upstream } of conflicts) {
           const here = readOwn(path);
           const { status, text } = (got.get(path) as { reply: CodeReply }).reply;
-          sides.set(path, { here: 'text' in here ? here.text : null, there: status === 'deleted' ? null : text, waits: waits ? path : undefined });
+          sides.set(path, { here: 'text' in here ? here.text : null, there: status === 'deleted' ? null : text, waits: upstream ? path : undefined });
         }
-        for (const { path, because, original, text, remove } of writes) if ((remove || text !== null) && (all || had.has(path) || sides.has(because))) sides.set(path, { here: original, there: text });
         await keepTogether(sides).catch((error) => log(`could not check what needs a file left out: ${String(error)}`));
         writes = writes.filter(({ path }) => !sides.get(path)?.waits);
+        // One of those that also conflicts with what was changed here is no reason to refuse the others (#371).
+        for (const clash of conflicts.filter(({ path, upstream }) => !upstream && sides.get(path)?.waits)) {
+          const { path, count } = clash;
+          skipped.push({ path, why: `waits for ${safeName(sides.get(path)?.waits ?? '')}, and your version does not merge with ${peer.user}'s (${count} conflict${count === 1 ? '' : 's'}): move your change off their lines, coop merge-check shows both sides` });
+          conflicts = conflicts.filter((conflict) => conflict !== clash);
+          sides.delete(path);
+        }
       }
-      // One of those that also conflicts with what was changed here is no reason to refuse the others (#371).
-      const clash = conflicts.filter((conflict) => !late.includes(conflict) && sides.get(conflict.path)?.waits);
-      conflicts = conflicts.filter((conflict) => !clash.includes(conflict));
       if (writes.length || late.length < conflicts.length) {
         for (const { path, unfetched } of late) {
           skipped.push({ path, why: `does not fit main yet: ${unfetched ? `${await fetchMain(repo.root)} and run this again, or ` : ''}${peer.user} has to merge main first, and until then the build here may fail for lack of it` });
         }
         conflicts = conflicts.filter((conflict) => !late.includes(conflict));
       }
-      for (const [path, { waits }] of sides) {
-        if (!waits || waits === path) continue;
-        const count = clash.find((conflict) => conflict.path === path)?.count;
-        const why = count
-          ? `, and your version does not merge with ${peer.user}'s (${count} conflict${count === 1 ? '' : 's'}): move your change off their lines, coop merge-check shows both sides`
-          : `: without that one the build here would fail${had.has(path) ? '' : '; taken all the same when named'}`;
-        skipped.push({ path, why: `waits for ${safeName(waits)}${why}` });
-      }
+      for (const [path, { waits }] of sides) if (waits && waits !== path) skipped.push({ path, why: `waits for ${safeName(waits)}: without that one the build here would fail; taken all the same when named` });
       if (conflicts.length > 0) {
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(', ')} does not merge cleanly with ${peer.user}'s`, { ...who, conflicts, skipped });
       }

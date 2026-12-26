@@ -772,7 +772,7 @@ async function adopt(args: string[]): Promise<void> {
   const orphans = r.files.filter((file) => file.state === 'orphan').map((file) => safeName(file.path));
   if (orphans.length) {
     lines.push(
-      `${orphans.join(', ')}: deleted on their side, changed on yours, so still here. Move what you changed there to where that code lives now in their files, then delete ${orphans.length === 1 ? 'it, once no file here imports it' : 'them, once no file here imports them'} any more. ` +
+      `${orphans.join(', ')}: deleted on their side, changed on yours, so still here. Move what you changed there to where that code lives now in their files, then delete ${orphans.length === 1 ? 'it, and correct what still imports it' : 'them, and correct what still imports them'} here. ` +
         `One your task needs at that very path can stay: it then counts as a new file of yours, and merges.`,
     );
   }
