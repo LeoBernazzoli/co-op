@@ -1265,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+fea62496cf" : "dev";
+var BUILD = true ? "1.6.0+862883f166" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -8802,7 +8802,7 @@ Used by the plugin (not by hand):
   coop hook                         Hook handler for Claude Code, Codex, Cursor, Copilot, OpenCode, Droid, Antigravity, Amp, Cline, Devin, Junie and Kiro: reads the hook JSON on stdin
   coop daemon --root <dir>
 `;
-var HOOK_DAEMON_START_MS = 2500;
+var HOOK_DAEMON_START_MS = Number(process.env.COOP_DAEMON_START_MS) || 2500;
 var HOOK_REQUEST_MS = 2 * TRIAL_WAIT_MS + 100;
 var STOP_REQUEST_MS = 6e3;
 var MAX_FILES_SHOWN = 20;
