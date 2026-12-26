@@ -347,6 +347,28 @@ test('a conflict between main and a teammate on an older one is told as theirs t
   assert.match(await check(), own);
 });
 
+test('the same change made here and on main is told apart by its place, also in one note (#385)', async (t) => {
+  const calls = (load, sync) => `export function load() {\n  open()\n  ${load}\n  read()\n  close()\n}\n\nexport function sync() {\n  open()\n  ${sync}\n  send()\n  close()\n}\n`;
+  const { alice, bob, seed } = await setup(t, 'alice', { 'calls.ts': calls('prepare()', 'prepare()') });
+  writeFileSync(join(seed, 'calls.ts'), calls('prepare()', 'prepareV2()'));
+  await git(seed, 'commit', '-qam', 'carol');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(alice.clone, 'pull', '-q', '--ff-only', 'origin', 'main');
+  const write = async (dev, content) => {
+    writeFileSync(join(dev.clone, 'calls.ts'), content);
+    return (await dev.hook('PostToolUse', { tool: 'Write', file: 'calls.ts', toolInput: { content } })).json?.hookSpecificOutput?.additionalContext ?? '';
+  };
+  await write(bob, calls('prepareOther()', 'prepareOther()'));
+  await waitFor(async () => (await alice.who()).peers.some((peer) => peer.lights.some((light) => light.path === 'calls.ts')), { what: "bob's change" });
+
+  assert.match(await write(alice, calls('prepareV2()', 'prepareV2()')), /calls\.ts as you have it now would not merge with bob's unmerged version: 2 conflicts, in `load` \(your line 3\); `sync` \(your line 10; main's: leave it as it is\)\. .*copy it exactly/);
+  assert.match((await alice.coop('merge-check')).stdout, /in `load`, your line 3\n +yours:\n.*in `sync`, your line 10\n +main's:\n/s);
+  // With bob's line in main's place, the one that is left has the two sides of main's.
+  await write(alice, calls('prepareV2()', 'prepareOther()'));
+  assert.match((await alice.coop('merge-check')).stdout, /1 conflict\n +1\. in `load`, your line 3\n +yours:\n/);
+  assert.match((await alice.hook('Stop', { session: 'later' })).json?.reason ?? '', /calls\.ts as you have it now would not merge/);
+});
+
 test('what was taken out again of a commit that both branches have is a change made here, though it is as on main (#349)', async (t) => {
   const { alice, bob, publish } = await setup(t, 'alice');
   await publish(ORIGINAL.replace('finish()', 'finishWithLog()'));

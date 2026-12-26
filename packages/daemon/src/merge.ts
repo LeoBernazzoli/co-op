@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { diffTexts } from './delta.ts';
 import { filesAt, gitResult, runGit } from './git.ts';
 
 export interface TrialConflict {
@@ -214,6 +215,25 @@ export async function trialMerge(mine: string | null, base: string | null, their
   }
   const { conflicts, merged } = await mergeTexts(mine, base ?? '', theirs, driver === 'union' ? ['--union'] : []);
   return conflicts === 0 ? { conflicts: [], merged } : { conflicts: parseMerged(merged, mine) };
+}
+
+/**
+ * Which `conflicts` of `mine` with a version are there without what was changed since `before`, which has the conflicts `given` with it: the same two sides, one
+ * for one, where nothing was changed. The sides alone do not tell: a change made here can have the same two (#385). In doubt a conflict is not one of them:
+ * where lines are gone is not known for sure, so one with none on this side counts only when no lines were taken out.
+ */
+export async function notMine(conflicts: TrialConflict[], given: TrialConflict[], before: string, mine: string): Promise<TrialConflict[]> {
+  if (!given.length) return [];
+  const sides = ({ ours, theirs }: TrialConflict): string => JSON.stringify([ours, theirs]);
+  const left = given.map(sides);
+  const diff = await diffTexts(before.replace(/\r\n/g, '\n'), mine.replace(/\r\n/g, '\n'));
+  const changed = [...diff.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)].map(([, from, count = '1']) => [Number(from), Number(count)] as const);
+  return conflicts.filter((one) => {
+    const { ours, lines } = one;
+    const at = left.indexOf(sides(one));
+    if (at < 0 || !lines || changed.some(([from, count]) => (ours.length ? from <= lines[1] && lines[0] < from + count : !count))) return false;
+    return left.splice(at, 1);
+  });
 }
 
 /**

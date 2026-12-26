@@ -93,7 +93,7 @@ import {
   type FileHunks,
 } from './git.ts';
 import { pack, unpack } from './delta.ts';
-import { collision, inMerge, joinTouching, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
+import { collision, inMerge, joinTouching, lineEnds, mergeBranches, mergeFile, notMine, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
 import { GONE, GONE_HASH, LANDED, Stack, type Adopted, type Served, asFile, cameBack, carries, goNeeds, importSpecifiers, holds, landedAlone, landedShare, landedScore, landedWhole, lacks, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, onNewerMain, putTwice, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
 import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
@@ -2844,11 +2844,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (trial.conflicts.length && !takenAt(path).length && sharedSnapshot(path, peer) === undefined && !sharedCommit(peer)) {
       const { ours, text } = await start();
       const common = text === sides.base ? null : await commonBase(repo.root, ours ?? '', theirs.base);
-      // One for one: a change made here can have the same two sides as one on main.
-      for (const given of common && common !== ours ? (await trialMerge(text, sides.base, sides.theirs, driver)).conflicts : []) {
-        const one = trial.conflicts.find((conflict) => !conflict.main && bothSides(conflict) === bothSides(given));
-        if (one) one.main = true;
-      }
+      const given = common && common !== ours ? (await trialMerge(text, sides.base, sides.theirs, driver)).conflicts : [];
+      for (const one of await notMine(trial.conflicts, given, text ?? '', mine ?? '')) one.main = true;
     }
     // One that both have and the base has not may be the same file moved by both. Of one taken by either, `coop restack` looks for its name.
     if (!(trial.whole || (sides.base === null && trial.conflicts.length)) || sharedSnapshot(path, peer) !== undefined) return trial;
@@ -2877,7 +2874,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const conflictCount = (trial: Trial): number => (trial.whole ? 1 : trial.conflicts.length);
-  const bothSides = ({ ours, theirs }: TrialConflict): string => JSON.stringify([ours, theirs]);
   /** Whether it conflicts only where main and their version do. */
   const onlyMains = ({ conflicts }: Trial): boolean => conflicts.length > 0 && conflicts.every(({ main }) => main);
 
@@ -2937,7 +2933,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         path,
         user: peer.user,
         ...(peer.as ? { as: peer.as } : {}),
-        conflicts: located(path, trial.conflicts).map(({ lines, symbols }) => ({ lines, symbols })),
+        conflicts: located(path, trial.conflicts).map(({ lines, symbols, main }) => ({ lines, symbols, main })),
         ...(trial.whole ? { whole: trial.whole, unsure: trial.at === null } : {}),
       };
       const count = trialCount(report);
@@ -2949,9 +2945,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Built on another teammate's version, which has the very same conflicts with this one without what was changed here. Their number is not enough: git joins changes on neighbouring lines into one.
       const item = takenAt(path).find((entry) => entry.from !== peer.clientId || hasLeft(peer, path));
       const below = item && count > 0 && !report.whole && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
-      const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(bothSides));
+      const sides = ({ ours, theirs }: TrialConflict): string => JSON.stringify([ours, theirs]);
+      const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(sides));
       const main = onlyMains(trial);
-      const between = main ? 'main' : without.size > 0 && trial.conflicts.every((one) => without.has(bothSides(one))) ? item?.user : undefined;
+      const between = main ? 'main' : without.size > 0 && trial.conflicts.every((one) => without.has(sides(one))) ? item?.user : undefined;
       // Told that it was not theirs and now it is, or that it was and now it is main's: news, though no conflict was added.
       let before = same ? ((told.between ? !between : main) && count > 0 ? 0 : told.count) : undefined;
       const warned = forewarned.get(key);
@@ -3296,10 +3293,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             if (trial && conflictCount(trial) > 0) {
               const before = item ? asFile(stack.snapshot(item.baseHash) ?? GONE) : null;
               const without = trial.whole || before === null ? undefined : await Promise.race([tryMerge(light.path, before, reply, peer, start, deadline), deadline]);
-              const left = trial.conflicts.filter(({ main }) => !main).map(bothSides);
-              // One for one: a change made here can have the same two sides as one on main.
-              for (const one of without?.conflicts ?? []) if (left.includes(bothSides(one))) left.splice(left.indexOf(bothSides(one)), 1);
-              found.unfit.push({ peer, path: light.path, count: left.length, ...(trial.whole ? { whole: trial.whole, unsure: trial.at === null, count: 1 } : {}) });
+              const given = await notMine(trial.conflicts, without?.conflicts ?? [], before ?? '', ('text' in here && here.text) || '');
+              found.unfit.push({ peer, path: light.path, count: trial.conflicts.filter((one) => !one.main && !given.includes(one)).length, ...(trial.whole ? { whole: trial.whole, unsure: trial.at === null, count: 1 } : {}) });
             }
           }
           if (item || !graph?.isSupported(light.path) || reply.status === 'deleted') return;

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, wri
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { collision, joinTouching, mergeBranches, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
+import { collision, joinTouching, mergeBranches, mergeFile, notMine, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
 import { onNewerMain } from '../packages/daemon/src/stack.ts';
 import { MAX_MEASURED_STOPS, codeLines, gateEdit, hitsOn, newSessionState, noteRead, noteTrial, shellPath } from '../packages/daemon/src/policy.ts';
 import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizeDecisionFields, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
@@ -124,6 +124,25 @@ test('a conflict is placed on its lines when the other side added a function abo
   assert.deepEqual((await trialMerge(text(...f(1), ...f(2), ...f(3, '  return 33;'), ...f(4)), base, moved)).conflicts[0].lines, [10, 14]);
 });
 
+test("a conflict is main's only where nothing was changed here, and in doubt it is not (#385)", async () => {
+  const lines = (words) => words.split(' ').map((word) => `${word}\n`).join('');
+  const mains = async (...texts) => {
+    const [base, main, mine, theirs] = texts.map(lines);
+    const [all, given] = await Promise.all([mine, main].map(async (side) => (await trialMerge(side, base, theirs)).conflicts));
+    return (await notMine(all, given, main, mine)).map((one) => all.indexOf(one));
+  };
+  assert.deepEqual(await mains('p b c d e q', 'M b c d e Q', 'M b c D e Q', 'O b c d e R'), [0, 1], 'the first line and the last');
+  assert.deepEqual(await mains('p a b c d e p', 'p a b c d e M', 'M a b c d e M', 'O a b c d e O'), [1], 'the same change above it');
+  assert.deepEqual(await mains('p a b c d e p', 'p a b c d e M', 'M a b c d e O', 'O a b c d e O'), [], 'the same change above it, and theirs in its place');
+  for (const [mine, what] of [['A M b', 'above it'], ['a M B', 'below it'], ['M b', 'taken out above it'], ['a M', 'taken out below it'], ['a M M b', 'the same once more']]) {
+    assert.deepEqual(await mains('x a p b y', 'x a M b y', `x ${mine} y`, 'x a O b y'), [], what);
+  }
+  // Where a line was taken out is not known for sure: here the first line, and below lines of theirs that are not here.
+  assert.deepEqual(await mains('a b c p d', 'a b c d', 'A b c d', 'a b c O d'), [0], 'main took it out');
+  assert.deepEqual(await mains('p b c d p e', 'p b c d e', 'b c d O e', 'O b c d O e'), []);
+  assert.deepEqual(await mains('{ a } { p } m n { p }', '{ a } { p } m n { }', '{ a } { } m n { O }', '{ A } { O } m n { O }'), []);
+});
+
 test('with a measured forecast, an edit is stopped only when it would add a conflict', () => {
   const s = newSessionState();
   const clean = gateEdit(s, 'a.ts', hits(), NOW, ['Toolbar'], measured(0, 0, []));
@@ -230,6 +249,10 @@ test('a trial is spoken of when a file stops merging, conflicts in more places, 
   assert.match(noteTrial(report(6), 2), /6 conflicts, in .*; your lines 40-43, and 2 more\./);
   assert.equal(noteTrial(report(0), 2), "coop: src/a b.ts now merges cleanly with bob's unmerged version.");
   assert.match(noteTrial({ path: 'a.ts', user: 'bob', conflicts: [], whole: 'deleted-there' }, undefined), /bob deleted a\.ts, which you are changing/);
+  // Of one that is main's beside one that is not, the place says so (#385).
+  const two = report(2);
+  two.conflicts[1].main = true;
+  assert.match(noteTrial(two, undefined), /2 conflicts, in `Toolbar` \(your line 10\); your lines 20-21 \(main's: leave it as it is\)\. /);
   // A lock file as on main is not one to take theirs of (#385).
   assert.match(noteTrial({ ...report(1), path: 'package-lock.json' }, undefined, { between: 'main', main: true, adopt: 'first' }), /the version of package-lock\.json you took from main does not merge with bob's.*It is bob's to solve, when they merge main\. Both sides of each conflict: coop merge-check package-lock\.json$/);
   assert.match(noteTrial({ path: 'a.ts', user: 'bob', conflicts: [], whole: 'deleted-here' }, undefined), /you deleted a\.ts, which bob is changing/);
