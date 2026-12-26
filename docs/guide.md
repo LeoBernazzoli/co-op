@@ -1359,7 +1359,7 @@ If a file of his conflicts with what is already on `main`, only he can solve tha
 
 To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come. What you name is taken even if a file it needs is left out for a conflict with `main`: the answer then names the two. If the conflict is in the file you named, nothing is written.
 
-His branch can start from a newer `main` than yours, and what you take then use a function that is new there, or no longer have one that your older files use. Where [the comparison](#what-this-comparison-does-not-see) sees it, the command names those files of `main` and the commit to merge. Commit first, then merge it. If git finds a conflict in a file you took, keep your branch's side: it has the change of `main` already.
+His branch can start from a newer `main` than yours, and what you take then use a function that is new there, or no longer have one that your older files use. Where [the comparison](#what-this-comparison-does-not-see) sees it, the command names such a file and the commit of `main` to merge. If that `main` changed one of the files you took, do not merge it for this: git can lose lines of them or put them in twice. The command then says to wait. `coop restack` brings what is missing once his branch is on `main`, and until then your build can fail.
 
 A file you took can import one that your branch deleted or moved. In TypeScript, JavaScript and Python the command names each such import. Your agent is told to correct it, because his branch is merged first. An import that leads nowhere on his side too is not named: that one is his to correct.
 

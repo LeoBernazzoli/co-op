@@ -1263,7 +1263,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+10e13ce7f3" : "dev";
+var BUILD = true ? "1.5.0+2eea4295d0" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7631,14 +7631,15 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const changed = (await gitResult(repo.root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", fork, main2])).stdout.split("\0");
     const taken2 = new Set(sides.keys());
     const uses = new Set([...sides].flatMap(([path, { there }]) => there === null ? [] : [...graph2.imports(path, there, changed, true).keys()]));
-    const near = changed.filter((path) => graph2.isSupported(path) && !theirs.has(path) && (uses.has(path) || !graph2.code.has(path) || graph2.code.reaches(path, taken2)));
+    let users = 0;
+    const near = changed.filter((path) => graph2.isSupported(path) && !theirs.has(path) && (uses.has(path) || !graph2.code.has(path) || users < LIMITS.maxAdopted && graph2.code.reaches(path, taken2) && ++users));
     for await (const { path } of readTogether(repo.root, [main2], near.map((path2) => ({ path: path2 })))) {
       const here = readOwn(path);
       sides.set(path, { here: "text" in here ? here.text : null, there: await fileAt(repo.root, main2, path), waits: path });
     }
     await keepTogether(sides);
     const files = [...new Set([...taken2].flatMap((path) => sides.get(path)?.waits ?? []))];
-    return files.length ? { main: main2, files, shared: changed.some((path) => taken2.has(path)) } : null;
+    return files.length ? { main: main2, files, shared: changed.some((path) => taken2.has(path) || stack.adopted(own.branch).some((item) => item.path === path)) } : null;
   };
   const dropAdopted = async (paths, all) => {
     await rescan();
@@ -9319,7 +9320,7 @@ async function adopt(args) {
   }
   if (r.newer) {
     lines.push(
-      `${r.user}'s branch starts from a newer main than yours, and what you took does not build here: it goes with ${nameList(r.newer.files.map(safeName))} as that main has it. Commit, then git merge ${r.newer.main.slice(0, 12)} (that main).` + (r.newer.shared ? ` Where git finds a conflict in a file you took, keep this branch's side: it has main's change already.` : "")
+      `${r.user}'s branch starts from a newer main than yours, and what you took does not build here: it goes with changes of that main, such as those in ${nameList(r.newer.files.map(safeName))}. ` + (r.newer.shared ? `They come with coop restack, once ${r.user}'s branch is on main. Do not write them yourself or merge main for them, which can conflict: finish your task, and say in your final answer that the build here can fail until then.` : `Commit, then git merge ${r.newer.main.slice(0, 12)} (that main).`)
     );
   }
   const orphans = r.files.filter((file) => file.state === "orphan").map((file) => safeName(file.path));

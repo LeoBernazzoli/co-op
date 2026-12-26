@@ -494,7 +494,10 @@ export interface AdoptResult {
   lacking: { path: string; source: string; names: string[] }[];
   /** Files taken that import a file which this branch deleted or moved. */
   lost: { path: string; source: string }[];
-  /** Their branch starts from a newer main, the commit `main`, and the files taken do not fit here without `files` as they are there. `shared`: one that was taken had changed on it too. */
+  /**
+   * Their branch starts from a newer main, the commit `main`, and the files taken do not fit here without `files`, and maybe others, as they are there.
+   * `shared`: that main changed a file this branch has from a teammate. Merged now, git could lose lines of it or put them in twice.
+   */
   newer: { main: string; files: string[]; shared: boolean } | null;
   /**
    * Why nothing was taken: this checkout's version of these does not merge with theirs. `count` 0: git finds no conflict, and has lines twice.
@@ -4256,15 +4259,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const changed = (await gitResult(repo.root, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', fork, main])).stdout.split('\0');
     const taken = new Set(sides.keys());
     const uses = new Set([...sides].flatMap(([path, { there }]) => (there === null ? [] : [...graph.imports(path, there, changed, true).keys()])));
-    // Only those that a file taken imports, or that import one: main may have moved in thousands.
-    const near = changed.filter((path) => graph.isSupported(path) && !theirs.has(path) && (uses.has(path) || !graph.code.has(path) || graph.code.reaches(path, taken)));
+    // Main may have moved in thousands: only those that a file taken imports, or that import one, and of the latter as many as are read in a moment.
+    let users = 0;
+    const near = changed.filter((path) => graph.isSupported(path) && !theirs.has(path) && (uses.has(path) || !graph.code.has(path) || (users < LIMITS.maxAdopted && graph.code.reaches(path, taken) && ++users)));
     for await (const { path } of readTogether(repo.root, [main], near.map((path) => ({ path })))) {
       const here = readOwn(path);
       sides.set(path, { here: 'text' in here ? here.text : null, there: await fileAt(repo.root, main, path), waits: path });
     }
     await keepTogether(sides);
     const files = [...new Set([...taken].flatMap((path) => sides.get(path)?.waits ?? []))];
-    return files.length ? { main, files, shared: changed.some((path) => taken.has(path)) } : null;
+    return files.length ? { main, files, shared: changed.some((path) => taken.has(path) || stack.adopted(own.branch).some((item) => item.path === path)) } : null;
   };
 
   /** Stop treating files as a teammate's: from here on they count as this branch's own changes. */
