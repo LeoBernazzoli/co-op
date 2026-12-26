@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, wri
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { collision, joinTouching, mergeBranches, mergeFile, notMine, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
+import { collision, joinTouching, mergeBranches, mergeFile, parseMerged, trialMerge } from '../packages/daemon/src/merge.ts';
 import { onNewerMain } from '../packages/daemon/src/stack.ts';
 import { MAX_MEASURED_STOPS, codeLines, gateEdit, hitsOn, newSessionState, noteRead, noteTrial, shellPath } from '../packages/daemon/src/policy.ts';
 import { LIMITS, sanitizeCodeReply, sanitizeCodeRequest, sanitizeDecisionFields, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
@@ -124,23 +124,39 @@ test('a conflict is placed on its lines when the other side added a function abo
   assert.deepEqual((await trialMerge(text(...f(1), ...f(2), ...f(3, '  return 33;'), ...f(4)), base, moved)).conflicts[0].lines, [10, 14]);
 });
 
-test("a conflict is main's only where nothing was changed here, and in doubt it is not (#385)", async () => {
+test("a conflict is main's only when it is gone once they have merged main and kept their lines, and in doubt it is not (#385)", async () => {
   const lines = (words) => words.split(' ').map((word) => `${word}\n`).join('');
   const mains = async (...texts) => {
     const [base, main, mine, theirs] = texts.map(lines);
-    const [all, given] = await Promise.all([mine, main].map(async (side) => (await trialMerge(side, base, theirs)).conflicts));
-    return (await notMine(all, given, main, mine)).map((one) => all.indexOf(one));
+    const { conflicts, notMine } = await trialMerge(mine, base, theirs);
+    return (await notMine(main)).map((one) => conflicts.indexOf(one));
   };
   assert.deepEqual(await mains('p b c d e q', 'M b c d e Q', 'M b c D e Q', 'O b c d e R'), [0, 1], 'the first line and the last');
   assert.deepEqual(await mains('p a b c d e p', 'p a b c d e M', 'M a b c d e M', 'O a b c d e O'), [1], 'the same change above it');
   assert.deepEqual(await mains('p a b c d e p', 'p a b c d e M', 'M a b c d e O', 'O a b c d e O'), [], 'the same change above it, and theirs in its place');
+  // Where git leaves less of the conflict than was changed: the first of the lines they wrote, and a line taken out right beside it.
+  assert.deepEqual(await mains('a b c d e f g', 'a b c d e M f g', 'a M b c d e M O f g', 'a M O b c d e M O f g'), [], 'the first line of theirs');
+  assert.deepEqual(await mains('a p q b c d e p q f', 'a p q b c d e p f', 'a p b c d e O f', 'a O b c d e O f'), [], 'taken out below it, as main did elsewhere');
+  assert.deepEqual(await mains('a q p b c d e q p f', 'a q p b c d e p f', 'a p b c d e O f', 'a O b c d e O f'), [], 'taken out above it, as main did elsewhere');
   for (const [mine, what] of [['A M b', 'above it'], ['a M B', 'below it'], ['M b', 'taken out above it'], ['a M', 'taken out below it'], ['a M M b', 'the same once more']]) {
     assert.deepEqual(await mains('x a p b y', 'x a M b y', `x ${mine} y`, 'x a O b y'), [], what);
   }
-  // Where a line was taken out is not known for sure: here the first line, and below lines of theirs that are not here.
   assert.deepEqual(await mains('a b c p d', 'a b c d', 'A b c d', 'a b c O d'), [0], 'main took it out');
+  // Which is which cannot be told: a line taken out, and blocks that are all alike, one of which they changed further.
   assert.deepEqual(await mains('p b c d p e', 'p b c d e', 'b c d O e', 'O b c d O e'), []);
-  assert.deepEqual(await mains('{ a } { p } m n { p }', '{ a } { p } m n { }', '{ a } { } m n { O }', '{ A } { O } m n { O }'), []);
+  assert.deepEqual(await mains('a b g p o f g', 'a b W g p o g', 'a W g p O o g', 'a g p o W g'), []);
+  assert.deepEqual(await mains('{ h p m } { h p m }', '{ h M m } { h p m }', '{ h M m } { h M m }', '{ h m } { h m }'), []);
+  // One of what was changed here stays, right beside it or elsewhere: git lined the texts up in another way.
+  assert.deepEqual(await mains('a b f p p f g h i j', 'a b W V p p f g h O j', 'a b W V p p f g O V O W', 'a W f p p O f O V W V i'), []);
+  assert.deepEqual(await mains('q p p q p q r', 'q p p V W p q r', 'W V p p W p q r', 'q p W V O p q W W'), []);
+  // The line ends of each are of no account: git may store others than the file here has.
+  const [base, main, mine, theirs] = ['a b c d e f g', 'a M c d e f G', 'a M c d e f H', 'a O c d e f g'].map(lines);
+  const onWindows = (text) => text.replaceAll('\n', '\r\n');
+  for (const [here, stored] of [[onWindows, String], [onWindows, onWindows], [String, onWindows]]) {
+    const { notMine } = await trialMerge(here(mine), stored(base), theirs);
+    assert.equal((await notMine(stored(main))).length, 1);
+  }
+  assert.deepEqual(await (await trialMerge(mine, base, theirs)).notMine(base), [], 'nothing of main that they do not have');
 });
 
 test('with a measured forecast, an edit is stopped only when it would add a conflict', () => {
@@ -184,7 +200,7 @@ test('"merges" is said only for a measured zero, and a file taken with coop adop
   assert.match(note(both(0), [bob(), carol]).note, MERGES);
   // Not all of it is main's: carol's conflict is with what was changed here (#385).
   const one = both(1);
-  one.forecasts.set('client-bob', { before: 1, after: 1, theirs: [], main: true });
+  one.forecasts.set('client-bob', { before: 1, after: 1, theirs: [], mains: 1 });
   assert.match(note(one, [bob(), carol]).note, LEFT);
 
   // Built on bob's version: nothing about bob while it merges; carol, whose work was never taken, is still described.
@@ -253,6 +269,9 @@ test('a trial is spoken of when a file stops merging, conflicts in more places, 
   const two = report(2);
   two.conflicts[1].main = true;
   assert.match(noteTrial(two, undefined), /2 conflicts, in `Toolbar` \(your line 10\); your lines 20-21 \(main's: leave it as it is\)\. /);
+  const six = report(6);
+  for (const one of six.conflicts.slice(0, 5)) one.main = true;
+  assert.match(noteTrial(six, undefined), /6 conflicts, in your lines 60-65; `Toolbar` \(your line 10; main's: leave it as it is\); .*, and 2 more\./, 'the one to solve first');
   // A lock file as on main is not one to take theirs of (#385).
   assert.match(noteTrial({ ...report(1), path: 'package-lock.json' }, undefined, { between: 'main', main: true, adopt: 'first' }), /the version of package-lock\.json you took from main does not merge with bob's.*It is bob's to solve, when they merge main\. Both sides of each conflict: coop merge-check package-lock\.json$/);
   assert.match(noteTrial({ path: 'a.ts', user: 'bob', conflicts: [], whole: 'deleted-here' }, undefined), /you deleted a\.ts, which bob is changing/);

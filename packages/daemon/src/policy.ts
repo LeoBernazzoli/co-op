@@ -246,8 +246,8 @@ export interface EditForecast {
   before: number;
   /** The same, once the edit is applied. */
   after: number;
-  /** All of those are between main and their version (#385). */
-  main?: boolean;
+  /** How many of those are only between main and their version (#385). */
+  mains?: number;
   /** Their side of the conflicts the edit would add: their code, to be shown as data. */
   theirs: string[];
   /**
@@ -521,7 +521,7 @@ export function gateEdit(
   // Nor is it said of a teammate whose version was not tried.
   const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ' A trial merge says this edit, as written, merges with their version.' : '';
   const still = tried.filter((f) => f.after > 0 && !f.unsure);
-  const left = still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.main) ? '. That is between main and them, and theirs to solve when they merge main: leave those lines as main has them.' : ''}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
+  const left = still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? '. That is between main and them, and theirs to solve when they merge main: leave those lines as main has them.' : ''}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy may not include their work; keep this edit narrow to ease the merge.' : '';
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
@@ -1194,7 +1194,7 @@ export function noteTrial(
     return `${said} ${adopt === 'first' ? `${buildOnRestructure(fromName(report))} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
   if (isLockFile(path) && !main) return noteLock(path, user, fromName(report), manifests, adopt !== 'no');
-  const where = report.conflicts.slice(0, 4).map((conflict) => {
+  const where = [...report.conflicts].sort((a, b) => Number(a.main ?? false) - Number(b.main ?? false)).slice(0, 4).map((conflict) => {
     const lines = conflict.lines ? linesOf(conflict.lines) : '';
     const names = conflict.symbols.length ? nameList(conflict.symbols.slice(0, 3)) : '';
     // Beside one that is not main's: what is said below of the lines is for that one.

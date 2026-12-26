@@ -405,6 +405,77 @@ test('the same change made here and on main is told apart by its place, also in 
   assert.match((await alice.hook('Stop', { session: 'later' })).json?.reason ?? '', /calls\.ts as you have it now would not merge/);
 });
 
+test("what was told as main's is told again once some of it is of what was changed here, also after a stop, and once he has merged main (#385)", async (t) => {
+  const flow = (load, sync, render = 'draw()') => [['load', load], ['sync', sync], ['render', render]].map(([name, line]) => `export function ${name}() {\n  open()\n  ${line}\n  close()\n}\n`).join('\n');
+  const { alice, bob, seed } = await setup(t, 'alice', { 'src/flow.ts': flow('read()', 'send()') });
+  writeFileSync(join(seed, 'src/flow.ts'), flow('read()', 'sendAll()'));
+  await git(seed, 'commit', '-qam', 'carol');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(alice.clone, 'pull', '-q', '--ff-only', 'origin', 'main');
+  const edit = async (dev, event, content) => (await dev.hook(event, { tool: 'Write', file: 'src/flow.ts', toolInput: { content } })).json?.hookSpecificOutput ?? {};
+  const write = async (dev, content) => {
+    writeFileSync(join(dev.clone, 'src/flow.ts'), content);
+    return (await edit(dev, 'PostToolUse', content)).additionalContext ?? '';
+  };
+  const his = flow('readFast()', 'sendFast()');
+  await write(bob, his);
+  await waitFor(async () => (await alice.who()).peers.some((peer) => peer.lights.some((light) => light.path === 'src/flow.ts')), { what: "bob's change" });
+  const mains = /the version of src\/flow\.ts you took from main does not merge with bob's unmerged version: 1 conflict, in `sync`/;
+  const reason = async (session) => (await alice.hook('Stop', { session })).json?.reason ?? '';
+
+  assert.match(await write(alice, flow('read()', 'sendAll()', 'paint()')), mains);
+  await waitFor(async () => (await alice.who()).own.some((light) => light.path === 'src/flow.ts'), { what: 'her change' });
+  const both = flow('readSlow()', 'sendAll()', 'paint()');
+  const stop = await edit(alice, 'PreToolUse', both);
+  assert.match(stop.permissionDecisionReason ?? '', /1 conflict added, on top of 1 already there/);
+  // Taking his version is refused while it conflicts with main.
+  assert.doesNotMatch(stop.permissionDecisionReason, /coop adopt/);
+  assert.equal((await edit(alice, 'PreToolUse', both)).permissionDecision, undefined);
+  const told = await write(alice, both);
+  assert.match(told, /src\/flow\.ts as you have it now would not merge with bob's unmerged version: 2 conflicts, in `load` \(your line 3\); `sync` \(your line 9; main's: leave it as it is\)\. /);
+  assert.doesNotMatch(told, /coop adopt/);
+  assert.match(await reason('later'), /2 conflicts, in `load` \(your line 3\); `sync` \(your line 9; main's/);
+  // Her own line in main's place: as many conflicts, and one more to solve.
+  assert.match(await write(alice, flow('readSlow()', 'sendSlow()', 'paint()')), /2 conflicts, in `load` \(your line 3\); `sync` \(your line 9\)\. /);
+
+  // Only main's again, until bob merges main and keeps his line: the same text, on a newer main.
+  assert.match(await write(alice, flow('readFast()', 'sendAll()', 'paint()')), mains);
+  await git(bob.clone, 'commit', '-qam', 'bob');
+  assert.notEqual((await run('git', ['pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main'], { cwd: bob.clone })).code, 0);
+  await write(bob, his);
+  await git(bob.clone, 'commit', '-qam', 'main');
+  let heard = '';
+  await waitFor(async () => {
+    await bob.who();
+    heard += (await alice.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'true' } })).json?.hookSpecificOutput?.additionalContext ?? '';
+    return /src\/flow\.ts now merges cleanly with bob's unmerged version/.test(heard);
+  }, { what: 'the end of the conflict' });
+});
+
+test("of more files than are told in full, one with a conflict of what was changed here comes before those that are only main's (#385)", async (t) => {
+  const names = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => `src/${name}.ts`);
+  const file = (first, last = 'last()', middle = 'two()') => `${first}\none()\n${middle}\nthree()\nfour()\nfive()\n${last}\n`;
+  const { alice, bob, seed } = await setup(t, 'alice', Object.fromEntries(names.map((name) => [name, file('first()')])));
+  const write = (clone, texts) => {
+    for (const [name, content] of Object.entries(texts)) writeFileSync(join(clone, name), content);
+  };
+  const all = (first, last) => Object.fromEntries(names.map((name) => [name, file(first, last)]));
+  write(seed, all('carol()'));
+  await git(seed, 'commit', '-qam', 'carol');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(alice.clone, 'pull', '-q', '--ff-only', 'origin', 'main');
+  write(bob.clone, all('bob()', 'bobs()'));
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'true' } });
+  await waitFor(async () => (await alice.who()).peers.some((peer) => peer.lights.length === names.length), { what: "bob's changes" });
+  for (const name of names) {
+    // Of the last one she changes a line that he changed too, of the others one that nobody did.
+    const content = name === 'src/f.ts' ? file('carol()', 'mine()') : file('carol()', 'last()', 'twice()');
+    write(alice.clone, { [name]: content });
+    await alice.hook('PostToolUse', { tool: 'Write', file: name, toolInput: { content } });
+  }
+  assert.match((await alice.hook('Stop', { session: 'later' })).json?.reason ?? '', /src\/f\.ts as you have it now would not merge with bob's unmerged version: 2 conflicts/);
+});
+
 test('what was taken out again of a commit that both branches have is a change made here, though it is as on main (#349)', async (t) => {
   const { alice, bob, publish } = await setup(t, 'alice');
   await publish(ORIGINAL.replace('finish()', 'finishWithLog()'));
