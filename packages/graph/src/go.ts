@@ -3,7 +3,7 @@
  * file next to it: what is recorded is every name no scope of this file binds, and graph.ts looks for it.
  */
 import type { Node } from 'web-tree-sitter';
-import type { FileInfo, Literal, SymbolInfo, SymbolKind, Use } from './model.ts';
+import type { FileInfo, Literal, Signature, SymbolInfo, SymbolKind, Use } from './model.ts';
 import { MAX_REFS, emptyInfo, field, named } from './syntax.ts';
 
 /** Always there: a name of these that goes away from a package may still mean something. */
@@ -305,7 +305,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       const memberType = member.childForFieldName('type');
       if (member.type === 'method_elem') {
         add(`${name}.${names[0]?.text}`, 'method', member, inner(member), result(member));
-        if (check === 'exports') (info.signatures ??= new Map()).set(`${name}.${names[0]?.text}`, { params: required(member), props: null });
+        if (check === 'exports') (info.signatures ??= new Map()).set(`${name}.${names[0]?.text}`, asks(member));
       } else if (names.length && memberType) for (const id of names) add(`${name}.${id.text}`, 'field', member, inner(memberType), own(spec, memberType.text));
       else {
         open = true;
@@ -332,15 +332,15 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
     const given = node.childForFieldName('result');
     return own(node, given?.type === 'parameter_list' ? named(given)[0]?.childForFieldName('type')?.text : given?.text);
   };
-  /** The names of the leading parameters a call must give. */
-  const required = (node: Node): string[] => {
+  /** The names of the leading parameters a call must give, and how many it can. */
+  const asks = (node: Node): Signature => {
     const params: string[] = [];
     for (const parameter of named(node.childForFieldName('parameters'))) {
-      if (parameter.type !== 'parameter_declaration') break;
+      if (parameter.type !== 'parameter_declaration') return { params, props: null, max: Infinity };
       const names = field(parameter, 'name').map((name) => name.text);
       for (const name of names.length ? names : ['_']) params.push(name === '_' ? `argument ${params.length + 1}` : name);
     }
-    return params;
+    return { params, props: null, max: params.length };
   };
 
   for (const statement of named(root)) {
@@ -356,7 +356,7 @@ export function extractGo(root: Node, check?: 'imports' | 'exports'): FileInfo {
       if (!name || (statement.type === 'method_declaration' && !receiver)) continue;
       const full = receiver ? `${receiver.name}.${name}` : name;
       add(full, receiver ? 'method' : 'function', statement, () => callable(statement), result(statement));
-      if (check === 'exports') (info.signatures ??= new Map()).set(full, { params: required(statement), props: null });
+      if (check === 'exports') (info.signatures ??= new Map()).set(full, asks(statement));
     } else if (statement.type === 'type_declaration' || statement.type === 'const_declaration' || statement.type === 'var_declaration') {
       const specs = statement.descendantsOfType(['type_spec', 'type_alias', 'const_spec', 'var_spec']).filter((spec): spec is Node => spec !== null);
       // Only its own: a function literal in a value may declare more.

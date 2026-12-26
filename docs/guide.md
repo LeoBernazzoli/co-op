@@ -1391,7 +1391,7 @@ co-op remembers the exact text it took. From then on:
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. Your agent is told to say in its final answer that the branch now depends on his.
 - **His agent is told, once,** that his branch is merged before yours, and once more if co-op's background process started again since. It is told too that this says nothing about other teammates. A stop about somebody else still counts, and he can still build on another branch.
 - **When his version moves**, your agent is told whether it still merges, several files in one line. `coop adopt` again takes the new version, merged with what you changed since. Nothing is said of a version you have taken by then, or of his work once it is on `main` and in your branch.
-- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back. What he does to such a file there is tried from `main`, as git will merge it, and taking it is not offered. Both checkouts and the relay need a version after 1.6.0. With an older one the trial starts from the version you took, and may be wrong until he is back.
+- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back. What he does to such a file there is tried from `main`, as git will merge it, and taking it is not offered: what you have from the first branch would go. `coop adopt --all` leaves the file out and says why, and refuses it if you name it. Take it again once the first branch is on `main` and you have restacked, or run `coop adopt --drop <file>` first if he gave that branch up, or if it was merged without that work. A lock file is left out with the manifest it belongs to. `coop stack` names the branch of each file that came from another one than the one he is on. Both checkouts and the relay need a version after 1.6.0. With an older one the trial starts from the version you took, and may be wrong until he is back.
 - **When you rename your branch** (`git branch -m`) or start a new one from it (`git checkout -b`), the dependency goes along. During a rebase the branch stays built on his work.
 - **When carol changes a file you built on**, your edits are tried as `coop restack` will merge them. Her version is compared starting from the version you took, not from `main`. Next to a line that bob changed, the two can give different answers.
 
@@ -1525,7 +1525,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A declaring file that a teammate changed on a newer `main` than your clone has: the version their change starts from is not here. `git fetch` brings it.
 - A declaring file where a teammate's change conflicts with the `main` your branch is on. That is theirs to resolve when they merge `main`, and it is compared from then on.
 - What is past the reading limits. They keep co-op's hooks short, the checks that your agent waits for:
-  - Of the files this checkout changed, co-op looks at the one being edited and at most 12 more: those changed last, among those that use a file a teammate changed.
+  - Of the files this checkout changed, co-op looks at the one being edited and at most 12 more: those changed last, among those that use a file a teammate changed. In Go, Java and C# all files of a package count as such, and those that name nothing of his file come after the others.
   - At an edit, co-op reads teammates' versions of at most three of the files that the edited file imports.
   - At the end of a turn, it reads at most 12 changed files of teammates for each check, here and in the [next section](#a-teammate-deleted-or-moved-the-file-you-are-changing). Those you changed too, or that use what you changed, come first. At most 12 more, from which your files take no name that it compares (`import Page from './Page'`), are asked for only to see whether they were deleted.
   - When bob has changed more than 100 files, or you 500, no import is told of a file that one of you deleted or moved.
@@ -1544,7 +1544,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **TypeScript**
 
 - A function whose parameters are given by the type of its constant or by overloads.
-- A call that gives one argument more than the function here takes, because that parameter was added in a file that `coop adopt --all` left out, or on a newer `main` than yours.
+- A call that gives more arguments than a function takes in the other version. Only `coop adopt` looks for it, when it leaves a file out or what it takes needs a newer `main`.
 - An object with a spread or a computed key, or one that is only passed to a function or cast with `as`.
 - A type that extends another, or is not a plain list of fields. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type.
 
@@ -1562,7 +1562,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name that another file still declares (one per platform, by build tags).
 - The members of a type that embeds another or is made from one.
 - A new parameter of a variadic function (one that takes any number of arguments), when the call already gives enough of them.
-- A call that gives one argument more than the function here takes, because that parameter was added in a file that `coop adopt --all` left out, or on a newer `main` than yours.
+- A call that gives more arguments than a function takes in the other version. Only `coop adopt` looks for it, when it leaves a file out or what it takes needs a newer `main`.
 - A file that no build has (`//go:build ignore`, `testdata`).
 - A new name for the package itself. The compiler tells you that too.
 
@@ -1733,6 +1733,8 @@ Most of what you took of a file is on `main`, and a part is not. Nothing tells c
 - **An earlier pull request of his is merged, and the rest is still to come.** The rest comes with its own merge.
 - **Your work needs the rest before then.** Bob first merges `main` into his branch, and takes out what git puts in twice there. After that, `coop adopt <files> --from bob` takes it again. Lines that you put back by hand can be there twice once the rest is merged.
 - **You changed lines of the part that is not there.** The restack stops at a conflict and changes nothing. Wait until the rest is on `main`, or leave those lines alone.
+
+A new file of his can be missing from `main` altogether. The restack keeps it in your branch, also with `--landed`, and names it. If all of his branch is merged, he renamed or dropped the file before that. Your agent is told to move what uses it to where that code is now, to delete it, and to run `coop adopt --drop <file>`. If not, the file comes with its own merge.
 
 #### When a teammate built on your branch
 

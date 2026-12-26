@@ -91,6 +91,8 @@ export interface Literal {
 export interface Signature {
   /** Its leading required parameters, by name. */
   params: string[];
+  /** TypeScript, Go: of a function, the most arguments a call of it can have. */
+  max?: number;
   /** The required fields of its first parameter (a component's props), when that is a closed object shape of the same file. */
   props: Set<string> | null;
   /** Python: all its parameters, in order. `by`: the one way it can be given, when there is only one. */
