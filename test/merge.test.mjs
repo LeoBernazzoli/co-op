@@ -256,6 +256,7 @@ test('what travels for a code request is checked on arrival, and source text is 
   }
   const huge = sanitizeCodeReply({ id: 'request-0001', ok: true, text: 'x'.repeat(LIMITS.maxCodeBytes + 1) });
   assert.deepEqual([huge.ok, huge.text, huge.error], [false, '', 'the answer was too large']);
+  assert.deepEqual(sanitizeCodeReply({ id: 'request-0001', ok: true, apart: ['feat/x', 7, 'a'.repeat(32)] }).apart, ['a'.repeat(32)]);
   assert.deepEqual(sanitizeCodeReply({ id: 'request-0001', ok: 'yes', base: 'not a commit', lines: [0, 2] }), {
     id: 'request-0001', ok: false, error: '', path: '', symbol: '', status: 'modified', base: '', text: '', lines: null, truncated: false,
   });

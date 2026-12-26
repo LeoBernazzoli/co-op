@@ -87,7 +87,7 @@ The same edit sent again passes, and the other side is told: by its own trial me
 - **Others are changing the same code.** The stop names them too. Where they share code, it says whether the edit fails to merge with theirs.
 - **A plan** is stopped once, when it is presented, if its overlaps could not be told as it was written.
 - **A file stops merging later.** A session that starts after that hears of the conflict too, for as long as it stands. When you go back and forth between two of your branches that both conflict, a session hears of it once on each, until your file or the teammate's version changes. While the teammate is offline nothing can be tried again, so it counts until the file changes here.
-- **That conflict is between two teammates.** The file is built on one teammate's version, and that version conflicts with another teammate's. The message says so, and tells the agent to leave those lines alone.
+- **That conflict is not with your change.** The file is built on one teammate's version, and that version conflicts with another teammate's, or with what the first one does on another branch. The message says so, and tells the agent to leave those lines alone.
 
 #### When the merge is clean and does not build
 
@@ -330,6 +330,7 @@ Ask your agent for `coop status` and look at the `relay:` and `board:` lines. Af
 A team does not have to update on one day. **Update the relay first**, then people in any order. An older relay leaves out what it does not know, for everyone; `coop status` then has an `update:` line.
 
 - **Any 1.3 or later and any 2.x work together**, plugins and relay, in any mix. What only the newer one knows is left out.
+- **Up to 1.5, a relay or a plugin passes on only 40 of the files that a branch took from a teammate's.** With more of them, merge the teammate's branch first, as `coop adopt` says, until all are updated.
 - **1.3 does not take the relay's address from an invite.** Set `server_url` as well, or update.
 - **1.2 and earlier may be on another board.** 1.3 changed how a board is named for addresses with capital letters or ssh aliases, and for Azure DevOps or Bitbucket Server. [Forks](#working-from-forks) that the project lists are on its board from 1.4.1 on.
 - **In 2.x two things never change.** One is the protocol number: a relay refuses a checkout with another one. The other is how a board gets its name from the repository's address: with two names, two people sit on two boards.
@@ -621,9 +622,9 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
    If the file is already there, change nothing and tell me.
 4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
    #!/bin/sh
-   exec ~/.cursor/plugins/local/coop/plugin/bin/coop "$@"
+   exec env COOP_AGENT=Cursor ~/.cursor/plugins/local/coop/plugin/bin/coop "$@"
    If you skipped step 2, the second line is instead:
-   exec "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
+   exec env COOP_AGENT=Cursor "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
 5. In this repository's .cursor/permissions.json, add "coop" to terminalAllowlist, and in .cursor/cli.json add "Shell(coop)" to permissions.allow. Keep everything already there. Tell me that terminalAllowlist replaces the command allowlist in Cursor's settings, so that I can copy mine into it.
 6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to check that "Include Third-Party Plugins, Skills, and Other Configs" is on in Cursor's settings, under Agents, to restart Cursor, and then to ask you for `coop status`: it should say "relay: connected".
 ```
@@ -677,7 +678,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
    If the file is already there, change nothing and tell me.
 4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
    #!/bin/sh
-   exec sh "${COPILOT_HOME:-$HOME/.copilot}/installed-plugins/coop/coop/bin/coop" "$@"
+   exec env COOP_AGENT=Copilot sh "${COPILOT_HOME:-$HOME/.copilot}/installed-plugins/coop/coop/bin/coop" "$@"
 5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to start a new Copilot session here, and to ask you for `coop status`, allowing coop for this repository when asked: it should say "relay: connected".
 ```
 
@@ -803,7 +804,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
    If the file is already there, change nothing and tell me.
 4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
    #!/bin/sh
-   exec ~/.gemini/config/plugins/coop/plugin/bin/coop "$@"
+   exec env COOP_AGENT=Antigravity ~/.gemini/config/plugins/coop/plugin/bin/coop "$@"
 5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to allow command(coop) in Antigravity's permissions, to restart Antigravity, and to ask you for `coop status`, run outside the terminal sandbox: it should say "relay: connected".
 ```
 
@@ -1388,7 +1389,7 @@ co-op remembers the exact text it took. From then on:
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. Your agent is told to say in its final answer that the branch now depends on his.
 - **His agent is told, once,** that his branch is merged before yours, and once more if co-op's background process started again since. It is told too that this says nothing about other teammates. A stop about somebody else still counts, and he can still build on another branch.
 - **When his version moves**, your agent is told whether it still merges, several files in one line. `coop adopt` again takes the new version, merged with what you changed since. Nothing is said of a version you have taken by then, or of his work once it is on `main` and in your branch.
-- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back.
+- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back. What he does to such a file there is tried from `main`, as git will merge it, and taking it is not offered. Both checkouts and the relay need a version after 1.6.0. With an older one the trial starts from the version you took, and may be wrong until he is back.
 - **When you rename your branch** (`git branch -m`) or start a new one from it (`git checkout -b`), the dependency goes along. During a rebase the branch stays built on his work.
 - **When carol changes a file you built on**, your edits are tried as `coop restack` will merge them. Her version is compared starting from the version you took, not from `main`. Next to a line that bob changed, the two can give different answers.
 
@@ -1534,6 +1535,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **TypeScript and JavaScript**
 
+- A name that is gone from a file that became a folder's index (`cart.ts` is now `cart/index.ts`).
 - What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`. Only when the whole file is gone does co-op tell, at the end of the turn.
 - An import by a package's name (`@acme/ui/button`) whose source was moved or deleted, when the file that `package.json` names is built and not in git. Only the build says where the sources are.
 
@@ -1997,6 +1999,7 @@ Code sharing is off by default and narrow when on. A checkout that switches it o
 - **Secrets:** never a file whose [name says it holds some](#files-whose-name-says-they-hold-secrets). This is a check of the path, not of what is in the file.
 - **The refusal** is made by the checkout that owns the code, not by the relay. So a client that speaks the protocol directly gets no further than the command does.
 - **A file built on a teammate's version.** `coop adopt` also gets that version, whose lines the file and its diff already show. It is given only while the teammate's checkout shares code too.
+- **A file a teammate took from you.** The answer, to whoever asks, names by its hash the version that was taken, when the branch you are on now does not have it.
 - **A file taken from a teammate and not changed** is never passed on.
 
 #### Code that comes in with coop adopt

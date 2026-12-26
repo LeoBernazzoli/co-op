@@ -371,6 +371,68 @@ test('a version given to a teammate is what both come from only on a branch that
   assert.equal(await check('src/a.ts'), 'merges cleanly', 'back on the branch that gave it');
 });
 
+test('who took a version from a branch that its owner has left is told what git does with the one they are on, and nothing that would take that version out (#360)', async (t) => {
+  const lines = (changed) => Array.from({ length: 12 }, (_, i) => `export const v${i + 1} = ${changed[i + 1] ?? i + 1}\n`).join('');
+  const [A, B, C] = ['src/a.ts', 'src/b.ts', 'src/c.ts'];
+  const all = (...changed) => Object.fromEntries([A, B, C].map((path, i) => [path, lines(changed[i])]));
+  const { alice, bob, sees } = await team(t, all({}, {}, {}));
+  await git(bob.clone, 'checkout', '-q', '--detach'); // no branch to name yet
+  await bob.put(all({ 5: 50 }, { 5: 50 }, { 5: 50 }));
+  await waitFor(async () => (await alice.who()).peers[0].lights.length === 3, { what: "bob's files" });
+  await alice.adopt('--all', '--from', 'bob');
+  await git(alice.clone, 'commit', '-qam', 'built on bob');
+  await alice.who();
+  await waitFor(async () => (await bob.who()).peers[0].builtOn, { what: 'that alice builds on it' });
+  await git(bob.clone, 'checkout', '-q', 'feat/bob');
+  await git(bob.clone, 'commit', '-qam', 'bob');
+
+  await git(bob.clone, 'checkout', '-q', '-b', 'feat/next', 'origin/main');
+  await bob.put(all({ 11: 110 }, { 5: 55 }, { 11: 110 }));
+  for (const path of [A, B, C]) await sees(alice, path);
+  let told = await alice.heard(/bob is on another branch now than the one your src\/a\.ts is built on\..* keep what you took/);
+  const edit = async (file, from, to) => (await alice.hook('PreToolUse', { tool: 'Edit', file, toolInput: { old_string: from, new_string: to } })).json?.hookSpecificOutput ?? {};
+  assert.equal((await edit(A, 'v6 = 6', 'v6 = 60')).permissionDecision, undefined, 'beside what she took, which his branch does not have');
+  const stop = await edit(C, 'v11 = 11', 'v11 = 111');
+  assert.match(stop.permissionDecisionReason, /1 conflict added.*and their version is not one to build on here/s);
+  await alice.put(all({ 5: 50, 6: 60 }, { 5: 50, 9: 90 }, { 5: 50, 11: 111 }));
+  told += await alice.heard(/the version of src\/b\.ts you took from bob does not merge with bob's unmerged version: 1 conflict.*leave those lines as you took them/);
+  const check = async (path) => /merges cleanly|\d conflict/.exec((await alice.coop('merge-check', path)).stdout)?.[0];
+  assert.deepEqual([await check(A), await check(B), await check(C)], ['merges cleanly', '1 conflict', '1 conflict']);
+  told += `${stop.permissionDecisionReason}${await alice.said('Stop')}`;
+  assert.doesNotMatch(told, /coop adopt|is built on bob's/);
+  await git(alice.clone, 'commit', '-qam', 'alice');
+  await git(bob.clone, 'commit', '-qam', 'next');
+  await git(bob.clone, 'fetch', '-q', alice.clone, 'feat/alice');
+  const byGit = await run('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', 'FETCH_HEAD'], { cwd: bob.clone });
+  assert.deepEqual(byGit.stdout.trim().split('\n').slice(1), [B, C], 'what git makes of the two branches');
+
+  await git(bob.clone, 'checkout', '-q', 'feat/bob');
+  await bob.put(all({ 5: 50, 11: 110 }, { 5: 55 }, { 5: 50 }));
+  for (const path of [A, B, C]) await sees(alice, path);
+  assert.deepEqual([await check(A), await check(B)], ['merges cleanly', 'merges cleanly'], 'on the branch she took it from, from that version');
+
+  // The same text on two branches: a checkout leaves the file as it is, and only one of them has what she took.
+  await git(bob.clone, 'commit', '-qam', 'more');
+  await git(bob.clone, 'checkout', '-q', '-b', 'feat/clean', 'origin/main');
+  await bob.put({ [B]: lines({ 5: 55 }) });
+  await git(bob.clone, 'commit', '-qam', 'the same in one commit');
+  await bob.who();
+  await sees(alice, B);
+  assert.equal(await check(B), '1 conflict');
+  await git(bob.clone, 'checkout', '-q', 'feat/bob');
+  await bob.who();
+  await waitFor(async () => (await check(B)) === 'merges cleanly', { timeoutMs: 20_000, what: 'his branch to have it again' });
+
+  await git(bob.clone, 'checkout', '-q', '--detach', 'feat/clean');
+  await bob.put({ [B]: lines({ 5: 56 }) });
+  await sees(alice, B);
+  assert.equal(await check(B), 'merges cleanly', 'a commit he looks at is not another branch');
+  await git(bob.clone, 'commit', '-qam', 'on no branch');
+  await git(bob.clone, 'checkout', '-q', '-b', 'feat/more');
+  await bob.who();
+  await waitFor(async () => (await check(B)) === '1 conflict', { timeoutMs: 20_000, what: 'the branch made of it to be one' });
+});
+
 test('the way out of a conflict is said in full to a session that has not heard it, whatever another was told (#359)', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
   const [gone, again] = [/bob deleted src\/cart\.ts, which you are changing: that is a conflict at merge time\. /, /Same way out: coop adopt --all --from bob\./];
@@ -503,7 +565,7 @@ test('a conflict between the version a file is built on and a third one is not t
   await alice.adopt('src/cart.ts', '--from', 'bob');
   await alice.put({ 'src/cart.ts': his.replace('return 2', 'return 3') });
   const told = await alice.heard(/does not merge with carol's/);
-  assert.match(told, /bob's version of src\/cart\.ts, which yours is built on, does not merge with carol's unmerged version: 1 conflict, in `total` \(your line 2\)\. .*leave those lines as bob wrote them/);
+  assert.match(told, /the version of src\/cart\.ts you took from bob does not merge with carol's unmerged version: 1 conflict, in `total` \(your line 2\)\. .*leave those lines as you took them/);
   assert.doesNotMatch(told, /copy it exactly/);
   // The same lines are hers once she no longer builds on his version: news, though neither file changed.
   assert.equal((await alice.coop('adopt', '--drop', 'src/cart.ts')).code, 0);
@@ -523,12 +585,12 @@ test('a conflict of her own that git joins with one between two others is told a
   await alice.adopt('src/cart.ts', '--from', 'bob');
   const elsewhere = his.replace('return 2', 'return 3');
   await alice.put({ 'src/cart.ts': elsewhere });
-  await alice.heard(/That is between their two branches/);
+  await alice.heard(/That is between those two versions/);
   // Still one conflict, now with a line of hers in it.
   await alice.put({ 'src/cart.ts': elsewhere.replace('i.price', 'i.price * i.qty') });
   const told = await alice.heard(/does not merge with carol's|would not merge with carol's/);
   assert.match(told, /src\/cart\.ts as you have it now would not merge with carol's unmerged version: 1 conflict/);
-  assert.doesNotMatch(told, /between their two branches/);
+  assert.doesNotMatch(told, /between those two versions/);
   assert.equal(await alice.said(), '', 'once');
 });
 

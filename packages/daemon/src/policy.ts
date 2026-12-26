@@ -469,7 +469,7 @@ export function gateEdit(
       deny:
         head +
         (stuck
-          ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version cannot be taken here. If your task needs it, go on with it, and name this place in your final answer.`
+          ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version is not one to build on here. If your task needs it, go on with it, and name this place in your final answer.`
           : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) +
         (see.length ? ` Their version: ${see.join(' ; ')}` : '') +
         (hint ? `\n${buildOnTopHint(fromName(hint.peer))}` : '') +
@@ -1199,8 +1199,8 @@ export function noteTrial(
   const more = report.conflicts.length > where.length ? `, and ${report.conflicts.length - where.length} more` : '';
   if (between !== undefined) {
     return (
-      `coop: ${between}'s version of ${path}, which yours is built on, does not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
-      `That is between their two branches, not your change: leave those lines as ${between} wrote them, since copying ${user}'s would undo ${between}'s work, and say in your final answer that the two conflict there. ` +
+      `coop: the version of ${path} you took from ${between} does not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
+      `That is between those two versions, not your change: leave those lines as you took them, since copying ${user}'s would undo that work, and say in your final answer that the two conflict there. ` +
       `Both sides of each conflict: coop merge-check ${shellPath(path)}`
     );
   }

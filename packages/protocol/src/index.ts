@@ -230,6 +230,8 @@ export interface CodeReply {
   under?: string[];
   /** `text` is not the file but what changed in it, and in the versions below it, since commit `from`; `hash` names the result. */
   delta?: { from: string; hash: string };
+  /** The versions of the file that teammates took from the sender and that its branch of now does not have: whoever built on one shares main with this text, not that version (#360). */
+  apart?: string[];
 }
 
 export type ClientMessage =
@@ -442,6 +444,7 @@ export function sanitizeCodeReply(raw: unknown): CodeReply | null {
   const body = typeof r.text === 'string' ? r.text : '';
   const delta = typeof r.delta === 'object' && r.delta !== null ? (r.delta as Record<string, unknown>) : {};
   const under = (Array.isArray(r.under) ? r.under : []).map(String);
+  const apart = (Array.isArray(r.apart) ? r.apart : []).filter(isSnapshotHash).slice(0, LIMITS.maxAdopted);
   const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) <= LIMITS.maxUnderBytes;
   return {
     id,
@@ -457,5 +460,6 @@ export function sanitizeCodeReply(raw: unknown): CodeReply | null {
     ...(r.stack === true ? { stack: true } : {}),
     ...(fits && under.length ? { under } : {}),
     ...(isCommit(delta.from) && isSnapshotHash(delta.hash) ? { delta: { from: delta.from, hash: delta.hash } } : {}),
+    ...(apart.length ? { apart } : {}),
   };
 }
