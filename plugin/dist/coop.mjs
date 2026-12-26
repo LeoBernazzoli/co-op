@@ -1265,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+9b4ee88e9b" : "dev";
+var BUILD = true ? "1.6.0+9f6bce1a99" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6670,8 +6670,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     if (!sources.size) return [];
     const recent = own.lights.filter((l) => l.kind === "edit" && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
-    const near = ({ path }) => sources.has(path) || graph2.code.reaches(path, sources) || graph2.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
-    const consumers = recent.filter(near).slice(0, MAX_STOP_TRIALS).map((l) => l.path);
+    const near = ({ path }) => sources.has(path) || graph2.code.reaches(path, sources);
+    const named3 = ({ path }) => graph2.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
+    const consumers = [.../* @__PURE__ */ new Set([...recent.filter(named3), ...recent.filter(near)])].slice(0, MAX_STOP_TRIALS).map((l) => l.path);
     if (edit) consumers.unshift(edit.path);
     const checks = [];
     const pending = /* @__PURE__ */ new Map();

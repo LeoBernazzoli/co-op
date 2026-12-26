@@ -166,6 +166,18 @@ test('a file that uses what a teammate removed is told of, however many others c
   assert.match((await alice.hook('Stop')).json?.reason ?? '', /a\.ts uses `three`, which bob's unmerged price\.ts no longer has/);
 });
 
+test('C#: of many changed files of one namespace, the one that uses what a teammate removed is read first (#389)', async (t) => {
+  const part = (i, body = '') => ({ [`Desk/Part${i}.cs`]: `namespace Desk;\n\npublic class Part${i}\n{\n    public int Size = ${i};\n${body}}\n` });
+  const loan = 'namespace Desk;\n\npublic class Loan\n{\n    public int Renew(int days)\n    {\n        return days;\n    }\n}\n';
+  const { alice, bob, put, sees } = await goSetup(t, {}, { 'Desk/Loan.cs': loan });
+  await put(alice, part(0, '    public int Longer(Loan loan)\n    {\n        return loan.Renew(3);\n    }\n'), 60);
+  await put(alice, Object.assign({}, ...Array.from({ length: 13 }, (_, i) => part(i + 1))));
+  const his = { 'Desk/Loan.cs': loan.replace('Renew', 'Extend') };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /Desk\/Part0\.cs uses `Loan\.Renew`, which bob's unmerged Desk\/Loan\.cs no longer has/);
+});
+
 test('files looked at only to see whether they were deleted leave room for those whose names are compared (#368)', async (t) => {
   const pages = Array.from({ length: 13 }, (_, i) => `page${i}`);
   const all = (text) => Object.fromEntries(pages.map((page) => [`${page}.ts`, text]));

@@ -3079,8 +3079,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!sources.size) return [];
     const recent = own.lights.filter((l) => l.kind === 'edit' && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
     // `sources` has the files here that a teammate moved: from their new place, what they import may be elsewhere.
-    const near = ({ path }: Light) => sources.has(path) || graph.code.reaches(path, sources) || graph.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
-    const consumers = recent.filter(near).slice(0, MAX_STOP_TRIALS).map((l) => l.path);
+    const near = ({ path }: Light) => sources.has(path) || graph.code.reaches(path, sources);
+    const named = ({ path }: Light) => graph.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
+    // Those that name something of theirs first: in Go, Java and C# every file of the package is near (#389).
+    const consumers = [...new Set([...recent.filter(named), ...recent.filter(near)])].slice(0, MAX_STOP_TRIALS).map((l) => l.path);
     if (edit) consumers.unshift(edit.path);
     const checks: Promise<BrokenImport[]>[] = [];
     const pending = new Map<string, Promise<{ was: string; reply: CodeReply } | null>>();
