@@ -432,7 +432,8 @@ test('a base commit has each file as it was given, with one git process more for
   const link = (await git(alice, 'rev-parse', 'HEAD:flat')).trim();
   await git(alice, 'update-index', '--add', '--cacheinfo', `120000,${link},link`);
   await git(alice, 'commit', '-qm', 'modes');
-  const many = Array.from({ length: 300 }, (_, i) => `many/${'long '.repeat(20)}/${i}.ts`);
+  // No space before the slash: git on Windows refuses such a name.
+  const many = Array.from({ length: 300 }, (_, i) => `many/${'long '.repeat(20)}one/${i}.ts`);
   const files = new Map([...kept, 'link', 'new.sh', 'flat/in.ts'].map((name) => [name, `theirs ${name}\n`]));
   for (const name of ['gone.ts', 'never.ts', 'was/a.ts', 'was/b.ts', 'flat']) files.set(name, null);
   // A file where a folder was, all of which is gone.

@@ -81,7 +81,8 @@ test('an address without ws://, and a Node.js without WebSocket, are named as th
   await waitFor(async () => (await line(d, 'relay')) === 'NOT connected to 192.168.1.5:7667: its address is not valid: it must start with ws:// or wss:// (fix it, then start a new Claude Code session)', { what: 'the bad address' });
   await d.stop();
   const env = { COOP_SERVER: relay.url, COOP_TOKEN: TOKEN, NODE_OPTIONS: '--no-experimental-websocket' };
-  await waitFor(async () => /this Node\.js has no WebSocket/.test((await run(process.execPath, [COOP, 'status'], { cwd: world.clones.finn, env })).stdout), { what: 'the missing WebSocket' });
+  let said = '';
+  await waitFor(async () => /this Node\.js has no WebSocket/.test((said = (await run(process.execPath, [COOP, 'status'], { cwd: world.clones.finn, env })).stdout)), { what: 'the missing WebSocket' }).catch((error) => assert.fail(`${error.message}, status said:\n${said}`));
 });
 
 test('a repository with no origin and no commit joins once it has one', async () => {
