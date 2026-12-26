@@ -188,7 +188,7 @@ const FIRST_BOARD_MS = 500;
 const COMMAND_BOARD_MS = 3_000;
 /** How long a daemon that is there and does not answer has before another takes its place. */
 const STALLED_MS = 5_000;
-/** How many files `coop adopt` asks a teammate's checkout for at a time: each starts several git processes there, which its own hooks wait behind, and which have to end within CODE_TIMEOUT_MS. */
+/** How many files `coop adopt` asks a teammate's checkout for at a time: each starts several git processes there, which its own hooks wait behind. */
 const MAX_ASKED_AT_ONCE = 4;
 /** A checkout that did not answer is not asked again for this long, unless it is heard from. */
 const QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
@@ -755,7 +755,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const awaitingDecided = new Map<string, (error?: string) => void>();
   const changesSince = new Map<string, number | null>();
   /** Requests for a teammate's code that are waiting for their answer. */
-  const awaitingCode = new Map<string, { from: string; done: (reply: CodeReply) => void; late?: true; timer?: NodeJS.Timeout }>();
+  const awaitingCode = new Map<string, { from: string; done: (reply: CodeReply) => void; late?: true }>();
   /** Answers made up here because none came: never kept. */
   const unanswered = new WeakSet<CodeReply>();
   /** A teammate's version of a file, kept until their light on it says it changed. Key: `clientId|path`. */
@@ -2436,7 +2436,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * Ask a teammate's checkout for its unmerged code. Always resolves: a refusal or a silence is an answer with
    * `ok: false`. `late` is given what comes after that: asking again would only add to what a slow checkout has to do.
    */
-  const askCode = (peer: Presence, path: string, symbol: string, want: CodeRequest['want'], toMerge = want === 'adopt', late?: (answer: CodeReply) => void): Promise<CodeReply> => {
+  const askCode = (peer: Presence, path: string, symbol: string, want: CodeRequest['want'], toMerge = want === 'adopt', late?: (answer: CodeReply) => void, limit = CODE_TIMEOUT_MS): Promise<CodeReply> => {
     // Only to compare or build on: `coop show` never prints megabytes of a lock file.
     const have = toMerge && isLockFile(path) ? ownFork : null;
     const id = randomBytes(12).toString('base64url');
@@ -2449,7 +2449,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
     // Never asked for, whatever version of co-op they run.
     if (secretFile(path)) return Promise.resolve(failed(`${path} looks like it holds secrets: coop never sends it`));
-    if ((quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
+    // An adoption that has a file of theirs goes on: another question can have come too late only for waiting behind its files.
+    if (limit === CODE_TIMEOUT_MS && (quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
     if (!relay?.send({ t: 'code-request', to: peer.clientId, id, path, symbol, want, ...(want === 'adopt' ? { gone: true, stack: true } : {}), ...(have ? { have } : {}) })) return Promise.resolve(failed('not connected to the relay'));
     const read = async (answer: CodeReply): Promise<CodeReply> => (have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer);
     return new Promise((resolve) => {
@@ -2461,15 +2462,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         quietUntil.set(peer.clientId, Date.now() + QUIET_AFTER_TIMEOUT_MS);
         resolve(failed(`${peer.user}'s checkout did not answer in time`));
-      }, CODE_TIMEOUT_MS);
+      }, limit);
       awaitingCode.set(id, {
         from: peer.clientId,
-        ...(want === 'adopt' ? { timer } : {}),
         done: (answer) => {
           clearTimeout(timer);
           awaitingCode.delete(id);
-          // Files that are asked for together share their line, and come one after the other.
-          if (want === 'adopt') for (const other of awaitingCode.values()) if (other.from === peer.clientId) other.timer?.refresh();
           resolve(read(answer));
         },
       });
@@ -3850,9 +3848,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const skipped: AdoptResult['skipped'] = [];
       // A file that cannot be taken stops the command when it was named, and is left out otherwise.
       const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: '', named: !all }));
-      // Whether the last file asked for alone came at once. Not before one came: having given one keeps their checkout from building on this one for a while.
-      let quick = false;
       const add = (needs: string, because: string) => queue.some((item) => item.path === needs) || queue.push({ path: needs, because, named: false });
+      /** From the second on, files share their checkout's line and processor: each may take as long as all that are asked for at once. */
+      const ask = (path: string) => askCode(peer, path, '', 'adopt', true, undefined, (got.size ? MAX_ASKED_AT_ONCE : 1) * CODE_TIMEOUT_MS);
       /** Why a file cannot be taken, or their version of it. Done for a few ahead of their turn: one that may be too many is asked for when it is reached. */
       const look = async ({ path }: { path: string }, i: number): Promise<{ problem?: string; asked?: CodeReply }> => {
         if (!theirs.has(path)) return {};
@@ -3868,7 +3866,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           (ignored ? 'is ignored by git in this checkout: coop only writes files that are part of the repository' : null) ??
           (away ? 'is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it' : null) ??
           takenElsewhere(peer, path);
-        return problem ? { problem } : quick && i < LIMITS.maxAdopted ? { asked: await askCode(peer, path, '', 'adopt') } : {};
+        // Not before one came: having given one keeps their checkout from building on this one for a while.
+        return problem ? { problem } : got.size && i < LIMITS.maxAdopted ? { asked: await ask(path) } : {};
       };
       for await (const [{ path, because, named }, { problem, asked }] of inTurn(queue, look, MAX_ASKED_AT_ONCE)) {
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who);
@@ -3880,8 +3879,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (got.size >= LIMITS.maxAdopted) {
           return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who);
         }
-        const start = Date.now();
-        const reply = asked ?? (await askCode(peer, path, '', 'adopt'));
+        const reply = asked ?? (await ask(path));
         if (!reply.ok && named) return fail(`${path}: ${reply.error}`, who);
         if (!reply.ok && lostLink) return fail('the relay link went down meanwhile: try again', who);
         // Refused for the moment, not for what the file is: without it the others would be half of a change.
@@ -3893,12 +3891,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           continue;
         }
         got.set(path, { reply, because });
-        // A machine that is busy may need for each of several files as long as for all of them.
-        if (!asked) quick = Date.now() - start < CODE_TIMEOUT_MS / MAX_ASKED_AT_ONCE;
         // Known with the first answer: the other files would be asked for in vain.
         if (got.size === 1) {
-          const onMain = await baseCommit(repo.root);
-          if (onMain && reply.base && !(await commonBase(repo.root, onMain, reply.base))) return noCommonBase();
+          const start = await baseCommit(repo.root);
+          if (start && reply.base && !(await commonBase(repo.root, start, reply.base))) return noCommonBase();
         }
         if (!deps || all) continue;
         const byName = path.endsWith('.go') ? goNeeds(path, reply.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply.text, peer.lights) : path.endsWith('.rs') ? rustNeeds(path, reply.text, new Set([...known, ...theirs]), aliases, !known.includes(path)).filter((needs) => theirs.has(needs)) : null;

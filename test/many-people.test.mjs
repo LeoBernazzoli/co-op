@@ -817,7 +817,8 @@ test('changes too large for one message to the relay are on the board without th
 
 test('coop adopt takes nothing when a teammate stops answering partway or cannot give a file for the moment, or another branch is checked out meanwhile', async (t) => {
   const files = { 'src/a.ts': 'one()\n', 'src/b.ts': 'one()\n', 'src/z.ts': 'export const one = 1\n' };
-  const { alice, teammate } = await setup(t, files, { COOP_CODE_TIMEOUT_MS: '500' });
+  // More than the second for which the relay holds back a checkout that publishes as often as these adoptions do.
+  const { alice, teammate } = await setup(t, files, { COOP_CODE_TIMEOUT_MS: '1200' });
   const theirs = Object.fromEntries(Object.entries(files).map(([path, text]) => [path, text.replace('one', 'uno')]));
   await teammate('bob', theirs, { answer: ({ path, want }) => (want === 'adopt' && path === 'src/z.ts' ? null : {}) });
   const busy = { gina: 'is writing src/z.ts, or has just emptied it: try again in a moment', carol: 'is resolving merge conflicts in src/z.ts: there is no version of it', erin: 'is in the middle of a merge: try again when it is done', frank: "is taking a teammate's version at this very moment: only one" };
@@ -831,47 +832,30 @@ test('coop adopt takes nothing when a teammate stops answering partway or cannot
   }
 });
 
-test('coop adopt asks a quick teammate for four files at a time, a busy one for one, and waits for a file from the last that came (#352)', async (t) => {
-  const LIMIT = 1500;
-  const names = Array.from({ length: 12 }, (_, i) => `src/f${String(i).padStart(2, '0')}.ts`);
-  const files = Object.fromEntries(names.map((name) => [name, 'one()\n']));
-  const { alice, teammate } = await setup(t, files, { COOP_CODE_TIMEOUT_MS: String(LIMIT) });
+test('coop adopt asks for the next files once one came, and gives those that share a line the time of all of them (#352)', async (t) => {
+  const LIMIT = 1000;
+  const names = Array.from({ length: 8 }, (_, i) => `src/f${i}.ts`);
+  const { alice, teammate } = await setup(t, Object.fromEntries(names.map((name) => [name, 'one()\n'])), { COOP_CODE_TIMEOUT_MS: String(LIMIT) });
   let [asked, waiting, most, line] = [0, 0, 0, Promise.resolve()];
-  // How long he takes for the next file, once he has sent those before it.
-  let [takes, never] = [() => 0, ''];
-  const answer = async ({ want, path }) => {
-    if (want !== 'adopt') return {};
-    if (path === never) return null;
-    const wait = takes(asked++);
+  // The first at once, the others one after the other: each comes in time by itself, and none of two does.
+  const answer = async ({ want }) => {
+    if (want !== 'adopt') return null;
+    const takes = asked++ ? LIMIT * 0.55 : 0;
     most = Math.max(most, ++waiting);
-    await (line = line.then(() => new Promise((resolve) => setTimeout(resolve, wait))));
+    await (line = line.then(() => new Promise((resolve) => setTimeout(resolve, takes))));
     waiting--;
     return {};
   };
   await teammate('bob', Object.fromEntries(names.map((name) => [name, 'uno()\n'])), { answer });
-  const adopt = async (...args) => {
-    [asked, most] = [0, 0];
-    const { code, stderr } = await alice.coop('adopt', ...args, '--from', 'bob');
-    return { code, stderr, asked, most };
-  };
-
-  // Busy: more than a quarter of the limit for one file.
-  takes = () => LIMIT * 0.3;
-  assert.deepEqual(await adopt(...names.slice(0, 6)), { code: 0, stderr: '', asked: 6, most: 1 });
   // Stopped at the first: having given the one behind it, he could not build on her for a minute.
-  assert.equal((await adopt('src/none.ts', names[0])).code, 1);
+  assert.equal((await alice.coop('adopt', 'src/none.ts', names[0], '--from', 'bob')).code, 1);
   assert.equal(asked, 0);
-  // A slow line: the last of four comes long after the limit, and none so long after the one before it.
-  takes = (i) => (i < 6 ? 0 : LIMIT * 0.35);
-  assert.deepEqual(await adopt('--all'), { code: 0, stderr: '', asked: 12, most: 4 });
-
-  // One never comes: what he answers to anything else does not put the end off.
-  [takes, never] = [() => 0, names[5]];
-  let [ended, shown] = [false, 0];
-  const adopting = adopt('--all').finally(() => (ended = true));
-  for (let i = 0; i < 100 && !ended; i++) if ((await alice.coop('show', names[0], '--from', 'bob')).code === 0) shown++;
-  assert.ok(ended && shown > 0, `${shown} shown`);
+  const adopting = alice.coop('adopt', '--all', '--from', 'bob');
+  // Another question that gets no answer meanwhile does not end it.
+  await waitFor(() => asked > 1, { what: 'the files after the first to be asked for' });
+  assert.equal((await alice.coop('show', names[0], '--from', 'bob')).code, 1);
   const { code, stderr } = await adopting;
-  assert.equal(code, 1);
-  assert.match(stderr, /src\/f05\.ts: bob's checkout did not answer in time\. Nothing was taken/);
+  assert.equal(code, 0, stderr);
+  assert.equal(asked, 8);
+  assert.ok(most > 1 && most <= 4, `${most} at a time`);
 });

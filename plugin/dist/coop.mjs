@@ -1253,7 +1253,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+da873e479b" : "dev";
+var BUILD = true ? "1.5.0+a1686a1a3a" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6157,7 +6157,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       return { ...answer, ok: false, text: "", error: `${peer.user}'s ${path} is too large to be sent whole, and what changed in it does not apply to main as this checkout knows it: ${await fetchMain(repo.root)}` };
     }
   };
-  const askCode = (peer, path, symbol, want, toMerge = want === "adopt", late) => {
+  const askCode = (peer, path, symbol, want, toMerge = want === "adopt", late, limit = CODE_TIMEOUT_MS) => {
     const have = toMerge && isLockFile(path) ? ownFork : null;
     const id = randomBytes(12).toString("base64url");
     const failed = (error) => {
@@ -6168,7 +6168,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!peer.code) return Promise.resolve(failed(`${peer.user} has not switched on code sharing for their checkout`));
     if (!peer.online) return Promise.resolve(failed(`${peer.user}'s checkout is offline`));
     if (secretFile(path)) return Promise.resolve(failed(`${path} looks like it holds secrets: coop never sends it`));
-    if ((quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
+    if (limit === CODE_TIMEOUT_MS && (quietUntil.get(peer.clientId) ?? 0) > Date.now()) return Promise.resolve(failed(`${peer.user}'s checkout is not answering`));
     if (!relay?.send({ t: "code-request", to: peer.clientId, id, path, symbol, want, ...want === "adopt" ? { gone: true, stack: true } : {}, ...have ? { have } : {} })) return Promise.resolve(failed("not connected to the relay"));
     const read = async (answer) => have && answer.ok && answer.delta ? rebuilt(peer, path, answer) : answer;
     return new Promise((resolve5) => {
@@ -6180,16 +6180,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
         }
         quietUntil.set(peer.clientId, Date.now() + QUIET_AFTER_TIMEOUT_MS);
         resolve5(failed(`${peer.user}'s checkout did not answer in time`));
-      }, CODE_TIMEOUT_MS);
+      }, limit);
       awaitingCode.set(id, {
         from: peer.clientId,
-        ...want === "adopt" ? { timer } : {},
         done: (answer) => {
           clearTimeout(timer);
           awaitingCode.delete(id);
-          if (want === "adopt") {
-            for (const other of awaitingCode.values()) if (other.from === peer.clientId) other.timer?.refresh();
-          }
           resolve5(read(answer));
         }
       });
@@ -7270,8 +7266,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const got = /* @__PURE__ */ new Map();
       const skipped = [];
       const queue = (all ? [...theirs].sort() : paths).map((path) => ({ path, because: "", named: !all }));
-      let quick = false;
       const add = (needs, because) => queue.some((item) => item.path === needs) || queue.push({ path: needs, because, named: false });
+      const ask = (path) => askCode(peer, path, "", "adopt", true, void 0, (got.size ? MAX_ASKED_AT_ONCE : 1) * CODE_TIMEOUT_MS);
       const look2 = async ({ path }, i) => {
         if (!theirs.has(path)) return {};
         const ignored = await isIgnored(repo.root, path);
@@ -7279,7 +7275,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const unsafe = unsafeToWrite(path);
         const other = unsafe ? void 0 : sameFile(path);
         const problem = unsafe ?? (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? (away ? "is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it" : null) ?? takenElsewhere(peer, path);
-        return problem ? { problem } : quick && i < LIMITS.maxAdopted ? { asked: await askCode(peer, path, "", "adopt") } : {};
+        return problem ? { problem } : got.size && i < LIMITS.maxAdopted ? { asked: await ask(path) } : {};
       };
       for await (const [{ path, because, named: named3 }, { problem, asked: asked2 }] of inTurn(queue, look2, MAX_ASKED_AT_ONCE)) {
         if (!theirs.has(path)) return fail(`${peer.user} has no unmerged change to ${path}`, who3);
@@ -7291,8 +7287,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (got.size >= LIMITS.maxAdopted) {
           return fail(all ? `${peer.user} changed more than ${LIMITS.maxAdopted} files: take the ones you need by name, up to ${LIMITS.maxAdopted} at a time, starting with the file you were stopped on or told about: coop adopt <file>... --from ${shellName(fromName(peer))} (the files of theirs it imports come with it)` : `with the files they import, that is more than ${LIMITS.maxAdopted} files: name fewer, or add --no-deps`, who3);
         }
-        const start = Date.now();
-        const reply2 = asked2 ?? await askCode(peer, path, "", "adopt");
+        const reply2 = asked2 ?? await ask(path);
         if (!reply2.ok && named3) return fail(`${path}: ${reply2.error}`, who3);
         if (!reply2.ok && lostLink) return fail("the relay link went down meanwhile: try again", who3);
         if (!reply2.ok && (unanswered.has(reply2) || /^(limit reached|that checkout is not connected)| is (writing|resolving merge conflicts in|in the middle of a merge:|taking a teammate's version at) /.test(reply2.error))) {
@@ -7303,10 +7298,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
           continue;
         }
         got.set(path, { reply: reply2, because });
-        if (!asked2) quick = Date.now() - start < CODE_TIMEOUT_MS / MAX_ASKED_AT_ONCE;
         if (got.size === 1) {
-          const onMain2 = await baseCommit(repo.root);
-          if (onMain2 && reply2.base && !await commonBase(repo.root, onMain2, reply2.base)) return noCommonBase();
+          const start = await baseCommit(repo.root);
+          if (start && reply2.base && !await commonBase(repo.root, start, reply2.base)) return noCommonBase();
         }
         if (!deps || all) continue;
         const byName = path.endsWith(".go") ? goNeeds(path, reply2.text, peer.lights, aliases) : byNamespace(path) ? typeNeeds(path, reply2.text, peer.lights) : path.endsWith(".rs") ? rustNeeds(path, reply2.text, /* @__PURE__ */ new Set([...known, ...theirs]), aliases, !known.includes(path)).filter((needs) => theirs.has(needs)) : null;
