@@ -166,7 +166,7 @@ test('adopt --all leaves out the file that conflicts with main and what needs it
 
 test('adopt --all takes nothing that would not build here without the file left out, on either side of an import (#363)', async (t) => {
   const PAY = "import { total } from './money'\n\nexport const pay = total\n\nconst day = 1\n";
-  const { alice, bob, seed } = await setup(t, 'alice', { 'pay.ts': PAY, 'money.ts': 'export const total = 1\n', 'use.ts': "import { pay } from './pay'\n\nexport const use = pay\n" });
+  const { alice, bob, seed } = await setup(t, 'alice', { 'pay.ts': PAY, 'money.ts': 'export const total = 1\n', 'use.ts': "import { pay } from './pay'\n\nexport const use = pay\n", 'index.ts': "export { pay } from './pay'\n" });
   writeFileSync(join(seed, 'pay.ts'), PAY.replace('day = 1', 'day = 2'));
   await git(seed, 'commit', '-qam', 'the same line on main');
   await git(seed, 'push', '-q', 'origin', 'main');
@@ -189,16 +189,17 @@ test('adopt --all takes nothing that would not build here without the file left 
   assert.match(nothing.stderr, /^coop: nothing was taken: your version of pay\.ts does not merge cleanly with bob's\n {2}pay\.ts: 1 conflict\nTheir version conflicts with changes already on main\./);
   assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
 
-  // helper.ts needs what only their pay.ts has, and its test imports helper.ts, which is not here. use.ts needs nothing new.
+  // helper.ts needs what only their pay.ts has, its test imports helper.ts, which is not here, and index.ts passes the name on. use.ts needs nothing new.
   await theirs({
     'pay.ts': `${renamed}export const extra = 1\n`,
     'helper.ts': "import { extra } from './pay'\n\nexport default extra\n",
     'helper.test.ts': "import helper from './helper'\n\nhelper()\n",
+    'index.ts': "export { pay, extra } from './pay'\n",
     'use.ts': "import { pay } from './pay'\n\nexport const use = pay + 1\n",
   });
   const some = await alice.coop('adopt', '--all', '--from', 'bob');
   assert.equal(some.code, 0, some.stderr);
-  assert.match(some.stdout, /\n {2}not taken: helper\.test\.ts, helper\.ts, money\.ts \(waits for pay\.ts: without that one the build here would fail\)\n/);
+  assert.match(some.stdout, /\n {2}not taken: helper\.test\.ts, helper\.ts, index\.ts, money\.ts \(waits for pay\.ts: without that one the build here would fail\)\n/);
   assert.deepEqual((await stack(alice)).builtOn.files.map((file) => file.path), ['use.ts']);
   assert.equal(await git(alice.clone, 'status', '--porcelain'), ' M use.ts\n');
 

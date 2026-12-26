@@ -1467,7 +1467,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **TypeScript, JavaScript and Python**
 
-- Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`.
+- Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`. Also those that a file passes on: `export { kindLabel } from './format'`.
 - A file they import that he deleted or moved, when nothing else is at that path after the merge.
 - An import of theirs that leads nowhere from where he moved the file it is in: your agent adds `import { size } from './format'` to `src/Row.tsx`, which on his branch is `src/list/Row.tsx`.
 

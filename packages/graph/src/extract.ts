@@ -350,6 +350,7 @@ function extract(root: Node, check?: Check): FileInfo {
   for (const statement of named(root)) {
     if (statement.type === 'import_statement') importInto(statement, info);
     else if (check === 'imports') {
+      if (statement.childForFieldName('source')) exportInto(statement, info, localExports);
       for (const declarator of named(statement)) if (declarator.type === 'variable_declarator') requireInto(declarator, info);
     } else if (statement.type === 'export_statement') exportInto(statement, info, localExports);
     else if (statement.type === 'expression_statement') {
@@ -374,6 +375,8 @@ function extract(root: Node, check?: Check): FileInfo {
   }
   if (check === 'imports') {
     importedFields(root, info.imports);
+    // Passed on under no name of this file: `export { a } from './b'` needs `a` as an import does.
+    for (const { imported, from } of info.reexports) info.imports.push({ local: '', imported, from });
     info.modules = [];
     for (const node of root.descendantsOfType(['import_statement', 'import_require_clause', 'export_statement', 'call_expression'])) {
       const from = node && (stringValue(node.childForFieldName('source')) || requested(node));
