@@ -1263,7 +1263,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+2dd075cd19" : "dev";
+var BUILD = true ? "1.5.0+b5fdae58a7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6661,7 +6661,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (edit) consumers.unshift(edit.path);
     const checks = [];
     const pending = /* @__PURE__ */ new Map();
-    let asked2 = 0;
+    let [asked2, bare] = [0, 0];
     let next;
     const [mergeAfter, mergeNow] = [togetherOnce(deadline2, () => next), togetherOnce(deadline2)];
     const mergeFor = (consumer, peer) => (consumer === edit?.path || edit && !existsSync4(join9(repo.root, edit.path)) || peer.lights.some((light) => light.path === edit?.path) ? mergeAfter : mergeNow)(peer);
@@ -6696,7 +6696,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const key3 = `${peer.clientId}|${source}`;
           let version3 = pending.get(key3);
           if (!version3) {
-            if (!mine.has(source) && ++asked2 > (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
+            if (!mine.has(source) && (imports.length ? ++asked2 : ++bare) > (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
             version3 = theirVersion(peer, light).then(async (reply2) => {
               if (!reply2.ok || reply2.truncated || reply2.status === "added" || reply2.path !== source) return null;
               if (reply2.status === "deleted" && !movesFreely(source)) return { was: local, reply: reply2 };

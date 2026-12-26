@@ -3066,7 +3066,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (edit) consumers.unshift(edit.path);
     const checks: Promise<BrokenImport[]>[] = [];
     const pending = new Map<string, Promise<{ was: string; reply: CodeReply } | null>>();
-    let asked = 0;
+    let [asked, bare] = [0, 0];
     let next: { path: string; text: string } | undefined;
     const [mergeAfter, mergeNow] = [togetherOnce(deadline, () => next), togetherOnce(deadline)];
     // An edit of a file that is here, and that they have not touched, decides nothing about what git makes of the others: those are looked for in the merge without it, which may be there already (#325).
@@ -3092,7 +3092,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (!text || Buffer.byteLength(text) > LIMITS.maxCodeBytes) continue;
       if (consumer === edit?.path) next = { path: consumer, text };
       const uses = graph.imports(consumer, text);
-      // One it takes no name of matters only if they deleted it: during an edit nobody is asked for that.
+      // One it takes no name of matters only if they deleted it: during an edit nobody is asked for that, and these are counted apart (#368).
       if (!edit) for (const source of graph.lost(consumer, text, new Set(sources.keys()), [consumer])) if (!uses.has(source) && !movesFreely(source)) uses.set(source, []);
       for (const [source, imports] of uses) {
         if (!sources.has(source) || unsafeToWrite(source)) continue;
@@ -3105,7 +3105,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           let version = pending.get(key);
           if (!version) {
             // Of one that this checkout changed too, the trials have asked for theirs already.
-            if (!mine.has(source) && ++asked > (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
+            if (!mine.has(source) && (imports.length ? ++asked : ++bare) > (edit ? MAX_IMPORT_SOURCES : MAX_STOP_TRIALS)) continue;
             version = theirVersion(peer, light).then(async (reply) => {
               if (!reply.ok || reply.truncated || reply.status === 'added' || reply.path !== source) return null;
               if (reply.status === 'deleted' && !movesFreely(source)) return { was: local, reply };

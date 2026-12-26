@@ -166,6 +166,18 @@ test('a file that uses what a teammate removed is told of, however many others c
   assert.match((await alice.hook('Stop')).json?.reason ?? '', /a\.ts uses `three`, which bob's unmerged price\.ts no longer has/);
 });
 
+test('files looked at only to see whether they were deleted leave room for those whose names are compared (#368)', async (t) => {
+  const pages = Array.from({ length: 13 }, (_, i) => `page${i}`);
+  const all = (text) => Object.fromEntries(pages.map((page) => [`${page}.ts`, text]));
+  const { alice, bob, put, sees } = await goSetup(t, {}, { 'price.ts': price, ...all('export default 1;\n') });
+  await put(alice, { 'a.ts': use('three') }, 60);
+  await put(alice, { 'app.ts': pages.map((page) => `import ${page} from './${page}';\n`).join('') });
+  const his = { 'price.ts': price.replace('three', 'drei'), ...all('export default 2;\n') };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /a\.ts uses `three`, which bob's unmerged price\.ts no longer has/);
+});
+
 test('an agent on top of a teammate whose new files use names it removed is held, once (#72)', async (t) => {
   const { alice, bob } = await setup(t);
   const put = async (dev, file, text) => {

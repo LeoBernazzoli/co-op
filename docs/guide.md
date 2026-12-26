@@ -1522,7 +1522,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - What is past the reading limits. They keep co-op's hooks short, the checks that your agent waits for:
   - Of the files this checkout changed, co-op looks at the one being edited and at most 12 more: those changed last, among those that use a file a teammate changed.
   - At an edit, co-op reads teammates' versions of at most three of the files that the edited file imports.
-  - At the end of a turn, it reads at most 12 changed files of teammates for each check, here and in the [next section](#a-teammate-deleted-or-moved-the-file-you-are-changing). Those you changed too, or that use what you changed, come first.
+  - At the end of a turn, it reads at most 12 changed files of teammates for each check, here and in the [next section](#a-teammate-deleted-or-moved-the-file-you-are-changing). Those you changed too, or that use what you changed, come first. At most 12 more, from which your files take no name that it compares (`import Page from './Page'`), are asked for only to see whether they were deleted.
   - When bob has changed more than 100 files, or you 500, no import is told of a file that one of you deleted or moved.
 
 **TypeScript, JavaScript and Python**
