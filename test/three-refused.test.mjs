@@ -106,6 +106,8 @@ test('a teammate whose coop adopt was refused has not built on this branch: that
   await write(carol, FLOW, BOB);
   const refused = await bob.coop('adopt', HELP, '--from', 'alice');
   assert.match(refused.stderr, /nothing was taken: your version of src\/help\.ts does not merge cleanly with alice's/);
+  // Until alice's board has it that he takes nothing any more, he counts as building on her.
+  await waitFor(async () => (await alice.who()).peers.every((peer) => !peer.taking), { what: 'the end of his adopt' });
 
   for (const [args, says] of [[[NOTE, '--from', 'bob'], /bob may just have taken work from you\. Two branches/], [[FLOW, '--from', 'carol'], /bob may just have taken work from you, and carol's branch is built on theirs\. Two branches/]]) {
     const back = await alice.coop('adopt', ...args);
