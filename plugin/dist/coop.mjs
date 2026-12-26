@@ -1263,7 +1263,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+2eea4295d0" : "dev";
+var BUILD = true ? "1.5.0+a17f4e7f05" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7506,7 +7506,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(", ")} does not merge cleanly with ${peer.user}'s`, { ...who3, conflicts, skipped });
       }
       const fits = new Map(writes.map(({ path, original, text: text2, remove }) => [path, { here: original, there: remove ? null : text2 ?? original }]));
-      const newer = common === fork && peerFork !== fork ? await newerMain(fork, peerFork, fits, theirs).catch(() => null) : null;
+      const newer = common === fork && peerFork !== fork ? await newerMain(fork, peerFork, fits, peer, theirs).catch(() => null) : null;
       const mark = await headMark(repo.root);
       if (await branchNow(repo.root) !== branch) return fail(`${branch} is not checked out any more: nothing was taken`, who3);
       for (const { path, original } of writes) {
@@ -7625,7 +7625,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return lost;
   };
-  const newerMain = async (fork, main2, sides, theirs) => {
+  const newerMain = async (fork, main2, sides, peer, theirs) => {
     const [graph2, ref] = [code, await mainRef(repo.root)];
     if (!graph2 || !ref || await commonBase(repo.root, main2, ref) !== main2) return null;
     const changed = (await gitResult(repo.root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", fork, main2])).stdout.split("\0");
@@ -7639,7 +7639,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     await keepTogether(sides);
     const files = [...new Set([...taken2].flatMap((path) => sides.get(path)?.waits ?? []))];
-    return files.length ? { main: main2, files, shared: changed.some((path) => taken2.has(path) || stack.adopted(own.branch).some((item) => item.path === path)) } : null;
+    const from = /* @__PURE__ */ new Set([...theirs, ...[...buildsOn(peer).flatMap((on) => on.files), ...stack.adopted(own.branch)].map(({ path }) => path)]);
+    return files.length ? { main: main2, files, shared: theirs.size >= LIMITS.maxLights || changed.some((path) => from.has(path)) } : null;
   };
   const dropAdopted = async (paths, all) => {
     await rescan();
@@ -9320,7 +9321,7 @@ async function adopt(args) {
   }
   if (r.newer) {
     lines.push(
-      `${r.user}'s branch starts from a newer main than yours, and what you took does not build here: it goes with changes of that main, such as those in ${nameList(r.newer.files.map(safeName))}. ` + (r.newer.shared ? `They come with coop restack, once ${r.user}'s branch is on main. Do not write them yourself or merge main for them, which can conflict: finish your task, and say in your final answer that the build here can fail until then.` : `Commit, then git merge ${r.newer.main.slice(0, 12)} (that main).`)
+      `${r.user}'s branch starts from a newer main than yours, and what you took does not build here: it goes with changes of that main, such as those in ${nameList(r.newer.files.map(safeName))}. ` + (r.newer.shared ? `They come with coop restack, at the latest once ${r.user}'s branch is on main. Do not write them yourself or merge main for them, which can put lines in twice without a conflict: finish your task, and say in your final answer that the build here can fail until then.` : `Commit, then git merge ${r.newer.main.slice(0, 12)} (that main).`)
     );
   }
   const orphans = r.files.filter((file) => file.state === "orphan").map((file) => safeName(file.path));

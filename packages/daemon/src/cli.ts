@@ -773,7 +773,7 @@ async function adopt(args: string[]): Promise<void> {
     lines.push(
       `${r.user}'s branch starts from a newer main than yours, and what you took does not build here: it goes with changes of that main, such as those in ${nameList(r.newer.files.map(safeName))}. ` +
         (r.newer.shared
-          ? `They come with coop restack, once ${r.user}'s branch is on main. Do not write them yourself or merge main for them, which can conflict: finish your task, and say in your final answer that the build here can fail until then.`
+          ? `They come with coop restack, at the latest once ${r.user}'s branch is on main. Do not write them yourself or merge main for them, which can put lines in twice without a conflict: finish your task, and say in your final answer that the build here can fail until then.`
           : `Commit, then git merge ${r.newer.main.slice(0, 12)} (that main).`),
     );
   }
