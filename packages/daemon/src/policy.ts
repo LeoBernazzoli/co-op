@@ -929,9 +929,9 @@ const MAX_TEAM_FILES = 4;
  * repeated by the later heads-ups; the files are, since those carry what to do there.
  * `isBoth`: whether this branch changed that file too. Where no trial merge can be made with
  * them now, nothing else would tell this session that the two may conflict (#6): they come first,
- * then the others who share a file with it, then who is online.
+ * then the others who share a file with it, then who is online. `clashes`: those that the same message tells of, as `clientId|path`.
  */
-export function noteTeam(session: SessionState, peers: Iterable<Presence>, isBoth: (light: Light) => boolean = () => false): string | undefined {
+export function noteTeam(session: SessionState, peers: Iterable<Presence>, isBoth: (light: Light) => boolean = () => false, clashes: ReadonlySet<string | null> = new Set()): string | undefined {
   const isTried = (peer: Presence) => peer.online && peer.code;
   const rank = (peer: Presence) => (peer.lights.some((light) => light.kind === 'edit' && isBoth(light)) ? (isTried(peer) ? 1 : 0) : peer.online ? 2 : 3);
   const there = [...peers].filter((peer) => peer.online || peer.lights.some((light) => light.kind === 'edit')).sort((a, b) => rank(a) - rank(b));
@@ -940,7 +940,7 @@ export function noteTeam(session: SessionState, peers: Iterable<Presence>, isBot
     const pathsOf = (lights: Light[]) => [...new Set(lights.filter((light) => light.kind === 'edit').map((light) => light.path))];
     const files = pathsOf(peer.lights);
     const shown = files.slice(0, MAX_TEAM_FILES).map(safeName).join(', ') + (files.length > MAX_TEAM_FILES ? ` and ${files.length - MAX_TEAM_FILES} more` : '');
-    const both = isTried(peer) ? [] : pathsOf(peer.lights.filter(isBoth));
+    const both = isTried(peer) ? [] : pathsOf(peer.lights.filter((light) => isBoth(light) && !clashes.has(`${peer.clientId}|${light.path}`)));
     const untried = both.length
       ? `; your branch changes ${both.slice(0, MAX_TEAM_FILES).join(', ')}${both.length > MAX_TEAM_FILES ? ` and ${both.length - MAX_TEAM_FILES} more` : ''} too, and coop cannot try now whether the two merge: say so in your final answer`
       : '';
