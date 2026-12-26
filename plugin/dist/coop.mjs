@@ -1265,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+9f6bce1a99" : "dev";
+var BUILD = true ? "1.6.0+0cc67f3894" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6670,9 +6670,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     if (!sources.size) return [];
     const recent = own.lights.filter((l) => l.kind === "edit" && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
-    const near = ({ path }) => sources.has(path) || graph2.code.reaches(path, sources);
-    const named3 = ({ path }) => graph2.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
-    const consumers = [.../* @__PURE__ */ new Set([...recent.filter(named3), ...recent.filter(near)])].slice(0, MAX_STOP_TRIALS).map((l) => l.path);
+    const names = (path) => graph2.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
+    const near = recent.map((l) => l.path).filter((path) => sources.has(path) || graph2.code.reaches(path, sources) || names(path));
+    const rest = new Set(near.filter((path) => (path.endsWith(".go") || byNamespace(path)) && !names(path)));
+    const consumers = [...near.filter((path) => !rest.has(path)), ...rest].slice(0, MAX_STOP_TRIALS);
     if (edit) consumers.unshift(edit.path);
     const checks = [];
     const pending = /* @__PURE__ */ new Map();
@@ -6726,7 +6727,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
               if (!found) return [];
               const { reply: reply2 } = found;
               let [was, there] = [found.was, reply2.text];
-              const told = (names) => names.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
+              const told = (names2) => names2.filter((name) => name.length <= LIMITS.maxSymbolLength && !credentialShaped(name));
               const how = { consumer, source, peer, adoptable: canAdoptFrom(peer, source), ...pathTo(peer.clientId, clientId) ? { follows: true } : {} };
               if (reply2.status === "deleted" && !movesFreely(source)) return lookFor(consumer, peer);
               const against = async (uses2, as, path = consumer) => {
@@ -7082,9 +7083,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return place2 ? ` (${sameName(place2)})` : "";
   };
   const takenElsewhere = (peer, path) => {
+    const again = (what, files) => `once that branch is on main and you ran coop restack, take ${what} again. If they gave that branch up, or it was merged without that work, run coop adopt --drop ${files} first`;
+    const manifest = isLockFile(path) && manifestsOf(path, peer.lights.map((light) => light.path)).find((one) => hasLeft(peer, one));
+    if (manifest) return `goes with ${safeName(manifest)}, which is here from another branch of theirs: ${again("both", `${shellPath(manifest)} ${shellPath(path)}`)}`;
     const here = stack.adopted(own.branch).find((item) => item.path === path);
     if (!here) return null;
-    if (here.from === peer.clientId) return hasLeft(peer, path) ? "is here from another branch of theirs, whose work in it this would take out: once that branch is on main and you ran coop restack, take it again. If they gave that branch up, run coop adopt --drop <file> first" : null;
+    if (here.from === peer.clientId) return hasLeft(peer, path) ? `is here from another branch of theirs, whose work in it this would take out: ${again("it", "<file>")}` : null;
     if (here.hash !== GONE_HASH && !existsSync4(join9(repo.root, path))) return null;
     if (within(path).some((on) => on.clientId === peer.clientId)) return `is here inside ${here.user}'s version, which is built on theirs: take it from ${here.user}`;
     const theirs = buildsOn(peer).find((on) => on.clientId === here.from)?.files.find((file) => file.path === path);
@@ -7344,8 +7348,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const away = !existsSync4(join9(repo.root, path)) && ((await hiddenFiles(repo.root, [path]))?.length || await outsideSparse(repo.root, path));
         const unsafe = unsafeToWrite(path);
         const other = unsafe ? void 0 : sameFile(path);
-        const light = takenAt(path).some(({ from: from2 }) => from2 === peer.clientId) && peer.lights.find((one) => one.kind === "edit" && one.path === path);
-        if (light) await theirVersion(peer, light);
+        for (const one of [path, ...manifestsOf(path, [...theirs])]) {
+          const light = takenAt(one).some(({ from: from2 }) => from2 === peer.clientId) && peer.lights.find((light2) => light2.kind === "edit" && light2.path === one);
+          if (light) await theirVersion(peer, light);
+        }
         const problem = unsafe ?? (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? (away ? "is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it" : null) ?? takenElsewhere(peer, path);
         return problem ? { problem } : got.size && i < LIMITS.maxAdopted ? { asked: await ask(path) } : {};
       };

@@ -3079,10 +3079,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!sources.size) return [];
     const recent = own.lights.filter((l) => l.kind === 'edit' && l.path !== edit?.path).sort((a, b) => b.touchedAt - a.touchedAt);
     // `sources` has the files here that a teammate moved: from their new place, what they import may be elsewhere.
-    const near = ({ path }: Light) => sources.has(path) || graph.code.reaches(path, sources);
-    const named = ({ path }: Light) => graph.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
-    // Those that name something of theirs first: in Go, Java and C# every file of the package is near (#389).
-    const consumers = [...new Set([...recent.filter(named), ...recent.filter(near)])].slice(0, MAX_STOP_TRIALS).map((l) => l.path);
+    const names = (path: string) => graph.code.uses(path).some((id) => sources.has(splitNodeId(id).path));
+    const near = recent.map((l) => l.path).filter((path) => sources.has(path) || graph.code.reaches(path, sources) || names(path));
+    // In Go, Java and C# every file of the package is: those that name nothing of theirs come last (#389).
+    const rest = new Set(near.filter((path) => (path.endsWith('.go') || byNamespace(path)) && !names(path)));
+    const consumers = [...near.filter((path) => !rest.has(path)), ...rest].slice(0, MAX_STOP_TRIALS);
     if (edit) consumers.unshift(edit.path);
     const checks: Promise<BrokenImport[]>[] = [];
     const pending = new Map<string, Promise<{ was: string; reply: CodeReply } | null>>();
@@ -3583,9 +3584,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** Why `path` cannot be taken from that teammate because it is here from another one, or from another branch of theirs; null when it can. */
   const takenElsewhere = (peer: Presence, path: string): string | null => {
+    const again = (what: string, files: string) => `once that branch is on main and you ran coop restack, take ${what} again. If they gave that branch up, or it was merged without that work, run coop adopt --drop ${files} first`;
+    // `hasLeft` does not know it of a lock file, which says nothing true without its manifest.
+    const manifest = isLockFile(path) && manifestsOf(path, peer.lights.map((light) => light.path)).find((one) => hasLeft(peer, one));
+    if (manifest) return `goes with ${safeName(manifest)}, which is here from another branch of theirs: ${again('both', `${shellPath(manifest)} ${shellPath(path)}`)}`;
     const here = stack.adopted(own.branch).find((item) => item.path === path);
     if (!here) return null;
-    if (here.from === peer.clientId) return hasLeft(peer, path) ? 'is here from another branch of theirs, whose work in it this would take out: once that branch is on main and you ran coop restack, take it again. If they gave that branch up, run coop adopt --drop <file> first' : null;
+    if (here.from === peer.clientId) return hasLeft(peer, path) ? `is here from another branch of theirs, whose work in it this would take out: ${again('it', '<file>')}` : null;
     // Deleted here after it was taken: with no text to keep, it can be built on what each of them changed.
     if (here.hash !== GONE_HASH && !existsSync(join(repo.root, path))) return null;
     if (within(path).some((on) => on.clientId === peer.clientId)) return `is here inside ${here.user}'s version, which is built on theirs: take it from ${here.user}`;
@@ -3918,8 +3923,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const unsafe = unsafeToWrite(path);
         const other = unsafe ? undefined : sameFile(path);
         // Only their checkout knows whether the version that is here is of the branch they are on now (#387).
-        const light = takenAt(path).some(({ from }) => from === peer.clientId) && peer.lights.find((one) => one.kind === 'edit' && one.path === path);
-        if (light) await theirVersion(peer, light);
+        for (const one of [path, ...manifestsOf(path, [...theirs])]) {
+          const light = takenAt(one).some(({ from }) => from === peer.clientId) && peer.lights.find((light) => light.kind === 'edit' && light.path === one);
+          if (light) await theirVersion(peer, light);
+        }
         const problem =
           unsafe ??
           (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ??

@@ -178,6 +178,16 @@ test('C#: of many changed files of one namespace, the one that uses what a teamm
   assert.match((await alice.hook('Stop')).json?.reason ?? '', /Desk\/Part0\.cs uses `Loan\.Renew`, which bob's unmerged Desk\/Loan\.cs no longer has/);
 });
 
+test('a file that only passes on what a teammate deleted is not put behind those that name something (#389)', async (t) => {
+  const { alice, bob, put, sees } = await goSetup(t, {}, { 'price.ts': price, 'old.ts': 'export const old = 1;\n' });
+  await put(alice, Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`other${i}.ts`, use('one')])), 60);
+  await put(alice, { 'all.ts': "export * from './old';\n" });
+  const his = { 'price.ts': price.replace('three', 'drei'), 'old.ts': null };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /all\.ts uses old\.ts, which bob's unmerged version no longer has/);
+});
+
 test('files looked at only to see whether they were deleted leave room for those whose names are compared (#368)', async (t) => {
   const pages = Array.from({ length: 13 }, (_, i) => `page${i}`);
   const all = (text) => Object.fromEntries(pages.map((page) => [`${page}.ts`, text]));
