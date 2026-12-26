@@ -186,3 +186,67 @@ test('a teammate on another branch for a moment: the work is not called gone, an
   await alice.who();
   await waitFor(async () => /no longer has unmerged changes to src\/help\.ts/.test(await said(bob)), { what: 'that it is gone' });
 });
+
+test('a file taken from another branch of the same teammate stays, and is named with that branch (#387)', async (t) => {
+  const w = await setup(t, ['alice', 'bob']);
+  const { alice, bob } = w;
+  const start = FILES[LIST];
+  const all = () => bob.coop('adopt', '--all', '--from', 'alice');
+  await w.write(alice, LIST, TWO);
+  await w.commit(alice);
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.commit(bob);
+
+  // Another name of the same branch, and a newer version on it.
+  await git(alice.clone, 'branch', '-m', 'feat/first');
+  await w.write(alice, LIST, TWO.replace('fifthOfAll', 'lastOfAll'));
+  await w.write(alice, NOTE, 'export const note = 2\n');
+  await w.commit(alice);
+  assert.equal((await all()).code, 0);
+  assert.equal(w.read(bob, LIST), TWO.replace('fifthOfAll', 'lastOfAll'));
+  await w.commit(bob);
+
+  await git(alice.clone, 'checkout', '-q', '-b', 'feat/other', 'origin/main');
+  await w.write(alice, LIST, start.replace('third,', 'thirdOfAll,'));
+  await w.write(alice, HELP, 'export const help = 2\n');
+  const { code, stdout, stderr } = await all();
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /not taken: src\/list\.ts \(is here from another branch of theirs, .*once that branch is on main and you ran coop restack, take it again\. If they gave that branch up, or it was merged without that work, run coop adopt --drop <file> first\)/);
+  assert.equal(w.read(bob, LIST), TWO.replace('fifthOfAll', 'lastOfAll'));
+  assert.equal(w.read(bob, HELP), 'export const help = 2\n');
+  const stack = (await bob.coop('stack')).stdout;
+  assert.match(stack, /their branch feat\/other, online/);
+  assert.match(stack, /src\/list\.ts +taken moments ago from their branch feat\/first, as they had it/);
+  assert.match(stack, /src\/help\.ts +taken moments ago, as they had it/);
+
+  // Nor by its name, unless it is made bob's own first: then it has the work of both.
+  assert.match((await bob.coop('adopt', LIST, '--from', 'alice')).stderr, /src\/list\.ts is here from another branch of theirs/);
+  await bob.coop('adopt', '--drop', LIST);
+  assert.equal((await bob.coop('adopt', LIST, '--from', 'alice')).code, 0);
+  assert.equal(w.read(bob, LIST), TWO.replace('fifthOfAll', 'lastOfAll').replace('third,', 'thirdOfAll,'));
+});
+
+test('a lock file is left out with a manifest that was taken from another branch of the same teammate (#387)', async (t) => {
+  const [MANIFEST, LOCK] = ['package.json', 'package-lock.json'];
+  const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
+  const app = (...names) => ({ name: 'app', version: '1.0.0', dependencies: Object.fromEntries(names.map((name) => [name, '1.0.0'])) });
+  const lock = (...names) => json({ name: 'app', version: '1.0.0', lockfileVersion: 3, packages: { '': app(...names), ...Object.fromEntries(names.map((name) => [`node_modules/${name}`, { version: '1.0.0' }])) } });
+  const w = await setup(t, ['alice', 'bob'], { ...FILES, [MANIFEST]: json(app('ant', 'zebra')), [LOCK]: lock('ant', 'zebra') });
+  const { alice, bob } = w;
+  const adds = async (name) => {
+    await w.write(alice, MANIFEST, json(app('ant', name, 'zebra')));
+    await w.write(alice, LOCK, lock('ant', name, 'zebra'));
+    await w.commit(alice);
+  };
+  await adds('bee');
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.commit(bob);
+  await git(alice.clone, 'checkout', '-q', '-b', 'feat/other', 'origin/main');
+  await adds('cat');
+  await w.write(alice, HELP, 'export const help = 2\n');
+  const { code, stdout, stderr } = await bob.coop('adopt', '--all', '--from', 'alice');
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /not taken: package-lock\.json \(goes with package\.json, which is here from another branch of theirs: .*take both again\. .* run coop adopt --drop package\.json package-lock\.json first\)/);
+  assert.match(stdout, /not taken: package\.json \(is here from another branch of theirs/);
+  assert.deepEqual([w.read(bob, MANIFEST), w.read(bob, LOCK), w.read(bob, HELP)], [json(app('ant', 'bee', 'zebra')), lock('ant', 'bee', 'zebra'), 'export const help = 2\n']);
+});
