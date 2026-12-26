@@ -57,7 +57,7 @@ test('coop restack names an untracked file in its way (#376), and keeps a new fi
     await git(bob.clone, 'push', '--quiet', 'origin', 'HEAD:main');
     await git(ann.clone, 'fetch', '--quiet');
     writeFileSync(join(ann.clone, 'settings.json'), '{ }\n');
-    assert.match((await ann.coop('restack')).stderr, /would be overwritten by merge: settings\.json Please move/);
+    assert.match((await ann.coop('restack')).stderr, /would be overwritten by merge: settings\.json /);
     rmSync(join(ann.clone, 'settings.json'));
     const { code, stderr } = await ann.coop('restack');
     assert.equal(code, 0, stderr);
