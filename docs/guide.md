@@ -622,9 +622,9 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
    If the file is already there, change nothing and tell me.
 4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
    #!/bin/sh
-   exec ~/.cursor/plugins/local/coop/plugin/bin/coop "$@"
+   exec env COOP_AGENT=Cursor ~/.cursor/plugins/local/coop/plugin/bin/coop "$@"
    If you skipped step 2, the second line is instead:
-   exec "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
+   exec env COOP_AGENT=Cursor "$(ls -td ~/.claude/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
 5. In this repository's .cursor/permissions.json, add "coop" to terminalAllowlist, and in .cursor/cli.json add "Shell(coop)" to permissions.allow. Keep everything already there. Tell me that terminalAllowlist replaces the command allowlist in Cursor's settings, so that I can copy mine into it.
 6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to check that "Include Third-Party Plugins, Skills, and Other Configs" is on in Cursor's settings, under Agents, to restart Cursor, and then to ask you for `coop status`: it should say "relay: connected".
 ```
@@ -678,7 +678,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
    If the file is already there, change nothing and tell me.
 4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
    #!/bin/sh
-   exec sh "${COPILOT_HOME:-$HOME/.copilot}/installed-plugins/coop/coop/bin/coop" "$@"
+   exec env COOP_AGENT=Copilot sh "${COPILOT_HOME:-$HOME/.copilot}/installed-plugins/coop/coop/bin/coop" "$@"
 5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to start a new Copilot session here, and to ask you for `coop status`, allowing coop for this repository when asked: it should say "relay: connected".
 ```
 
@@ -804,7 +804,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
    If the file is already there, change nothing and tell me.
 4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
    #!/bin/sh
-   exec ~/.gemini/config/plugins/coop/plugin/bin/coop "$@"
+   exec env COOP_AGENT=Antigravity ~/.gemini/config/plugins/coop/plugin/bin/coop "$@"
 5. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to allow command(coop) in Antigravity's permissions, to restart Antigravity, and to ask you for `coop status`, run outside the terminal sandbox: it should say "relay: connected".
 ```
 

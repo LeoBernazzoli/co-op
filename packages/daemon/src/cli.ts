@@ -308,8 +308,9 @@ async function board(): Promise<BoardReport> {
   return request<BoardReport>(await daemonHere(), 'POST', '/rescan', undefined, 20_000);
 }
 
+/** What an agent sets itself goes before COOP_AGENT: `coop` can be another agent's script, which names that one for the user's own terminal. */
 const agentHere = (): string =>
-  process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? 'Codex' : process.env.CURSOR_AGENT ? 'Cursor' : process.env.COPILOT_CLI ? 'Copilot' : process.env.OPENCODE ? 'OpenCode' : process.env.ANTIGRAVITY_AGENT ? 'Antigravity' : 'Claude Code');
+  process.env.CODEX_THREAD_ID ? 'Codex' : process.env.CURSOR_AGENT ? 'Cursor' : process.env.COPILOT_CLI ? 'Copilot' : process.env.OPENCODE ? 'OpenCode' : process.env.ANTIGRAVITY_AGENT ? 'Antigravity' : process.env.CLAUDECODE ? 'Claude Code' : (process.env.COOP_AGENT ?? 'Claude Code');
 
 const forkOf = (r: Link): Promise<string | null> => forkNote(findRepo(process.cwd())?.root ?? '.', r.key);
 
@@ -331,11 +332,13 @@ async function connection(r: Link, fork?: string | null): Promise<string> {
     ? `; set ${set}, ${then}`
     : /wrong team token/.test(r.relayProblem)
       ? `; ask whoever runs the relay for the team token, set ${set}, ${then}`
-      : /your invite was removed|know your invite/.test(r.relayProblem)
+      : /your invite was removed/.test(r.relayProblem)
         ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}`
-        : /does not open/.test(r.relayProblem)
-          ? `; ask whoever runs the relay to add ${r.key} to your access with coop-server allow: this checkout then gets in by itself`
-          : '';
+        : /know your invite/.test(r.relayProblem)
+          ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite`
+          : /does not open/.test(r.relayProblem)
+            ? `; ask whoever runs the relay to add ${r.key} to your access with coop-server allow: this checkout then gets in by itself`
+            : '';
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
 
