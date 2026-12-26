@@ -1263,7 +1263,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+f14816693c" : "dev";
+var BUILD = true ? "1.6.0+3ef01524a6" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -8899,7 +8899,7 @@ async function daemonHere() {
 async function board() {
   return request(await daemonHere(), "POST", "/rescan", void 0, 2e4);
 }
-var agentHere = () => process.env.COOP_AGENT ?? (process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : process.env.OPENCODE ? "OpenCode" : process.env.ANTIGRAVITY_AGENT ? "Antigravity" : "Claude Code");
+var agentHere = () => process.env.CODEX_THREAD_ID ? "Codex" : process.env.CURSOR_AGENT ? "Cursor" : process.env.COPILOT_CLI ? "Copilot" : process.env.OPENCODE ? "OpenCode" : process.env.ANTIGRAVITY_AGENT ? "Antigravity" : process.env.CLAUDECODE ? "Claude Code" : process.env.COOP_AGENT ?? "Claude Code";
 var forkOf = (r) => forkNote(findRepo(process.cwd())?.root ?? ".", r.key);
 async function connection(r, fork) {
   if (r.connected) return `connected to ${r.server}`;
@@ -8913,7 +8913,7 @@ async function connection(r, fork) {
   if (/does not open/.test(r.relayProblem) && /start a new session/.test((fork === void 0 ? await forkOf(r) : fork) ?? "")) {
     return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? "below" : "of coop status"})`;
   }
-  const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite was removed|know your invite/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}` : /does not open/.test(r.relayProblem) ? `; ask whoever runs the relay to add ${r.key} to your access with coop-server allow: this checkout then gets in by itself` : "";
+  const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite was removed/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}` : /know your invite/.test(r.relayProblem) ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite` : /does not open/.test(r.relayProblem) ? `; ask whoever runs the relay to add ${r.key} to your access with coop-server allow: this checkout then gets in by itself` : "";
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
 function boardName(key2) {

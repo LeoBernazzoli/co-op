@@ -202,6 +202,9 @@ test('coop status names first the setting that shares code in this agent', async
   const code = async (env) => /^code: .*$/m.exec((await (await session({ env })).dev.coop('status')).stdout)[0];
   assert.match(await code({}), /\(to share: the plugin option share_code \(\/plugin configure coop@coop\), or COOP_SHARE_CODE=true\)$/);
   assert.match(await code({ CODEX_THREAD_ID: 'x' }), /\(to share: "share_code": true in ~\/\.coop\/config\.json, or COOP_SHARE_CODE=true\)$/);
+  // Another agent's script, in the user's own terminal and in Claude Code (#377).
+  assert.match(await code({ COOP_AGENT: 'Codex', CLAUDECODE: '' }), /config\.json/);
+  assert.match(await code({ COOP_AGENT: 'Codex', CLAUDECODE: '1' }), /plugin configure/);
 });
 
 test('in its right place the secret is shown nowhere either, and one pasted into a prompt does not reach the team', async () => {
@@ -219,7 +222,7 @@ test('coop status tells what to do about each refusal', async () => {
     await waitFor(async () => pattern.test(await relayLine(dev)), { what: `${pattern}` });
   };
   await says({ COOP_SERVER: relay.url }, /no invite or team token is set \(retrying; set it with \/plugin configure/);
-  await says({ COOP_TOKEN: `${line.slice(0, -4)}aaaa` }, /it does not know your invite \(retrying; ask whoever runs the relay for a new invite, set it/);
+  await says({ COOP_TOKEN: `${line.slice(0, -4)}aaaa` }, /it does not know your invite \(retrying; paste the whole line again: set it .*If it was whole, ask whoever runs the relay for a new invite/);
   const team = await startRelay(mkdtempSync(join(world.dir, 'team-')), 'team-token');
   try {
     await says({ COOP_TOKEN: `${team.url}#${secret}` }, /wrong team token \(it was started with one, and takes no invites\) \(retrying; ask whoever runs the relay for the team token/);

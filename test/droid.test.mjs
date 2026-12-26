@@ -129,7 +129,7 @@ test("coop is on the PATH of Droid's commands, and says what to do in Droid", { 
   const file = join(home, 'env');
   await droidHook('SessionStart', { source: 'startup' }, { ...none, DROID_PLUGIN_ROOT: root, CLAUDE_ENV_FILE: file });
   // As Droid does before each command: the shell sources the file.
-  const status = () => run('sh', ['-c', `. "${file}"; coop status`], { cwd: droid.clone, env: { ...none, COOP_SERVER: relay.url } });
+  const status = () => run('sh', ['-c', `. "${file}"; coop status`], { cwd: droid.clone, env: { ...none, COOP_SERVER: relay.url, CLAUDECODE: '' } });
   const said = await waitFor(async () => ((text) => (/no invite or team token/.test(text) ? text : null))((await status()).stdout), { what: 'the missing token' });
   assert.match(said, /set team_token in ~\/\.coop\/config\.json, then start a new Droid session/);
 

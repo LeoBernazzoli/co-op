@@ -140,7 +140,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
    If the file is already there, change nothing and tell me.
 4. In a folder of my PATH outside this repository, create an executable script named coop with these two lines. If a coop command is already there, tell me instead:
    #!/bin/sh
-   exec "$(ls -td "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
+   exec env COOP_AGENT=Codex "$(ls -td "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/coop/coop/*/bin/coop | head -n 1)" "$@"
 5. In this repository, create .codex/rules/coop.rules with this line:
    prefix_rule(pattern=["coop"], decision="allow")
 6. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to quit and start Codex again here, to trust this repository if asked, to open `/hooks` and trust co-op's hooks, and then to ask you for `coop status`: it should say "relay: connected".
@@ -219,6 +219,8 @@ claude plugin update coop@coop
 In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. In OpenCode: `git -C ~/.config/opencode/plugins/coop pull`, then a new session. The other agents: [the guide](docs/guide.md#which-agent-does-what).
 
 The relay: `cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install`. A relay with one team token, from before 1.4, goes on working: stop it and start it again as you did the first time, or [invite everyone](docs/guide.md#install) and drop the token.
+
+To go back to an older version in Claude Code, keep your invite at hand, since the first of these deletes it: `claude plugin marketplace remove coop`, `claude plugin marketplace add LeoBernazzoli/co-op#v1.5.0`, `claude plugin install coop@coop --config share_code=true`, then `/plugin configure coop@coop`. You stay on that version until you remove the marketplace and add `LeoBernazzoli/co-op` again.
 
 To remove it, run these and quit Claude Code:
 
