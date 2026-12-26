@@ -330,6 +330,7 @@ Ask your agent for `coop status` and look at the `relay:` and `board:` lines. Af
 A team does not have to update on one day. **Update the relay first**, then people in any order. An older relay leaves out what it does not know, for everyone; `coop status` then has an `update:` line.
 
 - **Any 1.3 or later and any 2.x work together**, plugins and relay, in any mix. What only the newer one knows is left out.
+- **Up to 1.5, a relay or a plugin passes on only 40 of the files that a branch took from a teammate's.** With more of them, merge the teammate's branch first, as `coop adopt` says, until all are updated.
 - **1.3 does not take the relay's address from an invite.** Set `server_url` as well, or update.
 - **1.2 and earlier may be on another board.** 1.3 changed how a board is named for addresses with capital letters or ssh aliases, and for Azure DevOps or Bitbucket Server. [Forks](#working-from-forks) that the project lists are on its board from 1.4.1 on.
 - **In 2.x two things never change.** One is the protocol number: a relay refuses a checkout with another one. The other is how a board gets its name from the repository's address: with two names, two people sit on two boards.
@@ -1532,6 +1533,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 
 **TypeScript and JavaScript**
 
+- A name that is gone from a file that became a folder's index (`cart.ts` is now `cart/index.ts`).
 - What is used through a default or a namespace import: `import Toolbar from './Toolbar'`, `import * as api from './api'`. Only when the whole file is gone does co-op tell, at the end of the turn.
 - An import by a package's name (`@acme/ui/button`) whose source was moved or deleted, when the file that `package.json` names is built and not in git. Only the build says where the sources are.
 

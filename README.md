@@ -123,7 +123,7 @@ Connect this repository to my team's co-op relay, using https://github.com/LeoBe
 1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
 2. Run `claude plugin marketplace add LeoBernazzoli/co-op`.
 3. Run `claude plugin install coop@coop --config share_code=true`.
-4. In this repository's .claude/settings.json, add "Bash(coop:*)" to permissions.allow, and on Windows "PowerShell(coop:*)" too. Create the file if it is missing, and keep everything already in it.
+4. If nobody on my team has done it yet, add "Bash(coop:*)" to permissions.allow in this repository's .claude/settings.json, and on Windows "PowerShell(coop:*)" too. Create the file if it is missing, and keep everything already in it.
 5. Do not ask me for my invite. Tell me to type `/plugin configure coop@coop`, paste the whole line I was given as "Your invite" and leave the other options as they are, then to quit and start Claude Code again, and to ask you for `coop status`: it should say "relay: connected".
 ```
 
@@ -229,7 +229,7 @@ claude plugin marketplace remove coop
 
 In Codex: `codex plugin remove coop@coop && codex plugin marketplace remove coop`, then delete the `coop` script, `~/.coop/config.json` and `.codex/rules/coop.rules`. In OpenCode: delete `~/.config/opencode/plugins/coop` and `~/.coop/config.json`.
 
-What is left: `"Bash(coop:*)"` and `"PowerShell(coop:*)"` in `.claude/settings.json`, and what co-op keeps in each clone (`.git/coop/` and refs under `refs/coop/`), which you can [delete](docs/guide.md#for-whoever-approves-it) once your branches are merged. A background process that is still running stops by itself after 30 minutes. On the relay's machine, run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`.
+What is left: `~/.claude/plugins/cache/coop`, which you can delete, `"Bash(coop:*)"` and `"PowerShell(coop:*)"` in `.claude/settings.json`, and what co-op keeps in each clone (`.git/coop/` and refs under `refs/coop/`), which you can [delete](docs/guide.md#for-whoever-approves-it) once your branches are merged. A background process that is still running stops by itself after 30 minutes. On the relay's machine, run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`.
 
 ## Privacy, in short
 
@@ -242,7 +242,7 @@ If the relay or co-op is down, every tool call goes through as if co-op were not
 
 ## Status
 
-This is co-op 1.5, tested end to end. Beyond the pairs above, it was [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and a TypeScript repository of over a thousand files. With five agents at once we made three runs: four of five branches merged without a conflict in the first two, and all five in the third, after corrections. Known limits are in the [open issues](https://github.com/LeoBernazzoli/co-op/issues) and **[the full guide](docs/guide.md)**, with everything else. Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
+This is co-op 1.6, tested end to end. Beyond the pairs above, it was [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and a TypeScript repository of over a thousand files. With five agents at once we made three runs: four of five branches merged without a conflict in the first two, and all five in the third, after corrections. Known limits are in the [open issues](https://github.com/LeoBernazzoli/co-op/issues) and **[the full guide](docs/guide.md)**, with everything else. Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
