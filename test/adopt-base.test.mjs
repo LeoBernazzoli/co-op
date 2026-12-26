@@ -246,6 +246,67 @@ test('adopt --all: a file that waits for one left out and conflicts with what wa
   assert.equal(readFileSync(join(alice.clone, 'pay.test.ts'), 'utf8'), `${TEST}pay + 2\n`);
 });
 
+test('adopt says when what is taken needs the newer main it was made on, and merging that main as it says is enough (#366)', async (t) => {
+  const MONEY = 'export const portion = 1\n', PAY = "import { portion } from './money'\n\nexport const pay = portion\n", SHOP = PAY.replace('pay', 'shop');
+  const { alice, bob, seed } = await setup(t, 'bob', { 'money.ts': MONEY, 'pay.ts': PAY, 'shop.ts': SHOP });
+  const renamed = (text) => text.replaceAll('portion', 'shareOf');
+  for (const [path, text] of Object.entries({ 'money.ts': MONEY, 'pay.ts': PAY, 'shop.ts': SHOP })) writeFileSync(join(seed, path), renamed(text));
+  writeFileSync(join(seed, 'tax.ts'), 'export const tax = 1\n');
+  await git(seed, 'add', '-A');
+  await git(seed, 'commit', '-qm', 'rename and add on main');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(bob.clone, 'pull', '-q', '--ff-only', 'origin', 'main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  const main = (await git(seed, 'rev-parse', '--short=12', 'HEAD')).trim();
+  const theirs = { 'plain.ts': "import { extra } from './other'\n\nextra\n", 'other.ts': 'export const extra = 1\n', 'pay.ts': renamed(PAY).replace('= shareOf', '= shareOf + 1'), 'bill.ts': "import { tax } from './tax'\n\ntax\n" };
+  for (const [path, text] of Object.entries(theirs)) writeFileSync(join(bob.clone, path), text);
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'edit' } });
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 4, { what: 'their files' });
+  const take = async (...args) => {
+    const { code, stdout, stderr } = await alice.coop('adopt', ...args, '--from', 'bob');
+    assert.equal(code, 0, stderr);
+    return stdout.split('\n').find((line) => line.includes('newer main')) ?? '';
+  };
+  const says = (files) => `bob's branch starts from a newer main than yours, and what you took does not build here: it goes with ${files} as that main has it. Commit, then git merge ${main} (that main).`;
+
+  // Nothing of what is new there is used: nothing is said.
+  assert.equal(await take('plain.ts'), '');
+  // A file that is not here yet.
+  assert.equal(await take('bill.ts'), says('`tax.ts`'));
+  // A name, in a line that main changed too.
+  assert.equal(await take('pay.ts'), `${says('`money.ts`')} Where git finds a conflict in a file you took, keep this branch's side: it has main's change already.`);
+
+  await git(alice.clone, 'add', '-A');
+  await git(alice.clone, 'commit', '-qm', 'alice');
+  await assert.rejects(git(alice.clone, 'merge', '-q', '--no-edit', main));
+  assert.equal(await git(alice.clone, 'diff', '--name-only', '--diff-filter=U'), 'pay.ts\n');
+  await git(alice.clone, 'checkout', '-q', '--ours', 'pay.ts');
+  await git(alice.clone, 'commit', '-qam', 'merge main');
+  assert.equal(readFileSync(join(alice.clone, 'pay.ts'), 'utf8'), theirs['pay.ts']);
+  assert.equal(await take('--all'), '');
+
+  // The other way round: the file they changed lost the name that a file here uses.
+  await git(alice.clone, 'checkout', '-q', '-b', 'older', 'main');
+  writeFileSync(join(bob.clone, 'money.ts'), `${renamed(MONEY)}export const more = 1\n`);
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'edit' } });
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 5, { what: 'money.ts' });
+  assert.match(await take('money.ts'), /it goes with `shop\.ts` as that main has it/);
+
+  await git(alice.clone, 'commit', '-qam', 'older');
+  await git(alice.clone, 'checkout', '-q', 'feat/alice');
+  await git(bob.clone, 'add', '-A');
+  await git(bob.clone, 'commit', '-qm', 'bob');
+  await git(bob.clone, 'push', '-q', 'origin', 'HEAD:feat/bob');
+  await git(seed, 'fetch', '-q', 'origin');
+  await git(seed, 'merge', '-q', '--squash', 'origin/feat/bob');
+  await git(seed, 'commit', '-qm', 'bob');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  const result = await alice.coop('restack', '--json');
+  assert.equal(JSON.parse(result.stdout).status, 'done', result.stdout);
+  assert.equal(await git(alice.clone, 'diff', 'origin/main', 'HEAD'), '');
+});
+
 test('the end of a turn waits for a conflict with what was changed here, not for one between main and the teammate built on (#349)', async (t) => {
   const { alice, bob, publish } = await setup(t, 'alice');
   writeFileSync(join(bob.clone, 'new.ts'), 'export const extra = 1\n');

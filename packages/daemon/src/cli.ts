@@ -769,6 +769,12 @@ async function adopt(args: string[]): Promise<void> {
       `Correct ${r.lost.length === 1 ? 'that import' : 'those imports'} here before you finish: ${r.user}'s branch is merged first and cannot follow yours.`,
     );
   }
+  if (r.newer) {
+    lines.push(
+      `${r.user}'s branch starts from a newer main than yours, and what you took does not build here: it goes with ${nameList(r.newer.files.map(safeName))} as that main has it. Commit, then git merge ${r.newer.main.slice(0, 12)} (that main).` +
+        (r.newer.shared ? ` Where git finds a conflict in a file you took, keep this branch's side: it has main's change already.` : ''),
+    );
+  }
   const orphans = r.files.filter((file) => file.state === 'orphan').map((file) => safeName(file.path));
   if (orphans.length) {
     lines.push(
