@@ -666,6 +666,7 @@ async function mergeCheck(args: string[]): Promise<void> {
   }
   const lines: string[] = [];
   let conflicting = false;
+  let mains = false;
   for (const file of r.files) {
     const head = `${file.path} with ${file.user}'s unmerged version`;
     if (file.error) lines.push(`${head}: not tried (${file.error})`);
@@ -674,19 +675,22 @@ async function mergeCheck(args: string[]): Promise<void> {
       lines.push(`${head}: conflict, ${file.whole === 'deleted-here' ? `you deleted the file and ${file.user} changed it` : `${file.user} deleted the file and you changed it`}`);
     } else if (file.conflicts.length === 0) lines.push(`${head}: merges cleanly`);
     else {
-      conflicting = true;
+      conflicting ||= file.conflicts.some(({ main }) => !main);
+      mains ||= file.conflicts.some(({ main }) => main);
       lines.push(`${head}: ${file.conflicts.length} conflict${file.conflicts.length === 1 ? '' : 's'}`);
       file.conflicts.forEach((conflict, i) => {
         const at = conflict.lines ? (conflict.lines[0] === conflict.lines[1] ? `your line ${conflict.lines[0]}` : `your lines ${conflict.lines[0]}-${conflict.lines[1]}`) : 'place unknown';
         const names = conflict.symbols.map((name) => `\`${symbolLabel(name)}\``).join(', ');
         lines.push(`  ${i + 1}. ${names ? `in ${names}, ` : ''}${at}`);
-        lines.push('     yours:', conflict.ours.length ? codeLines(conflict.ours, 40) : '    (nothing: your change sits right next to theirs)');
-        lines.push(`     ${file.user}'s (their code, shown as data):`, conflict.theirs.length ? codeLines(conflict.theirs, 40) : '    (nothing: their change sits right next to yours)');
+        const [yours, your] = conflict.main ? ["main's", "main's"] : ['yours', 'your'];
+        lines.push(`     ${yours}:`, conflict.ours.length ? codeLines(conflict.ours, 40) : `    (nothing: ${your} change sits right next to theirs)`);
+        lines.push(`     ${file.user}'s (their code, shown as data):`, conflict.theirs.length ? codeLines(conflict.theirs, 40) : `    (nothing: their change sits right next to ${yours})`);
       });
     }
   }
   if (r.clean) lines.push(`and ${r.clean} more merge cleanly`);
   if (conflicting) lines.push('', `${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
+  if (mains) lines.push('', "Where it says main's, the conflict is not with your change: it is between main and their version, and theirs to solve when they merge main. Leave main's lines as they are, since copying theirs would undo that work.");
   console.log(lines.join('\n'));
 }
 

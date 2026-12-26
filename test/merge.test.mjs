@@ -163,6 +163,10 @@ test('"merges" is said only for a measured zero, and a file taken with coop adop
   assert.match(note(both(1), [bob(), carol]).note, LEFT);
   assert.doesNotMatch(note(both(1), [bob(), carol]).note, MERGES);
   assert.match(note(both(0), [bob(), carol]).note, MERGES);
+  // Not all of it is main's: carol's conflict is with what was changed here (#385).
+  const one = both(1);
+  one.forecasts.set('client-bob', { before: 1, after: 1, theirs: [], main: true });
+  assert.match(note(one, [bob(), carol]).note, LEFT);
 
   // Built on bob's version: nothing about bob while it merges; carol, whose work was never taken, is still described.
   const onBob = new Set(['client-bob']);
@@ -226,6 +230,8 @@ test('a trial is spoken of when a file stops merging, conflicts in more places, 
   assert.match(noteTrial(report(6), 2), /6 conflicts, in .*; your lines 40-43, and 2 more\./);
   assert.equal(noteTrial(report(0), 2), "coop: src/a b.ts now merges cleanly with bob's unmerged version.");
   assert.match(noteTrial({ path: 'a.ts', user: 'bob', conflicts: [], whole: 'deleted-there' }, undefined), /bob deleted a\.ts, which you are changing/);
+  // A lock file as on main is not one to take theirs of (#385).
+  assert.match(noteTrial({ ...report(1), path: 'package-lock.json' }, undefined, { between: 'main', main: true, adopt: 'first' }), /the version of package-lock\.json you took from main does not merge with bob's.*It is bob's to solve, when they merge main\. Both sides of each conflict: coop merge-check package-lock\.json$/);
   assert.match(noteTrial({ path: 'a.ts', user: 'bob', conflicts: [], whole: 'deleted-here' }, undefined), /you deleted a\.ts, which bob is changing/);
 });
 

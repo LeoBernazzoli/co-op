@@ -64,7 +64,7 @@ Each message takes little of its context, the text its model reads: one line, or
 | It writes or edits code that needs a name which a teammate who shares code has removed | which names, and the way out |
 | It reads or edits a file with a [decision](#decisions), or edits code one step away from it in the graph | the decision, with who recorded it and when, once per session |
 | A teammate's note arrives | the note, quoted, with who sent it |
-| It is about to end its turn, and since its last tool call one of these came up: a file of its own stopped merging with a sharing teammate's version; a note arrived; a teammate who shares no code went ahead with an overlapping edit | it is kept from finishing once and told; then it may finish |
+| It is about to end its turn, and since its last tool call one of these came up: a change of its own stopped merging with a sharing teammate's version; a note arrived; a teammate who shares no code went ahead with an overlapping edit | it is kept from finishing once and told; then it may finish |
 
 That is enough to start with. The rarer cases follow.
 
@@ -87,7 +87,7 @@ The same edit sent again passes, and the other side is told: by its own trial me
 - **Others are changing the same code.** The stop names them too. Where they share code, it says whether the edit fails to merge with theirs.
 - **A plan** is stopped once, when it is presented, if its overlaps could not be told as it was written.
 - **A file stops merging later.** A session that starts after that hears of the conflict too, for as long as it stands. When you go back and forth between two of your branches that both conflict, a session hears of it once on each, until your file or the teammate's version changes. While the teammate is offline nothing can be tried again, so it counts until the file changes here.
-- **That conflict is not with your change.** The file is built on one teammate's version, and that version conflicts with another teammate's, or with what the first one does on another branch. The message says so, and tells the agent to leave those lines alone.
+- **That conflict is not with your change.** The file is built on one teammate's version, and that version conflicts with another teammate's, or with what the first one does on another branch. The message says so, and tells the agent to leave those lines alone. The same goes for lines that this branch has from a newer `main` and that a teammate on an older one changed too. That conflict is theirs to solve, when they merge `main`, and the agent is not kept from finishing for it.
 
 #### When the merge is clean and does not build
 
@@ -105,10 +105,12 @@ As it writes or edits such code, the agent is told which names, and in which fil
 
 #### When the agent is about to finish
 
-The last row of the table is the common case. When its branch is built on a teammate's, theirs is merged first, so only this agent can still make the two fit. It is kept from finishing, once per teammate, while some of their unmerged work does not fit its own:
+The last row of the table is the common case. A conflict that is only between `main` and a teammate's version keeps no agent from finishing: it is theirs to solve, when they merge `main`.
+
+When its branch is built on a teammate's, theirs is merged first, so only this agent can still make the two fit. It is kept from finishing, once per teammate, while some of their unmerged work does not fit its own:
 
 1. a file it deleted or moved, and they changed;
-2. a file where a change of its own does not merge with their version as it is now (a conflict between `main` and their version is theirs to solve, when they merge `main`);
+2. a file where a change of its own does not merge with their version as it is now;
 3. files of theirs that use names its own version removed;
 4. files of theirs that use a function or a component without a parameter or a prop that its own version now requires.
 
@@ -1297,14 +1299,14 @@ A stop is still never a lock: the same edit sent again goes through and she is t
 
 co-op tries the merge again after every change, on either side, made by any means. An agent is told when its file stops merging with hers and where, when it conflicts in more places, and when it merges again.
 
-- **To look for yourself**, run `coop merge-check` at any time. It shows both sides of each conflict. Of a file that one of you deleted or moved it waits longer than a note does for git to tell whether the change is carried over, and says "not tried" when git still has not.
+- **To look for yourself**, run `coop merge-check` at any time. It shows both sides of each conflict, and marks as `main's` the lines that are not your change but `main`'s. Of a file that one of you deleted or moved it waits longer than a note does for git to tell whether the change is carried over, and says "not tried" when git still has not.
 - **Many files stop merging, or merge again, at once**, for example after two formatters ran over the repository. The agent is told of a few one by one, and of the others how many there are, by teammate, with the names of the first four that stop merging.
 
 #### The trial at the end of a turn
 
 co-op can only speak to an agent at a tool call. An agent that has made its last one would not hear that the other side has since moved. So the files both sides changed are tried once more when it is about to finish. The agent is kept from finishing, once for each of these:
 
-- a file stopped merging: it gets the same message as above;
+- a file stopped merging, and not only because `main` and the teammate's version conflict: it gets the same message as above;
 - a teammate's note arrived in the meantime;
 - the agent of a teammate who shares no code went ahead with an overlapping edit;
 - its code still uses names that a teammate's version removed, and that version can be built on. The agent is held for this even if it was told of the names earlier;

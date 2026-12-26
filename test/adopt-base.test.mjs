@@ -314,6 +314,39 @@ test('the end of a turn waits for a conflict with what was changed here, not for
   assert.match(await held('another place, with the same two sides', 'finish()', 'prepareV2()'), one);
 });
 
+test('a conflict between main and a teammate on an older one is told as theirs to solve, wherever it is told, and no turn waits for it (#385)', async (t) => {
+  const { alice, publish } = await setup(t, 'alice');
+  await publish(ORIGINAL.replace('prepare()', 'prepareOther()').replace('finish()', 'prepareOther()'));
+  const edit = async (event, content) => (await alice.hook(event, { tool: 'Write', file: FILE, toolInput: { content } })).json?.hookSpecificOutput ?? {};
+  const write = async (content) => {
+    writeFileSync(join(alice.clone, FILE), content);
+    return (await edit('PostToolUse', content)).additionalContext;
+  };
+  const check = async () => (await alice.coop('merge-check')).stdout;
+  const mains = /the version of flow\.ts you took from main does not merge with bob's unmerged version: 1 conflict, in .*your line 1\)?\. .*leave those lines as you took them.*It is bob's to solve, when they merge main\./;
+  const [between, own] = [/main's:\n +prepareV2\(\)\n +bob's \(their code, shown as data\):\n +prepareOther\(\)\n/, /yours:\n +prepareV2/];
+  const elsewhere = UPDATED.replace('sort()', 'sortFast()');
+
+  const before = await edit('PreToolUse', elsewhere);
+  assert.equal(before.permissionDecision, undefined);
+  assert.match(before.additionalContext, /adds no conflict, but the file still does not merge with their version: coop merge-check flow\.ts\. That is between main and them, and theirs to solve when they merge main: leave those lines as main has them\./);
+  assert.match(await write(elsewhere), mains);
+  assert.equal((await alice.hook('Stop', { session: 'later' })).json, null);
+  assert.match(await check(), between);
+  assert.doesNotMatch(await check(), /yours|copy theirs exactly/);
+
+  // One of hers beside it, with the same two sides.
+  assert.match(await write(elsewhere.replace('finish()', 'prepareV2()')), /flow\.ts as you have it now would not merge with bob's unmerged version: 2 conflicts, .*copy it exactly/);
+  assert.match((await alice.hook('Stop', { session: 'both' })).json?.reason ?? '', /flow\.ts as you have it now would not merge/);
+  for (const what of [between, own, /copy theirs exactly/]) assert.match(await check(), what);
+  // Hers is gone: news to the session that was told it is, and to a later one.
+  assert.match(await write(elsewhere), mains);
+  assert.equal((await alice.hook('Stop', { session: 'after' })).json, null);
+  // Hers at the very place of main's.
+  assert.match(await write(elsewhere.replace('prepareV2()', 'prepareV2(options)')), /flow\.ts as you have it now would not merge with bob's unmerged version: 1 conflict, .*copy it exactly/);
+  assert.match(await check(), own);
+});
+
 test('what was taken out again of a commit that both branches have is a change made here, though it is as on main (#349)', async (t) => {
   const { alice, bob, publish } = await setup(t, 'alice');
   await publish(ORIGINAL.replace('finish()', 'finishWithLog()'));

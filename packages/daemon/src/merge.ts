@@ -14,6 +14,8 @@ export interface TrialConflict {
   lines: [number, number] | null;
   ours: string[];
   theirs: string[];
+  /** Set when it is there without the change made here: between main, as this branch has it, and their version (#385). */
+  main?: true;
 }
 
 export interface Trial {

@@ -246,6 +246,8 @@ export interface EditForecast {
   before: number;
   /** The same, once the edit is applied. */
   after: number;
+  /** All of those are between main and their version (#385). */
+  main?: boolean;
   /** Their side of the conflicts the edit would add: their code, to be shown as data. */
   theirs: string[];
   /**
@@ -518,7 +520,8 @@ export function gateEdit(
   // "Merges" is a measured zero. An edit that adds no conflict to a file that already has some is let through, not called clean.
   // Nor is it said of a teammate whose version was not tried.
   const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ' A trial merge says this edit, as written, merges with their version.' : '';
-  const left = tried.some((f) => f.after > 0 && !f.unsure) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
+  const still = tried.filter((f) => f.after > 0 && !f.unsure);
+  const left = still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.main) ? '. That is between main and them, and theirs to solve when they merge main: leave those lines as main has them.' : ''}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy may not include their work; keep this edit narrow to ease the merge.' : '';
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
@@ -1163,9 +1166,9 @@ export function noteTrial(
    * `adopt`: whether this checkout can build on their work (`first`: say how; `again`: it was said).
    * `after`: their branch is built on this one, so a file deleted on either side is theirs to settle.
    * `manifests`, for a lock file: what they changed of the files it is written from.
-   * `between`: whose version this file is built on, when the conflict is between that one and theirs.
+   * `between`: whose version this file is built on, when the conflict is between that one and theirs; with `main`, main's.
    */
-  { movedTo = null, adopt = 'no', after = false, manifests = [], between }: { between?: string; movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; after?: boolean; manifests?: string[] } = {},
+  { movedTo = null, adopt = 'no', after = false, manifests = [], between, main = false }: { between?: string; main?: boolean; movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; after?: boolean; manifests?: string[] } = {},
 ): string | undefined {
   const count = trialCount(report);
   const { path, user } = report;
@@ -1190,7 +1193,7 @@ export function noteTrial(
     if (adopt === 'again') return `${said} Same way out: ${adoptAll(fromName(report))}.`;
     return `${said} ${adopt === 'first' ? `${buildOnRestructure(fromName(report))} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
-  if (isLockFile(path)) return noteLock(path, user, fromName(report), manifests, adopt !== 'no');
+  if (isLockFile(path) && !main) return noteLock(path, user, fromName(report), manifests, adopt !== 'no');
   const where = report.conflicts.slice(0, 4).map((conflict) => {
     const lines = conflict.lines ? linesOf(conflict.lines) : '';
     const names = conflict.symbols.length ? nameList(conflict.symbols.slice(0, 3)) : '';
@@ -1200,7 +1203,7 @@ export function noteTrial(
   if (between !== undefined) {
     return (
       `coop: the version of ${path} you took from ${between} does not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
-      `That is between those two versions, not your change: leave those lines as you took them, since copying ${user}'s would undo that work, and say in your final answer that the two conflict there. ` +
+      `That is between those two versions, not your change: leave those lines as you took them, since copying ${user}'s would undo that work${main ? `. It is ${user}'s to solve, when they merge main. ` : ', and say in your final answer that the two conflict there. '}` +
       `Both sides of each conflict: coop merge-check ${shellPath(path)}`
     );
   }

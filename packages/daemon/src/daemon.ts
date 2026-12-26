@@ -605,6 +605,8 @@ interface Notice {
   again?: { topic: string; state: string; text: string };
   /** Of a trial: the branch here, the teammate and the file, and a digest of what does not merge, '' when that ended. Back on that branch, a session is not told the same again (#343). */
   tried?: { of: string; state: string };
+  /** Of a conflict that is only between main and their version: told, and for as long as it holds, but no turn waits for it (#385). */
+  main?: boolean;
 }
 
 /**
@@ -1313,7 +1315,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- relay ---------------------------------------------------------------------------------
 
-  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved' | 'again' | 'tried'> = {}) => {
+  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved' | 'again' | 'tried' | 'main'> = {}) => {
     if (noticeIds.has(id)) return;
     noticeIds.add(id);
     notices.push({ id, text, at: Date.now(), hold, ...more });
@@ -2157,7 +2159,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const stale = [told, holdAdded(s, above.added, told)].filter(Boolean).join('\n');
         // Of a branch built on this one, nothing: its agent is held for it.
         const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join('\n');
-        const news = inbox.length > 0 || notices.some((n) => n.hold && !isTrialOf(n, mains) && isCurrent(n) && isNews(s, n));
+        const news = inbox.length > 0 || notices.some((n) => n.hold && !n.main && !isTrialOf(n, mains) && isCurrent(n) && isNews(s, n));
         // Anything lesser waits for the next tool call or the next prompt, as it always did.
         if (!news && !warning && !stale) return null;
         s.holds += 1;
@@ -2838,6 +2840,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path), deadline?: Promise<void>): Promise<Trial> => {
     const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
     const trial = await trialMerge(mine, sides.base, sides.theirs, driver);
+    // With something of main that theirs has not, some may be there without the change made here (#385). Not told apart in a file that either took, or on top of a commit that both have: what was taken out here again looks like main's there.
+    if (trial.conflicts.length && !takenAt(path).length && sharedSnapshot(path, peer) === undefined && !sharedCommit(peer)) {
+      const { ours, text } = await start();
+      const common = text === sides.base ? null : await commonBase(repo.root, ours ?? '', theirs.base);
+      // One for one: a change made here can have the same two sides as one on main.
+      for (const given of common && common !== ours ? (await trialMerge(text, sides.base, sides.theirs, driver)).conflicts : []) {
+        const one = trial.conflicts.find((conflict) => !conflict.main && bothSides(conflict) === bothSides(given));
+        if (one) one.main = true;
+      }
+    }
     // One that both have and the base has not may be the same file moved by both. Of one taken by either, `coop restack` looks for its name.
     if (!(trial.whole || (sides.base === null && trial.conflicts.length)) || sharedSnapshot(path, peer) !== undefined) return trial;
     const wait = deadline ?? sleep(CODE_TIMEOUT_MS);
@@ -2865,6 +2877,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const conflictCount = (trial: Trial): number => (trial.whole ? 1 : trial.conflicts.length);
+  const bothSides = ({ ours, theirs }: TrialConflict): string => JSON.stringify([ours, theirs]);
+  /** Whether it conflicts only where main and their version do. */
+  const onlyMains = ({ conflicts }: Trial): boolean => conflicts.length > 0 && conflicts.every(({ main }) => main);
 
   /** Each conflict with the declarations of this checkout's file it falls in. */
   const located = (path: string, conflicts: TrialConflict[]): MergeCheckFile['conflicts'] => {
@@ -2934,11 +2949,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Built on another teammate's version, which has the very same conflicts with this one without what was changed here. Their number is not enough: git joins changes on neighbouring lines into one.
       const item = takenAt(path).find((entry) => entry.from !== peer.clientId || hasLeft(peer, path));
       const below = item && count > 0 && !report.whole && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
-      const sides = ({ ours, theirs }: TrialConflict): string => JSON.stringify([ours, theirs]);
-      const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(sides));
-      const between = without.size > 0 && trial.conflicts.every((one) => without.has(sides(one))) ? item?.user : undefined;
-      // Told that it was not theirs, and now it is: news, though no conflict was added.
-      let before = same ? (told.between && !between && count > 0 ? 0 : told.count) : undefined;
+      const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(bothSides));
+      const main = onlyMains(trial);
+      const between = main ? 'main' : without.size > 0 && trial.conflicts.every((one) => without.has(bothSides(one))) ? item?.user : undefined;
+      // Told that it was not theirs and now it is, or that it was and now it is main's: news, though no conflict was added.
+      let before = same ? ((told.between ? !between : main) && count > 0 ? 0 : told.count) : undefined;
       const warned = forewarned.get(key);
       // While the file is as it was at the stop, the edit is still to come.
       if (warned && warned.from !== text) {
@@ -2951,7 +2966,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // So is the way out of two rewrites of the same lines, for the side whose lines are already written.
       const onTop = report.whole !== 'deleted-there' && count > 0 && canAdoptFrom(peer, path);
       const after = report.whole !== undefined && pathTo(peer.clientId, clientId) !== null;
-      const how = { between, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) };
+      const how = { between, main, movedTo: report.whole === 'deleted-there' ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === 'edit' && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) };
       const note = noteTrial(report, before, { ...how, adopt: restructure || onTop ? 'first' : 'no' });
       const short = restructure || onTop ? noteTrial(report, before, { ...how, adopt: 'again' }) : note;
       if (count === 0) toldTrial.delete(key);
@@ -2963,7 +2978,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const prefix = `trial|${key}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
         // That a file stopped merging is worth holding an agent that is about to finish; that it merges again, or that a teammate has to follow, is not.
-        addNotice(`${prefix}${++trialSeq}`, note, count > 0 && !(after && report.whole === 'deleted-there'), { ...(short && short !== note ? { again: { topic: `way|${restructure}|${peer.clientId}`, state: '', text: short } } : {}), tried: { of: `${on}|${key}`, state: count > 0 ? digest(JSON.stringify([text, theirs.status, theirs.text, between])) : '' } });
+        addNotice(`${prefix}${++trialSeq}`, note, count > 0 && !(after && report.whole === 'deleted-there'), { ...(short && short !== note ? { again: { topic: `way|${restructure}|${peer.clientId}`, state: '', text: short } } : {}), tried: { of: `${on}|${key}`, state: count > 0 ? digest(JSON.stringify([text, theirs.status, theirs.text, between])) : '' }, main });
       }
     };
     // All at once, and each is noted as it comes: a checkout that is slow to answer holds back nobody else's.
@@ -3279,13 +3294,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             if (trial?.merged !== undefined && 'text' in here) sides = [here.text ?? '', reply.text];
             if (trial && conflictCount(trial) > 0 && (apart || hasLeft(peer, light.path))) return;
             if (trial && conflictCount(trial) > 0) {
-              // On top of a commit that both branches have, what was taken out here again looks like main's: all of them count.
-              const before = item ? asFile(stack.snapshot(item.baseHash) ?? GONE) : sharedCommit(peer) ? null : (await start()).text;
+              const before = item ? asFile(stack.snapshot(item.baseHash) ?? GONE) : null;
               const without = trial.whole || before === null ? undefined : await Promise.race([tryMerge(light.path, before, reply, peer, start, deadline), deadline]);
-              const both = ({ ours, theirs }: TrialConflict): string => JSON.stringify([ours, theirs]);
-              const left = trial.conflicts.map(both);
+              const left = trial.conflicts.filter(({ main }) => !main).map(bothSides);
               // One for one: a change made here can have the same two sides as one on main.
-              for (const one of without?.conflicts ?? []) if (left.includes(both(one))) left.splice(left.indexOf(both(one)), 1);
+              for (const one of without?.conflicts ?? []) if (left.includes(bothSides(one))) left.splice(left.indexOf(bothSides(one)), 1);
               found.unfit.push({ peer, path: light.path, count: left.length, ...(trial.whole ? { whole: trial.whole, unsure: trial.at === null, count: 1 } : {}) });
             }
           }
@@ -3460,6 +3473,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           to: digest(next ?? '\0'),
           before: conflictCount(before),
           after: conflictCount(after),
+          main: onlyMains(after),
           ...(rewrite ? { rewrite } : {}),
           theirs: added.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
           ...twiceIn(path, after, next, theirs),
