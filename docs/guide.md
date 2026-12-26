@@ -1086,9 +1086,9 @@ coop who [--json]                  who is working where, and the order to merge 
 coop plan [user] [--full]          what the others intend to do
 coop graph <file|file#Symbol|Symbol>   a declaration: what it uses, what uses it, who is on it or next to it
 coop decisions [file|file#Symbol|Symbol]   choices already made about that code
-coop show <file|file#Symbol> [--from user] [--diff]   a teammate's unmerged version, if they share it
+coop show <file|file#Symbol> [--from user] [--diff] [--all]   a teammate's unmerged version, if they share it; --all: a long one whole
 coop merge-check [file] [--from user]  a trial merge of your changed files with theirs: each conflict, both sides
-coop adopt <file>... --from <user> build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust)
+coop adopt <file>... --from <user> [--no-deps] build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust; --no-deps: without those)
 coop adopt --all --from <user>     build on their unmerged version of the files they changed
     --from <user>:<branch>         the same commands, when that person has several checkouts
 coop adopt --drop <file>... | --drop --all   stop treating a file as theirs
@@ -1099,9 +1099,10 @@ coop decide <file|file#Symbol|Symbol> <text>   record one, for whoever works on 
 coop decisions forget <id>         withdraw one that no longer holds
 coop msg send <user|"@all"> <text> [--about <file>]
 coop msg inbox
-coop view                          a live page for people: the picture of all of the above
+coop view [--open|--no-open]       a live page for people: the picture of all of the above
 coop status
 coop stop                          stop this checkout's background daemon
+coop version
 ```
 
 An option the command does not have, or one without its value, is an error, and nothing is done. `--help` after any command prints the list and does nothing else. In `coop decide` and `coop msg send`, what comes after the name is the text, words with a dash included, apart from `--about <file>`.
@@ -1277,6 +1278,8 @@ Source code (`.ts`, `.py`, `.go`, `.html`, `.css`, `.tf` and so on) is held back
 - `coop show src/Toolbar.tsx --from alice` prints her file;
 - `coop show src/Toolbar.tsx#Toolbar` prints one declaration;
 - `--diff` prints what she changed.
+
+Of a file she deleted or moved, it names the file of the same name on her branch, when there is exactly one, with the command that shows it. That is a hint, by the name alone. Otherwise it says to look in `coop who`, which lists the files she changed.
 
 The text is printed as her code, as data. The notes that tell an agent someone is on a file carry the command, except for a file [whose name says it holds secrets](#files-whose-name-says-they-hold-secrets).
 
