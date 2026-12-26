@@ -1360,6 +1360,8 @@ If a file of his conflicts with what is already on `main`, only he can solve tha
 
 To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come. What you name is taken even if a file it needs is left out for a conflict with `main`: the answer then names the two. If the conflict is in the file you named, nothing is written.
 
+His branch can start from a newer `main` than yours. What you take can then use a function that is new there, or lack one that your older files still use. Where [the comparison](#what-this-comparison-does-not-see) sees it, the command says that your build can fail, and names such a file. `coop restack` brings what is missing, at the latest once his branch is on `main`. Do not merge `main` to get it sooner: with his work in your branch, git can put lines in twice without a conflict.
+
 A file you took can import one that your branch deleted or moved. In TypeScript, JavaScript and Python the command names each such import. Your agent is told to correct it, because his branch is merged first. An import that leads nowhere on his side too is not named: that one is his to correct.
 
 #### When your agent is told to build on a teammate
@@ -1515,7 +1517,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **In any language**
 
 - A type or a result that changed under the same name. The compiler tells you that.
-- What is on `main` already. co-op compares with work that is not merged yet, so on a branch that stays open for days, merge `main` often and build.
+- What is on `main` already. co-op compares with work that is not merged yet, so on a branch that stays open for days, merge `main` often and build. Only `coop adopt` looks at `main` too, when [the teammate's branch starts from a newer one](#building-on-a-teammates-unmerged-work).
 - A teammate's file that does not parse at that moment, or that re-exports with `export *`.
 - A declaring file that both sides changed, unless he moved or deleted it. The [trial merge](#unmerged-code-on-request) speaks only when the two changes collide. If they merge, your agent may hear nothing of a name that is gone.
 - A declaring file that a teammate changed on a newer `main` than your clone has: the version their change starts from is not here. `git fetch` brings it.
@@ -1540,7 +1542,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **TypeScript**
 
 - A function whose parameters are given by the type of its constant or by overloads.
-- A call that gives one argument more than the function here takes, because he added that parameter in a file that `coop adopt --all` left out.
+- A call that gives one argument more than the function here takes, because that parameter was added in a file that `coop adopt --all` left out, or on a newer `main` than yours.
 - An object with a spread or a computed key, or one that is only passed to a function or cast with `as`.
 - A type that extends another, or is not a plain list of fields. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type.
 
@@ -1558,7 +1560,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name that another file still declares (one per platform, by build tags).
 - The members of a type that embeds another or is made from one.
 - A new parameter of a variadic function (one that takes any number of arguments), when the call already gives enough of them.
-- A call that gives one argument more than the function here takes, because he added that parameter in a file that `coop adopt --all` left out.
+- A call that gives one argument more than the function here takes, because that parameter was added in a file that `coop adopt --all` left out, or on a newer `main` than yours.
 - A file that no build has (`//go:build ignore`, `testdata`).
 - A new name for the package itself. The compiler tells you that too.
 

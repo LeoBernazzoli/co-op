@@ -772,6 +772,12 @@ async function adopt(args: string[]): Promise<void> {
       `Correct ${r.lost.length === 1 ? 'that import' : 'those imports'} here before you finish: ${r.user}'s branch is merged first and cannot follow yours.`,
     );
   }
+  if (r.newer.length) {
+    lines.push(
+      `${r.user}'s branch starts from a newer main than yours, and what you took does not build here: it goes with changes of that main, such as those in ${nameList(r.newer.map(safeName))}. ` +
+        `They come with coop restack, at the latest once ${r.user}'s branch is on main. Do not write them yourself or merge main to get them, which can put lines in twice without a conflict: finish your task, and say in your final answer that the build here can fail until then.`,
+    );
+  }
   const orphans = r.files.filter((file) => file.state === 'orphan').map((file) => safeName(file.path));
   if (orphans.length) {
     lines.push(
