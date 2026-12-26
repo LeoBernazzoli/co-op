@@ -136,6 +136,8 @@ test('after her last turn he uses her function and component the old way: restac
 
   put(bob.clone, 'src/components/Row.sample.tsx', "import { Row } from './Row';\nexport const sample = <Row title=\"a\" />;\n");
   put(bob.clone, 'src/lib/more.ts', "import { create } from './documents';\nexport const more = create('b');\n");
+  // Passed on, it is as broken (#363).
+  put(bob.clone, 'src/lib/index.ts', "export { create } from './documents';\n");
   // This one fits: a name she kept.
   put(bob.clone, 'src/lib/fits.ts', "import { remove } from './documents';\nexport const gone = remove('b');\n");
   put(bob.clone, 'src/lib/text.ts', 'export const tidy = (text: string) => text.trim();\n');
@@ -143,6 +145,7 @@ test('after her last turn he uses her function and component the old way: restac
   assert.match(said.restack, /The merge is made, but these do not fit together/);
   assert.match(said.restack, /  src\/components\/Row\.sample\.tsx from origin\/main uses `Row` without `onDelete`, which your src\/components\/Row\.tsx now requires\n/);
   assert.match(said.restack, /  src\/lib\/more\.ts from origin\/main uses `create`, which your src\/lib\/documents\.ts no longer has\n/);
+  assert.match(said.restack, /  src\/lib\/index\.ts from origin\/main uses `create`, which your src\/lib\/documents\.ts no longer has\n/);
   assert.match(said.restack, /  your src\/lib\/shout\.ts uses `clean`, which src\/lib\/text\.ts on origin\/main no longer has\n/);
   assert.doesNotMatch(said.restack, /fits\.ts|List\.tsx|Page\.tsx/);
 });

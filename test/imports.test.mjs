@@ -40,6 +40,7 @@ test('a proposed new page uses removed exports and fields before it exists on di
   const { alice, bob, rename, propose } = await setup(t);
   await rename();
   assert.equal(await propose(read), undefined, 'an unchanged field still works');
+  assert.equal(await propose("export { kindLabel } from './format';\n", 'index.ts'), undefined, 'a name that is only passed on is for adopt and restack');
   const message = (await propose(page))?.additionalContext ?? '';
   assert.match(message, /Page.tsx/);
   assert.match(message, /kindLabel/);
@@ -48,8 +49,6 @@ test('a proposed new page uses removed exports and fields before it exists on di
   assert.match(message, /will not build/);
   assert.match(message, /coop show (format|types).ts --from bob --diff/);
   assert.match(message, /`coop adopt --all --from bob`/);
-  const index = { session: 'index', tool: 'Write', file: 'index.ts', toolInput: { content: "export { kindLabel as label } from './format';\n" } };
-  assert.match((await alice.hook('PreToolUse', index)).json?.hookSpecificOutput.additionalContext ?? '', /index\.ts uses `kindLabel`, which bob's unmerged format\.ts no longer has/);
   assert.match(message, /builds alone/);
   assert.equal(await propose(page), undefined, 'no repeat on retry');
   const more = (await propose(read.replace('d.title', 'd.sizeBytes'), 'Sizes.ts'))?.additionalContext ?? '';

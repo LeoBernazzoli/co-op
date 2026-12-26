@@ -2,7 +2,7 @@
 // taken to real merges into main. What must never happen is a clean merge that loses someone's lines.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { waitFor } from './helpers.mjs';
+import { git, waitFor } from './helpers.mjs';
 import { BOB, FILES, FLOW, LIST, NOTE, setup } from './three.mjs';
 
 for (const order of [['bob', 'carol'], ['carol', 'bob']]) {
@@ -69,11 +69,16 @@ test('what a teammate took from a third and left as it was is in their branch: t
   assert.match(await told('a new use', PAY, `${elsewhere}\nexport const twice = total\n`), gone);
   assert.match(await told('her own file', 'src/new.ts', "import { total } from './money'\n\nexport const twice = total\n"), gone);
 
-  // His version of now cannot be had: nothing is known of the merge.
-  await w.write(bob, PAY, `${w.read(bob, PAY)}\nexport const more = 1\n`);
+  // What alice took is not to be had from him any more, since he undid it, or is offline: the new use is as broken as before.
+  const bobs = async () => (await carol.who()).peers.find((peer) => peer.user === 'bob');
+  await git(bob.clone, 'checkout', '-q', '.');
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'git checkout .' } });
+  await waitFor(async () => !(await bobs())?.lights.some((light) => light.kind === 'edit'), { what: 'bob to have no change' });
+  assert.match(await told('undone', PAY, `${elsewhere}\nexport const twice = total\n`), gone);
+  await w.write(bob, PAY, files[PAY].replaceAll('total', 'sum'));
   await bob.stop();
-  await waitFor(async () => (await carol.who()).peers.find((peer) => peer.user === 'bob')?.online === false, { what: 'bob to be offline' });
-  assert.doesNotMatch(await told('offline', PAY, elsewhere), /will not build/);
+  await waitFor(async () => (await bobs())?.online === false, { what: 'bob to be offline' });
+  assert.match(await told('offline', PAY, `${elsewhere}\nexport const twice = total\n`), gone);
 
   // A file of her own that alice took is as she has it herself.
   await w.write(carol, 'src/late.ts', "import { total } from './money'\n\nexport const late = total\n");

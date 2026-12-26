@@ -1467,7 +1467,7 @@ co-op reads the file as it would be after the edit, and the files this checkout 
 
 **TypeScript, JavaScript and Python**
 
-- Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`. Also those that a file passes on: `export { kindLabel } from './format'`.
+- Names imported from a file the teammate changed: `import { kindLabel } from './format'`, `from .format import kind_label`.
 - A file they import that he deleted or moved, when nothing else is at that path after the merge.
 - An import of theirs that leads nowhere from where he moved the file it is in: your agent adds `import { size } from './format'` to `src/Row.tsx`, which on his branch is `src/list/Row.tsx`.
 
@@ -1538,6 +1538,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **TypeScript**
 
 - A function whose parameters are given by the type of its constant or by overloads.
+- A call that gives one argument more than the function here takes, because he added that parameter in a file that `coop adopt --all` left out.
 - An object with a spread or a computed key, or one that is only passed to a function or cast with `as`.
 - A type that extends another, or is not a plain list of fields. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type.
 
@@ -1555,6 +1556,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name that another file still declares (one per platform, by build tags).
 - The members of a type that embeds another or is made from one.
 - A new parameter of a variadic function (one that takes any number of arguments), when the call already gives enough of them.
+- A call that gives one argument more than the function here takes, because he added that parameter in a file that `coop adopt --all` left out.
 - A file that no build has (`//go:build ignore`, `testdata`).
 - A new name for the package itself. The compiler tells you that too.
 
