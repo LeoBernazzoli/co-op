@@ -1263,7 +1263,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+a17f4e7f05" : "dev";
+var BUILD = true ? "1.5.0+89daa15aa8" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7264,7 +7264,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return entry.code === 0 && !entry.stdout ? null : void 0;
   };
   const adopt2 = async (wanted, from, deps, all = false) => {
-    const blank = { ok: false, user: from, branch: "", files: [], skipped: [], lacking: [], lost: [], newer: null, conflicts: [], related: [], below: [] };
+    const blank = { ok: false, user: from, branch: "", files: [], skipped: [], lacking: [], lost: [], newer: [], conflicts: [], related: [], below: [] };
     const fail = (error, more2 = {}) => ({ ...blank, ...more2, ok: false, error });
     if (!config?.adopt) return fail(`building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or "adopt" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)`);
     if (!relay?.connected) return fail("not connected to the relay");
@@ -7506,7 +7506,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(", ")} does not merge cleanly with ${peer.user}'s`, { ...who3, conflicts, skipped });
       }
       const fits = new Map(writes.map(({ path, original, text: text2, remove }) => [path, { here: original, there: remove ? null : text2 ?? original }]));
-      const newer = common === fork && peerFork !== fork ? await newerMain(fork, peerFork, fits, peer, theirs).catch(() => null) : null;
+      const newer = common === fork && peerFork !== fork ? await newerMain(fork, peerFork, fits, theirs).catch(() => []) : [];
       const mark = await headMark(repo.root);
       if (await branchNow(repo.root) !== branch) return fail(`${branch} is not checked out any more: nothing was taken`, who3);
       for (const { path, original } of writes) {
@@ -7625,9 +7625,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return lost;
   };
-  const newerMain = async (fork, main2, sides, peer, theirs) => {
-    const [graph2, ref] = [code, await mainRef(repo.root)];
-    if (!graph2 || !ref || await commonBase(repo.root, main2, ref) !== main2) return null;
+  const newerMain = async (fork, main2, sides, theirs) => {
+    const graph2 = code;
+    if (!graph2) return [];
     const changed = (await gitResult(repo.root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", fork, main2])).stdout.split("\0");
     const taken2 = new Set(sides.keys());
     const uses = new Set([...sides].flatMap(([path, { there }]) => there === null ? [] : [...graph2.imports(path, there, changed, true).keys()]));
@@ -7638,9 +7638,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       sides.set(path, { here: "text" in here ? here.text : null, there: await fileAt(repo.root, main2, path), waits: path });
     }
     await keepTogether(sides);
-    const files = [...new Set([...taken2].flatMap((path) => sides.get(path)?.waits ?? []))];
-    const from = /* @__PURE__ */ new Set([...theirs, ...[...buildsOn(peer).flatMap((on) => on.files), ...stack.adopted(own.branch)].map(({ path }) => path)]);
-    return files.length ? { main: main2, files, shared: theirs.size >= LIMITS.maxLights || changed.some((path) => from.has(path)) } : null;
+    return [...new Set([...taken2].flatMap((path) => sides.get(path)?.waits ?? []))];
   };
   const dropAdopted = async (paths, all) => {
     await rescan();
@@ -9319,9 +9317,9 @@ async function adopt(args) {
       `Correct ${r.lost.length === 1 ? "that import" : "those imports"} here before you finish: ${r.user}'s branch is merged first and cannot follow yours.`
     );
   }
-  if (r.newer) {
+  if (r.newer.length) {
     lines.push(
-      `${r.user}'s branch starts from a newer main than yours, and what you took does not build here: it goes with changes of that main, such as those in ${nameList(r.newer.files.map(safeName))}. ` + (r.newer.shared ? `They come with coop restack, at the latest once ${r.user}'s branch is on main. Do not write them yourself or merge main for them, which can put lines in twice without a conflict: finish your task, and say in your final answer that the build here can fail until then.` : `Commit, then git merge ${r.newer.main.slice(0, 12)} (that main).`)
+      `${r.user}'s branch starts from a newer main than yours, and what you took does not build here: it goes with changes of that main, such as those in ${nameList(r.newer.map(safeName))}. They come with coop restack, at the latest once ${r.user}'s branch is on main. Do not write them yourself or merge main to get them, which can put lines in twice without a conflict: finish your task, and say in your final answer that the build here can fail until then.`
     );
   }
   const orphans = r.files.filter((file) => file.state === "orphan").map((file) => safeName(file.path));

@@ -246,90 +246,55 @@ test('adopt --all: a file that waits for one left out and conflicts with what wa
   assert.equal(readFileSync(join(alice.clone, 'pay.test.ts'), 'utf8'), `${TEST}pay + 2\n`);
 });
 
-test('adopt says when what is taken needs the newer main it was made on: to merge it, or to wait where that main changed a file of theirs too (#366)', async (t) => {
+test('adopt says when what is taken does not build without the newer main it was made on, which restack brings (#366)', async (t) => {
   const MONEY = 'export const portion = 1\n', PAY = "import { portion } from './money'\n\nexport const pay = portion\n", SHOP = PAY.replace('pay', 'shop');
   const { alice, bob, seed } = await setup(t, 'bob', { 'money.ts': MONEY, 'pay.ts': PAY, 'shop.ts': SHOP });
   const renamed = (text) => text.replaceAll('portion', 'shareOf');
-  for (const [path, text] of Object.entries({ 'money.ts': MONEY, 'pay.ts': `${PAY}\nexport const fresh = 1\n`, 'shop.ts': SHOP })) writeFileSync(join(seed, path), renamed(text));
+  for (const [path, text] of Object.entries({ 'money.ts': MONEY, 'pay.ts': PAY, 'shop.ts': `${SHOP}export const fresh = 1\n` })) writeFileSync(join(seed, path), renamed(text));
   writeFileSync(join(seed, 'tax.ts'), 'export const tax = 1\n');
   await git(seed, 'add', '-A');
   await git(seed, 'commit', '-qm', 'rename and add on main');
   await git(seed, 'push', '-q', 'origin', 'main');
   await git(bob.clone, 'pull', '-q', '--ff-only', 'origin', 'main');
   await git(alice.clone, 'fetch', '-q', 'origin');
-  const main = (await git(seed, 'rev-parse', '--short=12', 'HEAD')).trim();
-  const edit = async (files, count) => {
-    for (const [path, text] of Object.entries(files)) writeFileSync(join(bob.clone, path), text);
-    await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'edit' } });
-    await waitFor(async () => (await alice.who()).peers[0]?.lights.length === count, { what: 'their files' });
+  const theirs = {
+    'plain.ts': 'export const plain = 1\n',
+    'bill.ts': "import { tax } from './tax'\n\ntax\n",
+    'fee.ts': "import { fresh } from './shop'\n\nfresh\n",
+    'pay.ts': renamed(PAY).replace('= shareOf', '= shareOf + 1'),
+    'money.ts': `${renamed(MONEY)}export const more = 1\n`,
   };
-  await edit({ 'plain.ts': "import { extra } from './other'\n\nextra\n", 'other.ts': 'export const extra = 1\n', 'bill.ts': "import { tax } from './tax'\n\ntax\n" }, 3);
-  const take = async (...args) => {
-    const { code, stdout, stderr } = await alice.coop('adopt', ...args, '--from', 'bob');
+  for (const [path, text] of Object.entries(theirs)) writeFileSync(join(bob.clone, path), text);
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'edit' } });
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 5, { what: 'their files' });
+  const take = async (path) => {
+    const { code, stdout, stderr } = await alice.coop('adopt', path, '--from', 'bob');
     assert.equal(code, 0, stderr);
     return stdout.split('\n').find((line) => line.includes('newer main')) ?? '';
   };
-  const needs = (file) => `bob's branch starts from a newer main than yours, and what you took does not build here: it goes with changes of that main, such as those in \`${file}\`. `;
-  const wait = "They come with coop restack, at the latest once bob's branch is on main. Do not write them yourself or merge main for them, which can put lines in twice without a conflict: finish your task, and say in your final answer that the build here can fail until then.";
+  const needs = (file) => `bob's branch starts from a newer main than yours, and what you took does not build here: it goes with changes of that main, such as those in \`${file}\`. They come with coop restack, at the latest once bob's branch is on main. Do not write them yourself or merge main to get them, which can put lines in twice without a conflict: finish your task, and say in your final answer that the build here can fail until then.`;
 
   // Nothing of what is new there is used: nothing is said.
   assert.equal(await take('plain.ts'), '');
-  // A file that is not here yet, and that main changed nothing that he changed too: what it says is enough.
-  assert.equal(await take('bill.ts'), `${needs('tax.ts')}Commit, then git merge ${main} (that main).`);
-  await git(alice.clone, 'add', '-A');
-  await git(alice.clone, 'commit', '-qm', 'alice');
-  await git(alice.clone, 'merge', '-q', '--no-edit', main);
-  // In pay.ts he took out what main had added: merged with that main from now on, it would be back without a conflict.
-  await edit({ 'pay.ts': renamed(PAY) }, 4);
-  assert.equal(await take('--all'), '');
-  await git(alice.clone, 'commit', '-qam', 'alice');
+  // It uses a file that is not here yet, or a name that is not in the one here.
+  assert.equal(await take('bill.ts'), needs('tax.ts'));
+  assert.equal(await take('fee.ts'), needs('shop.ts'));
+  // The other way round, with money.ts, which comes with it: a file here uses the name that it lost.
+  assert.equal(await take('pay.ts'), needs('shop.ts'));
 
-  // Main changed a file that he changed too: not taken yet, taken, or taken before and not his change any more.
-  await git(alice.clone, 'checkout', '-q', '-b', 'older', 'main');
-  assert.equal(await take('bill.ts'), needs('tax.ts') + wait);
-  assert.equal(await take('pay.ts'), needs('money.ts') + wait);
-  await edit({ 'pay.ts': await git(seed, 'show', 'HEAD:pay.ts') }, 3);
-  assert.equal(await take('bill.ts'), needs('tax.ts') + wait);
-  await edit({ 'pay.ts': renamed(PAY) }, 4);
-  // The other way round: the file taken lost the name that one here uses.
-  await edit({ 'money.ts': `${renamed(MONEY)}export const more = 1\n` }, 5);
-  assert.equal(await take('money.ts'), needs('shop.ts') + wait);
-  await git(alice.clone, 'add', '-A');
-  await git(alice.clone, 'commit', '-qm', 'older');
-
-  await git(bob.clone, 'add', '-A');
-  await git(bob.clone, 'commit', '-qm', 'bob');
+  for (const [dev, name] of [[alice, 'alice'], [bob, 'bob']]) {
+    await git(dev.clone, 'add', '-A');
+    await git(dev.clone, 'commit', '-qm', name);
+  }
   await git(bob.clone, 'push', '-q', 'origin', 'HEAD:feat/bob');
   await git(seed, 'fetch', '-q', 'origin');
   await git(seed, 'merge', '-q', '--squash', 'origin/feat/bob');
   await git(seed, 'commit', '-qm', 'bob');
   await git(seed, 'push', '-q', 'origin', 'main');
   await git(alice.clone, 'fetch', '-q', 'origin');
-  for (const branch of ['older', 'feat/alice']) {
-    await git(alice.clone, 'checkout', '-q', branch);
-    const result = await alice.coop('restack', '--json');
-    assert.equal(JSON.parse(result.stdout).status, 'done', result.stdout);
-    assert.equal(await git(alice.clone, 'diff', 'origin/main', 'HEAD'), '');
-  }
-});
-
-test('adopt names no merge either where that main changed a file which the teammate has from a third (#366)', async (t) => {
-  const w = await three(t);
-  const { alice, bob, carol, seed } = w;
-  writeFileSync(join(seed, NOTE), 'export const fresh = 1\nexport const note = 1\n');
-  writeFileSync(join(seed, 'src/tax.ts'), 'export const tax = 1\n');
-  await git(seed, 'add', '-A');
-  await git(seed, 'commit', '-qm', 'main');
-  await git(seed, 'push', '-q', 'origin', 'HEAD:main');
-  for (const dev of [bob, carol]) await git(dev.clone, 'pull', '-q', '--ff-only', 'origin', 'main');
-  await git(alice.clone, 'fetch', '-q', 'origin');
-  await w.write(carol, NOTE, 'export const note = 1\nexport const fresh = 1\n');
-  await w.adopt(bob, NOTE, '--from', 'carol');
-  await w.write(bob, NEW, "import { tax } from './tax'\n\ntax\n");
-  // The same answer names the command that takes carol's too: with it here, that merge would put `fresh` in twice.
-  const answer = await w.adopt(alice, NEW, '--from', 'bob');
-  assert.match(answer, /such as those in `src\/tax\.ts`\. They come with coop restack/);
-  assert.match(answer, /coop adopt --all --from carol/);
+  const result = await alice.coop('restack', '--json');
+  assert.equal(JSON.parse(result.stdout).status, 'done', result.stdout);
+  assert.equal(await git(alice.clone, 'diff', 'origin/main', 'HEAD'), '');
 });
 
 test('the end of a turn waits for a conflict with what was changed here, not for one between main and the teammate built on (#349)', async (t) => {

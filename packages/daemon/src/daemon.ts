@@ -494,12 +494,8 @@ export interface AdoptResult {
   lacking: { path: string; source: string; names: string[] }[];
   /** Files taken that import a file which this branch deleted or moved. */
   lost: { path: string; source: string }[];
-  /**
-   * Their branch starts from a newer main, the commit `main`, and the files taken do not fit here without `files`, and maybe others, as they are there.
-   * `shared`: that main changed a file which they or whom they build on changed too, taken or not, or one this branch has from a teammate: with such a
-   * file here, git can put its lines in twice without a conflict when that main is merged.
-   */
-  newer: { main: string; files: string[]; shared: boolean } | null;
+  /** Files of the newer main that their branch starts from, without which what was taken does not build here. There may be others. */
+  newer: string[];
   /**
    * Why nothing was taken: this checkout's version of these does not merge with theirs. `count` 0: git finds no conflict, and has lines twice.
    * `unfetched`: main has lines of theirs, and the newest commit of their branch is not in this repository to tell whether a pull request of theirs brought them.
@@ -3824,7 +3820,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * with their declarations and its own old callers does not build.
    */
   const adopt = async (wanted: string[], from: string, deps: boolean, all = false): Promise<AdoptResult> => {
-    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], lost: [], newer: null, conflicts: [], related: [], below: [] };
+    const blank: AdoptResult = { ok: false, user: from, branch: '', files: [], skipped: [], lacking: [], lost: [], newer: [], conflicts: [], related: [], below: [] };
     const fail = (error: string, more: Partial<AdoptResult> = {}): AdoptResult => ({ ...blank, ...more, ok: false, error });
     if (!config?.adopt) return fail("building on a teammate's unmerged work is switched off for this checkout (COOP_ADOPT, or \"adopt\" in .coop.json or in ~/.coop/config.json, or one of these files is not valid: see coop status)");
     if (!relay?.connected) return fail('not connected to the relay');
@@ -4115,7 +4111,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
 
       const fits = new Map(writes.map(({ path, original, text, remove }) => [path, { here: original, there: remove ? null : (text ?? original) }]));
-      const newer = common === fork && peerFork !== fork ? await newerMain(fork, peerFork, fits, peer, theirs).catch(() => null) : null;
+      const newer = common === fork && peerFork !== fork ? await newerMain(fork, peerFork, fits, theirs).catch(() => []) : [];
       const mark = await headMark(repo.root);
       if ((await branchNow(repo.root)) !== branch) return fail(`${branch} is not checked out any more: nothing was taken`, who);
       // Merging and asking for files can take time. Check again before the
@@ -4254,9 +4250,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** What a teammate's files, `sides`, need of the `main` their branch starts from, on the older `fork` of this one (#366). `theirs`: all they changed. */
-  const newerMain = async (fork: string, main: string, sides: Parameters<typeof keepTogether>[0], peer: Presence, theirs: ReadonlySet<string>): Promise<AdoptResult['newer']> => {
-    const [graph, ref] = [code, await mainRef(repo.root)];
-    if (!graph || !ref || (await commonBase(repo.root, main, ref)) !== main) return null;
+  const newerMain = async (fork: string, main: string, sides: Parameters<typeof keepTogether>[0], theirs: ReadonlySet<string>): Promise<string[]> => {
+    const graph = code;
+    if (!graph) return [];
     const changed = (await gitResult(repo.root, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', fork, main])).stdout.split('\0');
     const taken = new Set(sides.keys());
     const uses = new Set([...sides].flatMap(([path, { there }]) => (there === null ? [] : [...graph.imports(path, there, changed, true).keys()])));
@@ -4268,10 +4264,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       sides.set(path, { here: 'text' in here ? here.text : null, there: await fileAt(repo.root, main, path), waits: path });
     }
     await keepTogether(sides);
-    const files = [...new Set([...taken].flatMap((path) => sides.get(path)?.waits ?? []))];
-    // What this branch has from a teammate, or may take before it merges that main. A full board may not hold all that they changed.
-    const from = new Set([...theirs, ...[...buildsOn(peer).flatMap((on) => on.files), ...stack.adopted(own.branch)].map(({ path }) => path)]);
-    return files.length ? { main, files, shared: theirs.size >= LIMITS.maxLights || changed.some((path) => from.has(path)) } : null;
+    return [...new Set([...taken].flatMap((path) => sides.get(path)?.waits ?? []))];
   };
 
   /** Stop treating files as a teammate's: from here on they count as this branch's own changes. */
