@@ -466,7 +466,7 @@ export function gateEdit(
       deny:
         head +
         (stuck
-          ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version cannot be taken here. If your task needs it, go on with it, and name this place in your final answer.`
+          ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version is not one to build on here. If your task needs it, go on with it, and name this place in your final answer.`
           : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) +
         (see.length ? ` Their version: ${see.join(' ; ')}` : '') +
         (hint ? `\n${buildOnTopHint(fromName(hint.peer))}` : '') +
@@ -1160,7 +1160,7 @@ export function noteTrial(
    * `adopt`: whether this checkout can build on their work (`first`: say how; `again`: it was said).
    * `after`: their branch is built on this one, so a file deleted on either side is theirs to settle.
    * `manifests`, for a lock file: what they changed of the files it is written from.
-   * `between`: whose version this file is built on, when the conflict is between that one and theirs.
+   * `between`: whose version this file is built on, or from which branch that they left, when the conflict is between that one and theirs.
    */
   { movedTo = null, adopt = 'no', after = false, manifests = [], between }: { between?: string; movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; after?: boolean; manifests?: string[] } = {},
 ): string | undefined {

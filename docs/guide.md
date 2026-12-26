@@ -1386,7 +1386,7 @@ co-op remembers the exact text it took. From then on:
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. Your agent is told to say in its final answer that the branch now depends on his.
 - **His agent is told, once,** that his branch is merged before yours, and once more if co-op's background process started again since. It is told too that this says nothing about other teammates. A stop about somebody else still counts, and he can still build on another branch.
 - **When his version moves**, your agent is told whether it still merges, several files in one line. `coop adopt` again takes the new version, merged with what you changed since. Nothing is said of a version you have taken by then, or of his work once it is on `main` and in your branch.
-- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back.
+- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back. What he does to such a file there is tried from `main`, as git will merge it, and taking it is not offered. Both checkouts and the relay need a version after 1.6.0. With an older one the trial starts from the version you took, and may be wrong until he is back.
 - **When you rename your branch** (`git branch -m`) or start a new one from it (`git checkout -b`), the dependency goes along. During a rebase the branch stays built on his work.
 - **When carol changes a file you built on**, your edits are tried as `coop restack` will merge them. Her version is compared starting from the version you took, not from `main`. Next to a line that bob changed, the two can give different answers.
 
@@ -1995,6 +1995,7 @@ Code sharing is off by default and narrow when on. A checkout that switches it o
 - **Secrets:** never a file whose [name says it holds some](#files-whose-name-says-they-hold-secrets). This is a check of the path, not of what is in the file.
 - **The refusal** is made by the checkout that owns the code, not by the relay. So a client that speaks the protocol directly gets no further than the command does.
 - **A file built on a teammate's version.** `coop adopt` also gets that version, whose lines the file and its diff already show. It is given only while the teammate's checkout shares code too.
+- **A file a teammate took from you.** The answer, to whoever asks, names by its hash the version that was taken, when the branch you are on now does not have it.
 - **A file taken from a teammate and not changed** is never passed on.
 
 #### Code that comes in with coop adopt

@@ -157,6 +157,7 @@ function sanitizeCodeReply(raw) {
   const body = typeof r.text === "string" ? r.text : "";
   const delta = typeof r.delta === "object" && r.delta !== null ? r.delta : {};
   const under = (Array.isArray(r.under) ? r.under : []).map(String);
+  const apart = (Array.isArray(r.apart) ? r.apart : []).filter(isSnapshotHash).slice(0, LIMITS.maxAdopted);
   const fits = Buffer.byteLength(body) <= LIMITS.maxCodeBytes && under.reduce((sum, version2) => sum + Buffer.byteLength(version2), 0) <= LIMITS.maxUnderBytes;
   return {
     id,
@@ -171,7 +172,8 @@ function sanitizeCodeReply(raw) {
     truncated: r.truncated === true,
     ...r.stack === true ? { stack: true } : {},
     ...fits && under.length ? { under } : {},
-    ...isCommit(delta.from) && isSnapshotHash(delta.hash) ? { delta: { from: delta.from, hash: delta.hash } } : {}
+    ...isCommit(delta.from) && isSnapshotHash(delta.hash) ? { delta: { from: delta.from, hash: delta.hash } } : {},
+    ...apart.length ? { apart } : {}
   };
 }
 
@@ -1263,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+b5fdae58a7" : "dev";
+var BUILD = true ? "1.5.0+8086841299" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3378,7 +3380,7 @@ ${who3}
     const hint = onTop && forecast(onTop)?.rewrite !== "apart" ? onTop : void 0;
     if (hint) session.seen.add(`tight|${pair(hint)}`);
     return {
-      deny: head + (stuck ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version cannot be taken here. If your task needs it, go on with it, and name this place in your final answer.` : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) + (see2.length ? ` Their version: ${see2.join(" ; ")}` : "") + (hint ? `
+      deny: head + (stuck ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version is not one to build on here. If your task needs it, go on with it, and name this place in your final answer.` : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) + (see2.length ? ` Their version: ${see2.join(" ; ")}` : "") + (hint ? `
 ${buildOnTopHint(fromName(hint.peer))}` : "") + `
 If this edit is still needed as it is, retry it: it will go through and they will be notified.` + also(measured),
       overlapWith: []
@@ -6172,7 +6174,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const cut = Buffer.byteLength(diff2) > LIMITS.maxCodeBytes;
       return send({ ok: true, status: "modified", base, text: cut ? diff2.slice(0, LIMITS.maxCodeBytes / 4) : diff2, truncated: cut });
     }
-    send(await whole(sent ?? ""));
+    const apart = await lookForGiven(request2.path);
+    send({ ...await whole(sent ?? ""), ...apart.length ? { apart } : {} });
   };
   const rebuilt = async (peer, path, { delta, ...answer }) => {
     try {
@@ -6252,13 +6255,14 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const theirVersion = async (peer, light) => {
     const key3 = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key3);
-    if (kept?.touchedAt === light.touchedAt && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
+    const same = kept?.touchedAt === light.touchedAt && (!kept.reply.apart || kept.commits === String(peer.commits));
+    if (same && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     const flight = `${key3}|${light.touchedAt}`;
     const asked2 = fetching.get(flight);
     if (asked2) return asked2;
     const keep = (reply2) => {
       theirVersions.delete(key3);
-      theirVersions.set(key3, { touchedAt: light.touchedAt, reply: reply2, at: Date.now() });
+      theirVersions.set(key3, { touchedAt: light.touchedAt, reply: reply2, at: Date.now(), commits: String(peer.commits) });
       let bytes = [...theirVersions.values()].reduce((sum, { reply: reply3 }) => sum + reply3.text.length, 0);
       for (const [old, { reply: reply3 }] of theirVersions) {
         if (bytes <= MAX_THEIR_BYTES) break;
@@ -6326,6 +6330,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const inCommits = /* @__PURE__ */ new Map();
   const givenKey = (path, hash = "") => `${own.branch}|${head}|${path}|${hash}`;
   const lookForGiven = async (path) => {
+    const apart = [];
     const given = [...peers.values()].flatMap(buildsOn).flatMap((on) => on.clientId === clientId ? on.files : []);
     for (const { hash } of given.filter((file) => file.path === path)) {
       const [key3, fork] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
@@ -6333,12 +6338,19 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const [start, version3] = [await fileAt(repo.root, fork, path), asFile(stack.snapshot(hash) ?? "")];
       if (!inCommits.has(key3)) inCommits.set(key3, (await fileSteps(repo.root, fork, "HEAD", path)).some(({ after }) => carries(start, version3, after)));
       const here = readOwn(path);
-      hasGiven.set(key3, inCommits.get(key3) || carries(start, version3, "text" in here ? here.text : null));
+      const has = inCommits.get(key3) || carries(start, version3, "text" in here ? here.text : null);
+      hasGiven.set(key3, has);
+      if (!has) apart.push(hash);
     }
+    return apart;
+  };
+  const hasLeft = (peer, path) => {
+    const apart = theirVersions.get(`${peer.clientId}|${path}`)?.reply.apart;
+    return apart !== void 0 && within(path).some((on) => on.clientId === peer.clientId && apart.includes(on.hash));
   };
   const sharedSnapshot = (path, peer) => {
     const mine = within(path);
-    let hash = mine.find((on) => on.clientId === peer.clientId)?.hash;
+    let hash = hasLeft(peer, path) ? void 0 : mine.find((on) => on.clientId === peer.clientId)?.hash;
     let near;
     const seen = /* @__PURE__ */ new Set();
     for (let at = peer; at && !hash && !seen.has(at.clientId); ) {
@@ -6547,11 +6559,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const last = toldTrial.get(key3);
       const told = last && (last.on === on || !last.on || !on || last.text === text2 || (await cameFrom(repo.root, on)).includes(last.on)) ? last : void 0;
       const same = told !== void 0 && (told.branch === peer.branch || isDetached(told.branch) || isDetached(peer.branch));
-      const item = takenAt(path).find((entry) => entry.from !== peer.clientId);
+      const item = takenAt(path).find((entry) => entry.from !== peer.clientId || hasLeft(peer, path));
       const below = item && count2 > 0 && !report.whole && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
       const sides = ({ ours, theirs: theirs2 }) => JSON.stringify([ours, theirs2]);
       const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(sides));
-      const between = without.size > 0 && trial.conflicts.every((one) => without.has(sides(one))) ? item?.user : void 0;
+      const between = without.size > 0 && trial.conflicts.every((one) => without.has(sides(one))) ? item?.from === peer.clientId && item.branch || item?.user : void 0;
       let before = same ? told.between && !between && count2 > 0 ? 0 : told.count : void 0;
       const warned = forewarned.get(key3);
       if (warned && warned.from !== text2) {
@@ -6817,7 +6829,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
             isNew = !apart && shared2 === null && !("error" in here) && here.text === null;
             text2 = trial?.merged ?? text2;
             if (trial?.merged !== void 0 && "text" in here) sides = [here.text ?? "", reply2.text];
-            if (trial && conflictCount(trial) > 0 && apart) return;
+            if (trial && conflictCount(trial) > 0 && (apart || hasLeft(peer, light.path))) return;
             if (trial && conflictCount(trial) > 0) {
               const before2 = item ? asFile(stack.snapshot(item.baseHash) ?? GONE) : sharedCommit(peer) ? null : (await start()).text;
               const without = trial.whole || before2 === null ? void 0 : await Promise.race([tryMerge(light.path, before2, reply2, peer, start, deadline2), deadline2]);
@@ -7075,7 +7087,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (theirs?.hash === here.hash) return null;
     return theirs ? `is here from ${here.user}, in another version than the one ${peer.user} built on: both of you take ${here.user}'s latest first (coop adopt ${shellPath(path)} --from ${shellName(fromName(peers.get(here.from) ?? here))})` : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on main and you ran coop restack, take it again`;
   };
-  const canAdoptFrom = (peer, path) => config?.adopt === true && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !unsafeToWrite(path);
+  const canAdoptFrom = (peer, path) => config?.adopt === true && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !hasLeft(peer, path) && !unsafeToWrite(path);
   const settleLanded = async (branch, fork) => {
     const at = `${branch}|${head}`;
     for (const main2 of settledAt === at ? [] : stack.cameIn(branch).reverse()) {
@@ -7223,9 +7235,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
       notices = notices.filter((n) => !n.id.startsWith(prefix));
       addNotice(prefix + id, text2, false, moved && { moved });
     };
-    if (!light) {
+    const theirs = light && await theirVersion(peer, light);
+    const away = item.branch && item.branch !== peer.branch;
+    if (!light || away && hasLeft(peer, path)) {
       if (isDetached(peer.branch)) return;
-      if (item.branch && item.branch !== peer.branch) {
+      if (away) {
         return say(
           `away|${item.hash}`,
           `coop: ${peer.user} is on another branch now than the one your ${safeName(path)} is built on. If that branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. If not, nothing changes for you: keep what you took.`
@@ -7236,8 +7250,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         `coop: ${peer.user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. If they dropped that work, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`
       );
     }
-    const theirs = await theirVersion(peer, light);
-    if (!theirs.ok) return;
+    if (!theirs?.ok) return;
     if (theirs.status === "deleted") {
       if (item.hash === GONE_HASH) return;
       return say(

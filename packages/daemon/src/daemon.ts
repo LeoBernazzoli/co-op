@@ -761,7 +761,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Answers made up here because none came: never kept. */
   const unanswered = new WeakSet<CodeReply>();
   /** A teammate's version of a file, kept until their light on it says it changed. Key: `clientId|path`. */
-  const theirVersions = new Map<string, { touchedAt: number; reply: CodeReply; at: number }>();
+  const theirVersions = new Map<string, { touchedAt: number; reply: CodeReply; at: number; commits: string }>();
   const fetching = new Map<string, Promise<CodeReply>>();
   let lastLock: { key: string; text: Promise<string | null> } | null = null;
   /** The last answer about a large lock file: what changed in it, by where from and to what. */
@@ -2418,7 +2418,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // 'modified' is how the asker, older checkouts included, knows the text is a diff.
       return send({ ok: true, status: 'modified', base, text: cut ? diff.slice(0, LIMITS.maxCodeBytes / 4) : diff, truncated: cut });
     }
-    send(await whole(sent ?? ''));
+    const apart = await lookForGiven(request.path);
+    send({ ...(await whole(sent ?? '')), ...(apart.length ? { apart } : {}) });
   };
 
   /** The answer with the file itself, from what changed in it (`delta`) and this checkout's copy of the commit that names. */
@@ -2522,15 +2523,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const theirVersion = async (peer: Presence, light: Light): Promise<CodeReply> => {
     const key = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key);
+    // What their branch does not have, it can have after a commit or a checkout that leaves the file as it was.
+    const same = kept?.touchedAt === light.touchedAt && (!kept.reply.apart || kept.commits === String(peer.commits));
     // A refusal holds for a while only: `git add` ends a merge conflict and leaves the file, and its light, as they were.
-    if (kept?.touchedAt === light.touchedAt && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
+    if (same && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     // The edit that follows a read joins the request the read started, instead of asking again.
     const flight = `${key}|${light.touchedAt}`;
     const asked = fetching.get(flight);
     if (asked) return asked;
     const keep = (reply: CodeReply): void => {
       theirVersions.delete(key);
-      theirVersions.set(key, { touchedAt: light.touchedAt, reply, at: Date.now() });
+      theirVersions.set(key, { touchedAt: light.touchedAt, reply, at: Date.now(), commits: String(peer.commits) });
       let bytes = [...theirVersions.values()].reduce((sum, { reply }) => sum + reply.text.length, 0);
       for (const [old, { reply }] of theirVersions) {
         if (bytes <= MAX_THEIR_BYTES) break;
@@ -2607,8 +2610,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** The same of its commits only: what is on disk changes under one HEAD. */
   const inCommits = new Map<string, boolean>();
   const givenKey = (path: string, hash = ''): string => `${own.branch}|${head}|${path}|${hash}`;
-  /** Looks for it in the text of each commit, for a merge, a squash or main can have brought it, and in what is on disk. */
-  const lookForGiven = async (path: string): Promise<void> => {
+  /** Looks for it in the text of each commit, for a merge, a squash or main can have brought it, and in what is on disk. Gives those that are not there. */
+  const lookForGiven = async (path: string): Promise<string[]> => {
+    const apart: string[] = [];
     const given = [...peers.values()].flatMap(buildsOn).flatMap((on) => (on.clientId === clientId ? on.files : []));
     for (const { hash } of given.filter((file) => file.path === path)) {
       const [key, fork] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
@@ -2617,8 +2621,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const [start, version] = [await fileAt(repo.root, fork, path), asFile(stack.snapshot(hash) ?? '')];
       if (!inCommits.has(key)) inCommits.set(key, (await fileSteps(repo.root, fork, 'HEAD', path)).some(({ after }) => carries(start, version, after)));
       const here = readOwn(path);
-      hasGiven.set(key, inCommits.get(key) || carries(start, version, 'text' in here ? here.text : null));
+      const has = inCommits.get(key) || carries(start, version, 'text' in here ? here.text : null);
+      hasGiven.set(key, has);
+      if (!has) apart.push(hash);
     }
+    return apart;
+  };
+
+  /** Whether the version of theirs that the copy here is built on is not on the branch they are on now, by their last answer: what they do there is other work, as a third one's would be (#360). */
+  const hasLeft = (peer: Presence, path: string): boolean => {
+    const apart = theirVersions.get(`${peer.clientId}|${path}`)?.reply.apart;
+    return apart !== undefined && within(path).some((on) => on.clientId === peer.clientId && apart.includes(on.hash));
   };
 
   /**
@@ -2628,7 +2641,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    */
   const sharedSnapshot = (path: string, peer: Presence): string | null | undefined => {
     const mine = within(path);
-    let hash = mine.find((on) => on.clientId === peer.clientId)?.hash;
+    let hash = hasLeft(peer, path) ? undefined : mine.find((on) => on.clientId === peer.clientId)?.hash;
     // Both took it from the same third one, at different times: the version taken here is closer than main, which may have none (#175).
     let near: string | undefined;
     // Down from their copy: to a version of this checkout, or to one that both took from a third.
@@ -2915,11 +2928,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // What they do on another branch is other work.
       const same = told !== undefined && (told.branch === peer.branch || isDetached(told.branch) || isDetached(peer.branch));
       // Built on another teammate's version, which has the very same conflicts with this one without what was changed here. Their number is not enough: git joins changes on neighbouring lines into one.
-      const item = takenAt(path).find((entry) => entry.from !== peer.clientId);
+      const item = takenAt(path).find((entry) => entry.from !== peer.clientId || hasLeft(peer, path));
       const below = item && count > 0 && !report.whole && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
       const sides = ({ ours, theirs }: TrialConflict): string => JSON.stringify([ours, theirs]);
       const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(sides));
-      const between = without.size > 0 && trial.conflicts.every((one) => without.has(sides(one))) ? item?.user : undefined;
+      const between = without.size > 0 && trial.conflicts.every((one) => without.has(sides(one))) ? (item?.from === peer.clientId && item.branch) || item?.user : undefined;
       // Told that it was not theirs, and now it is: news, though no conflict was added.
       let before = same ? (told.between && !between && count > 0 ? 0 : told.count) : undefined;
       const warned = forewarned.get(key);
@@ -3260,7 +3273,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             // Changed on both sides: what counts is what the merge makes of it.
             text = trial?.merged ?? text;
             if (trial?.merged !== undefined && 'text' in here) sides = [here.text ?? '', reply.text];
-            if (trial && conflictCount(trial) > 0 && apart) return;
+            if (trial && conflictCount(trial) > 0 && (apart || hasLeft(peer, light.path))) return;
             if (trial && conflictCount(trial) > 0) {
               // On top of a commit that both branches have, what was taken out here again looks like main's: all of them count.
               const before = item ? asFile(stack.snapshot(item.baseHash) ?? GONE) : sharedCommit(peer) ? null : (await start()).text;
@@ -3583,6 +3596,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     peer.code === true &&
     !pathTo(peer.clientId, clientId) &&
     !takenElsewhere(peer, path) &&
+    !hasLeft(peer, path) &&
     !unsafeToWrite(path);
 
   /**
@@ -3763,10 +3777,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       notices = notices.filter((n) => !n.id.startsWith(prefix));
       addNotice(prefix + id, text, false, moved && { moved });
     };
-    if (!light) {
+    const theirs = light && (await theirVersion(peer, light));
+    const away = item.branch && item.branch !== peer.branch;
+    if (!light || (away && hasLeft(peer, path))) {
       // In the middle of a rebase: what they changed is not all there.
       if (isDetached(peer.branch)) return;
-      if (item.branch && item.branch !== peer.branch) {
+      if (away) {
         return say(
           `away|${item.hash}`,
           `coop: ${peer.user} is on another branch now than the one your ${safeName(path)} is built on. If that branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. If not, nothing changes for you: keep what you took.`,
@@ -3778,8 +3794,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           `If they dropped that work, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`,
       );
     }
-    const theirs = await theirVersion(peer, light);
-    if (!theirs.ok) return;
+    if (!theirs?.ok) return;
     if (theirs.status === 'deleted') {
       // The deletion is what was taken: nothing moved.
       if (item.hash === GONE_HASH) return;
