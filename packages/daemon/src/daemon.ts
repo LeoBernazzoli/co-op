@@ -2146,6 +2146,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const isTrialOf = (n: Notice, files: Unfit[]): boolean => files.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`));
         // What the hold says in full is not said again as "tell your user".
         if (onTop) notices = notices.filter((n) => !isTrialOf(n, unfit));
+        // The way out that it gave is the same for what they delete next: the `again` of runTrials.
+        if (onTop) for (const { peer, whole } of unfit) if (whole === 'deleted-there') (s.toldLast ??= new Map()).set(`way|true|${peer.clientId}`, '');
         const mains = above.unfit.filter(({ count }) => count === 0);
         // Names a teammate removed and this checkout can build on: held for, new or not (#69), once per teammate. The rest, and what they removed since: only when new.
         const told = [holdImports(s, broken), onTop].filter(Boolean).join('\n');
@@ -2601,17 +2603,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** By `branch|HEAD|path|hash`: whether this branch has a version that another one here gave to a teammate. If not, the two come from main (#351). */
   const hasGiven = new Map<string, boolean>();
+  /** The same of its commits only: what is on disk changes under one HEAD. */
+  const inCommits = new Map<string, boolean>();
   const givenKey = (path: string, hash = ''): string => `${own.branch}|${head}|${path}|${hash}`;
-  /** Looks for it in the text of each commit, for a merge, a squash or main can have brought it, and once in what is on disk. */
+  /** Looks for it in the text of each commit, for a merge, a squash or main can have brought it, and in what is on disk. */
   const lookForGiven = async (path: string): Promise<void> => {
     const given = [...peers.values()].flatMap(buildsOn).flatMap((on) => (on.clientId === clientId ? on.files : []));
     for (const { hash } of given.filter((file) => file.path === path)) {
       const [key, fork] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
       // shortcut: not of a lock file, too large to read every version of. Its conflict is for the package manager to solve.
-      if (!fork || hasGiven.has(key) || isLockFile(path)) continue;
-      const [start, steps, here] = [await fileAt(repo.root, fork, path), await fileSteps(repo.root, fork, 'HEAD', path), readOwn(path)];
-      const texts = [...steps.map((step) => step.after), 'text' in here ? here.text : null];
-      hasGiven.set(key, texts.some((text) => carries(start, asFile(stack.snapshot(hash) ?? ''), text)));
+      if (!fork || isLockFile(path)) continue;
+      const [start, version] = [await fileAt(repo.root, fork, path), asFile(stack.snapshot(hash) ?? '')];
+      if (!inCommits.has(key)) inCommits.set(key, (await fileSteps(repo.root, fork, 'HEAD', path)).some(({ after }) => carries(start, version, after)));
+      const here = readOwn(path);
+      hasGiven.set(key, inCommits.get(key) || carries(start, version, 'text' in here ? here.text : null));
     }
   };
 

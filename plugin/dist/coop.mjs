@@ -1253,7 +1253,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+6eb3ab8ff8" : "dev";
+var BUILD = true ? "1.5.0+7fdafd08d0" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3736,11 +3736,11 @@ function noteUntried(path, user, why) {
   const out = "Do not merge it by hand: whoever merges second takes main's version of it and runs the package manager's install again, which adds their own dependencies. Say so in your final answer.";
   return isBinary(why) ? `${said}, a binary file: git cannot merge it, so it will conflict. ${out}` : `${said}, and the two versions were not compared: ${why}. It may conflict at the merge. ${out}`;
 }
-var MAX_COUNTED_NAMED = 3;
+var MAX_COUNTED_NAMED = 4;
 function noteMoreFiles(user, { conflicts, unsure, merged, untried, taken: taken2 }) {
   const files = (count2) => `${count2} more file${count2 === 1 ? "" : "s"}`;
   const parts = [
-    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? "" : ` (${conflicts.map(safeName).join(", ")})`}${unlessCarried(unsure, conflicts.length)}`,
+    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions (${conflicts.slice(0, MAX_COUNTED_NAMED).map(safeName).join(", ")}${conflicts.length > MAX_COUNTED_NAMED ? ` and ${conflicts.length - MAX_COUNTED_NAMED} more` : ""})${unlessCarried(unsure, conflicts.length)}`,
     merged && `${files(merged)} now merge${merged === 1 ? "s" : ""} cleanly`,
     untried && `${files(untried)} could not be compared`,
     taken2 && `${files(taken2)} you built on moved on their side (coop stack)`
@@ -5945,6 +5945,9 @@ ${state2}`;
         const onTop = holdAbove(s, above.hits, unfit2);
         const isTrialOf = (n, files) => files.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`));
         if (onTop) notices = notices.filter((n) => !isTrialOf(n, unfit2));
+        if (onTop) {
+          for (const { peer, whole } of unfit2) if (whole === "deleted-there") (s.toldLast ??= /* @__PURE__ */ new Map()).set(`way|true|${peer.clientId}`, "");
+        }
         const mains = above.unfit.filter(({ count: count2 }) => count2 === 0);
         const told = [holdImports(s, broken), onTop].filter(Boolean).join("\n");
         const stale = [told, holdAdded(s, above.added, told)].filter(Boolean).join("\n");
@@ -6309,15 +6312,17 @@ If it changes what you are about to hand over, deal with it now or say so in you
     });
   };
   const hasGiven = /* @__PURE__ */ new Map();
+  const inCommits = /* @__PURE__ */ new Map();
   const givenKey = (path, hash = "") => `${own.branch}|${head}|${path}|${hash}`;
   const lookForGiven = async (path) => {
     const given = [...peers.values()].flatMap(buildsOn).flatMap((on) => on.clientId === clientId ? on.files : []);
     for (const { hash } of given.filter((file) => file.path === path)) {
       const [key3, fork] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
-      if (!fork || hasGiven.has(key3) || isLockFile(path)) continue;
-      const [start, steps, here] = [await fileAt(repo.root, fork, path), await fileSteps(repo.root, fork, "HEAD", path), readOwn(path)];
-      const texts = [...steps.map((step) => step.after), "text" in here ? here.text : null];
-      hasGiven.set(key3, texts.some((text2) => carries(start, asFile(stack.snapshot(hash) ?? ""), text2)));
+      if (!fork || isLockFile(path)) continue;
+      const [start, version3] = [await fileAt(repo.root, fork, path), asFile(stack.snapshot(hash) ?? "")];
+      if (!inCommits.has(key3)) inCommits.set(key3, (await fileSteps(repo.root, fork, "HEAD", path)).some(({ after }) => carries(start, version3, after)));
+      const here = readOwn(path);
+      hasGiven.set(key3, inCommits.get(key3) || carries(start, version3, "text" in here ? here.text : null));
     }
   };
   const sharedSnapshot = (path, peer) => {

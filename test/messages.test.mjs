@@ -358,6 +358,8 @@ test('a version given to a teammate is what both come from only on a branch that
   for (const [branch, ...bring] of [['feat/merged', 'merge', '--no-edit'], ['feat/squashed', 'merge', '--squash'], ['feat/picked', 'cherry-pick', '--no-commit']]) {
     await git(bob.clone, 'checkout', '-q', '-b', branch, 'origin/main');
     await git(bob.clone, 'commit', '-q', '--allow-empty', '-m', 'first');
+    await bob.who();
+    await bob.hook('PreToolUse', edit); // looked at here before it is brought
     await git(bob.clone, ...bring, 'feat/bob');
     await bob.put({ 'src/a.ts': lines({ 5: 50, 11: 110 }) });
     assert.equal(await check('src/a.ts'), 'merges cleanly', branch);
@@ -376,12 +378,14 @@ test('the way out of a conflict is said in full to a session that has not heard 
   rmSync(join(bob.clone, 'src/cart.ts'));
   await bob.put({});
   assert.doesNotMatch(await alice.heard(gone, { session: 'first' }), again);
+  assert.match(await alice.said('Stop', { session: 'held' }), /you are about to finish, and bob deleted or moved src\/cart\.ts.*Run `coop adopt --all --from bob`/);
   await bob.put({ 'src/cart.ts': CART });
   await alice.heard(/That conflict is gone|merges cleanly/, { session: 'first' });
   rmSync(join(bob.clone, 'src/cart.ts'));
   await bob.put({});
   await sees(alice, 'src/cart.ts');
   await alice.heard(again, { session: 'first' });
+  await alice.heard(again, { session: 'held' });
   const told = await alice.heard(gone, { session: 'second' });
   assert.match(told, /Build on their restructure instead.*coop adopt --all --from bob/);
   assert.doesNotMatch(told, again);

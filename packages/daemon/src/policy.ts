@@ -1101,13 +1101,13 @@ export function noteUntried(path: string, user: string, why: string): string {
   return isBinary(why) ? `${said}, a binary file: git cannot merge it, so it will conflict. ${out}` : `${said}, and the two versions were not compared: ${why}. It may conflict at the merge. ${out}`;
 }
 
-const MAX_COUNTED_NAMED = 3;
+const MAX_COUNTED_NAMED = 4;
 
 /** Said of one teammate when there is news of more files than an agent can use one by one: how many of each kind, and which conflict when they are few. */
 export function noteMoreFiles(user: string, { conflicts, unsure, merged, untried, taken }: { conflicts: string[]; unsure: number; merged: number; untried: number; taken: number }): string {
   const files = (count: number) => `${count} more file${count === 1 ? '' : 's'}`;
   const parts = [
-    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? '' : ` (${conflicts.map(safeName).join(', ')})`}${unlessCarried(unsure, conflicts.length)}`,
+    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions (${conflicts.slice(0, MAX_COUNTED_NAMED).map(safeName).join(', ')}${conflicts.length > MAX_COUNTED_NAMED ? ` and ${conflicts.length - MAX_COUNTED_NAMED} more` : ''})${unlessCarried(unsure, conflicts.length)}`,
     merged && `${files(merged)} now merge${merged === 1 ? 's' : ''} cleanly`,
     untried && `${files(untried)} could not be compared`,
     taken && `${files(taken)} you built on moved on their side (coop stack)`,
