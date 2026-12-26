@@ -228,11 +228,14 @@ export async function trialMerge(mine: string | null, base: string | null, their
   const notMine = async (text: string): Promise<TrialConflict[]> => {
     const before = text.replace(/\r\n/g, '\n');
     if (before === base) return [];
-    const kept = (await mergeTexts(before, base ?? '', theirs, ['--theirs'])).merged;
+    const [{ merged: kept }, { conflicts: between }] = await Promise.all([mergeTexts(before, base ?? '', theirs, ['--theirs']), trialMerge(before, base, theirs)]);
     const hers = (await trialMerge(mine, before, kept)).conflicts;
+    // One that those two do not have is there for what was changed here, also when it is gone from `kept`: a line both had, changed here once more.
+    const sides = ({ ours, theirs }: TrialConflict): string => JSON.stringify([ours, theirs]);
+    const known = new Set(between.map(sides));
     // One with no line on this side is not placed for sure either.
     const at = ({ lines, guess, ours }: TrialConflict) => (guess || !ours.length ? null : lines);
-    const apart = conflicts.filter((one) => hers.every((her) => {
+    const apart = conflicts.filter((one) => known.has(sides(one)) && hers.every((her) => {
       const [a, b] = [at(one), at(her)];
       return a && b && (a[1] + 1 < b[0] || b[1] + 1 < a[0]);
     }));

@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+125cfb9f14" : "dev";
+var BUILD = true ? "1.6.0+5a9f1153b1" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1805,10 +1805,12 @@ async function trialMerge(mine, base, theirs, driver = "") {
   const notMine = async (text2) => {
     const before = text2.replace(/\r\n/g, "\n");
     if (before === base) return [];
-    const kept = (await mergeTexts(before, base ?? "", theirs, ["--theirs"])).merged;
+    const [{ merged: kept }, { conflicts: between }] = await Promise.all([mergeTexts(before, base ?? "", theirs, ["--theirs"]), trialMerge(before, base, theirs)]);
     const hers = (await trialMerge(mine, before, kept)).conflicts;
+    const sides = ({ ours, theirs: theirs2 }) => JSON.stringify([ours, theirs2]);
+    const known = new Set(between.map(sides));
     const at = ({ lines, guess, ours }) => guess || !ours.length ? null : lines;
-    const apart = conflicts.filter((one) => hers.every((her) => {
+    const apart = conflicts.filter((one) => known.has(sides(one)) && hers.every((her) => {
       const [a, b] = [at(one), at(her)];
       return a && b && (a[1] + 1 < b[0] || b[1] + 1 < a[0]);
     }));

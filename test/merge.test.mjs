@@ -132,6 +132,8 @@ test("a conflict is main's only when it is gone once they have merged main and k
     return (await notMine(main)).map((one) => conflicts.indexOf(one));
   };
   assert.deepEqual(await mains('p b c d e q', 'M b c d e Q', 'M b c D e Q', 'O b c d e R'), [0, 1], 'the first line and the last');
+  assert.deepEqual(await mains('a b c d e f g', 'a O c d e f M', 'a P c d e f M', 'a O c d e f g'), [], 'a line that main and they have alike, changed here once more');
+  assert.deepEqual(await mains('a b c d e f g h', 'a O c d e f g M', 'a P c d e f g M', 'a O c d e f g N'), [1], "the same, and one of main's below it");
   assert.deepEqual(await mains('p a b c d e p', 'p a b c d e M', 'M a b c d e M', 'O a b c d e O'), [1], 'the same change above it');
   assert.deepEqual(await mains('p a b c d e p', 'p a b c d e M', 'M a b c d e O', 'O a b c d e O'), [], 'the same change above it, and theirs in its place');
   // Where git leaves less of the conflict than was changed: the first of the lines they wrote, and a line taken out right beside it.
