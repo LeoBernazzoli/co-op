@@ -439,6 +439,8 @@ export interface ShowResult {
   /** The text is a diff against where their branch left main. */
   diff: boolean;
   status: CodeReply['status'];
+  /** Of a file they deleted: where a file of that name is on their branch, if there is one. */
+  movedTo?: string | null;
   text: string;
   lines: [number, number] | null;
   truncated: boolean;
@@ -2399,8 +2401,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return send({ ...answer, stack: true });
     }
 
-    if (request.want === 'symbol') {
-      if (disk.text === null) return send({ error: `${me} deleted ${request.path}` });
+    if (request.want === 'symbol' && disk.text !== null) {
       code?.refresh(request.path);
       const info = code?.code.file(request.path);
       const found = info?.symbols.find((symbol) => symbol.name === request.symbol);
@@ -3504,6 +3505,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       symbol,
       diff: want === 'diff' && answer.status === 'modified',
       status: answer.status,
+      ...(answer.status === 'deleted' ? { movedTo: movedTo(peer, path) } : {}),
       text: answer.text,
       lines: answer.lines,
       truncated: answer.truncated,

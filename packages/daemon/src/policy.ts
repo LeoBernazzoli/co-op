@@ -572,7 +572,7 @@ export function noteClashes(session: SessionState, clashes: Clash[]): string | u
   return lines.join('\n') || undefined;
 }
 
-const seeName = (source: string, name: string, user: string): string => `coop show ${shellPath(/^[\w$.]+$/.test(name) ? `${source}#${name}` : source)} --from ${shellName(user)}`;
+export const seeName = (source: string, name: string, user: string): string => `coop show ${shellPath(/^[\w$.]+$/.test(name) ? `${source}#${name}` : source)} --from ${shellName(user)}`;
 
 export interface BrokenImport {
   consumer: string;

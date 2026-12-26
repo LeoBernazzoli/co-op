@@ -270,6 +270,12 @@ test('where the code of a file he deleted may be is told as a hint, and only of 
     const told = (await write('src/use.ts', `import { list } from './search/${name}';\nexport const use = list;\n`))?.additionalContext ?? '';
     assert.ok(told.includes(`src/use.ts uses src/search/${name}.ts, which bob's unmerged version no longer has${place}. `), told);
   }
+  // The messages say to look at his names with this command, also where they have no place to name (#377).
+  const show = async (...args) => (await alice.coop('show', ...args, '--from', 'bob')).stdout.split('\n').slice(1).join('\n');
+  assert.equal(await show(cart, '--diff'), `coop: ${hint} (coop show ${moved} --from bob).\n`);
+  assert.equal(await show(`${cart}#list`), `coop: ${hint} (coop show ${moved}#list --from bob).\n`);
+  assert.match(await show(`${moved}#list`), /fetch\('\/cart/);
+  assert.equal(await show(store, '--diff'), 'coop: where that code is now, if they kept it, is not known: `coop who` lists the files they changed, and what in each.\n');
   const stop = (await write(search, 'export const list = 1;\n'))?.permissionDecisionReason ?? '';
   assert.ok(stop.includes(`deleted this file in their unmerged work; ${hint}. This edit conflicts`), stop);
 });
