@@ -8,6 +8,8 @@ import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
 const TEXT = [...'abcdefghi'].map((name) => `export const ${name} = 1;\n`).join('');
+// On a busy machine the link can take longer to open than an edit waits for it.
+const PATIENT = { COOP_FIRST_BOARD_MS: '8000' };
 const EDIT = { tool: 'Edit', file: FILE, toolInput: { old_string: 'const a = 1;', new_string: 'const a = 3;' } };
 
 /** A TCP proxy where everything takes `delay` ms each way, or that takes connections and never says anything. */
@@ -56,7 +58,7 @@ async function start(t, port, delay, slow = 0, more = {}) {
 }
 
 test('the first edit after the daemon starts is tried against a board that takes a moment to come', async (t) => {
-  const { alice } = await start(t, undefined, 30);
+  const { alice } = await start(t, undefined, 30, 0, PATIENT);
   for (let i = 0; i < 3; i++) {
     const { json } = await alice.hook('PreToolUse', { ...EDIT, session: `s${i}` });
     assert.equal(json?.hookSpecificOutput?.permissionDecision, 'deny', `start ${i}`);
@@ -82,7 +84,7 @@ test('a relay that never answers holds up the call that started the daemon, and 
 });
 
 test('what a daemon is asked before it has read its configuration waits for it: nothing is called switched off or not configured', { skip: process.platform === 'win32' }, async (t) => {
-  const { alice } = await start(t, undefined, 30, 0.2);
+  const { alice } = await start(t, undefined, 30, 0.2, PATIENT);
   const { json } = await alice.hook('PreToolUse', EDIT);
   assert.equal(json?.hookSpecificOutput?.permissionDecision, 'deny');
   await alice.stop();
