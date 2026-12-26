@@ -488,8 +488,8 @@ export interface AdoptResult {
     /** The file taken that imports it; empty for a file that was named. */
     because: string;
   }[];
-  /** Files of theirs that the files taken import and that could not be taken, with why. */
-  skipped: { path: string; why: string }[];
+  /** Files of theirs that the files taken import and that could not be taken, with why. `waits`: for this one, and it is taken when named. */
+  skipped: { path: string; why: string; waits?: string }[];
   /** Files taken that use names of a file that is here from another teammate, and has not those names. */
   lacking: { path: string; source: string; names: string[] }[];
   /** Files taken that import a file which this branch deleted or moved. */
@@ -3027,7 +3027,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    */
   const misfit = async (graph: LocalGraph, file: { path: string; text: string }, source: string, was: string, now: string, uses: ImportInfo[], peer?: Presence, deadline?: Promise<void>, tree?: ReadonlyMap<string, string | null>): Promise<{ missing: string[]; gained: Map<string, string[]> }> => {
     const missing = graph.removed(source, was, now, uses);
-    const gained = graph.gained(source, was, now, uses);
+    // An argument too many is told only of what `coop adopt` takes, and never of JavaScript: there, and through `require`, it is no error.
+    const gained = graph.gained(source, was, now, uses, tree && !/\.[cm]?jsx?$/.test(file.path) && !/\brequire\(/.test(file.text));
     if (!movesFreely(source) || (!missing.length && !gained.size)) return { missing, gained };
     const theirs = new Map(tree);
     const lost = missing.map((name) => name.replace(/\(.*/s, ''));
@@ -4124,7 +4125,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // One of those that also conflicts with what was changed here is no reason to refuse the others (#371).
         for (const clash of conflicts.filter(({ path, upstream }) => !upstream && sides.get(path)?.waits)) {
           const { path, count } = clash;
-          skipped.push({ path, why: `waits for ${safeName(sides.get(path)?.waits ?? '')}, and your version does not merge with ${peer.user}'s (${count} conflict${count === 1 ? '' : 's'}): move your change off their lines, coop merge-check shows both sides` });
+          skipped.push({ path, why: `waits for ${safeName(sides.get(path)?.waits ?? '')}, and your version does not merge with ${peer.user}'s (${count} conflict${count === 1 ? '' : 's'}): move your change off their lines (coop merge-check shows both sides), or undo it, take this file by name and make it again there` });
           conflicts = conflicts.filter((conflict) => conflict !== clash);
           sides.delete(path);
         }
@@ -4135,7 +4136,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         conflicts = conflicts.filter((conflict) => !late.includes(conflict));
       }
-      for (const [path, { waits }] of sides) if (waits && waits !== path) skipped.push({ path, why: `waits for ${safeName(waits)}: without that one the build here would fail; taken all the same when named` });
+      // The answer names the first: one that an edit was stopped on, or that is changed here, if there is any.
+      const wanted = (path: string) => Number([...sessions.values()].some((s) => s.stops.has(`${path}|${peer.clientId}`)) || own.lights.some((light) => light.kind === 'edit' && light.path === path));
+      for (const [path, { waits }] of [...sides].sort(([a], [b]) => wanted(b) - wanted(a))) {
+        if (waits && waits !== path) skipped.push({ path, why: `waits for ${safeName(waits)}: without that one the build here would fail; taken all the same when named`, waits });
+      }
       if (conflicts.length > 0) {
         return fail(`nothing was taken: your version of ${conflicts.map((c) => c.path).join(', ')} does not merge cleanly with ${peer.user}'s`, { ...who, conflicts, skipped });
       }

@@ -573,7 +573,8 @@ export class LocalGraph {
       else if (folder) this.followGo(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
       else {
         // Not an import of this repository: `Type.Method`, or a member of `Default`, a variable of the package.
-        if (!held && !steps.length) want(here, true, { imported: `${of}.${name}`, calls });
+        // `Type.Method(value, 1)`: what it is called on is the first argument.
+        if (!held && !steps.length) want(here, true, { imported: `${of}.${name}`, calls: calls?.map((count) => count - 1) });
         this.followGo(here, of, true, [name, ...steps], (to, imported, via) => want(to, to === here, { imported, calls, via }));
       }
     }
@@ -961,8 +962,9 @@ export class LocalGraph {
    * What an imported function asks for in `now` and not in `was`, and a use in the importing file does not give:
    * required props missing from a `<Name />`, required fields missing from a value of an imported type, required parameters past the arguments of a call that `was` accepted.
    * By imported name. Not for JavaScript, where a missing argument still runs.
+   * `most`: also the arguments of such a call that are too many for `now`, in TypeScript and Go. For the others `removed` tells them.
    */
-  gained(path: string, was: string, now: string, imports: ImportInfo[]): Map<string, string[]> {
+  gained(path: string, was: string, now: string, imports: ImportInfo[], most = false): Map<string, string[]> {
     const found = new Map<string, string[]>();
     const from = /\.([mc]?tsx?|py|go|java|cs|rs)$/.test(path) ? this.inspect(path, was, 'exports') : null;
     const before = from?.signatures;
@@ -1001,6 +1003,7 @@ export class LocalGraph {
         }
       } else for (const count of calls) {
         if (count < old.params.length) continue;
+        if (most && count <= (old.max ?? 0) && count > (next.max ?? Infinity)) parts.add(`argument ${count}`);
         const short = next.params.slice(count);
         for (const param of short.length === added.length ? added : short) parts.add(param);
       }

@@ -1542,7 +1542,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **TypeScript**
 
 - A function whose parameters are given by the type of its constant or by overloads.
-- A call that gives one argument more than the function here takes, because that parameter was added in a file that `coop adopt --all` left out, or on a newer `main` than yours.
+- A call that gives more arguments than a function takes in the other version. Only `coop adopt` looks for it, when it leaves a file out or what it takes needs a newer `main`.
 - An object with a spread or a computed key, or one that is only passed to a function or cast with `as`.
 - A type that extends another, or is not a plain list of fields. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type.
 
@@ -1560,7 +1560,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name that another file still declares (one per platform, by build tags).
 - The members of a type that embeds another or is made from one.
 - A new parameter of a variadic function (one that takes any number of arguments), when the call already gives enough of them.
-- A call that gives one argument more than the function here takes, because that parameter was added in a file that `coop adopt --all` left out, or on a newer `main` than yours.
+- A call that gives more arguments than a function takes in the other version. Only `coop adopt` looks for it, when it leaves a file out or what it takes needs a newer `main`.
 - A file that no build has (`//go:build ignore`, `testdata`).
 - A new name for the package itself. The compiler tells you that too.
 

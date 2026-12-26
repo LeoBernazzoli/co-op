@@ -106,7 +106,7 @@ test('adopt leaves the whole batch untouched if main deleted a file the peer edi
   const result = await alice.coop('adopt', FILE, 'obsolete.ts', '--from', 'bob');
   assert.equal(result.code, 1, result.stdout);
   assert.match(result.stderr, /obsolete\.ts: 1 conflict/);
-  assert.match(result.stderr, /\nTheir version conflicts with changes already on main\. Ask bob to update their branch from main and resolve the conflict before you try again\.\n$/);
+  assert.match(result.stderr, /\nTheir version conflicts with changes already on main\. Ask bob to update their branch from main and resolve the conflict before you run this again\.\n$/);
   assert.doesNotMatch(result.stderr, /undo it/);
   assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
   assert.equal((await stack(alice)).builtOn, null);
@@ -186,7 +186,7 @@ test('adopt --all takes nothing that would not build here without the file left 
   await theirs({ 'pay.ts': renamed, 'money.ts': 'export const sum = 1\n' });
   const nothing = await alice.coop('adopt', '--all', '--from', 'bob');
   assert.equal(nothing.code, 1, nothing.stdout);
-  assert.match(nothing.stderr, /^coop: nothing was taken: your version of pay\.ts does not merge cleanly with bob's\n {2}not taken: money\.ts \(waits for pay\.ts: without that one the build here would fail; taken all the same when named\)\n {2}pay\.ts: 1 conflict\nTheir version conflicts with changes already on main\./);
+  assert.match(nothing.stderr, /^coop: nothing was taken: your version of pay\.ts does not merge cleanly with bob's\n {2}not taken: money\.ts \(waits for pay\.ts: without that one the build here would fail; taken all the same when named\)\n {2}pay\.ts: 1 conflict\nTheir version conflicts with changes already on main\. Ask bob [^\n]* before you run this again\.\nIf you were stopped on a file that waits, take it now, by name: coop adopt money\.ts --from bob\. The build here can then fail until pay\.ts comes\.\n$/);
   assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
 
   // helper.ts needs what only their pay.ts has, its test imports helper.ts, which is not here, and index.ts passes the name on. use.ts needs nothing new, and './util' is util/index.ts now.
@@ -214,6 +214,42 @@ test('adopt --all takes nothing that would not build here without the file left 
   assert.doesNotMatch((await alice.coop('adopt', '--all', '--from', 'bob')).stdout, /waits for/);
 });
 
+test('adopt --all leaves out a call with an argument more than the function here takes, in TypeScript and in Go (#369)', async (t) => {
+  const TS = 'export function fmt(v: number) {\n  return v\n}\n\nconst day = 1\n', GO = 'package mass\n\nfunc Fmt(v int) int { return v }\n\nconst day = 1\n';
+  const { alice, bob, seed } = await setup(t, 'alice', { 'fmt.ts': TS, 'go.mod': 'module m\n', 'mass/fmt.go': GO });
+  const day = (text, n) => text.replace('day = 1', `day = ${n}`);
+  for (const [path, text] of [['fmt.ts', TS], ['mass/fmt.go', GO]]) writeFileSync(join(seed, path), day(text, 2));
+  await git(seed, 'commit', '-qam', 'the same line on main');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await git(alice.clone, 'merge', '--ff-only', 'origin/main');
+  const call = "import { fmt } from './fmt'\n\nfmt(1, 'kg')\n";
+  const his = {
+    'fmt.ts': day(TS, 3).replace('v: number', 'v: number, unit?: string'),
+    'mass/fmt.go': day(GO, 3).replace('v int', 'v int, unit string'),
+    'show.ts': call,
+    'mass/show.go': 'package mass\n\nvar show = Fmt(1, "kg")\n',
+    // No error in JavaScript, nor of what `require` gives.
+    'show.js': call,
+    'old.ts': "const { fmt } = require('./fmt')\n\nfmt(1, 'kg')\n",
+  };
+  for (const [path, text] of Object.entries(his)) writeFileSync(join(bob.clone, path), text);
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'edit' } });
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === Object.keys(his).length, { what: 'their files' });
+  const stop = await alice.hook('PreToolUse', { tool: 'Write', file: 'show.ts', toolInput: { content: 'export const show = 1\n' } });
+  assert.equal(stop.json.hookSpecificOutput.permissionDecision, 'deny');
+  const some = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(some.code, 0, some.stderr);
+  for (const [path, source] of [['show.ts', 'fmt.ts'], ['mass/show.go', 'mass/fmt.go']]) assert(some.stdout.includes(`\n  not taken: ${path} (waits for ${source}: without that one the build here would fail; taken all the same when named)\n`), some.stdout);
+  assert.deepEqual((await stack(alice)).builtOn.files.map((file) => file.path), ['old.ts', 'show.js']);
+  // Of the two that wait, the one she was stopped on.
+  assert.match(some.stdout, /\nIf you were stopped on a file that waits, take it now, by name: coop adopt show\.ts --from bob\. The build here can then fail until fmt\.ts comes\.\n$/);
+  const named = await alice.coop('adopt', 'show.ts', '--from', 'bob');
+  assert.equal(named.code, 0, named.stderr);
+  assert.doesNotMatch(named.stdout, /a file that waits/);
+  assert.equal(readFileSync(join(alice.clone, 'show.ts'), 'utf8'), call);
+});
+
 test('adopt --all: a file that waits for one left out and conflicts with what was changed here does not stop the others (#371)', async (t) => {
   const PAY = 'export const pay = 1\n\nconst day = 1\n', TEST = "import { pay } from './pay'\n\npay\n", USE = "import { pay } from './pay'\n\nexport const use = pay\n";
   const { alice, bob, seed } = await setup(t, 'alice', { 'pay.ts': PAY, 'pay.test.ts': TEST, 'use.ts': USE });
@@ -228,7 +264,7 @@ test('adopt --all: a file that waits for one left out and conflicts with what wa
   await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'edit' } });
   await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 3, { what: 'their files' });
   writeFileSync(join(alice.clone, 'pay.test.ts'), `${TEST}pay + 2\n`);
-  const waits = /\n {2}not taken: pay\.test\.ts \(waits for pay\.ts, and your version does not merge with bob's \(1 conflict\): move your change off their lines, coop merge-check shows both sides\)\n/;
+  const waits = /\n {2}not taken: pay\.test\.ts \(waits for pay\.ts, and your version does not merge with bob's \(1 conflict\): move your change off their lines \(coop merge-check shows both sides\), or undo it, take this file by name and make it again there\)\n/;
 
   // Beside a conflict that is hers to solve, nothing is taken, and that one is named.
   writeFileSync(join(alice.clone, 'use.ts'), USE.replace('= pay', '= pay + 2'));

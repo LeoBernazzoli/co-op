@@ -130,7 +130,7 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
   const found = new Map<string, Signature>();
   for (const [name, fn] of functions) {
     if (overloaded.has(name)) continue;
-    const list = fn.childForFieldName('parameters')?.namedChildren.filter((child): child is Node => child !== null && child.type !== 'comment');
+    const list = fn.childForFieldName('parameters')?.namedChildren.filter((child): child is Node => child !== null && child.type !== 'comment' && child.childForFieldName('pattern')?.type !== 'this');
     if (!list) continue;
     const params: string[] = [];
     for (const param of list) {
@@ -140,7 +140,7 @@ export function signatures(root: Node, shapes: Map<string, Set<string> | null>):
     }
     const type = params.length ? list[0]?.childForFieldName('type')?.firstNamedChild : null;
     const props = type?.type === 'object_type' ? requiredFields(type) : type?.type === 'type_identifier' ? requiredFields(bodies.get(type.text)) : null;
-    found.set(name, { params, props });
+    found.set(name, { params, props, max: list.some((param) => param.childForFieldName('pattern')?.type === 'rest_pattern') ? Infinity : list.length });
   }
   for (const [name, body] of bodies) {
     const required = requiredFields(body);
@@ -233,6 +233,11 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
       const inferred = params?.firstNamedChild?.id === node.id ? element(params.parent) : null;
       bind(node.childForFieldName('pattern') ?? node.childForFieldName('name'), binding ?? inferred);
       checked(node.childForFieldName('value'), binding);
+    } else if (kind === 'statement_block') {
+      // Known in the whole block, before it too.
+      for (const child of cursor.currentNode.namedChildren) {
+        for (const item of child?.type === 'lexical_declaration' ? child.namedChildren : child?.type.endsWith('function_declaration') ? [child] : []) bind(item?.childForFieldName('name') ?? null, null);
+      }
     } else if (kind === 'catch_clause') {
       bind(cursor.currentNode.childForFieldName('parameter'), null);
     } else if (kind === 'return_statement') {
