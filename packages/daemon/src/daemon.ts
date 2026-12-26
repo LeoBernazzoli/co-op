@@ -185,7 +185,7 @@ const CODE_TIMEOUT_MS = Number(process.env.COOP_CODE_TIMEOUT_MS) || 5_000;
 /** How long a tool call waits for a trial merge. A slower answer is not lost: it is said at the next call. The tests give slow machines longer. */
 export const TRIAL_WAIT_MS = Number(process.env.COOP_TRIAL_WAIT_MS) || 1_200;
 /** How long after it began to connect the daemon lets an edit wait for the relay's first word. */
-const FIRST_BOARD_MS = 500;
+const FIRST_BOARD_MS = Number(process.env.COOP_FIRST_BOARD_MS) || 500;
 /** The same for a command: it has the time, and a wrong "nobody is here" is all it would say. */
 const COMMAND_BOARD_MS = 3_000;
 /** How long a daemon that is there and does not answer has before another takes its place. */
