@@ -89,8 +89,7 @@ test('a file taken out of git and ignored is deleted to teammates, whatever is o
     for (const want of ['text', 'diff', 'adopt', 'symbol']) {
       const answer = await ask('config/local.ts', want);
       assert.doesNotMatch(JSON.stringify(answer), /stays here/, want);
-      if (want === 'symbol') assert.match(answer.error, /alice deleted config\/local\.ts/);
-      else assert.deepEqual([answer.ok, answer.status, answer.text], [true, 'deleted', ''], want);
+      assert.deepEqual([answer.ok, answer.status, answer.text], [true, 'deleted', ''], want);
     }
   } finally {
     await git(alice.clone, 'reset', '--quiet', '--hard');

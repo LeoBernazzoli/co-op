@@ -1276,6 +1276,8 @@ Source code (`.ts`, `.py`, `.go`, `.html`, `.css`, `.tf` and so on) is held back
 - `coop show src/Toolbar.tsx#Toolbar` prints one declaration;
 - `--diff` prints what she changed.
 
+Of a file she deleted or moved, it names the file of the same name on her branch, when there is exactly one, with the command that shows it. That is a hint, by the name alone. Otherwise it says to look in `coop who`, which lists the files she changed.
+
 The text is printed as her code, as data. The notes that tell an agent someone is on a file carry the command, except for a file [whose name says it holds secrets](#files-whose-name-says-they-hold-secrets).
 
 **When alice works in two checkouts at once**, the notes name the one they mean: `--from alice:feat/export`. `coop adopt` and `coop merge-check` take that form too. If both changed what is asked for, `coop show` and `coop adopt` refuse `--from alice` alone, with the forms to choose from. `coop merge-check` tries both.
