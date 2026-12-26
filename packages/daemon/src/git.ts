@@ -40,6 +40,20 @@ export function runGit(args: string[], options: ExecFileOptions, done: (error: E
   else waiting.push(start);
 }
 
+/** `work` on each of `items`, also those added meanwhile, `most` of them at a time. What comes of each, a failure too, is given in their order, as if one were done after the other. */
+export async function* inTurn<T, R>(items: readonly T[], work: (item: T, i: number) => Promise<R>, most = MAX_GIT_AT_ONCE): AsyncGenerator<[T, R]> {
+  const started: Promise<R>[] = [];
+  for (const [i, item] of items.entries()) {
+    for (let next = started.length; next < Math.min(items.length, i + most); next++) {
+      const result = work(items[next] as T, next);
+      // Whoever stops at an earlier one never looks at it: a failure that nobody handles would end the daemon.
+      result.catch(() => {});
+      started.push(result);
+    }
+    yield [item, await (started[i] as Promise<R>)];
+  }
+}
+
 function startGit(args: string[], options: ExecFileOptions, done: (error: ExecFileException | null, stdout: string, stderr: string) => void, input = ''): void {
   const used = program;
   const child = execFile(used, args, { ...options, encoding: 'utf8', windowsHide: true }, (error, stdout, stderr) => {
@@ -498,6 +512,20 @@ export const mainRef = async (root: string): Promise<string | null> => (await tr
 
 /** How long the paths on one command line may be together: Windows takes 32,767 characters for all of it. */
 const MAX_PATHS_LENGTH = 24_000;
+/** `args` in as few parts as command lines hold. */
+function commandLines(args: string[]): string[][] {
+  const lines: string[][] = [];
+  let left = 0;
+  for (const arg of args) {
+    left -= arg.length + 1;
+    if (left < 0) {
+      lines.push([]);
+      left = MAX_PATHS_LENGTH - arg.length;
+    }
+    (lines.at(-1) as string[]).push(arg);
+  }
+  return lines;
+}
 
 /**
  * Every tracked path that differs from `base` in the working tree, committed or not; null when git cannot tell.
@@ -527,8 +555,29 @@ export async function changedFiles(root: string, base: string, among: string[] =
   return { files: files.filter((path) => !same.has(path)), gone: [...raw].filter(([, line]) => line.endsWith(' D')).map(([path]) => path) };
 }
 
+/** The `git check-ignore` that starts when the last one has ended, for all who ask until then: who takes a moved folder asks for each of its files (#353). */
+let nextIgnored: { paths: string[]; answer: Promise<GitResult> } | null = null;
+let lastIgnored: Promise<unknown> = Promise.resolve();
+
 /** Whether git ignores `path` and does not have it in its index; null when git cannot tell. */
 export async function isIgnored(root: string, path: string): Promise<boolean | null> {
+  // Not with the others a name that git on macOS composes when it is an argument, or that does not come back as it was sent.
+  if (Buffer.from(path.normalize('NFC')).toString() === path) {
+    if (!nextIgnored) {
+      const paths: string[] = [];
+      const answer = lastIgnored.then(() => {
+        nextIgnored = null;
+        return gitResult(root, ['check-ignore', '-z', '--stdin'], { input: paths.map((one) => `${one}\0`).join('') });
+      });
+      nextIgnored = { paths, answer };
+      lastIgnored = answer.catch(() => {});
+    }
+    nextIgnored.paths.push(path);
+    const { code, stdout } = await nextIgnored.answer;
+    if (code === 0 || code === 1) return splitNul(stdout).includes(path);
+    // At one path that it refuses, as behind a link or in a submodule, git ends without a word on the others: each is asked for alone then.
+    if (code !== 128) return null;
+  }
   const { code } = await gitResult(root, ['check-ignore', '-q', '--', path]);
   return code === 0 ? true : code === 1 ? false : null;
 }
@@ -784,11 +833,18 @@ export function fileAt(root: string, commit: string, path: string): Promise<stri
   if (known) return known;
   const text = tryGit(root, ['show', `${commit}:${path}`]);
   if (!/^[0-9a-f]{40,}$/.test(commit)) return text;
-  textsAt.set(key, text);
-  if (textsAt.size > MAX_TEXTS_AT) textsAt.delete(textsAt.keys().next().value as string);
+  keepText(key, text);
   // Not there, or not known here yet: a fetch may change that.
   void text.then((found) => (found === null || found.length > MAX_TEXT_KEPT) && textsAt.delete(key));
   return text;
+}
+function keepText(key: string, text: Promise<string | null>): void {
+  textsAt.set(key, text);
+  if (textsAt.size > MAX_TEXTS_AT) textsAt.delete(textsAt.keys().next().value as string);
+}
+/** What `fileAt` would find, from who has read it: null when that commit, named by its hash, is here and does not have the file. */
+export function knownAt(root: string, commit: string, path: string, text: string | null): void {
+  if (text === null || text.length <= MAX_TEXT_KEPT) keepText(`${root}|${commit}|${path}`, Promise.resolve(text));
 }
 
 /** Files that .gitattributes gives a filter, by `root|path`. shortcut: asked once each, a filter added later counts from the daemon's next start. */
@@ -969,17 +1025,25 @@ export async function commitWithFiles(root: string, parent: string, files: Reado
   // Left by a git that was killed: this index is co-op's own, and nobody else would remove it.
   rmSync(`${indexFile}.lock`, { force: true });
   if ((await gitResult(root, ['read-tree', parent], { env })).code !== 0) return null;
-  for (const [path, text] of files) {
-    if (text === null) {
-      // The file does not exist in that version.
-      if ((await gitResult(root, ['update-index', '--force-remove', '--', path], { env })).code !== 0) return null;
-      continue;
-    }
-    const blob = await gitResult(root, ['hash-object', '-w', '--stdin'], { input: text });
+  // First what does not exist in that version: a file may be where a folder was.
+  for (const paths of commandLines([...files].flatMap(([path, text]) => (text === null ? [path] : [])))) {
+    if ((await gitResult(root, ['update-index', '--force-remove', '--', ...paths], { env })).code !== 0) return null;
+  }
+  const texts = [...files].flatMap(([path, text]) => (text === null ? [] : [{ path, text }]));
+  // An executable stays one; anything else is a plain file.
+  const modes = new Map<string, string>();
+  for (const paths of commandLines(texts.map(({ path }) => path))) {
+    const listed = await tryGit(root, ['--literal-pathspecs', 'ls-tree', '-z', parent, '--', ...paths]);
+    if (listed === null) return null;
+    for (const line of splitNul(listed)) if (line.slice(7, 12) === 'blob ') modes.set(line.slice(line.indexOf('\t') + 1), line.slice(0, 6));
+  }
+  const entries: string[] = [];
+  for await (const [{ path }, blob] of inTurn(texts, ({ text }) => gitResult(root, ['hash-object', '-w', '--stdin'], { input: text }))) {
     if (blob.code !== 0) return null;
-    // An executable stays one; anything else is a plain file.
-    const mode = /^(\d{6}) blob /.exec((await tryGit(root, ['ls-tree', parent, '--', path])) ?? '')?.[1] ?? '100644';
-    if ((await gitResult(root, ['update-index', '--add', '--cacheinfo', `${mode},${blob.stdout.trim()},${path}`], { env })).code !== 0) return null;
+    entries.push(`${modes.get(path) ?? '100644'},${blob.stdout.trim()},${path}`);
+  }
+  for (const some of commandLines(entries)) {
+    if ((await gitResult(root, ['update-index', '--add', ...some.flatMap((entry) => ['--cacheinfo', entry])], { env })).code !== 0) return null;
   }
   // Without --missing-ok a partial clone downloads every file it left out.
   const tree = await gitResult(root, ['write-tree', '--missing-ok'], { env });
