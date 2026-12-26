@@ -753,7 +753,7 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
           : '') +
         `Run \`coop adopt --all ${from}\`: it ${PUTS_FILES}, and keeps your own changes` +
         (gone.length ? `; a file you deleted stays deleted, and their version of it becomes what your branch is built on, so that the deletion merges. ` : '. ') +
-        (theirs.length ? `Then move what you changed in ${theirs.join(', ')} to where that code lives now in their files, and delete the old file (one your task needs at that very path can stay, with your own additions only), and correct what still imports it here. ` : '') +
+        (theirs.length ? `Then move what you changed in ${theirs.join(', ')} to where that code lives now in their files, delete the old file, and correct what still imports it here (one your task needs at that very path can stay, with your own additions only). ` : '') +
         (gone.length ? `Then make what they changed in each file you deleted (coop show <file> ${from} --diff) where that code lives now in your files. ` : '') +
         `If it says a file of yours does not merge with theirs, make yours fit (coop merge-check <file> shows both sides) and run it again. ` +
         `Then ${names.length ? `change their files to ${hits.some((hit) => hit.of || hit.missing.includes('')) ? 'fit yours' : 'your names'}, ` : ''}build and test. ` +
