@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileAt, fileSteps, findGit, gitResult, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
+import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileAt, fileSteps, findGit, gitResult, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, readTogether, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
 import { CLONE, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
@@ -291,6 +291,45 @@ test('a file is read once at a commit, and again at a name that moves or a commi
   assert.deepEqual(await read(), [START, next, null]);
 });
 
+test('files are read ahead in groups that the cache holds, each as git gives it alone, and none is missing because git failed (#365)', async (t) => {
+  const many = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`f${i}.ts`, `${i}\n`]));
+  const texts = { ...many, 'crlf.ts': 'a\r\nb\r\n', 'é b.ts': '\ufeffno line end', 'empty.ts': '', 'long.ts': 'long\n'.repeat(30_000), 'new.ts': null };
+  const world = await makeWorld({ ...Object.fromEntries(Object.entries(texts).filter(([, text]) => text !== null)), 'binary.ts': Buffer.from([0, 255, 10]) }, ['alice']);
+  const { alice } = world.clones;
+  const trace = join(world.dir, 'trace');
+  t.after(() => {
+    delete process.env.GIT_TRACE2;
+    world.cleanup();
+  });
+  const commit = async (path, text) => {
+    writeFileSync(join(alice, path), text);
+    await git(alice, 'add', '-A');
+    await git(alice, 'commit', '-qm', path);
+    return (await git(alice, 'rev-parse', 'HEAD')).trim();
+  };
+  const commits = [await baseCommit(alice), await commit('new.ts', 'new\n')];
+  const read = async (paths, at = commits) => {
+    const found = [];
+    for await (const { path } of readTogether(alice, at, paths.map((path) => ({ path })))) found.push([path, ...(await Promise.all(at.map((commit) => fileAt(alice, commit, path))))]);
+    return found;
+  };
+  // Some are known already, from the look at one of the commits before.
+  await read(Object.keys(texts), [commits[0]]);
+  process.env.GIT_TRACE2 = trace;
+  assert.deepEqual(await read(Object.keys(texts)), Object.entries(texts).map(([path, text]) => [path, text, text ?? 'new\n']));
+  delete process.env.GIT_TRACE2;
+  const started = readFileSync(trace, 'utf8').split('\n').filter((line) => / start /.test(line));
+  // What is too long to be kept is read again.
+  assert.deepEqual(['cat-file', 'show'].map((command) => started.filter((line) => line.includes(` ${command} `)).length), [3, 2], started.join('\n'));
+  // git gives no sizes to go by where something is not text: then one after the other.
+  assert.deepEqual(await read(['binary.ts', 'f1.ts']), [['binary.ts', '\0\ufffd\n', '\0\ufffd\n'], ['f1.ts', '1\n', '1\n']]);
+  const last = [await commit('f1.ts', 'last\n')];
+  renameSync(join(alice, '.git'), join(alice, 'away'));
+  assert.deepEqual(await read(['f1.ts'], last), [['f1.ts', null]]);
+  renameSync(join(alice, 'away'), join(alice, '.git'));
+  assert.deepEqual(await read(['f1.ts'], last), [['f1.ts', 'last\n']]);
+});
+
 test('one git status gives branch, HEAD and new files, in a repository without commits and in a merge with conflicts too', async (t) => {
   const world = await makeWorld({ 'a b.txt': 'one\n' }, ['alice']);
   t.after(() => world.cleanup());
@@ -458,7 +497,7 @@ test('a base commit has each file as it was given, with one git process more for
   assert.equal(await commitWithFiles(alice, 'HEAD', new Map([['src/plain.ts', 'x\n'], ['flat/in.ts', 'in a file that stays\n']]), 'base', index), null);
 });
 
-test('coop adopt --all starts no git for each file once it is written (#352)', async (t) => {
+test('coop adopt --all starts no git for each file once it is written (#352), and coop restack none to read it (#365)', async (t) => {
   const names = Array.from({ length: 12 }, (_, i) => `src/f${i}.ts`);
   const world = await makeWorld(Object.fromEntries(names.map((name) => [name, START])), ['alice', 'bob']);
   const relay = await startRelay(world.dir, 'git-token');
@@ -475,13 +514,23 @@ test('coop adopt --all starts no git for each file once it is written (#352)', a
   await bob.hook('PostToolUse', { tool: 'Bash' });
   await waitFor(async () => (await alice.who()).peers.some((peer) => peer.lights.length === 12), { what: 'his 12 files' });
 
-  const before = readFileSync(trace, 'utf8').length;
+  let before = readFileSync(trace, 'utf8').length;
+  const started = () => readFileSync(trace, 'utf8').slice(before).split('\n').filter((line) => / start /.test(line));
+  const count = (command) => started().filter((line) => line.includes(` ${command} `)).length;
   const { files } = JSON.parse((await alice.coop('adopt', '--all', '--from', 'bob', '--json')).stdout);
   assert.deepEqual(files.map((file) => [file.path, file.state]), names.toSorted().map((name) => [name, 'taken']));
   for (const [i, name] of names.entries()) assert.equal(readFileSync(join(alice.clone, name), 'utf8'), START.replace('return 1', `return ${i}0`));
-  const started = readFileSync(trace, 'utf8').slice(before).split('\n').filter((line) => / start /.test(line));
-  const count = (command) => started.filter((line) => line.includes(` ${command} `)).length;
-  assert.deepEqual(['ls-tree', 'update-index', 'show'].map(count), [1, 1, 0], started.join('\n'));
+  assert.deepEqual(['ls-tree', 'update-index', 'show'].map(count), [1, 1, 0], started().join('\n'));
+
+  writeFileSync(join(alice.clone, names[0]), START.replace('return 1', 'return 00').replace('return 2', 'return 3'));
+  for (const { clone } of [alice, bob]) await git(clone, 'commit', '-qam', 'work');
+  await git(bob.clone, 'push', '-q', 'origin', 'HEAD:main');
+  await git(alice.clone, 'fetch', '-q');
+  before = readFileSync(trace, 'utf8').length;
+  const done = JSON.parse((await alice.coop('restack', '--json')).stdout);
+  assert.deepEqual([done.status, done.files.filter((file) => file.landed).length], ['done', 12], done.error);
+  assert.equal(readFileSync(join(alice.clone, names[0]), 'utf8'), START.replace('return 1', 'return 00').replace('return 2', 'return 3'));
+  for (const command of ['show', 'merge-base']) assert.ok(count(command) < 12, `${command}: ${started().join('\n')}`);
 });
 
 test('what is done a few at a time comes in order, and the first failure is that of the first item', async () => {
