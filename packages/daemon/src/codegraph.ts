@@ -20,8 +20,8 @@ import type { Repo } from './repo.ts';
 const MAX_FILES = 8000;
 const MAX_SOURCE_BYTES = 512 * 1024;
 const MAX_BASE_VERSIONS = 400;
-/** One look at twelve files reads each as it is here, at the base and in the merge, and the next look the same ones. */
-const MAX_CHECKED = 128;
+/** `coop adopt --all` looks at up to 200 files again and again, each as it uses others and as it is used. */
+const MAX_CHECKED = 512;
 /** How long one slice of background indexing may keep the daemon busy. */
 const SLICE_MS = 25;
 const MAX_RELATED_SYMBOLS = 30;
@@ -365,8 +365,9 @@ export class LocalGraph {
   /**
    * Resolve named imports in a proposed file without putting it in the checkout's graph.
    * In Go a use names a package: it is asked of the file that declares it here, and of all of `also`, which may have declared it before.
+   * `passed`: with the names that it only passes on (`export { a } from './b'`).
    */
-  imports(path: string, text: string, also: Iterable<string> = []): Map<string, ImportInfo[]> {
+  imports(path: string, text: string, also: Iterable<string> = [], passed = false): Map<string, ImportInfo[]> {
     if (path.endsWith('.go')) return this.goImports(path, text, also);
     if (byNamespace(path)) return this.typeImports(path, text, also);
     if (path.endsWith('.rs')) return this.rustImports(path, text, also);
@@ -376,7 +377,7 @@ export class LocalGraph {
       result.get(source)!.push(item);
     };
     for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
-      if (item.imported === 'default' || item.imported === '*') continue;
+      if (item.imported === 'default' || item.imported === '*' || (!item.local && !passed)) continue;
       // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
       if (path.endsWith('.py') && this.graph.resolve(path, `${item.from}/${item.imported}`)) continue;
       const source = this.graph.resolveImport(path, item);

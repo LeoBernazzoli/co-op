@@ -5996,6 +5996,7 @@ function extract(root, check) {
   for (const statement of named2(root)) {
     if (statement.type === "import_statement") importInto(statement, info2);
     else if (check === "imports") {
+      if (statement.childForFieldName("source")) exportInto(statement, info2, localExports);
       for (const declarator of named2(statement)) if (declarator.type === "variable_declarator") requireInto(declarator, info2);
     } else if (statement.type === "export_statement") exportInto(statement, info2, localExports);
     else if (statement.type === "expression_statement") {
@@ -6018,6 +6019,7 @@ function extract(root, check) {
   }
   if (check === "imports") {
     importedFields(root, info2.imports);
+    for (const { imported, from } of info2.reexports) info2.imports.push({ local: "", imported, from });
     info2.modules = [];
     for (const node of root.descendantsOfType(["import_statement", "import_require_clause", "export_statement", "call_expression"])) {
       const from = node && (stringValue(node.childForFieldName("source")) || requested(node));

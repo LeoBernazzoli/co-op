@@ -40,6 +40,7 @@ test('a proposed new page uses removed exports and fields before it exists on di
   const { alice, bob, rename, propose } = await setup(t);
   await rename();
   assert.equal(await propose(read), undefined, 'an unchanged field still works');
+  assert.equal(await propose("export { kindLabel } from './format';\n", 'index.ts'), undefined, 'a name that is only passed on is for adopt and restack');
   const message = (await propose(page))?.additionalContext ?? '';
   assert.match(message, /Page.tsx/);
   assert.match(message, /kindLabel/);
@@ -160,6 +161,18 @@ test('a file that uses what a teammate removed is told of, however many others c
   await put(alice, { 'a.ts': use('three') }, 60);
   await put(alice, Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`other${i}.ts`, 'export const b = 1;\n'])));
   const his = { 'price.ts': price.replace('three', 'drei') };
+  await put(bob, his);
+  await sees(alice, his);
+  assert.match((await alice.hook('Stop')).json?.reason ?? '', /a\.ts uses `three`, which bob's unmerged price\.ts no longer has/);
+});
+
+test('files looked at only to see whether they were deleted leave room for those whose names are compared (#368)', async (t) => {
+  const pages = Array.from({ length: 13 }, (_, i) => `page${i}`);
+  const all = (text) => Object.fromEntries(pages.map((page) => [`${page}.ts`, text]));
+  const { alice, bob, put, sees } = await goSetup(t, {}, { 'price.ts': price, ...all('export default 1;\n') });
+  await put(alice, { 'a.ts': use('three') }, 60);
+  await put(alice, { 'app.ts': pages.map((page) => `import ${page} from './${page}';\n`).join('') });
+  const his = { 'price.ts': price.replace('three', 'drei'), ...all('export default 2;\n') };
   await put(bob, his);
   await sees(alice, his);
   assert.match((await alice.hook('Stop')).json?.reason ?? '', /a\.ts uses `three`, which bob's unmerged price\.ts no longer has/);

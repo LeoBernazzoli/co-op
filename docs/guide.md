@@ -1355,9 +1355,9 @@ Your branch then contains his work, so his is merged first. After that you run `
 
 If one file does not merge with your changes, nothing is written at all. Make it merge first (`coop merge-check <file>` shows both sides), then run the command again.
 
-If a file of his conflicts with what is already on `main`, only he can solve that, by merging `main` into his branch. The command leaves that file out, takes the rest, and says so. It also names files it took that use something only his version of that one has. Your branch may not build meanwhile. The file comes when he has merged `main` and you run the command again, or with `coop restack` once his branch is on `main`. When it is a file you named, or there is nothing else to take, nothing is written.
+If a file of his conflicts with what is already on `main`, only he can solve that, by merging `main` into his branch. The command leaves that file out, and with it his other files that would not build here without it: a test of a function he added there, or a file where he renamed something that the one left out, as you have it, still uses. It takes the rest, and says which files wait for which. [What this comparison does not see](#what-this-comparison-does-not-see) can still keep your branch from building meanwhile. The files come when he has merged `main` and you run the command again, or with `coop restack` once his branch is on `main`. When there is nothing else to take, nothing is written.
 
-To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come.
+To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come. What you name is taken even if a file it needs is left out for a conflict with `main`: the answer then names the two. If the conflict is in the file you named, nothing is written.
 
 A file you took can import one that your branch deleted or moved. In TypeScript, JavaScript and Python the command names each such import. Your agent is told to correct it, because his branch is merged first. An import that leads nowhere on his side too is not named: that one is his to correct.
 
@@ -1522,7 +1522,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - What is past the reading limits. They keep co-op's hooks short, the checks that your agent waits for:
   - Of the files this checkout changed, co-op looks at the one being edited and at most 12 more: those changed last, among those that use a file a teammate changed.
   - At an edit, co-op reads teammates' versions of at most three of the files that the edited file imports.
-  - At the end of a turn, it reads at most 12 changed files of teammates for each check, here and in the [next section](#a-teammate-deleted-or-moved-the-file-you-are-changing). Those you changed too, or that use what you changed, come first.
+  - At the end of a turn, it reads at most 12 changed files of teammates for each check, here and in the [next section](#a-teammate-deleted-or-moved-the-file-you-are-changing). Those you changed too, or that use what you changed, come first. At most 12 more, from which your files take no name that it compares (`import Page from './Page'`), are asked for only to see whether they were deleted.
   - When bob has changed more than 100 files, or you 500, no import is told of a file that one of you deleted or moved.
 
 **TypeScript, JavaScript and Python**
@@ -1538,6 +1538,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 **TypeScript**
 
 - A function whose parameters are given by the type of its constant or by overloads.
+- A call that gives one argument more than the function here takes, because he added that parameter in a file that `coop adopt --all` left out.
 - An object with a spread or a computed key, or one that is only passed to a function or cast with `as`.
 - A type that extends another, or is not a plain list of fields. Then co-op compares neither the fields read on its values (`doc.kind`) nor the objects written for it. The same goes for a component whose props have such a type.
 
@@ -1555,6 +1556,7 @@ It compares syntax, and is narrow on purpose: where the text alone does not tell
 - A name that another file still declares (one per platform, by build tags).
 - The members of a type that embeds another or is made from one.
 - A new parameter of a variadic function (one that takes any number of arguments), when the call already gives enough of them.
+- A call that gives one argument more than the function here takes, because he added that parameter in a file that `coop adopt --all` left out.
 - A file that no build has (`//go:build ignore`, `testdata`).
 - A new name for the package itself. The compiler tells you that too.
 

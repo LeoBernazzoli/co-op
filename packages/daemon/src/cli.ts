@@ -723,7 +723,10 @@ async function adopt(args: string[]): Promise<void> {
     if (!r.ok) process.exitCode = 1;
     return;
   }
-  const left = [...new Set(r.skipped.map(({ why }) => why))].map((why) => `  not taken: ${r.skipped.filter((one) => one.why === why).map((one) => safeName(one.path)).join(', ')} (${why})`);
+  const left = [...new Set(r.skipped.map(({ why }) => why))].map((why) => {
+    const names = r.skipped.filter((one) => one.why === why).map((one) => safeName(one.path));
+    return `  not taken: ${names.slice(0, MAX_FILES_SHOWN).join(', ')}${names.length > MAX_FILES_SHOWN ? ` and ${names.length - MAX_FILES_SHOWN} more` : ''} (${why})`;
+  });
   if (!r.ok) {
     const lines = [`${r.error ?? 'no answer'}${/code sharing/.test(r.error ?? '') ? `. ${HOW_TO_SHARE}` : ''}`];
     lines.push(...left);
