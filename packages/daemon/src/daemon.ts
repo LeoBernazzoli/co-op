@@ -3026,7 +3026,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    */
   const misfit = async (graph: LocalGraph, file: { path: string; text: string }, source: string, was: string, now: string, uses: ImportInfo[], peer?: Presence, deadline?: Promise<void>, tree?: ReadonlyMap<string, string | null>): Promise<{ missing: string[]; gained: Map<string, string[]> }> => {
     const missing = graph.removed(source, was, now, uses);
-    const gained = graph.gained(source, was, now, uses);
+    // An argument too many is told only of what `coop adopt` takes, and never of JavaScript: there, and through `require`, it is no error.
+    const gained = graph.gained(source, was, now, uses, tree && !/\.[cm]?jsx?$/.test(file.path) && !/\brequire\(/.test(file.text));
     if (!movesFreely(source) || (!missing.length && !gained.size)) return { missing, gained };
     const theirs = new Map(tree);
     const lost = missing.map((name) => name.replace(/\(.*/s, ''));

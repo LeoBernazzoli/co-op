@@ -4132,7 +4132,7 @@ function signatures(root, shapes) {
   const found = /* @__PURE__ */ new Map();
   for (const [name2, fn] of functions) {
     if (overloaded.has(name2)) continue;
-    const list = fn.childForFieldName("parameters")?.namedChildren.filter((child) => child !== null && child.type !== "comment");
+    const list = fn.childForFieldName("parameters")?.namedChildren.filter((child) => child !== null && child.type !== "comment" && child.childForFieldName("pattern")?.type !== "this");
     if (!list) continue;
     const params = [];
     for (const param of list) {
@@ -4142,7 +4142,7 @@ function signatures(root, shapes) {
     }
     const type = params.length ? list[0]?.childForFieldName("type")?.firstNamedChild : null;
     const props = type?.type === "object_type" ? requiredFields(type) : type?.type === "type_identifier" ? requiredFields(bodies.get(type.text)) : null;
-    found.set(name2, { params, props });
+    found.set(name2, { params, props, max: list.some((param) => param.childForFieldName("pattern")?.type === "rest_pattern") ? Infinity : list.length });
   }
   for (const [name2, body2] of bodies) {
     const required = requiredFields(body2);
@@ -4222,6 +4222,8 @@ function importedFields(root, imports) {
       const inferred = params?.firstNamedChild?.id === node.id ? element(params.parent) : null;
       bind(node.childForFieldName("pattern") ?? node.childForFieldName("name"), binding ?? inferred);
       checked(node.childForFieldName("value"), binding);
+    } else if (kind === "statement_block") {
+      for (const child of cursor.currentNode.namedChildren) if (child?.type.endsWith("function_declaration")) bind(child.childForFieldName("name"), null);
     } else if (kind === "catch_clause") {
       bind(cursor.currentNode.childForFieldName("parameter"), null);
     } else if (kind === "return_statement") {
@@ -4743,7 +4745,7 @@ function extractGo(root, check) {
       const memberType = member.childForFieldName("type");
       if (member.type === "method_elem") {
         add2(`${name2}.${names[0]?.text}`, "method", member, inner(member), result(member));
-        if (check === "exports") (info2.signatures ??= /* @__PURE__ */ new Map()).set(`${name2}.${names[0]?.text}`, { params: required(member), props: null });
+        if (check === "exports") (info2.signatures ??= /* @__PURE__ */ new Map()).set(`${name2}.${names[0]?.text}`, asks(member));
       } else if (names.length && memberType) for (const id of names) add2(`${name2}.${id.text}`, "field", member, inner(memberType), own(spec, memberType.text));
       else {
         open = true;
@@ -4767,14 +4769,14 @@ function extractGo(root, check) {
     const given = node.childForFieldName("result");
     return own(node, given?.type === "parameter_list" ? named(given)[0]?.childForFieldName("type")?.text : given?.text);
   };
-  const required = (node) => {
+  const asks = (node) => {
     const params = [];
     for (const parameter of named(node.childForFieldName("parameters"))) {
-      if (parameter.type !== "parameter_declaration") break;
+      if (parameter.type !== "parameter_declaration") return { params, props: null, max: Infinity };
       const names = field(parameter, "name").map((name2) => name2.text);
       for (const name2 of names.length ? names : ["_"]) params.push(name2 === "_" ? `argument ${params.length + 1}` : name2);
     }
-    return params;
+    return { params, props: null, max: params.length };
   };
   for (const statement of named(root)) {
     if (statement.type === "package_clause") info2.package = named(statement)[0]?.text;
@@ -4789,7 +4791,7 @@ function extractGo(root, check) {
       if (!name2 || statement.type === "method_declaration" && !receiver) continue;
       const full = receiver ? `${receiver.name}.${name2}` : name2;
       add2(full, receiver ? "method" : "function", statement, () => callable(statement), result(statement));
-      if (check === "exports") (info2.signatures ??= /* @__PURE__ */ new Map()).set(full, { params: required(statement), props: null });
+      if (check === "exports") (info2.signatures ??= /* @__PURE__ */ new Map()).set(full, asks(statement));
     } else if (statement.type === "type_declaration" || statement.type === "const_declaration" || statement.type === "var_declaration") {
       const specs = statement.descendantsOfType(["type_spec", "type_alias", "const_spec", "var_spec"]).filter((spec) => spec !== null);
       const direct = specs.filter((spec) => spec.parent?.id === statement.id || spec.parent?.type.endsWith("_spec_list") && spec.parent.parent?.id === statement.id);

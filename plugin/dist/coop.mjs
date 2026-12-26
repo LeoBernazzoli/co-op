@@ -1265,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+993d93395b" : "dev";
+var BUILD = true ? "1.6.0+914242e834" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -2422,7 +2422,7 @@ var LocalGraph = class _LocalGraph {
       if (folder && !held && !steps.length) want(folder, !of, { imported: name, calls, literals });
       else if (folder) this.followGo(folder, name, held === true, steps, (to, imported, via) => want(to, to === here && !of, { imported, calls, via }));
       else {
-        if (!held && !steps.length) want(here, true, { imported: `${of}.${name}`, calls });
+        if (!held && !steps.length) want(here, true, { imported: `${of}.${name}`, calls: calls?.map((count2) => count2 - 1) });
         this.followGo(here, of, true, [name, ...steps], (to, imported, via) => want(to, to === here, { imported, calls, via }));
       }
     }
@@ -2765,8 +2765,9 @@ var LocalGraph = class _LocalGraph {
    * What an imported function asks for in `now` and not in `was`, and a use in the importing file does not give:
    * required props missing from a `<Name />`, required fields missing from a value of an imported type, required parameters past the arguments of a call that `was` accepted.
    * By imported name. Not for JavaScript, where a missing argument still runs.
+   * `most`: also the arguments of such a call that are too many for `now`, in TypeScript and Go. For the others `removed` tells them.
    */
-  gained(path, was, now, imports) {
+  gained(path, was, now, imports, most = false) {
     const found = /* @__PURE__ */ new Map();
     const from = /\.([mc]?tsx?|py|go|java|cs|rs)$/.test(path) ? this.inspect(path, was, "exports") : null;
     const before = from?.signatures;
@@ -2805,6 +2806,7 @@ var LocalGraph = class _LocalGraph {
         }
       } else for (const count2 of calls) {
         if (count2 < old.params.length) continue;
+        if (most && count2 <= (old.max ?? 0) && count2 > (next.max ?? Infinity)) parts.add(`argument ${count2}`);
         const short = next.params.slice(count2);
         for (const param of short.length === added.length ? added : short) parts.add(param);
       }
@@ -6628,7 +6630,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const misfit = async (graph2, file, source, was, now, uses, peer, deadline2, tree) => {
     const missing = graph2.removed(source, was, now, uses);
-    const gained = graph2.gained(source, was, now, uses);
+    const gained = graph2.gained(source, was, now, uses, tree && !/\.[cm]?jsx?$/.test(file.path) && !/\brequire\(/.test(file.text));
     if (!movesFreely(source) || !missing.length && !gained.size) return { missing, gained };
     const theirs = new Map(tree);
     const lost = missing.map((name) => name.replace(/\(.*/s, ""));

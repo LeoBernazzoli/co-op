@@ -214,6 +214,34 @@ test('adopt --all takes nothing that would not build here without the file left 
   assert.doesNotMatch((await alice.coop('adopt', '--all', '--from', 'bob')).stdout, /waits for/);
 });
 
+test('adopt --all leaves out a call with an argument more than the function here takes, in TypeScript and in Go (#369)', async (t) => {
+  const TS = 'export function fmt(v: number) {\n  return v\n}\n\nconst day = 1\n', GO = 'package mass\n\nfunc Fmt(v int) int { return v }\n\nconst day = 1\n';
+  const { alice, bob, seed } = await setup(t, 'alice', { 'fmt.ts': TS, 'go.mod': 'module m\n', 'mass/fmt.go': GO });
+  const day = (text, n) => text.replace('day = 1', `day = ${n}`);
+  for (const [path, text] of [['fmt.ts', TS], ['mass/fmt.go', GO]]) writeFileSync(join(seed, path), day(text, 2));
+  await git(seed, 'commit', '-qam', 'the same line on main');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await git(alice.clone, 'merge', '--ff-only', 'origin/main');
+  const call = "import { fmt } from './fmt'\n\nfmt(1, 'kg')\n";
+  const his = {
+    'fmt.ts': day(TS, 3).replace('v: number', 'v: number, unit?: string'),
+    'mass/fmt.go': day(GO, 3).replace('v int', 'v int, unit string'),
+    'show.ts': call,
+    'mass/show.go': 'package mass\n\nvar show = Fmt(1, "kg")\n',
+    // No error in JavaScript, nor of what `require` gives.
+    'show.js': call,
+    'old.ts': "const { fmt } = require('./fmt')\n\nfmt(1, 'kg')\n",
+  };
+  for (const [path, text] of Object.entries(his)) writeFileSync(join(bob.clone, path), text);
+  await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'edit' } });
+  await waitFor(async () => (await alice.who()).peers[0]?.lights.length === Object.keys(his).length, { what: 'their files' });
+  const some = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(some.code, 0, some.stderr);
+  for (const [path, source] of [['show.ts', 'fmt.ts'], ['mass/show.go', 'mass/fmt.go']]) assert(some.stdout.includes(`\n  not taken: ${path} (waits for ${source}: without that one the build here would fail; taken all the same when named)\n`), some.stdout);
+  assert.deepEqual((await stack(alice)).builtOn.files.map((file) => file.path), ['old.ts', 'show.js']);
+});
+
 test('adopt --all: a file that waits for one left out and conflicts with what was changed here does not stop the others (#371)', async (t) => {
   const PAY = 'export const pay = 1\n\nconst day = 1\n', TEST = "import { pay } from './pay'\n\npay\n", USE = "import { pay } from './pay'\n\nexport const use = pay\n";
   const { alice, bob, seed } = await setup(t, 'alice', { 'pay.ts': PAY, 'pay.test.ts': TEST, 'use.ts': USE });

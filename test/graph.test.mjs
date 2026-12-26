@@ -396,9 +396,9 @@ test('what a function requires of its callers, and what each use of an import gi
     export const Loose = (props: Props & { x: number }) => null;
     export const Wrapped = memo((props: Props) => null);
   `, 'exports').signatures;
-  assert.deepEqual(api.get('Toolbar'), { params: ['argument 1'], props: new Set(['title', 'onExport']) });
-  assert.deepEqual(api.get('Row'), { params: ['argument 1', 'key'], props: new Set(['title']) });
-  assert.deepEqual(api.get('Loose'), { params: ['props'], props: null });
+  assert.deepEqual(api.get('Toolbar'), { params: ['argument 1'], max: 1, props: new Set(['title', 'onExport']) });
+  assert.deepEqual(api.get('Row'), { params: ['argument 1', 'key'], max: Infinity, props: new Set(['title']) });
+  assert.deepEqual(api.get('Loose'), { params: ['props'], max: 1, props: null });
   assert(!api.has('hidden') && !api.has('Wrapped') && api.get('Props').shape && !api.get('Props').props);
   // The type of the constant, or the overloads, say what a call has to give (#217).
   const typed = extract('parse.ts', `type Parse = (source: string, name?: string) => string[];
@@ -951,6 +951,7 @@ test('Go: what a file uses, by scope and by type; silent where the syntax does n
   const api = extract('a.go', 'package a\ntype T struct { A, B int }\nfunc F(a, b int, _ string, rest ...int) {}\nfunc (t T) M(x int) {}\nfunc G(int, string) {}\n', 'exports');
   assert.deepEqual([...api.namedExports.keys()], ['T', 'T.A', 'T.B', 'F', 'T.M', 'G']);
   assert.deepEqual([...api.signatures].map(([name, { params, shape }]) => [name, shape ? [...shape.required] : params]), [['T', ['A', 'B']], ['F', ['a', 'b', 'argument 3']], ['T.M', ['x']], ['G', ['argument 1', 'argument 2']]]);
+  assert.deepEqual([...api.signatures.values()].map(({ max }) => max), [undefined, Infinity, 1, 2]);
   assert.deepEqual(extract('a.go', 'package a\ntype A struct { io.Reader }\ntype B = C\ntype D C\ntype E interface { F; G() }\ntype H int\ntype I []C\n').open, ['A', 'B', 'D', 'E']);
 });
 
@@ -1242,8 +1243,8 @@ test("Python: an absolute import of a standard module is Python's own, and any o
   assert.equal(beside('typing/Money', 'ns/inner/a.py'), null, 'in another folder');
 });
 
-/** What someone whose new file is `text` is told, when a teammate's checkout has `his` in place of what is in `files` (null: deleted). */
-async function told(t, files, his, path, text) {
+/** What someone whose new file is `text` is told, when a teammate's checkout has `his` in place of what is in `files` (null: deleted). `most`: as in `gained`. */
+async function told(t, files, his, path, text, most) {
   const root = mkdtempSync(join(tmpdir(), 'coop-told-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const [file, content] of Object.entries(files)) {
@@ -1258,7 +1259,7 @@ async function told(t, files, his, path, text) {
   for (const [source, uses] of graph.imports(path, text)) {
     if (his[source] === undefined) continue;
     const now = his[source] ?? '';
-    const [removed, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses)];
+    const [removed, gained] = [graph.removed(source, files[source], now, uses), graph.gained(source, files[source], now, uses, most)];
     const settled = (names, asks) => (/\.(java|cs|rs)$/.test(source) ? graph.settled(path, text, source, names, uses, new Map(Object.entries(his)), new Set(), asks) : names);
     said.push(...settled(removed), ...settled([...gained.keys()], gained).map((name) => `${name} without ${gained.get(name)}`));
   }
@@ -1331,6 +1332,39 @@ test('TypeScript: a name bound again by a pattern, a catch or a generator is not
   assert.deepEqual(await use('function Bar({ icon = <Icon name="x" /> }) { return icon; }'), ['Icon without size']);
   assert.deepEqual(await use('function f(item: Item, { k: [k = item.kind] }) { return k; }'), ['Item.kind']);
   assert.deepEqual(await use('function f(item: Item) { const { a = item } = g(); return item.kind; }'), ['Item.kind']);
+});
+
+test('TypeScript, Go: an argument too many is told where it is asked for, and only where the compiler would (#369)', async (t) => {
+  const ts = (was, now, code) => told(t, { 'fmt.ts': `export ${was}\n` }, { 'fmt.ts': `export ${now}\n` }, 'show.ts', `import { fmt } from './fmt';\n${code}\n`, true);
+  const [one, two] = ['function fmt(v: number) {}', 'function fmt(v: number, unit?: string) {}'];
+  for (const was of [two, two.replace('?', ''), 'const fmt = (v: number, unit = "") => {}', 'function fmt(v: number, ...units: string[]) {}']) assert.deepEqual(await ts(was, one, 'fmt(1, "kg");'), ['fmt without argument 2'], was);
+  for (const now of [
+    'function fmt(v: number, ...more: string[]) {}',
+    'function fmt(v: number): void;\nexport function fmt(v: number, unit: string): void;\nexport function fmt(v: number, unit?: string) {}',
+    'const fmt: Fmt = (v) => {}',
+    'const fmt = ((v: number) => {}) as Fmt',
+    'function fmt(this: void, v: number, unit: string) {}',
+  ]) assert.deepEqual(await ts(two, now, 'fmt(1, "kg");'), [], now);
+  for (const code of [
+    'fmt(...xs);',
+    '[1].map(fmt);',
+    'fmt(1 /* one */, /* "kg" */);',
+    'api.fmt(1, "kg");',
+    'const f = (fmt: Fmt) => fmt(1, "kg");',
+    'function f() { return fmt(1, "kg"); function fmt(v: number, unit: string) {} }',
+    'fmt(1, "kg", 3);',
+  ]) assert.deepEqual(await ts(two, one, code), [], code);
+
+  const go = (was, now, code) => told(t, { 'go.mod': 'module m\n', 'fmt.go': `package m\n\n${was}\n` }, { 'fmt.go': `package m\n\n${now}\n` }, 'show.go', `package m\n\n${code}\n`, true);
+  const [few, any] = ['func Fmt(v int) {}', 'func Fmt(v int, unit ...string) {}'];
+  for (const was of [any, 'func Fmt(v int, unit string) {}']) assert.deepEqual(await go(was, few, 'func f() { Fmt(1, "kg") }'), ['Fmt without argument 2'], was);
+  assert.deepEqual(await go('func Fmt(v int, unit string) {}', any, 'func f() { Fmt(1, "kg") }'), []);
+  for (const code of ['Fmt(pair())', 'Fmt(1, units...)', 'Fmt := other; Fmt(1, "kg")', 'box.Fmt(1, "kg")']) assert.deepEqual(await go(any, few, `func f() { ${code} }`), [], code);
+  const methods = [any, few].map((fn) => `type Ledger struct{}\n\n${fn.replace('func ', 'func (l Ledger) ')}`);
+  assert.deepEqual(await go(...methods, 'func f(l Ledger) { l.Fmt(1, "kg") }'), ['Ledger.Fmt without argument 2']);
+  // What it is called on is the first argument.
+  assert.deepEqual(await go(...methods, 'func f(l Ledger) { Ledger.Fmt(l, 1) }'), []);
+  assert.deepEqual(await go(...methods, 'func f(l Ledger) { Ledger.Fmt(l, 1, "kg") }'), ['Ledger.Fmt without argument 2']);
 });
 
 test('Python: an import whose absence the file handles is no break', async (t) => {
