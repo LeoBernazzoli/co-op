@@ -4687,15 +4687,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return result({ ok: true, status: 'done', commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined, missing, fork, misfits });
   };
 
-  /** The restack under way. A command that an agent's time limit ended is sent again while its restack goes on: it gets the answer of that one (#365). */
-  let restacking: { asked: string; answer: Promise<RestackResult> } | null = null;
-  const restackOnce = async (onto: string, force: boolean, whose: string): Promise<RestackResult> => {
-    const asked = JSON.stringify([onto, force, whose]);
-    while (restacking && restacking.asked !== asked) await restacking.answer.catch(() => {});
-    restacking ??= { asked, answer: restack(onto, force, whose).finally(() => (restacking = null)) };
-    return restacking.answer;
-  };
-
   // ---- loopback API for the hook handlers and the CLI -----------------------------------------
   // Sessions of an older version ask it too: routes and fields of an answer are only added.
 
@@ -4961,7 +4952,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           // A command from before `joined` and `why` would be silent about the one, and wrong about the other.
           const error = "this session's co-op is older than the background process: start a new session of your agent, then run coop restack";
           if (body.joins !== true) reply(res, { ok: false, error, status: 'refused', files: [], conflicts: [] });
-          else reply(res, await restackOnce(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true, person(body.whose)));
+          else reply(res, await restack(typeof body.onto === 'string' ? body.onto.trim().slice(0, 200) : '', body.landed === true, person(body.whose)));
         } else if (route === 'GET /diff') {
           reply(res, await ownDiff(url.searchParams.get('stat') === '1'));
         } else if (route === 'GET /stack') {

@@ -89,21 +89,6 @@ test('restack ends with git, not with what a hook leaves running in the backgrou
   process.kill(Number(readFileSync(pid, 'utf8')), 0); // Still running: throws when it is not.
 });
 
-test('a restack asked for again while it runs is made once, with one answer for both; another one waits for its end (#365)', async (t) => {
-  const { alice, recipient, land } = await setup(t, 'flow.ts', 'prepare()\nfinish()\n', 'validate()\nprepare()\nfinish()\n');
-  await land();
-  await recipient.who();
-  const { port, secret } = JSON.parse(readFileSync(join(alice, '.git/coop/daemon.json'), 'utf8'));
-  // Not by the command, which takes its time to start.
-  const ask = (onto) => fetch(`http://127.0.0.1:${port}/restack`, { method: 'POST', headers: { 'x-coop-secret': secret }, body: JSON.stringify({ joins: true, onto }) }).then((res) => res.json());
-  const [one, again, other] = await Promise.all([ask(''), ask(''), ask('origin/main')]);
-  assert.deepEqual(again, one);
-  const [first, second] = one.ok ? [one, other] : [other, one];
-  assert.equal(first.status, 'done', first.error);
-  assert.equal((await git(alice, 'rev-parse', 'HEAD')).trim(), first.commit);
-  assert.equal(second.status, 'nothing', second.error);
-});
-
 test('a rescan after merging main keeps an indentation change until it lands', async (t) => {
   const indented = 'if ready:\n    prepare()\n    run()\n';
   const { alice, assertRetained, stack, land } = await setup(t, 'flow.py', 'if ready:\n    prepare()\nrun()\n', indented);

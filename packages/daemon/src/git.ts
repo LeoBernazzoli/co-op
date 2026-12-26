@@ -907,8 +907,8 @@ export async function* readTogether<T extends { path: string }>(root: string, co
   for (let at = 0; at < items.length; at += most) {
     const some = items.slice(at, at + most);
     const texts = await filesAt(root, some.flatMap(({ path }) => commits.map((commit) => `${commit}:${path}`)));
-    // Where that cannot be told, `fileAt` asks for one after the other.
-    if (texts) for (const { path } of some) for (const commit of commits) knownAt(root, commit, path, texts.shift() as string | null);
+    // Where that cannot be told, `fileAt` asks for one after the other. Nor beside a file that is not UTF-8: the end of it could pass for the start of the next.
+    if (texts && !texts.some((text) => text?.includes('\ufffd'))) for (const { path } of some) for (const commit of commits) knownAt(root, commit, path, texts.shift() as string | null);
     yield* some;
   }
 }

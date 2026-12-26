@@ -294,7 +294,7 @@ test('a file is read once at a commit, and again at a name that moves or a commi
 test('files are read ahead in groups that the cache holds, each as git gives it alone, and none is missing because git failed (#365)', async (t) => {
   const many = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`f${i}.ts`, `${i}\n`]));
   const texts = { ...many, 'crlf.ts': 'a\r\nb\r\n', 'é b.ts': '\ufeffno line end', 'empty.ts': '', 'long.ts': 'long\n'.repeat(30_000), 'new.ts': null };
-  const world = await makeWorld({ ...Object.fromEntries(Object.entries(texts).filter(([, text]) => text !== null)), 'binary.ts': Buffer.from([0, 255, 10]) }, ['alice']);
+  const world = await makeWorld({ ...Object.fromEntries(Object.entries(texts).filter(([, text]) => text !== null)), 'binary.ts': Buffer.from([0, 255, 10]), 'latin.ts': Buffer.from(`${'\xe9'.repeat(5)}x blob 50`, 'latin1') }, ['alice']);
   const { alice } = world.clones;
   const trace = join(world.dir, 'trace');
   t.after(() => {
@@ -323,6 +323,8 @@ test('files are read ahead in groups that the cache holds, each as git gives it 
   assert.deepEqual(['cat-file', 'show'].map((command) => started.filter((line) => line.includes(` ${command} `)).length), [3, 2], started.join('\n'));
   // git gives no sizes to go by where something is not text: then one after the other.
   assert.deepEqual(await read(['binary.ts', 'f1.ts']), [['binary.ts', '\0\ufffd\n', '\0\ufffd\n'], ['f1.ts', '1\n', '1\n']]);
+  // Its end reads as what git says before the next file, just where the sizes would lead.
+  assert.deepEqual(await read(['latin.ts', 'f1.ts'], [commits[0]]), [['latin.ts', '\ufffd\ufffd\ufffd\ufffd\ufffdx blob 50'], ['f1.ts', '1\n']]);
   const last = [await commit('f1.ts', 'last\n')];
   renameSync(join(alice, '.git'), join(alice, 'away'));
   assert.deepEqual(await read(['f1.ts'], last), [['f1.ts', null]]);

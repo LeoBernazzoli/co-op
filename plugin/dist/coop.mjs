@@ -861,7 +861,7 @@ async function* readTogether(root, commits, items) {
   for (let at = 0; at < items.length; at += most) {
     const some = items.slice(at, at + most);
     const texts = await filesAt(root, some.flatMap(({ path }) => commits.map((commit) => `${commit}:${path}`)));
-    if (texts) for (const { path } of some) for (const commit of commits) knownAt(root, commit, path, texts.shift());
+    if (texts && !texts.some((text2) => text2?.includes("\uFFFD"))) for (const { path } of some) for (const commit of commits) knownAt(root, commit, path, texts.shift());
     yield* some;
   }
 }
@@ -1263,7 +1263,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+d3db3b8389" : "dev";
+var BUILD = true ? "1.5.0+e896c2fd98" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7992,14 +7992,6 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     });
     return result({ ok: true, status: "done", commit: commit.stdout.trim(), files, carried: [...carried], moved: [...movedOn], undone, joined: joined3, missing, fork, misfits: misfits2 });
   };
-  let restacking = null;
-  const restackOnce = async (onto, force, whose2) => {
-    const asked2 = JSON.stringify([onto, force, whose2]);
-    while (restacking && restacking.asked !== asked2) await restacking.answer.catch(() => {
-    });
-    restacking ??= { asked: asked2, answer: restack2(onto, force, whose2).finally(() => restacking = null) };
-    return restacking.answer;
-  };
   const link = () => ({ server: config?.server ?? null, connected: relay?.connected ?? false, key: key2, relayProblem: relayProblem() });
   const orderHere = () => {
     if (!relay?.connected) return [];
@@ -8221,7 +8213,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
           const body = JSON.parse(await readBody(req));
           const error = "this session's co-op is older than the background process: start a new session of your agent, then run coop restack";
           if (body.joins !== true) reply(res, { ok: false, error, status: "refused", files: [], conflicts: [] });
-          else reply(res, await restackOnce(typeof body.onto === "string" ? body.onto.trim().slice(0, 200) : "", body.landed === true, person(body.whose)));
+          else reply(res, await restack2(typeof body.onto === "string" ? body.onto.trim().slice(0, 200) : "", body.landed === true, person(body.whose)));
         } else if (route === "GET /diff") {
           reply(res, await ownDiff(url.searchParams.get("stat") === "1"));
         } else if (route === "GET /stack") {
