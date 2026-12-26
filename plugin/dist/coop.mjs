@@ -1263,7 +1263,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+b5fdae58a7" : "dev";
+var BUILD = true ? "1.5.0+f14816693c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -8010,7 +8010,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
     if (commit.code !== 0) return refuse(`could not write the merge commit: ${commit.stderr.trim().split("\n")[0] ?? ""}`, { onto: name, files });
     if (await branchNow(repo.root) !== branch) return refuse(`${branch} is not checked out any more: nothing was changed`, { onto: name, files });
     const moved = await gitResult(repo.root, ["merge", "--ff-only", "--quiet", commit.stdout.trim()], { timeoutMs: 0 });
-    if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().split("\n")[0] ?? ""}`, { onto: name, files });
+    if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().replace(/\s+/g, " ").slice(0, 300)}`, { onto: name, files });
     const waiting2 = [];
     for (const item of taken2) {
       const versions = stack.versions(item.under, item.baseHash);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
@@ -42,19 +42,23 @@ async function wrote(dev, files, others) {
   }
 }
 
-test('coop restack keeps a new file that a teammate took, when a third branch lands with the same change to another file', async () => {
+test('coop restack names an untracked file in its way (#376), and keeps a new file that a teammate took, when a third branch lands with the same change to another file', async () => {
   await team({ 'src/a.ts': LINES }, ['ann', 'bob', 'cleo'], async ([ann, bob, cleo]) => {
     const same = LINES.replace('n5 = 5', 'n5 = 50');
     await wrote(bob, { 'src/a.ts': same }, [ann]);
     await wrote(ann, { 'src/a.ts': same, 'src/new.ts': LINES }, [cleo]);
     assert.equal((await cleo.coop('adopt', '--all', '--from', 'ann')).code, 0);
     await waitFor(async () => /cleo/.test((await ann.coop('stack')).stdout), { timeoutMs: 30_000, what: 'ann to know that cleo built on her work' });
+    writeFileSync(join(bob.clone, 'settings.json'), '{}\n');
     for (const dev of [ann, bob]) {
       await git(dev.clone, 'add', '-A');
       await git(dev.clone, 'commit', '--quiet', '-m', dev.name);
     }
     await git(bob.clone, 'push', '--quiet', 'origin', 'HEAD:main');
     await git(ann.clone, 'fetch', '--quiet');
+    writeFileSync(join(ann.clone, 'settings.json'), '{ }\n');
+    assert.match((await ann.coop('restack')).stderr, /would be overwritten by merge: settings\.json Please move/);
+    rmSync(join(ann.clone, 'settings.json'));
     const { code, stderr } = await ann.coop('restack');
     assert.equal(code, 0, stderr);
     assert.equal((await git(ann.clone, 'ls-files', 'src/new.ts')).trim(), 'src/new.ts');
