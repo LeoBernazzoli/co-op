@@ -1265,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+b6b360713d" : "dev";
+var BUILD = true ? "1.5.0+e34d620d38" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6256,7 +6256,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const key3 = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key3);
     const on = `${peer.branch}|${light.commit}`;
-    const same = kept?.touchedAt === light.touchedAt && (!kept.reply.apart || kept.on === on);
+    const same = kept?.touchedAt === light.touchedAt && (kept.reply.apart ? kept.on === on : !isDetached(kept.on) || isDetached(peer.branch));
     if (same && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     const flight = `${key3}|${light.touchedAt}`;
     const asked2 = fetching.get(flight);

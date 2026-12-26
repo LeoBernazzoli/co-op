@@ -427,6 +427,10 @@ test('who took a version from a branch that its owner has left is told what git 
   await bob.put({ [B]: lines({ 5: 56 }) });
   await sees(alice, B);
   assert.equal(await check(B), 'merges cleanly', 'a commit he looks at is not another branch');
+  await git(bob.clone, 'commit', '-qam', 'on no branch');
+  await git(bob.clone, 'checkout', '-q', '-b', 'feat/more');
+  await bob.who();
+  await waitFor(async () => (await check(B)) === '1 conflict', { timeoutMs: 20_000, what: 'the branch made of it to be one' });
 });
 
 test('the way out of a conflict is said in full to a session that has not heard it, whatever another was told (#359)', async (t) => {

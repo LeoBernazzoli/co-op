@@ -2524,9 +2524,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const theirVersion = async (peer: Presence, light: Light): Promise<CodeReply> => {
     const key = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key);
-    // A checkout can leave the file as it was, on a branch that has what the last one did not.
+    // A checkout can leave the file as it was, on a branch that has what the last one did not. On a detached HEAD nothing was looked for.
     const on = `${peer.branch}|${light.commit}`;
-    const same = kept?.touchedAt === light.touchedAt && (!kept.reply.apart || kept.on === on);
+    const same = kept?.touchedAt === light.touchedAt && (kept.reply.apart ? kept.on === on : !isDetached(kept.on) || isDetached(peer.branch));
     // A refusal holds for a while only: `git add` ends a merge conflict and leaves the file, and its light, as they were.
     if (same && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     // The edit that follows a read joins the request the read started, instead of asking again.
