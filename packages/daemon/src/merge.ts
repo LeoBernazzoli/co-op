@@ -12,12 +12,21 @@ import { filesAt, gitResult, runGit } from './git.ts';
 export interface TrialConflict {
   /** The lines of this checkout's file the conflict covers; null when they could not be placed. */
   lines: [number, number] | null;
+  /** Set when these may be others: its lines are there more than once, with nothing around them that tells which. */
+  guess?: true;
   ours: string[];
   theirs: string[];
+  /** Set when it is there without the change made here: between main, as this branch has it, and their version (#385). */
+  main?: true;
 }
 
 export interface Trial {
   conflicts: TrialConflict[];
+  /**
+   * Which of these are there without what was changed here since `before`: when the other side merges `before` and keeps its own lines wherever that
+   * conflicts, they are gone (#385). In a file where some then stay, only those that are apart from these for sure.
+   */
+  notMine?: (before: string) => Promise<TrialConflict[]>;
   /** A conflict that is not about lines: one side deleted the file the other changed. */
   whole?: 'deleted-here' | 'deleted-there';
   /** The result, when both sides changed the file and it merges. */
@@ -67,6 +76,8 @@ export function parseMerged(merged: string, mine: string): TrialConflict[] {
   const [own, lines] = [mine.split('\n'), merged.split('\n')];
   const [here, there] = [onceIn(own), onceIn(lines)];
   const unmoved = inOrder([...there.keys()].flatMap((line) => here.get(line) ?? []));
+  /** Where each merged line is here, for one that both have once and neither side moved. */
+  const known = lines.map((line) => (there.has(line) && unmoved.has(here.get(line) ?? -1) ? here.get(line) : undefined));
   const conflicts: TrialConflict[] = [];
   let side: 'none' | 'ours' | 'theirs' = 'none';
   let current: TrialConflict = { lines: null, ours: [], theirs: [] };
@@ -84,23 +95,24 @@ export function parseMerged(merged: string, mine: string): TrialConflict[] {
     return null;
   };
 
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     if (side === 'none' && line.startsWith(OURS)) {
       side = 'ours';
       current = { lines: null, ours: [], theirs: [] };
     } else if (side === 'ours' && line === SPLIT) side = 'theirs';
     else if (side === 'theirs' && line.startsWith(THEIRS)) {
-      current.lines = place(current.ours);
+      const { ours, theirs } = current;
+      current.lines = place(ours);
+      const above = known.slice(0, i - ours.length - theirs.length - 2).findLast(Number.isInteger) ?? -1;
+      const around = own.slice(above + 1, known.slice(i + 1).find(Number.isInteger));
+      if (ours.length && around.filter((_, at) => ours.every((line, j) => around[at + j] === line)).length > 1) current.guess = true;
       conflicts.push(current);
       side = 'none';
     } else if (side === 'ours') current.ours.push(line);
     else if (side === 'theirs') current.theirs.push(line);
     else if (own[cursor] === line) cursor++;
-    else {
-      // A merged line is one of this file's, in order, or one only the other side has. A `}` does not tell which: a line that both have once does (#308).
-      const at = there.has(line) ? here.get(line) : undefined;
-      if (at !== undefined && at >= cursor && unmoved.has(at)) cursor = at + 1;
-    }
+    // A merged line is one of this file's, in order, or one only the other side has. A `}` does not tell which: a line that both have once does (#308).
+    else cursor = Math.max(cursor, (known[i] ?? -1) + 1);
   }
   return conflicts;
 }
@@ -210,8 +222,27 @@ export async function trialMerge(mine: string | null, base: string | null, their
     const [ours, other] = [mine, theirs].map((text) => text.replace(/\n$/, '').split('\n')) as [string[], string[]];
     return { conflicts: [{ lines: [1, ours.length], ours, theirs: other }] };
   }
-  const { conflicts, merged } = await mergeTexts(mine, base ?? '', theirs, driver === 'union' ? ['--union'] : []);
-  return conflicts === 0 ? { conflicts: [], merged } : { conflicts: parseMerged(merged, mine) };
+  const { conflicts: count, merged } = await mergeTexts(mine, base ?? '', theirs, driver === 'union' ? ['--union'] : []);
+  if (count === 0) return { conflicts: [], merged };
+  const conflicts = parseMerged(merged, mine);
+  const notMine = async (text: string): Promise<TrialConflict[]> => {
+    const before = text.replace(/\r\n/g, '\n');
+    if (before === base) return [];
+    const [{ merged: kept }, { conflicts: between }] = await Promise.all([mergeTexts(before, base ?? '', theirs, ['--theirs']), trialMerge(before, base, theirs)]);
+    const hers = (await trialMerge(mine, before, kept)).conflicts;
+    // One that those two do not have is there for what was changed here, also when it is gone from `kept`: a line both had, changed here once more.
+    const sides = ({ ours, theirs }: TrialConflict): string => JSON.stringify([ours, theirs]);
+    const known = new Set(between.map(sides));
+    // One with no line on this side is not placed for sure either.
+    const at = ({ lines, guess, ours }: TrialConflict) => (guess || !ours.length ? null : lines);
+    const apart = conflicts.filter((one) => known.has(sides(one)) && hers.every((her) => {
+      const [a, b] = [at(one), at(her)];
+      return a && b && (a[1] + 1 < b[0] || b[1] + 1 < a[0]);
+    }));
+    // One stays, and is none of these: git lined the texts up in another way, and which it was is not known.
+    return hers.length && apart.length === conflicts.length ? [] : apart;
+  };
+  return { conflicts, notMine };
 }
 
 /**

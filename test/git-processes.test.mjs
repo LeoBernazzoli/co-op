@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { baseCommit, cameFrom, changedFiles, commitWithFiles, fileAt, fileSteps, findGit, gitResult, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, readTogether, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
+import { baseCommit, cameFrom, changedFiles, commitWithFiles, commonBase, fileAt, fileSteps, findGit, gitResult, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, readTogether, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
 import { CLONE, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
@@ -289,6 +289,32 @@ test('a file is read once at a commit, and again at a name that moves or a commi
   // Without its repository git answers nothing.
   renameSync(join(alice, '.git'), join(alice, 'away'));
   assert.deepEqual(await read(), [START, next, null]);
+});
+
+test('git is asked once for the commit that two come from, and again for a name that moves or a commit that was not here yet (#385)', async (t) => {
+  const world = await makeWorld({ [FILE]: START }, ['alice', 'bob']);
+  const { alice, bob } = world.clones;
+  const trace = join(world.dir, 'trace');
+  t.after(() => {
+    delete process.env.GIT_TRACE2;
+    world.cleanup();
+  });
+  const commit = async (clone) => {
+    await git(clone, 'commit', '-q', '--allow-empty', '-m', 'one more');
+    return (await git(clone, 'rev-parse', 'HEAD')).trim();
+  };
+  const [start, a, b] = [(await git(alice, 'rev-parse', 'HEAD')).trim(), await commit(alice), await commit(bob)];
+  process.env.GIT_TRACE2 = trace;
+  const asked = () => readFileSync(trace, 'utf8').split('\n').filter((line) => / start .*merge-base/.test(line)).length;
+  // Not here yet, then fetched.
+  assert.equal(await commonBase(alice, a, b), null);
+  await git(alice, 'fetch', '-q', bob, 'HEAD');
+  assert.deepEqual(await Promise.all([1, 2, 3].map(() => commonBase(alice, a, b))), [start, start, start]);
+  assert.equal(await commonBase(alice, a, b), start);
+  assert.equal(asked(), 2);
+  assert.equal(await commonBase(alice, 'HEAD', b), start);
+  await git(alice, 'reset', '-q', '--hard', b);
+  assert.equal(await commonBase(alice, 'HEAD', b), b);
 });
 
 test('files are read ahead in groups that the cache holds, each as git gives it alone, and none is missing because git failed (#365)', async (t) => {

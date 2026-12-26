@@ -997,7 +997,13 @@ export const fileDiff = (root: string, commit: string, path: string): Promise<st
 /** The newest commit both `a` and `b` descend from, when both are known here. */
 export async function commonBase(root: string, a: string, b: string): Promise<string | null> {
   if (a === b) return a;
-  return (await tryGit(root, ['merge-base', a, b]))?.trim() || null;
+  // Kept with the files: of two commits named by their hash it never changes, and every trial of every file asks for the same (#385).
+  const key = `${root}|${a}...${b}`;
+  const base = textsAt.get(key) ?? tryGit(root, ['merge-base', a, b]).then((out) => out?.trim() || null);
+  if (/\|[0-9a-f]{40,}\.{3}[0-9a-f]{40,}$/.test(key)) keepText(key, base);
+  // One that is not known here yet: a fetch may change that.
+  void base.then((found) => found ?? textsAt.delete(key));
+  return base;
 }
 
 /** The commit a ref or expression names; null when it names none. */
