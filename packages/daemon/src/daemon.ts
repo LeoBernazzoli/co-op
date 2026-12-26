@@ -191,8 +191,6 @@ const QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
 /** How often a version that was not given is asked for again while their file stays as it is: after REFUSAL_MS, then twice as long each time. */
 const MAX_ASKED_AGAIN = 5;
 const TRIAL_DEBOUNCE_MS = 400;
-/** For how long nothing new is said of a file that one side deleted while git has not told whether that side moved it: past that, it may be a conflict (#353). */
-const UNSURE_MS = 6 * CODE_TIMEOUT_MS;
 /** An empty file counts as one that is being written for this long after it was emptied. */
 const EMPTIED_MS = 3_000;
 /** What a stop said about an edit counts as said for the edit that follows it within this long. */
@@ -771,8 +769,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const toldTrial = new Map<string, { count: number; branch: string; on: string; between?: boolean; unsure?: boolean; text?: string }>();
   /** The trials that hang on what git takes for moved, by `clientId|path`: where the merge has the file, '' when git does not carry it over or could not be asked. */
   const moving = new Map<string, string>();
-  /** Those of them that git has not answered, by `clientId|path`: since when. */
-  const unsureSince = new Map<string, number>();
   /** What a stop said an edit would lead to, by `clientId|path`: not repeated when that edit lands. `from` and `to`: the file here before and after it. */
   const forewarned = new Map<string, { count: number; at: number; from: string; to: string }>();
   /** Both sides' state at the last trial, by `clientId|path`: the same state is not tried twice. */
@@ -1887,8 +1883,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     });
     const planners = [...new Set(fresh.filter((n) => n.id.startsWith('intent|')).map((n) => n.id.split('|')[1]))];
     const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
-    // A formatter run over hundreds of files is news of each of them.
-    const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id));
+    // A formatter run over hundreds of files is news of each of them. What does not merge comes before what does again.
+    const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id)).sort((a, b) => Number(b.hold) - Number(a.hold));
     const ownEdit = (n: Notice) => edited.some((path) => `${n.id}|`.includes(`|${path}|`));
     const recent = (s.filesTold ?? []).filter((at) => at > Date.now() - FILES_TOLD_MS);
     const others = aboutFiles.filter((n) => !ownEdit(n)).slice(0, Math.max(0, MAX_FILES_TOLD - recent.length));
@@ -1907,6 +1903,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const theirs = [...counted].filter((n) => n.id.split('|')[1] === id);
       lines.push(noteMoreFiles(fromName(peers.get(id) ?? { user: 'a teammate' }), {
         conflicts: theirs.flatMap((n) => trialKey(n)?.slice(id.length + 1) ?? []),
+        unsure: theirs.some((n) => toldTrial.get(trialKey(n) ?? '')?.unsure),
         merged: theirs.filter((n) => n.id.startsWith('trial|') && !n.hold).length,
         untried: theirs.filter((n) => n.id.startsWith('untried|')).length,
         taken: theirs.filter((n) => n.id.startsWith('taken|')).reduce((sum, n) => sum + (n.files ?? 1), 0),
@@ -2876,17 +2873,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (toldTrial.has(key) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === undefined) moving.delete(key);
       else moving.set(key, trial.at ?? '');
-      // The way out of a deletion is to build on their restructure: said in full once per teammate.
-      const restructure = trial.whole === 'deleted-there' && canAdoptFrom(peer, path);
-      if (trial.at !== null) {
-        triedAt.set(key, state);
-        unsureSince.delete(key);
-      } else {
-        // Not known in time: tried again at the next look, and most often git carries it over. At the end of a turn there is no later: it is said, here or by `checkAbove`.
-        const since = unsureSince.get(key) ?? Date.now();
-        unsureSince.set(key, since);
-        if (Date.now() - since < UNSURE_MS && (afterOwnEdit || !atOnce || restructure)) return;
-      }
+      // Tried again at the next look when that was not known in time.
+      if (trial.at !== null) triedAt.set(key, state);
       const unsure = trial.at === null && trial.whole !== undefined;
       const report: TrialReport = {
         path,
@@ -2916,7 +2904,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // The edit that landed was stopped first, and the stop said what it would lead to. A scan may see it before its hook does.
         if ((afterOwnEdit || warned.to === text) && Date.now() - warned.at < FOREWARNED_MS && count > 0 && count <= warned.count && (before ?? 0) < count) before = count;
       }
-      // The way out of two rewrites of the same lines is said in full once per teammate too, for the side whose lines are already written.
+      // The way out of a deletion is to build on their restructure: said in full once per teammate.
+      const restructure = report.whole === 'deleted-there' && canAdoptFrom(peer, path);
+      // So is the way out of two rewrites of the same lines, for the side whose lines are already written.
       const onTop = report.whole !== 'deleted-there' && count > 0 && canAdoptFrom(peer, path);
       const after = report.whole !== undefined && pathTo(peer.clientId, clientId) !== null;
       const said = restructure ? toldRestructure : toldOnTop;
@@ -3476,6 +3466,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const wanted = only.trim().replace(/^\.\//, '');
     const paths = own.lights.filter((light) => light.kind === 'edit' && (!wanted || light.path === wanted)).map((light) => light.path);
     const files: MergeCheckFile[] = [];
+    // Of all files together: one who asks has more time than a hook, and less than the command (#353).
+    const deadline = sleep(6 * CODE_TIMEOUT_MS);
     for (const path of paths) {
       const start = startOf(path);
       const check = async ({ peer, light }: { peer: Presence; light: Light }): Promise<MergeCheckFile> => {
@@ -3484,7 +3476,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if ('error' in mine || !theirs?.ok) {
           return { path, user: fromName(peer), error: 'error' in mine ? `your ${path} is ${mine.error}` : (theirs?.error ?? 'no answer'), conflicts: [] };
         }
-        const trial = await tryMerge(path, mine.text, theirs, peer, start);
+        const trial = await tryMerge(path, mine.text, theirs, peer, start, deadline);
         if (trial.at === null) return { path, user: fromName(peer), error: 'it is not known yet whether git carries the change over to where that code is now', conflicts: [] };
         return { path, user: fromName(peer), ...(trial.whole ? { whole: trial.whole } : {}), conflicts: located(path, trial.conflicts) };
       };

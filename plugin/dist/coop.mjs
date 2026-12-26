@@ -1196,7 +1196,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+9953404567" : "dev";
+var BUILD = true ? "1.5.0+29382f1337" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3677,10 +3677,10 @@ function noteUntried(path, user, why) {
   return isBinary(why) ? `${said}, a binary file: git cannot merge it, so it will conflict. ${out}` : `${said}, and the two versions were not compared: ${why}. It may conflict at the merge. ${out}`;
 }
 var MAX_COUNTED_NAMED = 3;
-function noteMoreFiles(user, { conflicts, merged, untried, taken: taken2 }) {
+function noteMoreFiles(user, { conflicts, unsure, merged, untried, taken: taken2 }) {
   const files = (count2) => `${count2} more file${count2 === 1 ? "" : "s"}`;
   const parts = [
-    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? "" : ` (${conflicts.map(safeName).join(", ")})`}`,
+    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? "" : ` (${conflicts.map(safeName).join(", ")})`}${unsure ? UNLESS_CARRIED : ""}`,
     merged && `${files(merged)} now merge${merged === 1 ? "s" : ""} cleanly`,
     untried && `${files(untried)} could not be compared`,
     taken2 && `${files(taken2)} you built on moved on their side (coop stack)`
@@ -4675,7 +4675,6 @@ var STALLED_MS = 5e3;
 var QUIET_AFTER_TIMEOUT_MS = 6 * CODE_TIMEOUT_MS;
 var MAX_ASKED_AGAIN = 5;
 var TRIAL_DEBOUNCE_MS = 400;
-var UNSURE_MS = 6 * CODE_TIMEOUT_MS;
 var EMPTIED_MS = 3e3;
 var FOREWARNED_MS = 2 * 6e4;
 var STOP_WAIT_MS = 4500;
@@ -4830,7 +4829,6 @@ async function runDaemon(repo, origin) {
   const askingAgain = /* @__PURE__ */ new Set();
   const toldTrial = /* @__PURE__ */ new Map();
   const moving = /* @__PURE__ */ new Map();
-  const unsureSince = /* @__PURE__ */ new Map();
   const forewarned = /* @__PURE__ */ new Map();
   const triedAt = /* @__PURE__ */ new Map();
   const trialTimers = /* @__PURE__ */ new Map();
@@ -5688,7 +5686,7 @@ ${state2}`;
     });
     const planners = [...new Set(fresh.filter((n) => n.id.startsWith("intent|")).map((n) => n.id.split("|")[1]))];
     const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
-    const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id));
+    const aboutFiles = fresh.filter((n) => /^(trial|untried|taken)\|/.test(n.id)).sort((a, b) => Number(b.hold) - Number(a.hold));
     const ownEdit = (n) => edited.some((path) => `${n.id}|`.includes(`|${path}|`));
     const recent = (s.filesTold ?? []).filter((at) => at > Date.now() - FILES_TOLD_MS);
     const others = aboutFiles.filter((n) => !ownEdit(n)).slice(0, Math.max(0, MAX_FILES_TOLD - recent.length));
@@ -5705,6 +5703,7 @@ ${state2}`;
       const theirs = [...counted].filter((n) => n.id.split("|")[1] === id);
       lines.push(noteMoreFiles(fromName(peers.get(id) ?? { user: "a teammate" }), {
         conflicts: theirs.flatMap((n) => trialKey(n)?.slice(id.length + 1) ?? []),
+        unsure: theirs.some((n) => toldTrial.get(trialKey(n) ?? "")?.unsure),
         merged: theirs.filter((n) => n.id.startsWith("trial|") && !n.hold).length,
         untried: theirs.filter((n) => n.id.startsWith("untried|")).length,
         taken: theirs.filter((n) => n.id.startsWith("taken|")).reduce((sum, n) => sum + (n.files ?? 1), 0)
@@ -6441,15 +6440,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (toldTrial.has(key3) && !conflictCount(trial) && !afterOwnEdit && mine.text === (await start()).text) return;
       if (trial.at === void 0) moving.delete(key3);
       else moving.set(key3, trial.at ?? "");
-      const restructure = trial.whole === "deleted-there" && canAdoptFrom(peer, path);
-      if (trial.at !== null) {
-        triedAt.set(key3, state2);
-        unsureSince.delete(key3);
-      } else {
-        const since = unsureSince.get(key3) ?? Date.now();
-        unsureSince.set(key3, since);
-        if (Date.now() - since < UNSURE_MS && (afterOwnEdit || !atOnce || restructure)) return;
-      }
+      if (trial.at !== null) triedAt.set(key3, state2);
       const unsure = trial.at === null && trial.whole !== void 0;
       const report = {
         path,
@@ -6473,6 +6464,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         forewarned.delete(key3);
         if ((afterOwnEdit || warned.to === text2) && Date.now() - warned.at < FOREWARNED_MS && count2 > 0 && count2 <= warned.count && (before ?? 0) < count2) before = count2;
       }
+      const restructure = report.whole === "deleted-there" && canAdoptFrom(peer, path);
       const onTop = report.whole !== "deleted-there" && count2 > 0 && canAdoptFrom(peer, path);
       const after = report.whole !== void 0 && pathTo(peer.clientId, clientId) !== null;
       const said = restructure ? toldRestructure : toldOnTop;
@@ -6928,6 +6920,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const wanted = only.trim().replace(/^\.\//, "");
     const paths = own.lights.filter((light) => light.kind === "edit" && (!wanted || light.path === wanted)).map((light) => light.path);
     const files = [];
+    const deadline2 = sleep2(6 * CODE_TIMEOUT_MS);
     for (const path of paths) {
       const start = startOf(path);
       const check = async ({ peer, light }) => {
@@ -6936,7 +6929,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if ("error" in mine || !theirs?.ok) {
           return { path, user: fromName(peer), error: "error" in mine ? `your ${path} is ${mine.error}` : theirs?.error ?? "no answer", conflicts: [] };
         }
-        const trial = await tryMerge(path, mine.text, theirs, peer, start);
+        const trial = await tryMerge(path, mine.text, theirs, peer, start, deadline2);
         if (trial.at === null) return { path, user: fromName(peer), error: "it is not known yet whether git carries the change over to where that code is now", conflicts: [] };
         return { path, user: fromName(peer), ...trial.whole ? { whole: trial.whole } : {}, conflicts: located(path, trial.conflicts) };
       };

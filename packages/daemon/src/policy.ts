@@ -1102,10 +1102,10 @@ export function noteUntried(path: string, user: string, why: string): string {
 const MAX_COUNTED_NAMED = 3;
 
 /** Said of one teammate when there is news of more files than an agent can use one by one: how many of each kind, and which conflict when they are few. */
-export function noteMoreFiles(user: string, { conflicts, merged, untried, taken }: { conflicts: string[]; merged: number; untried: number; taken: number }): string {
+export function noteMoreFiles(user: string, { conflicts, unsure, merged, untried, taken }: { conflicts: string[]; unsure?: boolean; merged: number; untried: number; taken: number }): string {
   const files = (count: number) => `${count} more file${count === 1 ? '' : 's'}`;
   const parts = [
-    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? '' : ` (${conflicts.map(safeName).join(', ')})`}`,
+    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? '' : ` (${conflicts.map(safeName).join(', ')})`}${unsure ? UNLESS_CARRIED : ''}`,
     merged && `${files(merged)} now merge${merged === 1 ? 's' : ''} cleanly`,
     untried && `${files(untried)} could not be compared`,
     taken && `${files(taken)} you built on moved on their side (coop stack)`,
