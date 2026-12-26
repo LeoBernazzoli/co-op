@@ -1265,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+993d93395b" : "dev";
+var BUILD = true ? "1.6.0+acac437dc6" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4749,7 +4749,7 @@ var STALE_AFTER_COMMITS = 30;
 var MAX_DECISIONS_CHECKED = 6;
 var CODE_TIMEOUT_MS = Number(process.env.COOP_CODE_TIMEOUT_MS) || 5e3;
 var TRIAL_WAIT_MS = Number(process.env.COOP_TRIAL_WAIT_MS) || 1200;
-var FIRST_BOARD_MS = 500;
+var FIRST_BOARD_MS = Number(process.env.COOP_FIRST_BOARD_MS) || 500;
 var COMMAND_BOARD_MS = 3e3;
 var STALLED_MS = 5e3;
 var MAX_ASKED_AT_ONCE = 4;
