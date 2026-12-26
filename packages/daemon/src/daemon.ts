@@ -3149,7 +3149,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               };
               let hits = await against(imports, text);
               // This branch is on a newer main: what counts is what git makes of that one and theirs. A conflict between the two is theirs to solve, when they merge main.
-              if (hits.length && was !== local && mainCommits.commits.has(reply.base.slice(0, 12))) {
+              if (hits.length && was !== local && (await commonBase(repo.root, ownFork ?? '', reply.base)) === reply.base) {
                 const trial = await trialMerge(local, was, there);
                 if (conflictCount(trial)) return [];
                 [was, there] = [local, trial.merged ?? there];

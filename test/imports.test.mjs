@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
+import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const types = 'export interface Item { kind: string; title: string; sizeBytes: number }\n';
 const read = "import type { Item as Doc } from './types';\nexport const title = (d: Doc) => d.title;\n";
@@ -148,6 +148,9 @@ test('on a newer main, what it has of a teammate\'s change by now, or conflicts 
   await put(bob, his);
   await sees(alice, his);
   assert.doesNotMatch(await propose('a.ts', use('three')), /will not build/, 'gone here too');
+  // However far main has moved since his branch left it (#386).
+  const commits = Array.from({ length: 501 }, (_, i) => `commit refs/heads/main\ncommitter s <s@example.invalid> 1 +0000\ndata 0\n${i ? '' : 'from refs/heads/main^0\n'}\n`);
+  assert.equal((await run('git', ['fast-import', '--quiet'], { cwd: join(world.dir, 'seed'), input: commits.join('') })).code, 0);
   await land(world, landed.replace('one(n: number): number {\n  return n;', 'one(n: number): number {\n  return n + 0;'), alice);
   await alice.who();
   assert.doesNotMatch(await propose('a.ts', use('one')), /will not build/, 'git would not merge the two, and neither would coop adopt');

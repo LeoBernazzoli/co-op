@@ -1265,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+acac437dc6" : "dev";
+var BUILD = true ? "1.6.0+80a4949d97" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6733,7 +6733,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
                 return [{ ...how, missing: told(missing) }, ...[...gained].map(([of, parts]) => ({ ...how, missing: told(parts), of }))].filter((hit) => hit.missing.length);
               };
               let hits = await against(imports, text2);
-              if (hits.length && was !== local && mainCommits.commits.has(reply2.base.slice(0, 12))) {
+              if (hits.length && was !== local && await commonBase(repo.root, ownFork ?? "", reply2.base) === reply2.base) {
                 const trial = await trialMerge(local, was, there);
                 if (conflictCount(trial)) return [];
                 [was, there] = [local, trial.merged ?? there];
