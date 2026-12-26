@@ -1265,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+acac437dc6" : "dev";
+var BUILD = true ? "1.6.0+50a6fe2b44" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7082,14 +7082,15 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const takenElsewhere = (peer, path) => {
     const here = stack.adopted(own.branch).find((item) => item.path === path);
-    if (!here || here.from === peer.clientId) return null;
+    if (!here) return null;
+    if (here.from === peer.clientId) return hasLeft(peer, path) ? "is here from another branch of theirs, whose work in it this would take out: once that branch is on main and you ran coop restack, take it again. If they gave that branch up, run coop adopt --drop <file> first" : null;
     if (here.hash !== GONE_HASH && !existsSync4(join9(repo.root, path))) return null;
     if (within(path).some((on) => on.clientId === peer.clientId)) return `is here inside ${here.user}'s version, which is built on theirs: take it from ${here.user}`;
     const theirs = buildsOn(peer).find((on) => on.clientId === here.from)?.files.find((file) => file.path === path);
     if (theirs?.hash === here.hash) return null;
     return theirs ? `is here from ${here.user}, in another version than the one ${peer.user} built on: both of you take ${here.user}'s latest first (coop adopt ${shellPath(path)} --from ${shellName(fromName(peers.get(here.from) ?? here))})` : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on main and you ran coop restack, take it again`;
   };
-  const canAdoptFrom = (peer, path) => config?.adopt === true && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !hasLeft(peer, path) && !unsafeToWrite(path);
+  const canAdoptFrom = (peer, path) => config?.adopt === true && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !unsafeToWrite(path);
   const settleLanded = async (branch, fork) => {
     const at = `${branch}|${head}`;
     for (const main2 of settledAt === at ? [] : stack.cameIn(branch).reverse()) {
@@ -7342,6 +7343,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const away = !existsSync4(join9(repo.root, path)) && ((await hiddenFiles(repo.root, [path]))?.length || await outsideSparse(repo.root, path));
         const unsafe = unsafeToWrite(path);
         const other = unsafe ? void 0 : sameFile(path);
+        const light = takenAt(path).some(({ from: from2 }) => from2 === peer.clientId) && peer.lights.find((one) => one.kind === "edit" && one.path === path);
+        if (light) await theirVersion(peer, light);
         const problem = unsafe ?? (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ?? (ignored ? "is ignored by git in this checkout: coop only writes files that are part of the repository" : null) ?? (away ? "is outside your sparse checkout: add its folder first (git sparse-checkout add), then take it" : null) ?? takenElsewhere(peer, path);
         return problem ? { problem } : got.size && i < LIMITS.maxAdopted ? { asked: await ask(path) } : {};
       };
@@ -7705,7 +7708,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         user: files[0]?.user ?? "",
         branch: peer?.branch ?? "",
         online: peer?.online ?? false,
-        files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, added: item.added, changed: changed.has(item.path) })),
+        files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, branch: item.branch, added: item.added, changed: changed.has(item.path) })),
         on: peer ? buildsOn(peer).map((item) => item.user) : []
       };
     });
@@ -9387,7 +9390,7 @@ async function stackShow(args) {
     const width = Math.min(48, Math.max(0, ...b.files.map((file) => file.path.length)));
     lines.push(`${lines.length ? "" : "coop: "}${r.branch} is built on ${b.user}'s unmerged work (their branch ${b.branch || "unknown"}, ${b.online ? "online" : "offline"}): ${count(b.files.length, "file")}`);
     for (const file of b.files) {
-      const notes = [`taken ${ago(Date.now() - file.at)} ago`, file.added ? "a new file of theirs" : "", file.changed ? "changed here since" : "as they had it"].filter(Boolean).join(", ");
+      const notes = [`taken ${ago(Date.now() - file.at)} ago${file.branch && file.branch !== b.branch ? ` from their branch ${file.branch}` : ""}`, file.added ? "a new file of theirs" : "", file.changed ? "changed here since" : "as they had it"].filter(Boolean).join(", ");
       lines.push(`  ${safeName(file.path).padEnd(width)}  ${notes}`);
     }
     lines.push(`Their branch is merged first${b.on.length ? `, after ${b.on.join(" and ")}'s` : ""}. Once it is on main: ${await afterTheirs()}.`);

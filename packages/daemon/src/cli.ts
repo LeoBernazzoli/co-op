@@ -835,7 +835,7 @@ async function stackShow(args: string[]): Promise<void> {
     const width = Math.min(48, Math.max(0, ...b.files.map((file) => file.path.length)));
     lines.push(`${lines.length ? '' : 'coop: '}${r.branch} is built on ${b.user}'s unmerged work (their branch ${b.branch || 'unknown'}, ${b.online ? 'online' : 'offline'}): ${count(b.files.length, 'file')}`);
     for (const file of b.files) {
-      const notes = [`taken ${ago(Date.now() - file.at)} ago`, file.added ? 'a new file of theirs' : '', file.changed ? 'changed here since' : 'as they had it'].filter(Boolean).join(', ');
+      const notes = [`taken ${ago(Date.now() - file.at)} ago${file.branch && file.branch !== b.branch ? ` from their branch ${file.branch}` : ''}`, file.added ? 'a new file of theirs' : '', file.changed ? 'changed here since' : 'as they had it'].filter(Boolean).join(', ');
       lines.push(`  ${safeName(file.path).padEnd(width)}  ${notes}`);
     }
     lines.push(`Their branch is merged first${b.on.length ? `, after ${b.on.join(' and ')}'s` : ''}. Once it is on main: ${await afterTheirs()}.`);

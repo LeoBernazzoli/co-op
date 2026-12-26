@@ -524,7 +524,7 @@ export interface StackReport {
   branch: string;
   /** Whether this checkout may build on a teammate's unmerged work at all. */
   adopt: boolean;
-  builtOn: { clientId: string; user: string; branch: string; online: boolean; files: { path: string; hash: string; at: number; added: boolean; changed: boolean }[]; on: string[] } | null;
+  builtOn: { clientId: string; user: string; branch: string; online: boolean; files: { path: string; hash: string; at: number; branch: string; added: boolean; changed: boolean }[]; on: string[] } | null;
   /** The same for the other teammates it is built on. */
   also: NonNullable<StackReport['builtOn']>[];
   /** `over`: it was, and their board no longer says so. They restacked, or theirs was merged first, which only a restack here makes merge. */
@@ -3578,10 +3578,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return place ? ` (${sameName(place)})` : '';
   };
 
-  /** Why `path` cannot be taken from that teammate because it is here from another one; null when it can. */
+  /** Why `path` cannot be taken from that teammate because it is here from another one, or from another branch of theirs; null when it can. */
   const takenElsewhere = (peer: Presence, path: string): string | null => {
     const here = stack.adopted(own.branch).find((item) => item.path === path);
-    if (!here || here.from === peer.clientId) return null;
+    if (!here) return null;
+    if (here.from === peer.clientId) return hasLeft(peer, path) ? 'is here from another branch of theirs, whose work in it this would take out: once that branch is on main and you ran coop restack, take it again. If they gave that branch up, run coop adopt --drop <file> first' : null;
     // Deleted here after it was taken: with no text to keep, it can be built on what each of them changed.
     if (here.hash !== GONE_HASH && !existsSync(join(repo.root, path))) return null;
     if (within(path).some((on) => on.clientId === peer.clientId)) return `is here inside ${here.user}'s version, which is built on theirs: take it from ${here.user}`;
@@ -3600,7 +3601,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     peer.code === true &&
     !pathTo(peer.clientId, clientId) &&
     !takenElsewhere(peer, path) &&
-    !hasLeft(peer, path) &&
     !unsafeToWrite(path);
 
   /**
@@ -3914,6 +3914,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const away = !existsSync(join(repo.root, path)) && ((await hiddenFiles(repo.root, [path]))?.length || (await outsideSparse(repo.root, path)));
         const unsafe = unsafeToWrite(path);
         const other = unsafe ? undefined : sameFile(path);
+        // Only their checkout knows whether the version that is here is of the branch they are on now (#387).
+        const light = takenAt(path).some(({ from }) => from === peer.clientId) && peer.lights.find((one) => one.kind === 'edit' && one.path === path);
+        if (light) await theirVersion(peer, light);
         const problem =
           unsafe ??
           (other ? `differs from ${safeName(other)} only in upper and lower case, and on this disk the two are one file: it comes with main, once their branch is merged` : null) ??
@@ -4342,7 +4345,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         user: files[0]?.user ?? '',
         branch: peer?.branch ?? '',
         online: peer?.online ?? false,
-        files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, added: item.added, changed: changed.has(item.path) })),
+        files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, branch: item.branch, added: item.added, changed: changed.has(item.path) })),
         on: peer ? buildsOn(peer).map((item) => item.user) : [],
       };
     });
