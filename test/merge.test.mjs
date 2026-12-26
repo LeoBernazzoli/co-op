@@ -193,6 +193,14 @@ test('the same edit sent again goes through and they are told; a different one i
   assert.ok(gateEdit(s, 'a.ts', hits(), NOW, null, measured(1, 2, [], 'edit-4')).deny);
   assert.equal(MAX_MEASURED_STOPS, 3);
   assert.equal(gateEdit(s, 'a.ts', hits(), NOW, null, measured(1, 2, [], 'edit-5')).deny, undefined, 'an agent is never held in a loop');
+
+  // Tried only one of the two times: that is the same edit all the same (#353).
+  const guess = (editKey) => ({ forecasts: new Map(), editKey });
+  for (const [first, second] of [[guess, (key) => measured(0, 1, [], key)], [(key) => measured(0, 1, [], key), guess]]) {
+    const session = newSessionState();
+    assert.ok(gateEdit(session, 'a.ts', hits(), NOW, null, first('edit-1')).deny);
+    assert.deepEqual(gateEdit(session, 'a.ts', hits(), NOW, null, second('edit-1')), { note: undefined, overlapWith: ['client-bob'] });
+  }
 });
 
 test('without a forecast the stop is the guess, and it names the command only for a teammate who shares', () => {

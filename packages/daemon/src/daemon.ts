@@ -131,6 +131,7 @@ import {
   shellName,
   shellPath,
   trialCount,
+  UNLESS_CARRIED,
   type BrokenImport,
   type Clash,
   type Added,
@@ -1907,6 +1908,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const theirs = [...counted].filter((n) => n.id.split('|')[1] === id);
       lines.push(noteMoreFiles(fromName(peers.get(id) ?? { user: 'a teammate' }), {
         conflicts: theirs.flatMap((n) => trialKey(n)?.slice(id.length + 1) ?? []),
+        unsure: theirs.filter((n) => n.text.includes(UNLESS_CARRIED)).length,
         merged: theirs.filter((n) => n.id.startsWith('trial|') && !n.hold).length,
         untried: theirs.filter((n) => n.id.startsWith('untried|')).length,
         taken: theirs.filter((n) => n.id.startsWith('taken|')).reduce((sum, n) => sum + (n.files ?? 1), 0),
@@ -2064,9 +2066,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path) && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
     const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
     if (decision.deny) {
-      // What the stop just said is not said again when the edit goes through as it is.
+      // What the stop just said is not said again when the edit goes through as it is. 0 for what it called not known yet, also when an earlier stop knew it (#353).
       for (const [peerClientId, forecast] of forecasts) {
-        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: forecast.after, at: Date.now(), from: forecast.from, to: forecast.to });
+        const said = !forecast.unsure || decision.deny.includes('This edit conflicts at merge time');
+        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: said ? forecast.after : 0, at: Date.now(), from: forecast.from, to: forecast.to });
       }
       return { path, deny: decision.deny, notes: [], overlapWith: [] };
     }
@@ -2884,7 +2887,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         user: peer.user,
         ...(peer.as ? { as: peer.as } : {}),
         conflicts: located(path, trial.conflicts).map(({ lines, symbols }) => ({ lines, symbols })),
-        ...(trial.whole ? { whole: trial.whole } : {}),
+        ...(trial.whole ? { whole: trial.whole, unsure: trial.at === null } : {}),
       };
       const count = trialCount(report);
       const last = toldTrial.get(key);
@@ -2917,6 +2920,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (note && (restructure || (onTop && !report.whole && !isLockFile(path)))) said.add(peer.clientId);
       if (count === 0) toldTrial.delete(key);
       else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, between: between !== undefined && (note !== undefined || told?.between === true), text });
+      // Known by now: who has yet to hear of it hears it as it is.
+      if (trial.at !== null) for (const n of notices) if (n.id.startsWith(`trial|${key}|`)) n.text = n.text.replace(UNLESS_CARRIED, '');
       if (note) {
         // Only the latest word about a file and a teammate is worth an agent's attention.
         const prefix = `trial|${key}|`;
@@ -3188,8 +3193,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const reply = await Promise.race([theirVersion(peer, light), deadline]);
         const here = readOwn(path);
         if (!reply?.ok || reply.status !== 'deleted' || reply.path !== path || 'error' in here) return;
-        if ((await tryMerge(path, here.text, reply, peer, undefined, deadline)).whole !== 'deleted-there') return;
-        found.unfit.push({ peer, path, whole: 'deleted-there', count: 1, apart: true });
+        const { whole, at } = await tryMerge(path, here.text, reply, peer, undefined, deadline);
+        if (whole === 'deleted-there') found.unfit.push({ peer, path, whole, unsure: at === null, count: 1, apart: true });
       }),
     );
     // A file added here to a folder that they renamed: git stops, and leaves it to a person to say where it goes.
@@ -3240,7 +3245,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
               const left = trial.conflicts.map(both);
               // One for one: a change made here can have the same two sides as one on main.
               for (const one of without?.conflicts ?? []) if (left.includes(both(one))) left.splice(left.indexOf(both(one)), 1);
-              found.unfit.push({ peer, path: light.path, count: left.length, ...(trial.whole ? { whole: trial.whole, count: 1 } : {}) });
+              found.unfit.push({ peer, path: light.path, count: left.length, ...(trial.whole ? { whole: trial.whole, unsure: trial.at === null, count: 1 } : {}) });
             }
           }
           if (item || !graph?.isSupported(light.path) || reply.status === 'deleted') return;
@@ -3418,7 +3423,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           theirs: added.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
           ...twiceIn(path, after, next, theirs),
           ...(after.whole === 'deleted-here' ? { deletes: true } : {}),
-          ...(after.whole === 'deleted-there' ? { gone: true, movedTo: movedTo(peer, path) } : {}),
+          ...(after.whole === 'deleted-there' ? { gone: true, unsure: after.at === null, movedTo: movedTo(peer, path) } : {}),
         });
       }),
     );
@@ -3469,6 +3474,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const wanted = only.trim().replace(/^\.\//, '');
     const paths = own.lights.filter((light) => light.kind === 'edit' && (!wanted || light.path === wanted)).map((light) => light.path);
     const files: MergeCheckFile[] = [];
+    // Who asks has more time for git than a hook, and each file as long as an answer may take (#353).
+    const until = Date.now() + 6 * CODE_TIMEOUT_MS;
     for (const path of paths) {
       const start = startOf(path);
       const check = async ({ peer, light }: { peer: Presence; light: Light }): Promise<MergeCheckFile> => {
@@ -3477,7 +3484,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if ('error' in mine || !theirs?.ok) {
           return { path, user: fromName(peer), error: 'error' in mine ? `your ${path} is ${mine.error}` : (theirs?.error ?? 'no answer'), conflicts: [] };
         }
-        const trial = await tryMerge(path, mine.text, theirs, peer, start);
+        const trial = await tryMerge(path, mine.text, theirs, peer, start, sleep(Math.max(CODE_TIMEOUT_MS, until - Date.now())));
+        if (trial.at === null && trial.whole) return { path, user: fromName(peer), error: 'it is not known yet whether git carries the change over to where that code is now', conflicts: [] };
         return { path, user: fromName(peer), ...(trial.whole ? { whole: trial.whole } : {}), conflicts: located(path, trial.conflicts) };
       };
       files.push(...(await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check))));

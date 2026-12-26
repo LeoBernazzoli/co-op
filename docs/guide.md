@@ -1296,7 +1296,7 @@ A stop is still never a lock: the same edit sent again goes through and she is t
 
 co-op tries the merge again after every change, on either side, made by any means. An agent is told when its file stops merging with hers and where, when it conflicts in more places, and when it merges again.
 
-- **To look for yourself**, run `coop merge-check` at any time. It shows both sides of each conflict.
+- **To look for yourself**, run `coop merge-check` at any time. It shows both sides of each conflict. Of a file that one of you deleted or moved it waits longer than a note does for git to tell whether the change is carried over, and says "not tried" when git still has not.
 - **Many files stop merging, or merge again, at once**, for example after two formatters ran over the repository. The agent is told of a few one by one, and of the others how many there are, by teammate, with their names when no more than three stop merging.
 
 #### The trial at the end of a turn
@@ -1591,9 +1591,9 @@ Besides every file bob added or changed, this takes his deletions:
 
 Your agent is told this at three moments:
 
-- **Before an edit to a file bob deleted**, unless git carries the edit over to where he moved the file. The stop says so and gives the command. It names the file of the same name on his branch, when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`), except for `index.*` and `__init__.py`, which any folder may have. That file is a hint, by its name alone: the agent is told to look whether it is the same code. The same edit sent again goes through, and leaves the conflict for the merge.
-- **When bob deletes a file you have already changed**, with the same exception. The note that arrives says the same.
-- **At the end of a turn, with your change still in the old file.** The agent is kept from finishing, once, and given the command again, unless it has moved the change.
+- **Before an edit to a file bob deleted**, unless git carries the edit over to where he moved the file. The stop says so and gives the command. It names the file of the same name on his branch, when there is exactly one (`src/components/DocumentRow.tsx` moved to `src/components/document-list/DocumentRow.tsx`), except for `index.*` and `__init__.py`, which any folder may have. That file is a hint, by its name alone: the agent is told to look whether it is the same code. The same edit sent again goes through, and leaves the conflict for the merge. When git's answer is not there in time, the stop says that it is not known yet whether git carries the edit over. Your agent can send the edit again, and is told if it conflicts.
+- **When bob deletes a file you have already changed**, with the same exception. The note that arrives says the same. When git's answer is not there in time, the note adds that it is not known yet whether git carries your change over. `coop merge-check` tells.
+- **At the end of a turn, with your change still in the old file.** The agent is kept from finishing, once, and given the command again, unless it has moved the change. When it is not known yet whether git carries the change over, it is told that too.
 
 Rarer cases:
 
@@ -1608,7 +1608,7 @@ co-op never takes a deletion on its own: only `coop adopt` does, when you or you
 
 #### You deleted or moved a file he is changing
 
-If git carries his change over to where you moved the file, co-op says nothing of it. Otherwise your agent gets a note with the command to run: `coop adopt --all --from bob`. The file stays deleted, and co-op records his version of it as what your branch is built on. So `coop restack` merges the deletion without a conflict once his branch is on `main`. What he changed in the file is yours to make where that code lives now: `coop show <file> --from bob --diff` shows it.
+If git carries his change over to where you moved the file, co-op says nothing of it. Otherwise your agent gets a note with the command to run: `coop adopt --all --from bob`. That note too says when git's answer is not known yet. The file stays deleted, and co-op records his version of it as what your branch is built on. So `coop restack` merges the deletion without a conflict once his branch is on `main`. What he changed in the file is yours to make where that code lives now: `coop show <file> --from bob --diff` shows it.
 
 **Check that his changes were carried over.** Nothing can tell whether they were, and a clean merge without them would lose his work silently. So both commands say it:
 
