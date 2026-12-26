@@ -539,7 +539,8 @@ export interface RestackResult {
   /** The ref that was merged in, and the merge commit when one was made. */
   onto: string;
   commit?: string;
-  files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean }[];
+  /** `absent`: a new file taken from a teammate, and still here, that the target does not have. */
+  files: { path: string; user: string; role: 'taken' | 'given'; share: number; landed: boolean; absent?: true }[];
   /** `deleted`: a conflict about the whole file, which this branch (`here`) or the target (`there`) deleted. `count` 0: git finds none, and has lines twice. */
   conflicts: { path: string; count: number; deleted?: 'here' | 'there' }[];
   /**
@@ -3795,7 +3796,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       return say(
         `gone|${item.hash}`,
         `coop: ${peer.user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. ` +
-          `If they dropped that work, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`,
+          `If they dropped that work or renamed the file, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`,
       );
     }
     if (!theirs?.ok) return;
@@ -4627,7 +4628,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // A new file that the target does not have is not there, whatever is said: as the base it would leave this branch too.
       const there = (said && (atFork !== null || atTarget !== null || text === GONE)) || share >= LANDED || (item.role === 'given' && atFork !== null && atTarget === null && text !== GONE && (await cameFirst(item.from)));
       if (there && item.role === 'given' && atTarget === null && text !== GONE) movedOn.add(item.path);
-      files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
+      const absent = item.role === 'taken' && !there && atFork === null && atTarget === null && atHead !== null;
+      files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there, ...(absent ? { absent } : {}) });
       if (there) {
         await put(text);
         await noteOther(item, atFork, atTarget);

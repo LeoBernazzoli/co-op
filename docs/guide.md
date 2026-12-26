@@ -1732,6 +1732,8 @@ Most of what you took of a file is on `main`, and a part is not. Nothing tells c
 - **Your work needs the rest before then.** Bob first merges `main` into his branch, and takes out what git puts in twice there. After that, `coop adopt <files> --from bob` takes it again. Lines that you put back by hand can be there twice once the rest is merged.
 - **You changed lines of the part that is not there.** The restack stops at a conflict and changes nothing. Wait until the rest is on `main`, or leave those lines alone.
 
+A new file of his can be missing from `main` altogether. The restack keeps it in your branch, also with `--landed`, and names it. If all of his branch is merged, he renamed or dropped the file before that. Your agent is told to move what uses it to where that code is now, to delete it, and to run `coop adopt --drop <file>`. If not, the file comes with its own merge.
+
 #### When a teammate built on your branch
 
 If alice built on your branch, yours is merged first and waits for nobody: a plain `git merge` takes `main` in. `coop restack` then only says so, and names the files in which that merge conflicts. You need it in two cases:

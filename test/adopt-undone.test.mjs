@@ -121,6 +121,36 @@ test('restack --landed keeps a new file that is not on main', async (t) => {
   assert.equal(w.read(bob, NEW), FRESH);
 });
 
+test('a new file that is renamed before the merge is not called one that still waits (#388)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  await w.write(alice, NEW, FRESH);
+  await w.write(alice, HELP, 'export const help = 2\n');
+  await w.write(carol, LIST, TWO);
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.adopt(bob, LIST, '--from', 'carol');
+  await w.commit(bob);
+  await git(carol.clone, 'checkout', '-q', '--', LIST);
+  await w.adopt(carol, NEW, '--from', 'alice');
+  await w.commit(carol);
+  await w.commit(alice);
+  await git(alice.clone, 'mv', NEW, 'src/newer.ts');
+  await w.commit(alice);
+  await w.land(alice);
+  const absent = /src\/new\.ts: not on origin\/main at all\. If all of the branch it was taken from is merged, it was renamed or dropped there: .* coop adopt --drop <file>\. If not, it comes with that merge\./;
+  const { stdout } = await bob.coop('restack');
+  assert.match(stdout, absent);
+  assert.match(stdout, /1 file still waits for the other branch\./, 'what carol changed in a file that is on main');
+  // All that she took is that file: said once she says that it is merged.
+  assert.doesNotMatch((await carol.coop('restack')).stderr, absent);
+  assert.match((await carol.coop('restack', '--landed', 'alice')).stderr, absent);
+  // As it says: nothing is left to wait for.
+  await git(carol.clone, 'rm', '-q', NEW);
+  await w.commit(carol);
+  await carol.coop('adopt', '--drop', NEW);
+  assert.deepEqual(await w.stack(carol), {});
+});
+
 // Bob goes back to his last commit, which has an older version of alice's file: only what he wrote is his (#281).
 const LONG = FILES[LIST].replace('  second,\n', '  second,\n  extra,\n  another,\n');
 

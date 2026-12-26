@@ -1265,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+50a6fe2b44" : "dev";
+var BUILD = true ? "1.6.0+9b4ee88e9b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7250,7 +7250,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       }
       return say(
         `gone|${item.hash}`,
-        `coop: ${peer.user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. If they dropped that work, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`
+        `coop: ${peer.user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. If they dropped that work or renamed the file, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`
       );
     }
     if (!theirs?.ok) return;
@@ -7940,7 +7940,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       }
       const there = said && (atFork !== null || atTarget !== null || text2 === GONE) || share >= LANDED || item.role === "given" && atFork !== null && atTarget === null && text2 !== GONE && await cameFirst(item.from);
       if (there && item.role === "given" && atTarget === null && text2 !== GONE) movedOn.add(item.path);
-      files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there });
+      const absent = item.role === "taken" && !there && atFork === null && atTarget === null && atHead !== null;
+      files.push({ path: item.path, user: item.user, role: item.role, share: Math.round(share * 100) / 100, landed: there, ...absent ? { absent } : {} });
       if (there) {
         await put(text2);
         await noteOther(item, atFork, atTarget);
@@ -9426,8 +9427,12 @@ async function restack(args) {
     if (!r.ok) return `${r.onto} does not have all that you took from ${personName(user)} in ${named2(safeName, ", ")}. If the rest is still to come, wait for it and run this again then.`;
     return `${r.onto} does not have all that you took from ${personName(user)}: git diff HEAD^ -- ${named2(shellPath, " ")} shows what left. If it was taken out or rewritten before the merge, that is all. If it is still to come, it comes with that merge. If the work here needs it before then, ${personName(user)} merges ${r.onto} into their branch first, and takes out what git puts in twice there; after that: coop adopt <files> --from ${shellName(user)}.`;
   });
+  const absent = r.files.filter((file) => file.absent).map((file) => safeName(file.path));
+  const nowhere = absent.length ? [
+    `${absent.slice(0, MAX_FILES_SHOWN).join(", ")}${absent.length > MAX_FILES_SHOWN ? ` and ${absent.length - MAX_FILES_SHOWN} more` : ""}: not on ${r.onto} at all. If all of the branch it was taken from is merged, it was renamed or dropped there: move what you changed in it, and what uses it here, to where that code is now, then delete it and run coop adopt --drop <file>. If not, it comes with that merge.`
+  ] : [];
   if (r.ok) {
-    const waiting2 = r.files.filter((file) => file.role === "taken" && !file.landed).length;
+    const waiting2 = r.files.filter((file) => file.role === "taken" && !file.landed && !file.absent).length;
     console.log(
       [
         `coop: merged ${r.onto} into your branch (${(r.commit ?? "").slice(0, 10)}), on top of the versions that were shared:`,
@@ -9450,6 +9455,7 @@ async function restack(args) {
           ];
         }),
         ...lacking,
+        ...nowhere,
         ...r.undone.filter((file) => file.yours).map(({ path, user, kept }) => kept ? `${safeName(path)}: ${personName(user)} built on lines of yours and merged without them. The merge has them, because co-op cannot tell whether that was meant or git did it (a reset, a checkout). They are yours: keep them, or ask ${personName(user)}. git diff ${r.onto} -- ${shellPath(path)} shows them.` : `${safeName(path)}: lines of yours are not in the merge. ${r.onto} has most of the version that ${personName(user)} built on, without them: that branch was merged so, or an earlier pull request of yours, changed on its way. co-op cannot tell whether that was meant. See git diff HEAD^ -- ${shellPath(path)}, and put back what should stay before you push.`),
         ...r.moved.length ? [
           `${r.moved.join(", ")}: changed by you, deleted or moved on ${r.onto} by a branch built on yours. The merge keeps that deletion. What you changed: git diff ${(r.fork ?? "").slice(0, 12)} HEAD^ -- ${r.moved.map(shellPath).join(" ")}. Check that it is where that code lives now, and add what is missing.`
@@ -9479,6 +9485,7 @@ async function restack(args) {
       lines.push(`That merge conflicts in ${named2.join(", ")}. Nobody else will solve it: do it in that merge, on your branch.`);
     }
     lines.push(`If ${above ? "their" : "that"} work is on ${r.onto} in another shape, say so: coop restack --landed${several}.`);
+    if (flags.has("--landed")) lines.push(...nowhere);
   }
   if (r.status === "conflicts") {
     for (const conflict of r.conflicts) if (conflict.count) lines.push(`  ${conflict.path}: ${count(conflict.count, "conflict")}`);
