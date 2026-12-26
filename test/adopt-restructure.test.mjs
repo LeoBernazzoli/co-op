@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { writeBatch } from '../packages/daemon/src/file-batch.ts';
-import { gateEdit, hitsOn, holdAbove, newSessionState, noteTrial } from '../packages/daemon/src/policy.ts';
+import { gateEdit, hitsOn, holdAbove, newSessionState, noteMoreFiles, noteTrial } from '../packages/daemon/src/policy.ts';
 import { GONE, landedScore } from '../packages/daemon/src/stack.ts';
 import { git } from './helpers.mjs';
 import { deleted, helpers, put, restructured, row, setup } from './restructure.mjs';
@@ -156,6 +156,20 @@ test('what is said about a deleted file, with and without a way to build on it',
   const session = newSessionState();
   assert.match(gateEdit(session, 'src/Row.tsx', hits, 2000, null, { forecasts, editKey: 'k', adoptable: new Set(['b']) }).deny, /coop adopt --all --from bob/);
   assert.equal(gateEdit(session, 'src/Row.tsx', hits, 2000, null, { forecasts, editKey: 'k', adoptable: new Set(['b']) }).deny, undefined, 'the same edit again goes through');
+
+  // What git makes of the move did not come in time: no conflict is claimed, nor a work to build on (#353).
+  const [bob, carol] = ['bob', 'carol'].map((user) => ({ ...peer, clientId: user[0], user }));
+  const unsure = { before: 0, after: 1, theirs: [], gone: true, unsure: true, movedTo: 'src/list/Row.tsx' };
+  const stop = (forecasts) => gateEdit(newSessionState(), 'src/Row.tsx', hitsOn('src/Row.tsx', [bob, carol], 2000), 2000, null, { forecasts: new Map(forecasts), editKey: 'k', adoptable: new Set(['b', 'c']) }).deny;
+  assert.doesNotMatch(stop([['b', unsure], ['c', unsure]]), /conflicts at|does not merge|coop adopt/);
+  assert.match(stop([['b', { ...unsure, unsure: false }], ['c', unsure]]), /This edit conflicts at merge time\.\n.*\nAlso changing this file: carol .* They deleted this file too, and it is not known yet/s);
+  assert.match(noteMoreFiles('bob', { conflicts: ['a.ts', 'b.ts'], unsure: 1, merged: 0, untried: 0, taken: 0 }), /, 1 of them unless git carries the change over/);
+  const changed = gateEdit(newSessionState(), 'src/Row.tsx', hitsOn('src/Row.tsx', [bob], 2000), 2000, null, { forecasts: new Map([['b', { ...unsure, before: 1 }]]), editKey: 'k' });
+  assert.match(changed.note, /^coop: about src\/Row\.tsx: bob/);
+  assert.match(changed.note, /They deleted or moved this file: coop merge-check src\/Row\.tsx tells/);
+  assert.doesNotMatch(changed.note, /trial merge|coop show/);
+  const unfit = ['a.ts', 'b.ts'].map((path, i) => ({ peer: bob, path, count: 1, ...(i ? {} : { whole: 'deleted-there', unsure: true }) }));
+  assert.match(holdAbove(newSessionState(), [], unfit), /when your branch is merged, 1 of them unless git carries/);
 });
 
 test('a deletion counts as landed only when the file is gone from main', () => {

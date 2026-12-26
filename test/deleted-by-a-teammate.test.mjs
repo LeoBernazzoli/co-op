@@ -128,7 +128,7 @@ test('an edit of a file he only moved is not stopped when git carries it over; o
   if (process.platform !== 'win32') {
     process.kill(pid, 'SIGSTOP');
     try {
-      assert.match(denied(await change('src/Late.tsx', 'six', '6')), /deleted this file/, 'where it went is not known in time');
+      assert.match(denied(await change('src/Late.tsx', 'six', '6')), /deleted this file.*It is not known yet whether git carries this edit over to where that code is now\./, 'where it went is not known in time');
     } finally {
       process.kill(pid, 'SIGCONT');
     }

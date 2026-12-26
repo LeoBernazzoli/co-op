@@ -255,6 +255,8 @@ export interface EditForecast {
   rewrite?: 'apart' | 'theirs' | 'mine';
   /** Their version has no such file: they deleted or moved it. No placement of the edit merges. */
   gone?: boolean;
+  /** With `gone`: git did not say in time whether it carries the edit over to where that code is now. */
+  unsure?: boolean;
   /** The edit deletes or moves the file, which they are changing. */
   deletes?: boolean;
   /** With `gone`: the file of the same name they have elsewhere, when there is exactly one. */
@@ -346,7 +348,9 @@ export function gateEdit(
 ): Verdict {
   const forecast = (hit: Hit): EditForecast | undefined => (hit.light.kind === 'edit' ? forecasts.get(hit.peer.clientId) : undefined);
   const pair = (hit: Hit) => `${path}|${hit.peer.clientId}`;
-  const gateKey = (hit: Hit) => (forecast(hit) ? `gate|${pair(hit)}|${editKey}` : key('gate', path, hit));
+  /** The same edit sent again goes through, as the stop said, also when it could be tried only one of the two times (#353). */
+  const retryKey = (hit: Hit) => `gate|${pair(hit)}|${editKey}`;
+  const gateKey = (hit: Hit) => (forecast(hit) ? retryKey(hit) : key('gate', path, hit));
   // Measured when it can be: the edit is stopped if it would add a conflict, and only then.
   // Otherwise guessed: someone is on the same code right now.
   const stops = (hit: Hit): boolean => {
@@ -365,13 +369,15 @@ export function gateEdit(
     return measured?.rewrite === 'theirs' && (measured.before > 0 || session.seen.has(`tight|${pair(hit)}`));
   };
   const fresh = hits.filter(
-    (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS),
+    (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && !session.seen.has(retryKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS),
   );
-  const measured = fresh.filter((hit) => forecast(hit));
+  const tested = fresh.filter((hit) => forecast(hit));
+  const measured = tested.filter((hit) => !forecast(hit)?.unsure);
   // Those who are told that this agent goes on anyway are those it was told about.
   const { shown, more } = closest(fresh, forecasts);
   for (const hit of shown) session.pendingAck.add(pair(hit));
-  if (measured.length > 0) {
+  for (const hit of fresh) session.seen.add(retryKey(hit));
+  if (tested.length > 0) {
     for (const hit of fresh) {
       session.seen.add(gateKey(hit));
       session.seen.add(key('note', path, hit));
@@ -383,18 +389,19 @@ export function gateEdit(
         .filter((hit) => !named.includes(hit))
         .map((hit) => {
           const see = seeTheirs(path, targets, hit);
-          const clash = measured.includes(hit) ? ` This edit does not merge with their version either${see ? `: ${see} --diff` : ''}.` : '';
+          const clash = forecast(hit)?.unsure ? ' They deleted this file too, and it is not known yet whether git carries this edit over.' : measured.includes(hit) ? ` This edit does not merge with their version either${see ? `: ${see} --diff` : ''}.` : '';
           return `\nAlso changing this file: ${describe(hit, now, session, true)}.${clash}`;
         })
         .join('') + (more ? `\nAlso changing this file: ${more} more teammates.` : '');
-    const gone = measured.find((hit) => forecast(hit)?.gone);
+    const gone = tested.find((hit) => forecast(hit)?.gone);
     if (gone) {
       const { peer } = gone;
-      const place = forecast(gone)?.movedTo;
+      const { movedTo: place, unsure } = forecast(gone) as EditForecast;
+      const head = `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; ${sameName(place)}` : ''}. `;
+      if (unsure && !measured.length) return { deny: `${head}It is not known yet whether git carries this edit over to where that code is now. Retry it: it goes through, and you are told if it conflicts.${also([gone])}`, overlapWith: [] };
       return {
         deny:
-          `coop: stop before editing ${path}. ${peer.user} (branch ${peer.branch}) deleted this file in their unmerged work${place ? `; ${sameName(place)}` : ''}. ` +
-          `This edit conflicts at merge time.\n` +
+          `${head}This edit conflicts at merge time${unsure ? ', unless git carries it over to where that code is now, which is not known yet' : ''}.\n` +
           (adoptable.has(peer.clientId)
             ? buildOnRestructure(fromName(peer)) + ONLY_IF_NOT
             : `Ask them where that code lives now (coop msg send ${shellName(peer.user)} "..."), or tell your user about the overlap.` +
@@ -508,7 +515,7 @@ export function gateEdit(
   // "Merges" is a measured zero. An edit that adds no conflict to a file that already has some is let through, not called clean.
   // Nor is it said of a teammate whose version was not tried.
   const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ' A trial merge says this edit, as written, merges with their version.' : '';
-  const left = tried.some((f) => f.after > 0) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : '';
+  const left = tried.some((f) => f.after > 0 && !f.unsure) ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy may not include their work; keep this edit narrow to ease the merge.' : '';
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
@@ -677,6 +684,12 @@ export function holdImports(session: SessionState, hits: BrokenImport[]): string
   return lines.join('\n') || undefined;
 }
 
+/** Said after "a conflict" of a file that one side deleted, when git has not told whether that side moved it (#353). */
+export const UNLESS_CARRIED = ', unless git carries the change over to where that code is now, which is not known yet (`coop merge-check` tells)';
+
+/** The same of `count` files, `unsure` of which it holds for. */
+const unlessCarried = (unsure: number, count: number): string => (unsure ? UNLESS_CARRIED.replace(',', unsure < count ? `, ${unsure} of them` : ',') : '');
+
 /** A file of a teammate's unmerged work that does not merge with this checkout's: deleted on one side, or `count` conflicts. */
 export interface Unfit {
   peer: Presence;
@@ -685,6 +698,8 @@ export interface Unfit {
   count: number;
   /** Set on a file they deleted when neither branch is built on the other (#224). */
   apart?: true;
+  /** As in `TrialReport`. */
+  unsure?: boolean;
   /** Set on a file added here to a folder they renamed: where git suggests it goes (#297). */
   to?: string;
 }
@@ -722,7 +737,7 @@ export function holdAbove(session: SessionState, hits: BrokenImport[], unfit: Un
     ].filter(Boolean);
     lines.push(
       `coop: you are about to finish, and ${reasons.join(' ')} ` +
-        (files.length ? `That is a conflict when your branch is merged, and \`coop restack\` cannot solve it. ` : '') +
+        (files.length ? `That is a conflict when your branch is merged${unlessCarried(files.filter((file) => file.unsure).length, files.length)}, and \`coop restack\` cannot solve it. ` : '') +
         (names.length ? `git will merge the two branches without a conflict, and the result will not build. ` : '') +
         (files.some((file) => file.apart)
           ? `${peer.user}'s work can be taken as it is now, finished or not, also when other teammates build on your branch, and only you can still move your change into it. `
@@ -1024,6 +1039,8 @@ export interface TrialReport {
   /** Each conflict: the lines of this checkout's file, and the declarations there, when known. */
   conflicts: { lines: [number, number] | null; symbols: string[] }[];
   whole?: 'deleted-here' | 'deleted-there';
+  /** With `whole`: see UNLESS_CARRIED. */
+  unsure?: boolean;
 }
 
 /** How many conflicts a report stands for. */
@@ -1087,10 +1104,10 @@ export function noteUntried(path: string, user: string, why: string): string {
 const MAX_COUNTED_NAMED = 3;
 
 /** Said of one teammate when there is news of more files than an agent can use one by one: how many of each kind, and which conflict when they are few. */
-export function noteMoreFiles(user: string, { conflicts, merged, untried, taken }: { conflicts: string[]; merged: number; untried: number; taken: number }): string {
+export function noteMoreFiles(user: string, { conflicts, unsure, merged, untried, taken }: { conflicts: string[]; unsure: number; merged: number; untried: number; taken: number }): string {
   const files = (count: number) => `${count} more file${count === 1 ? '' : 's'}`;
   const parts = [
-    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? '' : ` (${conflicts.map(safeName).join(', ')})`}`,
+    conflicts.length && `${files(conflicts.length)} here would not merge with their unmerged versions${conflicts.length > MAX_COUNTED_NAMED ? '' : ` (${conflicts.map(safeName).join(', ')})`}${unlessCarried(unsure, conflicts.length)}`,
     merged && `${files(merged)} now merge${merged === 1 ? 's' : ''} cleanly`,
     untried && `${files(untried)} could not be compared`,
     taken && `${files(taken)} you built on moved on their side (coop stack)`,
@@ -1151,20 +1168,21 @@ export function noteTrial(
   const { path, user } = report;
   if (count === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version.` : undefined;
   if (before !== undefined && count <= before) return undefined;
+  const atMerge = `that is a conflict at merge time${report.unsure ? UNLESS_CARRIED : ''}.`;
   if (report.whole === 'deleted-here') {
     const said = `coop: you deleted ${path}, which ${user} is changing`;
     const from = `--from ${shellName(fromName(report))}`;
     if (adopt !== 'no') {
       return (
-        `${said}: that is a conflict at merge time. To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) ` +
+        `${said}: ${atMerge} To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) ` +
         `where that code lives now in your files. Your branch is then merged after theirs: say so in your final answer.`
       );
     }
     if (after) return `${said}. Their branch is built on yours, so yours is merged first and their change is theirs to move: tell them where that code lives now (coop msg send ${shellName(user)} "...").`;
-    return `${said}: that is a conflict at merge time. Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
+    return `${said}: ${atMerge} Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
   if (report.whole === 'deleted-there') {
-    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (${sameName(movedTo)})` : ''}: that is a conflict at merge time.`;
+    const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (${sameName(movedTo)})` : ''}: ${atMerge}`;
     if (after) return `coop: ${user} deleted ${path}, which you are changing. Their branch is built on yours, so yours is merged first: keep your change, it is theirs to carry over (coop msg send ${shellName(user)} "..." tells them what it is).`;
     if (adopt === 'again') return `${said} Same way out: ${adoptAll(fromName(report))}.`;
     return `${said} ${adopt === 'first' ? `${buildOnRestructure(fromName(report))} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
