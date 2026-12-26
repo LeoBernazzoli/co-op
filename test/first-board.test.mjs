@@ -8,8 +8,6 @@ import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
 const TEXT = [...'abcdefghi'].map((name) => `export const ${name} = 1;\n`).join('');
-// On a busy machine the link can take longer to open than an edit waits for it.
-const PATIENT = { COOP_FIRST_BOARD_MS: '8000' };
 const EDIT = { tool: 'Edit', file: FILE, toolInput: { old_string: 'const a = 1;', new_string: 'const a = 3;' } };
 
 /** A TCP proxy where everything takes `delay` ms each way, or that takes connections and never says anything. */
@@ -58,7 +56,7 @@ async function start(t, port, delay, slow = 0, more = {}) {
 }
 
 test('the first edit after the daemon starts is tried against a board that takes a moment to come', async (t) => {
-  const { alice } = await start(t, undefined, 30, 0, PATIENT);
+  const { alice } = await start(t, undefined, 30);
   for (let i = 0; i < 3; i++) {
     const { json } = await alice.hook('PreToolUse', { ...EDIT, session: `s${i}` });
     assert.equal(json?.hookSpecificOutput?.permissionDecision, 'deny', `start ${i}`);
@@ -69,7 +67,7 @@ test('the first edit after the daemon starts is tried against a board that takes
 });
 
 test('a relay that never answers holds up the call that started the daemon, and no later one', async (t) => {
-  const { alice } = await start(t, 0, 0);
+  const { alice } = await start(t, 0, 0, 0, { COOP_FIRST_BOARD_MS: '500' });
   assert.equal((await alice.hook('PreToolUse', EDIT)).json, null);
   const { port, secret } = JSON.parse(readFileSync(join(alice.clone, '.git/coop/daemon.json'), 'utf8'));
   const body = JSON.stringify({ session_id: 's', cwd: alice.clone, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: join(alice.clone, FILE), ...EDIT.toolInput } });
@@ -84,7 +82,7 @@ test('a relay that never answers holds up the call that started the daemon, and 
 });
 
 test('what a daemon is asked before it has read its configuration waits for it: nothing is called switched off or not configured', { skip: process.platform === 'win32' }, async (t) => {
-  const { alice } = await start(t, undefined, 30, 0.2, PATIENT);
+  const { alice } = await start(t, undefined, 30, 0.2);
   const { json } = await alice.hook('PreToolUse', EDIT);
   assert.equal(json?.hookSpecificOutput?.permissionDecision, 'deny');
   await alice.stop();
