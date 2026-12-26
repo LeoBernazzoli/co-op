@@ -1086,7 +1086,7 @@ coop decisions [file|file#Symbol|Symbol]   choices already made about that code
 coop show <file|file#Symbol> [--from user] [--diff]   a teammate's unmerged version, if they share it
 coop merge-check [file] [--from user]  a trial merge of your changed files with theirs: each conflict, both sides
 coop adopt <file>... --from <user> build on their unmerged version of those files (and the files of theirs they need, in TypeScript, JavaScript, Python, Go, Java, C# and Rust)
-coop adopt --all --from <user>     build on their unmerged version of every file they changed
+coop adopt --all --from <user>     build on their unmerged version of the files they changed
     --from <user>:<branch>         the same commands, when that person has several checkouts
 coop adopt --drop <file>... | --drop --all   stop treating a file as theirs
 coop diff [--stat]                 what this branch changes, without the teammate's work it is built on
@@ -1355,9 +1355,9 @@ Your branch then contains his work, so his is merged first. After that you run `
 
 If one file does not merge with your changes, nothing is written at all. Make it merge first (`coop merge-check <file>` shows both sides), then run the command again.
 
-If a file of his conflicts with what is already on `main`, only he can solve that, by merging `main` into his branch. The command leaves that file out, and with it his other files that would not build here without it: a test of a function he added there, or a file where he renamed something that the one left out, as you have it, still uses. It takes the rest, and says which files wait for which. [What this comparison does not see](#what-this-comparison-does-not-see) can still keep your branch from building meanwhile. The files come when he has merged `main` and you run the command again, or with `coop restack` once his branch is on `main`. When there is nothing else to take, nothing is written.
+If a file of his conflicts with what is already on `main`, only he can solve that, by merging `main` into his branch. The command leaves that file out, and with it his other files that would not build here without it: a test of a function he added there, or a file where he renamed something that the one left out, as you have it, still uses. One of those that also conflicts with your changes waits too, and the answer says both. It takes the rest, and says which files wait for which. [What this comparison does not see](#what-this-comparison-does-not-see) can still keep your branch from building meanwhile. The files come when he has merged `main` and you run the command again, or with `coop restack` once his branch is on `main`. When there is nothing else to take, nothing is written.
 
-To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come. What you name is taken even if a file it needs is left out for a conflict with `main`: the answer then names the two. If the conflict is in the file you named, nothing is written.
+To take less, name a file: `coop adopt src/Toolbar.tsx --from bob`. You get that file and the files he changed that it imports, such as a component he added and uses there. The callers and tests he changed with it do not come. What you name for the first time is taken even if a file it needs is left out for a conflict with `main`: the answer then names the two. A newer version of a file you have from him waits like the others, also when you name it. If the conflict is in the file you named, nothing is written.
 
 A file you took can import one that your branch deleted or moved. In TypeScript, JavaScript and Python the command names each such import. Your agent is told to correct it, because his branch is merged first. An import that leads nowhere on his side too is not named: that one is his to correct.
 
@@ -1439,7 +1439,7 @@ With a teammate who shares their code, co-op looks for this at every Write and E
 coop adopt --all --from bob
 ```
 
-`--all` takes every file bob changed, not only the one with the declaration. He updated his callers and tests to the new names too, and a branch with his types and the old callers would not build. From there your branch is [built on his](#once-your-branch-is-built-on-his).
+`--all` takes the files bob changed, not only the one with the declaration. He updated his callers and tests to the new names too, and a branch with his types and the old callers would not build. From there your branch is [built on his](#once-your-branch-is-built-on-his).
 
 #### When the warning comes
 
@@ -1586,10 +1586,10 @@ Bob's branch restructures: it moves a component into a folder of its own, splits
 coop adopt --all --from bob
 ```
 
-Besides every file bob added or changed, this takes his deletions:
+Besides the files bob added or changed, this takes his deletions:
 
 - **A file you did not change** is removed from your working tree.
-- **A file you changed** stays as you have it. Move your change to where that code lives now in his files, then delete the old file.
+- **A file you changed** stays as you have it. Move your change to where that code lives now in his files, then delete the old file, once no file here imports it any more.
 
 Your agent is told this at three moments:
 
@@ -1819,7 +1819,7 @@ Before you build on a teammate's branch, agree on whose is merged first. co-op o
 
 #### Which files `coop adopt` takes
 
-It takes only the files you name and the files your teammate changed that those import. `--all` takes every file they changed, their deletions included, and leaves out the ones co-op never writes. If they changed more than 200, it takes none and says so: name the files you need, up to 200 at a time. What counts as imported by a file depends on its language:
+It takes only the files you name and the files your teammate changed that those import. `--all` takes the files they changed, their deletions included. It leaves out the ones co-op never writes, and those that [do not fit `main` yet](#building-on-a-teammates-unmerged-work). If they changed more than 200, it takes none and says so: name the files you need, up to 200 at a time. What counts as imported by a file depends on its language:
 
 - **TypeScript, JavaScript and Python**: the files that its import lines name.
 - **Go**: files of its own package, and of the packages it imports, in which they changed a declaration that it names. When their checkout has no [code graph](#the-code-graph), all they changed in those packages.

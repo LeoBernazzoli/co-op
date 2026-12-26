@@ -166,7 +166,7 @@ test('adopt --all leaves out the file that conflicts with main and what needs it
 
 test('adopt --all takes nothing that would not build here without the file left out, on either side of an import (#363)', async (t) => {
   const PAY = "import { total } from './money'\nimport { rate } from './util'\n\nexport const pay = total * rate\n\nconst day = 1\n";
-  const { alice, bob, seed } = await setup(t, 'alice', { 'pay.ts': PAY, 'money.ts': 'export const total = 1\n', 'util.ts': 'export const rate = 1\n', 'use.ts': "import { pay } from './pay'\n\nexport const use = pay\n", 'index.ts': "export { pay } from './pay'\n" });
+  const { alice, bob, seed } = await setup(t, 'alice', { 'pay.ts': PAY, 'money.ts': 'export const total = 1\n', 'util.ts': 'export const rate = 1\n', 'use.ts': "import { pay } from './pay'\n\nexport const use = pay\n", 'index.ts': "export { pay } from './pay'\n", 'pay.test.ts': "import { pay } from './pay'\n\npay()\n" });
   writeFileSync(join(seed, 'pay.ts'), PAY.replace('day = 1', 'day = 2'));
   await git(seed, 'commit', '-qam', 'the same line on main');
   await git(seed, 'push', '-q', 'origin', 'main');
@@ -190,6 +190,8 @@ test('adopt --all takes nothing that would not build here without the file left 
   assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
 
   // helper.ts needs what only their pay.ts has, its test imports helper.ts, which is not here, and index.ts passes the name on. use.ts needs nothing new, and './util' is util/index.ts now.
+  // pay.test.ts needs it too, and conflicts with hers: she is not asked to make room for a file that would not come (#371).
+  writeFileSync(join(alice.clone, 'pay.test.ts'), "import { pay } from './pay'\n\npay()\npay(2)\n");
   rmSync(join(bob.clone, 'util.ts'));
   mkdirSync(join(bob.clone, 'util'));
   await theirs({
@@ -198,20 +200,27 @@ test('adopt --all takes nothing that would not build here without the file left 
     'helper.ts': "import { extra } from './pay'\n\nexport default extra\n",
     'helper.test.ts': "import helper from './helper'\n\nhelper()\n",
     'index.ts': "export { pay, extra } from './pay'\n",
+    'pay.test.ts': "import { pay, extra } from './pay'\n\npay()\nextra()\n",
     'use.ts': "import { pay } from './pay'\n\nexport const use = pay + 1\n",
   });
   const some = await alice.coop('adopt', '--all', '--from', 'bob');
   assert.equal(some.code, 0, some.stderr);
-  assert.match(some.stdout, /\n {2}not taken: helper\.test\.ts, helper\.ts, index\.ts, money\.ts \(waits for pay\.ts: without that one the build here would fail; taken all the same when named\)\n/);
+  assert.match(some.stdout, /\n {2}not taken: pay\.test\.ts \(waits for pay\.ts, and your version does not merge with bob's \(1 conflict\): move your change off their lines, coop merge-check shows both sides\)\n {2}not taken: helper\.test\.ts, helper\.ts, index\.ts, money\.ts \(waits for pay\.ts: without that one the build here would fail; taken all the same when named\)\n/);
   assert.deepEqual((await stack(alice)).builtOn.files.map((file) => file.path), ['use.ts', 'util.ts', 'util/index.ts']);
-  assert.equal(await git(alice.clone, 'status', '--porcelain'), ' M use.ts\n D util.ts\n?? util/\n');
+  const taken = ' M pay.test.ts\n M use.ts\n D util.ts\n?? util/\n';
+  assert.equal(await git(alice.clone, 'status', '--porcelain'), taken);
+
+  // A newer version of one that is here, with what it brings, waits also when it is named: it is co-op that names it (#371).
+  await theirs({ 'fresh.ts': "import { extra } from './pay'\n\nexport const fresh = extra\n", 'use.ts': "import { fresh } from './fresh'\n\nexport const use = fresh\n" });
+  assert.match((await alice.coop('adopt', 'use.ts', '--from', 'bob')).stdout, /\n {2}not taken: use\.ts \(waits for pay\.ts: without that one the build here would fail\)\n {2}not taken: fresh\.ts, money\.ts \(waits for pay\.ts: .*; taken all the same when named\)\n/);
+  assert.equal(await git(alice.clone, 'status', '--porcelain'), taken);
 
   // Those that are named are taken, with what is missing said.
   const named = await alice.coop('adopt', 'helper.ts', 'index.ts', '--from', 'bob');
   assert.equal(named.code, 0, named.stderr);
   assert.match(named.stdout, /\n {2}helper\.ts uses `extra`, which bob's pay\.ts has and the one here has not\n {2}index\.ts uses `extra`, which/);
   // They are here now, and do not wait any more.
-  assert.doesNotMatch((await alice.coop('adopt', '--all', '--from', 'bob')).stdout, /waits for/);
+  assert.doesNotMatch((await alice.coop('adopt', '--all', '--from', 'bob')).stdout, /(helper|index)\.ts.* \(waits for/);
 });
 
 test('the end of a turn waits for a conflict with what was changed here, not for one between main and the teammate built on (#349)', async (t) => {
