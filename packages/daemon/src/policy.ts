@@ -1160,7 +1160,7 @@ export function noteTrial(
    * `adopt`: whether this checkout can build on their work (`first`: say how; `again`: it was said).
    * `after`: their branch is built on this one, so a file deleted on either side is theirs to settle.
    * `manifests`, for a lock file: what they changed of the files it is written from.
-   * `between`: whose version this file is built on, or from which branch that they left, when the conflict is between that one and theirs.
+   * `between`: whose version this file is built on, when the conflict is between that one and theirs.
    */
   { movedTo = null, adopt = 'no', after = false, manifests = [], between }: { between?: string; movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; after?: boolean; manifests?: string[] } = {},
 ): string | undefined {
@@ -1196,8 +1196,8 @@ export function noteTrial(
   const more = report.conflicts.length > where.length ? `, and ${report.conflicts.length - where.length} more` : '';
   if (between !== undefined) {
     return (
-      `coop: ${between}'s version of ${path}, which yours is built on, does not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
-      `That is between their two branches, not your change: leave those lines as ${between} wrote them, since copying ${user}'s would undo ${between}'s work, and say in your final answer that the two conflict there. ` +
+      `coop: the version of ${path} you took from ${between} does not merge with ${user}'s unmerged version: ${count} conflict${count === 1 ? '' : 's'}, in ${where.join('; ')}${more}. ` +
+      `That is between those two versions, not your change: leave those lines as you took them, since copying ${user}'s would undo that work, and say in your final answer that the two conflict there. ` +
       `Both sides of each conflict: coop merge-check ${shellPath(path)}`
     );
   }

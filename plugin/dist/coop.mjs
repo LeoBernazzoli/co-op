@@ -1265,7 +1265,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+8086841299" : "dev";
+var BUILD = true ? "1.5.0+b6b360713d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3802,7 +3802,7 @@ function noteTrial(report, before, { movedTo = null, adopt: adopt2 = "no", after
   });
   const more2 = report.conflicts.length > where.length ? `, and ${report.conflicts.length - where.length} more` : "";
   if (between !== void 0) {
-    return `coop: ${between}'s version of ${path}, which yours is built on, does not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. That is between their two branches, not your change: leave those lines as ${between} wrote them, since copying ${user}'s would undo ${between}'s work, and say in your final answer that the two conflict there. Both sides of each conflict: coop merge-check ${shellPath(path)}`;
+    return `coop: the version of ${path} you took from ${between} does not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. That is between those two versions, not your change: leave those lines as you took them, since copying ${user}'s would undo that work, and say in your final answer that the two conflict there. Both sides of each conflict: coop merge-check ${shellPath(path)}`;
   }
   return `coop: ${path} as you have it now would not merge with ${user}'s unmerged version: ${count2} conflict${count2 === 1 ? "" : "s"}, in ${where.join("; ")}${more2}. ${MERGE_RULE} If your change can live on other lines, move it; where you need the same thing they wrote, copy it exactly. Both sides of each conflict: coop merge-check ${shellPath(path)}` + // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
   (adopt2 === "first" ? `
@@ -6174,7 +6174,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const cut = Buffer.byteLength(diff2) > LIMITS.maxCodeBytes;
       return send({ ok: true, status: "modified", base, text: cut ? diff2.slice(0, LIMITS.maxCodeBytes / 4) : diff2, truncated: cut });
     }
-    const apart = await lookForGiven(request2.path);
+    const apart = isDetached(own.branch) ? [] : await lookForGiven(request2.path);
     send({ ...await whole(sent ?? ""), ...apart.length ? { apart } : {} });
   };
   const rebuilt = async (peer, path, { delta, ...answer }) => {
@@ -6255,14 +6255,15 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const theirVersion = async (peer, light) => {
     const key3 = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key3);
-    const same = kept?.touchedAt === light.touchedAt && (!kept.reply.apart || kept.commits === String(peer.commits));
+    const on = `${peer.branch}|${light.commit}`;
+    const same = kept?.touchedAt === light.touchedAt && (!kept.reply.apart || kept.on === on);
     if (same && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     const flight = `${key3}|${light.touchedAt}`;
     const asked2 = fetching.get(flight);
     if (asked2) return asked2;
     const keep = (reply2) => {
       theirVersions.delete(key3);
-      theirVersions.set(key3, { touchedAt: light.touchedAt, reply: reply2, at: Date.now(), commits: String(peer.commits) });
+      theirVersions.set(key3, { touchedAt: light.touchedAt, reply: reply2, at: Date.now(), on });
       let bytes = [...theirVersions.values()].reduce((sum, { reply: reply3 }) => sum + reply3.text.length, 0);
       for (const [old, { reply: reply3 }] of theirVersions) {
         if (bytes <= MAX_THEIR_BYTES) break;
@@ -6563,7 +6564,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const below = item && count2 > 0 && !report.whole && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
       const sides = ({ ours, theirs: theirs2 }) => JSON.stringify([ours, theirs2]);
       const without = new Set(below === null ? [] : (await tryMerge(path, below, theirs, peer, start)).conflicts.map(sides));
-      const between = without.size > 0 && trial.conflicts.every((one) => without.has(sides(one))) ? item?.from === peer.clientId && item.branch || item?.user : void 0;
+      const between = without.size > 0 && trial.conflicts.every((one) => without.has(sides(one))) ? item?.user : void 0;
       let before = same ? told.between && !between && count2 > 0 ? 0 : told.count : void 0;
       const warned = forewarned.get(key3);
       if (warned && warned.from !== text2) {
@@ -7236,10 +7237,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
       addNotice(prefix + id, text2, false, moved && { moved });
     };
     const theirs = light && await theirVersion(peer, light);
-    const away = item.branch && item.branch !== peer.branch;
-    if (!light || away && hasLeft(peer, path)) {
+    const left = theirs?.apart?.includes(item.hash);
+    if (!light || left) {
       if (isDetached(peer.branch)) return;
-      if (away) {
+      if (left || item.branch && item.branch !== peer.branch) {
         return say(
           `away|${item.hash}`,
           `coop: ${peer.user} is on another branch now than the one your ${safeName(path)} is built on. If that branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. If not, nothing changes for you: keep what you took.`
