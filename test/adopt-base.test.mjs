@@ -13,8 +13,8 @@ const read = (dev) => readFileSync(join(dev.clone, FILE), 'utf8');
 const stack = async (dev) => JSON.parse((await dev.coop('stack', '--json')).stdout);
 const adopt = (alice) => alice.coop('adopt', FILE, '--from', 'bob', '--json');
 
-async function setup(t, ahead) {
-  const world = await makeWorld({ [FILE]: ORIGINAL, 'obsolete.ts': 'old()\n' }, ['alice', 'bob']);
+async function setup(t, ahead, files = {}) {
+  const world = await makeWorld({ [FILE]: ORIGINAL, 'obsolete.ts': 'old()\n', ...files }, ['alice', 'bob']);
   const seed = join(world.dir, 'seed');
   const token = 'adoption-test';
   const devs = [];
@@ -112,7 +112,7 @@ test('adopt leaves the whole batch untouched if main deleted a file the peer edi
   assert.equal((await stack(alice)).builtOn, null);
 });
 
-test('adopt --all leaves out the file that conflicts with main, says what lacks it, and takes it once they merged main (#311)', async (t) => {
+test('adopt --all leaves out the file that conflicts with main and what needs it, and takes both once they merged main (#311, #363)', async (t) => {
   const { alice, bob, seed, publish } = await setup(t, 'alice');
   const theirs = `${ORIGINAL.replace('prepare()', 'prepareOther()').replace('finish()', 'finishWithLog()')}export const extra = 1\n`;
   const USES = "import { extra } from './flow'\n\nexport const twice = extra * 2\n";
@@ -128,11 +128,11 @@ test('adopt --all leaves out the file that conflicts with main, says what lacks 
 
   const first = await alice.coop('adopt', '--all', '--from', 'bob');
   assert.equal(first.code, 0, first.stderr);
-  assert.match(first.stdout, /\n {2}not taken: flow\.ts \(does not fit main yet: bob has to merge main first, and until then the build here may fail for lack of it\)\n {2}uses\.ts uses `extra`, which bob's flow\.ts has and the one here has not\nSo the code .* fail here until bob's branch is on main and you ran coop restack\./);
+  assert.match(first.stdout, /\n {2}not taken: flow\.ts \(does not fit main yet: bob has to merge main first, and until then the build here may fail for lack of it\)\n {2}not taken: uses\.ts \(waits for flow\.ts: without that one the build here would fail\)\n/);
   assert.doesNotMatch(first.stdout, /also changed flow\.ts/);
   assert.equal(read(alice), UPDATED);
   const taken = async () => (await stack(alice)).builtOn.files.map((file) => file.path);
-  assert.deepEqual(await taken(), ['flow.test.ts', 'uses.ts']);
+  assert.deepEqual(await taken(), ['flow.test.ts']);
   // That conflict is between bob and main: nothing for alice to solve before she ends her turn.
   assert.equal((await alice.hook('Stop')).json, null);
 
@@ -162,6 +162,63 @@ test('adopt --all leaves out the file that conflicts with main, says what lacks 
   assert.equal(JSON.parse(result.stdout).status, 'done', result.stdout);
   assert.equal(read(alice), solved);
   assert.equal(await git(alice.clone, 'diff', 'origin/main', 'HEAD'), '');
+});
+
+test('adopt --all takes nothing that would not build here without the file left out, on either side of an import (#363)', async (t) => {
+  const PAY = "import { total } from './money'\n\nexport const pay = total\n\nconst day = 1\n";
+  const { alice, bob, seed } = await setup(t, 'alice', { 'pay.ts': PAY, 'money.ts': 'export const total = 1\n', 'use.ts': "import { pay } from './pay'\n\nexport const use = pay\n" });
+  writeFileSync(join(seed, 'pay.ts'), PAY.replace('day = 1', 'day = 2'));
+  await git(seed, 'commit', '-qam', 'the same line on main');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await git(alice.clone, 'merge', '--ff-only', 'origin/main');
+  const theirs = async (files) => {
+    for (const [path, text] of Object.entries(files)) writeFileSync(join(bob.clone, path), text);
+    await bob.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'edit' } });
+    await waitFor(async () => {
+      const seen = (await alice.who()).peers[0]?.lights.map((light) => light.path) ?? [];
+      return Object.keys(files).every((path) => seen.includes(path));
+    }, { what: 'their files' });
+  };
+
+  // The name that alice's pay.ts uses is gone from their money.ts: with that one alone she would not build.
+  const renamed = PAY.replaceAll('total', 'sum').replace('day = 1', 'day = 3');
+  await theirs({ 'pay.ts': renamed, 'money.ts': 'export const sum = 1\n' });
+  const nothing = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(nothing.code, 1, nothing.stdout);
+  assert.match(nothing.stderr, /^coop: nothing was taken: your version of pay\.ts does not merge cleanly with bob's\n {2}pay\.ts: 1 conflict\nTheir version conflicts with changes already on main\./);
+  assert.equal(await git(alice.clone, 'status', '--porcelain'), '');
+
+  // helper.ts needs what only their pay.ts has, and its test imports helper.ts, which is not here. use.ts needs nothing new.
+  await theirs({
+    'pay.ts': `${renamed}export const extra = 1\n`,
+    'helper.ts': "import { extra } from './pay'\n\nexport default extra\n",
+    'helper.test.ts': "import helper from './helper'\n\nhelper()\n",
+    'use.ts': "import { pay } from './pay'\n\nexport const use = pay + 1\n",
+  });
+  const some = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(some.code, 0, some.stderr);
+  assert.match(some.stdout, /\n {2}not taken: helper\.test\.ts, helper\.ts, money\.ts \(waits for pay\.ts: without that one the build here would fail\)\n/);
+  assert.deepEqual((await stack(alice)).builtOn.files.map((file) => file.path), ['use.ts']);
+  assert.equal(await git(alice.clone, 'status', '--porcelain'), ' M use.ts\n');
+
+  // One that is named is taken, with what is missing said.
+  const named = await alice.coop('adopt', 'helper.ts', '--from', 'bob');
+  assert.equal(named.code, 0, named.stderr);
+  assert.match(named.stdout, /\n {2}helper\.ts uses `extra`, which bob's pay\.ts has and the one here has not\n/);
+});
+
+test('the note after an edit does not name coop adopt for a file where main itself conflicts with theirs (#363)', async (t) => {
+  const { alice, publish } = await setup(t, 'alice');
+  const edit = async (from, to) => {
+    writeFileSync(join(alice.clone, FILE), read(alice).replace(from, to));
+    return (await alice.hook('PostToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: from, new_string: to } })).json?.hookSpecificOutput.additionalContext;
+  };
+  await publish(ORIGINAL.replace('prepare()', 'prepareOther()').replace('finish()', 'finishWithLog()'));
+  const one = /flow\.ts as you have it now would not merge with bob's unmerged version: 1 conflict, .* coop merge-check flow\.ts$/;
+  assert.match(await edit('load()', 'loadFast()'), one);
+  // Of her own making too, by now: taking theirs is no way out as long as the other is there.
+  assert.match(await edit('finish()', 'finishFast()'), /: 2 conflicts, .* coop merge-check flow\.ts$/);
 });
 
 test('the end of a turn waits for a conflict with what was changed here, not for one between main and the teammate built on (#349)', async (t) => {

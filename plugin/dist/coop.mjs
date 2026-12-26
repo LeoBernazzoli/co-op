@@ -1253,7 +1253,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.5.0+7fdafd08d0" : "dev";
+var BUILD = true ? "1.5.0+de621a7132" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6548,7 +6548,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if ((afterOwnEdit || warned.to === text2) && Date.now() - warned.at < FOREWARNED_MS && count2 > 0 && count2 <= warned.count && (before ?? 0) < count2) before = count2;
       }
       const restructure = report.whole === "deleted-there" && canAdoptFrom(peer, path);
-      const onTop = report.whole !== "deleted-there" && count2 > 0 && canAdoptFrom(peer, path);
+      const onTop = report.whole !== "deleted-there" && count2 > (before ?? 0) && canAdoptFrom(peer, path) && // `coop adopt` leaves out a file where main itself conflicts with theirs (#363).
+      (takenAt(path).length > 0 || !conflictCount(await tryMerge(path, (await start()).text, theirs, peer, start)));
       const after = report.whole !== void 0 && pathTo(peer.clientId, clientId) !== null;
       const how = { between, movedTo: report.whole === "deleted-there" ? movedTo(peer, path) : null, after, manifests: manifestsOf(path, peer.lights.filter((other) => other.kind === "edit" && !unsafeToWrite(other.path) && !takenElsewhere(peer, other.path)).map((other) => other.path)) };
       const note = noteTrial(report, before, { ...how, adopt: restructure || onTop ? "first" : "no" });
@@ -6601,11 +6602,11 @@ If it changes what you are about to hand over, deal with it now or say so in you
     }
     return crlf ? text2.replace(/\n/g, "\r\n") : text2;
   };
-  const misfit = async (graph2, file, source, was, now, uses, peer, deadline2) => {
+  const misfit = async (graph2, file, source, was, now, uses, peer, deadline2, tree) => {
     const missing = graph2.removed(source, was, now, uses);
     const gained = graph2.gained(source, was, now, uses);
     if (!movesFreely(source) || !missing.length && !gained.size) return { missing, gained };
-    const theirs = /* @__PURE__ */ new Map();
+    const theirs = new Map(tree);
     const lost = missing.map((name) => name.replace(/\(.*/s, ""));
     const hit = uses.filter((item) => lost.includes(item.imported) || gained.has(item.imported));
     const roots = new Set(hit.flatMap((item) => [item.imported, ...(item.via ?? []).map((at) => at.name), ...item.heir?.bases ?? [], ...item.through ? [item.through] : []]).map(rootSymbol));
@@ -6627,7 +6628,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (!reply2?.ok || reply2.truncated) return unknown;
       theirs.set(light.path, reply2.status === "deleted" ? null : reply2.text);
     }
-    const mine = new Set(own.lights.filter((light) => light.kind === "edit").map((light) => light.path));
+    const mine = new Set(own.lights.filter((light) => light.kind === "edit" && !tree).map((light) => light.path));
     const settled = (names, asks) => graph2.settled(file.path, file.text, source, names, uses, theirs, mine, asks);
     const still = new Set(settled([...gained.keys()], gained));
     return { missing: settled(missing), gained: new Map([...gained].filter(([name]) => still.has(name))) };
@@ -7357,7 +7358,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if ([...got.values()].some(({ reply: reply2 }) => reply2.base !== peerFork)) return fail(`${peer.user}'s base changed during adoption: try again`, who3);
       const common = await commonBase(repo.root, fork, peerFork);
       if (!common) return noCommonBase();
-      const writes = [];
+      let writes = [];
       let conflicts = [];
       const theirNewest = peers.get(peer.clientId)?.commits?.[0];
       const newest = theirNewest ? await resolveCommit(repo.root, theirNewest) : null;
@@ -7463,10 +7464,22 @@ If it changes what you are about to hand over, deal with it now or say so in you
       }
       if (writes.length === 0 && conflicts.length === 0) return fail(`${peer.user} has no unmerged change that can be taken`, { ...who3, skipped });
       const late = conflicts.filter((conflict) => conflict.upstream && !paths.includes(conflict.path));
+      const sides = /* @__PURE__ */ new Map();
+      if (all && late.length) {
+        for (const { path, original, text: text2, remove } of writes) sides.set(path, { here: original, there: remove ? null : text2 ?? original });
+        for (const { path } of late) {
+          const here = readOwn(path);
+          const { status: status3, text: text2 } = got.get(path).reply;
+          sides.set(path, { here: "text" in here ? here.text : null, there: status3 === "deleted" ? null : text2, waits: path });
+        }
+        await keepTogether(sides).catch((error) => log(`could not check what needs a file left out: ${String(error)}`));
+        writes = writes.filter(({ path }) => !sides.get(path)?.waits);
+      }
       if (writes.length || late.length < conflicts.length) {
         for (const { path, unfetched } of late) {
           skipped.push({ path, why: `does not fit main yet: ${unfetched ? `${await fetchMain(repo.root)} and run this again, or ` : ""}${peer.user} has to merge main first, and until then the build here may fail for lack of it` });
         }
+        for (const [path, { waits }] of sides) if (waits && waits !== path) skipped.push({ path, why: `waits for ${safeName(waits)}: without that one the build here would fail` });
         conflicts = conflicts.filter((conflict) => !late.includes(conflict));
       }
       if (conflicts.length > 0) {
@@ -7518,6 +7531,29 @@ If it changes what you are about to hand over, deal with it now or say so in you
     } finally {
       adopting = null;
       publish();
+    }
+  };
+  const keepTogether = async (sides) => {
+    const graph2 = code;
+    for (let more2 = true; graph2 && more2; ) {
+      more2 = false;
+      const tree = new Map([...sides].map(([path, { here, there, waits }]) => [path, waits ? here : there]));
+      const gone = new Set([...sides.keys()].filter((path) => tree.get(path) === null));
+      for (const [path, file] of sides) {
+        const text2 = tree.get(path);
+        if (typeof text2 !== "string" || !graph2.isSupported(path)) continue;
+        const lost = graph2.lost(path, text2, gone, [...sides.keys()]);
+        const uses = graph2.imports(path, text2, sides.keys());
+        for (const source of /* @__PURE__ */ new Set([...lost, ...uses.keys()])) {
+          const used = sides.get(source);
+          if (!used || !used.waits === !file.waits) continue;
+          const [was, is] = used.waits ? [used.there, used.here] : [used.here, used.there];
+          const { missing, gained } = await misfit(graph2, { path, text: text2 }, source, was ?? "", is ?? "", uses.get(source) ?? [], void 0, void 0, tree);
+          if (!lost.has(source) && !missing.length && !gained.size) continue;
+          file.waits = used.waits = file.waits ?? used.waits;
+          more2 = true;
+        }
+      }
     }
   };
   const lackingIn = async (peer, taken2, left) => {
@@ -9196,7 +9232,10 @@ async function adopt(args) {
     if (!r.ok) process.exitCode = 1;
     return;
   }
-  const left = [...new Set(r.skipped.map(({ why }) => why))].map((why) => `  not taken: ${r.skipped.filter((one) => one.why === why).map((one) => safeName(one.path)).join(", ")} (${why})`);
+  const left = [...new Set(r.skipped.map(({ why }) => why))].map((why) => {
+    const names = r.skipped.filter((one) => one.why === why).map((one) => safeName(one.path));
+    return `  not taken: ${names.slice(0, MAX_FILES_SHOWN).join(", ")}${names.length > MAX_FILES_SHOWN ? ` and ${names.length - MAX_FILES_SHOWN} more` : ""} (${why})`;
+  });
   if (!r.ok) {
     const lines2 = [`${r.error ?? "no answer"}${/code sharing/.test(r.error ?? "") ? `. ${HOW_TO_SHARE}` : ""}`];
     lines2.push(...left);
