@@ -4728,7 +4728,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if ((await branchNow(repo.root)) !== branch) return refuse(`${branch} is not checked out any more: nothing was changed`, { onto: name, files });
     // No time limit: killed, it leaves the branch moved and unreported, or main's files half written.
     const moved = await gitResult(repo.root, ['merge', '--ff-only', '--quiet', commit.stdout.trim()], { timeoutMs: 0 });
-    if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().split('\n')[0] ?? ''}`, { onto: name, files });
+    if (moved.code !== 0) return refuse(`could not move ${branch} to the merge commit: ${moved.stderr.trim().replace(/\s+/g, ' ').slice(0, 300)}`, { onto: name, files });
     // What still waits for another teammate's branch is from here on measured from the main that was just merged.
     const waiting: Parameters<Stack['refork']>[2] = [];
     for (const item of taken) {
