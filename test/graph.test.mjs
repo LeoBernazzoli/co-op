@@ -1352,6 +1352,7 @@ test('TypeScript, Go: an argument too many is told where it is asked for, and on
     'api.fmt(1, "kg");',
     'const f = (fmt: Fmt) => fmt(1, "kg");',
     'function f() { return fmt(1, "kg"); function fmt(v: number, unit: string) {} }',
+    'function f() { const go = () => fmt(1, "kg"); const fmt = (v: number, unit: string) => {}; }',
     'fmt(1, "kg", 3);',
   ]) assert.deepEqual(await ts(two, one, code), [], code);
 

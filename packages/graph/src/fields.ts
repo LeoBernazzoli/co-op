@@ -235,7 +235,9 @@ export function importedFields(root: Node, imports: ImportInfo[]): void {
       checked(node.childForFieldName('value'), binding);
     } else if (kind === 'statement_block') {
       // Known in the whole block, before it too.
-      for (const child of cursor.currentNode.namedChildren) if (child?.type.endsWith('function_declaration')) bind(child.childForFieldName('name'), null);
+      for (const child of cursor.currentNode.namedChildren) {
+        for (const item of child?.type === 'lexical_declaration' ? child.namedChildren : child?.type.endsWith('function_declaration') ? [child] : []) bind(item?.childForFieldName('name') ?? null, null);
+      }
     } else if (kind === 'catch_clause') {
       bind(cursor.currentNode.childForFieldName('parameter'), null);
     } else if (kind === 'return_statement') {
