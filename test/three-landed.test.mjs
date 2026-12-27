@@ -1,11 +1,11 @@
 // Building on a teammate's work with three developers (#13): what landed, deletions included, is neither undone nor tried again.
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { carries } from '../packages/daemon/src/stack.ts';
 import { git, run, waitFor } from './helpers.mjs';
-import { ALICE, BOB, FILES, FLOW, LIST, NOTE, chain, setup } from './three.mjs';
+import { ALICE, BOB, FILES, FLOW, HELP, LIST, NOTE, chain, said, setup } from './three.mjs';
 
 test('a deletion in the middle of a chain is not undone by the branch on top', async (t) => {
   const w = await setup(t);
@@ -86,6 +86,71 @@ test('a branch that landed without ever being shared is not tried against one th
   await w.write(carol, FLOW, ALICE);
   await assertQuiet(carol, 'bob');
   await assertQuiet(bob, 'carol');
+});
+
+/** All that an agent hears of an edit of FLOW: before it, once it is made, and when it finishes. */
+async function edit(dev, from, to) {
+  const at = join(dev.clone, FLOW);
+  const call = { tool: 'Edit', file: FLOW, toolInput: { old_string: from, new_string: to } };
+  const before = (await dev.hook('PreToolUse', call)).json?.hookSpecificOutput ?? {};
+  if (before.permissionDecision === 'deny') return before.permissionDecisionReason;
+  writeFileSync(at, readFileSync(at, 'utf8').replace(from, to));
+  const after = (await dev.hook('PostToolUse', call)).json?.hookSpecificOutput ?? {};
+  return [before.additionalContext, after.additionalContext, (await dev.hook('Stop')).json?.reason].filter(Boolean).join('\n');
+}
+const UNKNOWN = /whether src\/flow\.ts merges with alice's unmerged version is not known: alice's branch is on a newer main than this clone has, and your work on this file may be on it already\. Run `git fetch`/;
+const CONFLICT = /(would|does) not merge|undo your change|coop adopt|deleted or moved/;
+
+test('who has not fetched since their branch was merged is told to, not of a conflict with who built on it (#409)', async (t) => {
+  const { alice, bob, ...w } = await setup(t, ['alice', 'bob']);
+  await w.write(bob, FLOW, FILES[FLOW].replace('load()', 'load(tax)'));
+  await w.write(bob, HELP, 'export const help = 2\n');
+  await w.adopt(alice, '--all', '--from', 'bob');
+  await w.write(alice, FLOW, FILES[FLOW].replace('load()', 'load(tax, rate)'));
+  for (const dev of [bob, alice]) await w.commit(dev);
+  assert.doesNotMatch(await edit(bob, 'save()', 'save(1)'), /not merge|not known/, 'before it landed, alice has it from bob');
+  await w.land(bob, [alice]);
+  assert.equal((await w.restack(alice)).status, 'done');
+  // All that bob did to this one is on main: that alice deletes it there is no conflict.
+  await git(alice.clone, 'rm', '-q', HELP);
+  await alice.who();
+  await waitFor(async () => (await bob.who()).peers.some((p) => !p.builtOn && p.lights.length === 2), { what: "bob to see alice's branch after the restack" });
+
+  const told = await edit(bob, 'save(1)', 'save(2)');
+  assert.match(told, UNKNOWN);
+  assert.doesNotMatch(told, CONFLICT);
+  assert.match((await bob.coop('merge-check', FLOW)).stdout, /as far as this clone can tell: 1 conflict[^]*it may be no conflict: [^]*Run `git fetch`, then run this again/);
+
+  // The trials that the edit set off are over by then: the answer is of the fetch alone.
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await git(bob.clone, 'fetch', '-q', 'origin');
+  await waitFor(async () => (await said(bob)).includes(`${FLOW} now merges cleanly with alice's unmerged version`), { what: 'the answer after the fetch' });
+  assert.match((await bob.coop('merge-check', FLOW)).stdout, /merges cleanly/);
+  assert.match(await edit(bob, 'load(tax)', 'load(tax, 0)'), /stop before editing[^]*would not merge/, 'a change to what alice changed since is one all the same');
+});
+
+test('a conflict with a teammate on a main that is not fetched yet is told in full after the fetch, and at once where no work here can be on that main (#409)', async (t) => {
+  const { alice, bob, ...w } = await setup(t, ['alice', 'bob']);
+  await w.write(alice, FLOW, FILES[FLOW].replace('load()', 'load(rate)'));
+  await w.commit(alice);
+  writeFileSync(join(w.seed, NOTE), 'export const note = 2\n');
+  await git(w.seed, 'commit', '-qam', 'another file');
+  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await git(alice.clone, 'merge', '-q', '-m', 'main', 'origin/main');
+  await alice.who();
+  assert.match(await edit(bob, 'load()', 'load(tax)'), /A trial merge says this edit, as written, would not merge/, 'nothing of his is committed');
+
+  await w.write(bob, FLOW, FILES[FLOW].replace('save()', 'save(1)'));
+  await w.commit(bob);
+  await bob.who();
+  const asked = await edit(bob, 'load()', 'load(tax, 1)');
+  assert.match(asked, /As far as this clone can tell, this edit would not merge[^]*load\(rate\)[^]*alice's branch is on a newer main than this clone has[^]*Run `git fetch`, then make this edit again/);
+  assert.doesNotMatch(asked, /coop adopt/);
+  await git(bob.clone, 'fetch', '-q', 'origin');
+  await bob.who();
+  assert.match(await edit(bob, 'load()', 'load(tax, 1)'), /A trial merge says this edit, as written, would not merge[^]*coop adopt --all --from alice/);
+  assert.doesNotMatch(await edit(bob, 'load()', 'load(tax, 1)'), /stop before/, 'sent again it goes through');
 });
 
 test('what a commit made of a file is in a version only when the lines it added are', () => {
