@@ -2006,7 +2006,7 @@ Code sharing is off by default and narrow when on. A checkout that switches it o
 - **Secrets:** never a file whose [name says it holds some](#files-whose-name-says-they-hold-secrets). This is a check of the path, not of what is in the file.
 - **The refusal** is made by the checkout that owns the code, not by the relay. So a client that speaks the protocol directly gets no further than the command does.
 - **A file built on a teammate's version.** `coop adopt` also gets that version, whose lines the file and its diff already show. It is given only while the teammate's checkout shares code too.
-- **A file a teammate took from you.** The answer, to whoever asks, names by its hash the version that was taken, when the branch you are on now does not have it.
+- **A file a teammate took from you.** The answer, to whoever asks, names by its hash the version that was taken, when the branch you are on now has neither that version nor what the branch it came from made of it.
 - **A file taken from a teammate and not changed** is never passed on.
 
 #### Code that comes in with coop adopt
