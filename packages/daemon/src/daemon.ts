@@ -2770,14 +2770,20 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (large) void steps.finally(() => fileStepsOf.delete(range));
     }
     const text = theirs.status === 'deleted' ? null : toLf(theirs.text);
-    /** Whether their main has a commit's change, line for line: they may have changed those lines since (#409). */
-    const landed = async (before: string, after: string, there: string | null) => there !== null && carries(before, after, there) && (await mergeFile(there, before, after)).merged === there;
+    /** Whether main has a commit's change, line for line, where their branch starts and still today: they may have changed those lines since (#409), and main may have undone it. */
+    const landed = async (before: string, after: string): Promise<boolean> => {
+      for (const at of [theirs.base, pushed.tip]) {
+        const there = at ? toLf(await checkedOutAt(repo.root, at, path)) : null;
+        if (there === null || !carries(before, after, there) || (await mergeFile(there, before, after)).merged !== there) return false;
+      }
+      return true;
+    };
     let base = start;
     for (const { commit, before, after } of await steps) {
       const key = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
       // About 45 ms each for 3 MB: hooks are answered in between.
       if (large) await new Promise(setImmediate);
-      if (!seenIn.has(key) && !carries(toLf(before), toLf(after), text) && !(met === ours && (await landed(toLf(before ?? ''), toLf(after ?? ''), toLf(await checkedOutAt(repo.root, theirs.base, path)))))) continue;
+      if (!seenIn.has(key) && !carries(toLf(before), toLf(after), text) && !(met === ours && (await landed(toLf(before ?? ''), toLf(after ?? ''))))) continue;
       seenIn.add(key);
       if (base === before || base === null || before === null || after === null) base = after;
       else {

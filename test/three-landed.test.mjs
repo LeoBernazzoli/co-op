@@ -181,26 +181,34 @@ test('in a shallow clone, which no fetch brings the start of an older branch, a 
   assert.match((await bob.coop('merge-check', FLOW)).stdout, /1 conflict\n[^]*load\(tax\)[^]*load\(rate\)/);
 });
 
-test('work of which most lines are on their main, but not in that place or not all of it, still conflicts with what they made of it (#409)', async (t) => {
+test('work of which most lines are on their main, but not in that place, not all of it or no longer, still conflicts with what they made of it (#409)', async (t) => {
   const guard = (find, remove) => `export function find(id) {\n  const user = users.get(id)\n${find}  log(id)\n  return user.name\n}\n\nexport function remove(id) {\n  const user = users.get(id)\n${remove}  audit(id)\n  users.delete(user.id)\n}\n`;
   const [GUARD, NONE, THROW] = ['  if (!user) return null\n', '', '  if (!user) throw new Error(id)\n'];
   const steps = (lines, retries) => `export function steps() {\n  open()\n${lines}  close()\n}\n\nexport const limits = {\n  wait: 10,\n  retries: ${retries},\n  size: 100,\n}\n`;
-  const [A, B] = ['src/guard.ts', 'src/steps.ts'];
-  const { alice, bob, ...w } = await setup(t, ['alice', 'bob'], { [A]: guard(NONE, NONE), [B]: steps('', 1) });
+  const [A, B, C] = ['src/guard.ts', 'src/steps.ts', 'src/size.ts'];
+  const { alice, bob, ...w } = await setup(t, ['alice', 'bob'], { [A]: guard(NONE, NONE), [B]: steps('', 1), [C]: 'export const size = 1\n' });
   await w.write(bob, A, guard(GUARD, NONE));
   await w.write(bob, B, steps('  log(id, user)\n  count(id)\n  trace(id)\n', 3));
+  await w.write(bob, C, 'export const size = 2\n');
   await w.commit(bob);
   // The same line at another place, and his pull request as it was before he amended it.
   writeFileSync(join(w.seed, A), guard(NONE, GUARD));
   writeFileSync(join(w.seed, B), steps('  log(id, user)\n  count(id)\n  trace(id)\n', 1));
+  writeFileSync(join(w.seed, C), 'export const size = 2\n');
   await push(w.seed, ['commit', '-qam', 'landed']);
   for (const dev of [alice, bob]) await git(dev.clone, 'fetch', '-q', 'origin');
   await git(alice.clone, 'merge', '-q', '--ff-only', 'origin/main');
+  // Main took this one back after she started from it.
+  writeFileSync(join(w.seed, C), 'export const size = 1\n');
+  await push(w.seed, ['commit', '-qam', 'reverted']);
+  await git(bob.clone, 'fetch', '-q', 'origin');
+  await w.write(alice, C, 'export const size = 3\n');
   await w.write(alice, A, guard(THROW, THROW));
   await w.write(alice, B, steps('  log(id, user)\n  measure(id)\n', 5));
   const { stdout } = await bob.coop('merge-check');
   assert.match(stdout, /src\/guard\.ts with alice's unmerged version: 1 conflict/);
   assert.match(stdout, /src\/steps\.ts with alice's unmerged version: 2 conflicts/);
+  assert.match(stdout, /src\/size\.ts with alice's unmerged version: 1 conflict/);
 });
 
 test('what a commit made of a file is in a version only when the lines it added are', () => {

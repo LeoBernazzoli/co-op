@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.0+20543fddba" : "dev";
+var BUILD = true ? "2.0.0+0c72979a8a" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6476,12 +6476,18 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (large) void steps.finally(() => fileStepsOf.delete(range));
     }
     const text2 = theirs.status === "deleted" ? null : toLf(theirs.text);
-    const landed = async (before, after, there) => there !== null && carries(before, after, there) && (await mergeFile(there, before, after)).merged === there;
+    const landed = async (before, after) => {
+      for (const at of [theirs.base, pushed.tip]) {
+        const there = at ? toLf(await checkedOutAt(repo.root, at, path)) : null;
+        if (there === null || !carries(before, after, there) || (await mergeFile(there, before, after)).merged !== there) return false;
+      }
+      return true;
+    };
     let base = start;
     for (const { commit, before, after } of await steps) {
       const key3 = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
       if (large) await new Promise(setImmediate);
-      if (!seenIn.has(key3) && !carries(toLf(before), toLf(after), text2) && !(met === ours && await landed(toLf(before ?? ""), toLf(after ?? ""), toLf(await checkedOutAt(repo.root, theirs.base, path))))) continue;
+      if (!seenIn.has(key3) && !carries(toLf(before), toLf(after), text2) && !(met === ours && await landed(toLf(before ?? ""), toLf(after ?? "")))) continue;
       seenIn.add(key3);
       if (base === before || base === null || before === null || after === null) base = after;
       else {
