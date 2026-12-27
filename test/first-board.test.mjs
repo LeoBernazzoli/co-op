@@ -143,3 +143,17 @@ test('before the first scan is over, a file whose taken version came in with mai
   const { json, stdout } = await alice.hook('PreToolUse', { ...EDIT, toolInput: { old_string: 'const i = 2;', new_string: 'const i = 3;' } });
   assert.equal(json?.hookSpecificOutput?.permissionDecision, undefined, stdout);
 });
+
+test('a conflict that git found is told also when git never answers what more it is asked for (#425)', { skip: process.platform === 'win32' }, async (t) => {
+  const { alice, bob, slowGit } = await start(t, undefined, 0, 0.01, { COOP_TRIAL_WAIT_MS: '4000' });
+  const change = (names, to) => names.reduce((text, name) => text.replace(`const ${name} = 1;`, `const ${name} = ${to};`), TEXT).replace('e = 1', 'e = 5');
+  writeFileSync(join(bob.clone, FILE), change(['a', 'c', 'i'], 2));
+  writeFileSync(join(alice.clone, FILE), change(['c'], 3));
+  await waitFor(async () => (await bob.who()).own[0]?.symbols?.length === 4 && (await alice.who()).peers[0]?.lights[0]?.symbols?.length === 4, { what: 'all of his changes on her board' });
+  // How the two collide, then the second trial: only this long is waited for either. `a` is within three lines of the open conflict, `i` is not, and `e`, near it, both changed alike.
+  for (const [held, names, said] of [[' --diff3 ', ['a', 'e', 'i'], /: 1 conflict added/], [' --theirs ', ['a', 'i'], /: 1 conflict added[^]*no placement of this edit merges/]]) {
+    slowGit(10, held);
+    const stops = await Promise.all(names.map((name) => alice.hook('PreToolUse', { ...EDIT, session: held + name, toolInput: { old_string: `const ${name} = ${name === 'e' ? 5 : 1};`, new_string: `const ${name} = 3;` } })));
+    for (const { json, stdout } of stops) assert.match(json?.hookSpecificOutput?.permissionDecisionReason ?? stdout, said, held);
+  }
+});

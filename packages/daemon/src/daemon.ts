@@ -2076,12 +2076,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const targets = code?.editTargets(tool, call, path) ?? null;
     // With a teammate who shares their code, the edit is tried against their version before it is made.
     const deadline = sleep(TRIAL_WAIT_MS);
-    const [forecasts, broken, clashes] = await Promise.all([
-      Promise.race([forecastEdit(tool, call, path), deadline.then((): Awaited<ReturnType<typeof forecastEdit>> => new Map())]),
+    const known: Parameters<typeof forecastEdit>[3] = new Map();
+    const [, broken, clashes] = await Promise.all([
+      Promise.race([forecastEdit(tool, call, path, known), deadline]),
       checkImports(deadline, { path, tool, call }),
       checkPackage(path, deadline, { tool, call }),
       unknown && Promise.race([freshCommits(), deadline]),
     ]);
+    // What git answers after this is in nothing that is said.
+    const forecasts = new Map(known);
     const hits = hitsOf(path, now);
     await noteLanded([path], deadline, (id) => builtOn.add(id));
     const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
@@ -3508,21 +3511,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /**
    * Before an edit is made: would the file still merge with each sharing
-   * teammate's version once it is? Empty when nobody shares, or the edit cannot
-   * be worked out ahead of time.
+   * teammate's version once it is? Put in `forecasts` as it is known; nothing
+   * when nobody shares, or the edit cannot be worked out ahead of time.
    */
-  const forecastEdit = async (tool: string, input: Record<string, unknown>, path: string): Promise<Map<string, EditForecast & { from: string; to: string }>> => {
-    const forecasts = new Map<string, EditForecast & { from: string; to: string }>();
+  const forecastEdit = async (tool: string, input: Record<string, unknown>, path: string, forecasts: Map<string, EditForecast & { from: string; to: string }>): Promise<void> => {
     const sharing = sharingOn(path);
-    if (sharing.length === 0) return forecasts;
+    if (sharing.length === 0) return;
     const mine = readOwn(path);
-    if ('error' in mine) return forecasts;
+    if ('error' in mine) return;
     const next = afterEdit(tool, input, mine.text);
-    if (next === undefined || Buffer.byteLength(next ?? '') > LIMITS.maxCodeBytes) return forecasts;
+    if (next === undefined || Buffer.byteLength(next ?? '') > LIMITS.maxCodeBytes) return;
     const start = startOf(path);
     // What git makes of a file that was moved is worth half the wait: past it the hook would be left without the rest.
-    const half = sleep(TRIAL_WAIT_MS / 2);
-    await Promise.all(
+    const half = sleep(TRIAL_WAIT_MS / 2).then(() => undefined);
+    // First every conflict that is found at once, then what more git is asked, for the words above all: the wait may be over before that (#425).
+    const words = await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
         if (!theirs.ok) return;
@@ -3532,37 +3535,42 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join('\n')));
         const grew = after.conflicts.length > before.conflicts.length;
         // Past half the wait, or when git fails, there is no answer to this one alone.
-        const more = (grew || added.length) && next !== null ? await Promise.race([before.beside?.(next).catch(() => undefined), half]) : undefined;
-        const beside = grew ? [] : (more?.conflicts ?? []);
-        // A block that reaches over an open conflict is not as they have it.
-        const text = `\n${toLf(theirs.text)}\n`;
-        const shown = beside.length && beside.every((conflict) => text.includes(['', ...conflict.theirs, ''].join('\n'))) ? beside : added;
-        // Two additions side by side can be moved apart; a rewrite of the same lines cannot.
-        let rewrite: EditForecast['rewrite'];
-        if (!after.whole && (beside.length || grew) && theirs.status !== 'deleted') {
-          // A file both sides created never merges, wherever its lines are put.
+        const ask = async (trial: Trial['beside']) => (next === null ? undefined : Promise.race([trial?.(next).catch(() => undefined), half]));
+        let alone = added.length && !grew ? await ask(before.beside) : undefined;
+        const tell = (rewrite?: EditForecast['rewrite']): void => {
+          const beside = grew ? [] : (alone?.conflicts ?? []);
+          // A block that reaches over an open conflict is not as they have it.
+          const text = `\n${toLf(theirs.text)}\n`;
+          const shown = beside.length && beside.every((conflict) => text.includes(['', ...conflict.theirs, ''].join('\n'))) ? beside : added;
+          forecasts.set(peer.clientId, {
+            from: digest(mine.text ?? '\0'),
+            to: digest(next ?? '\0'),
+            before: conflictCount(before),
+            after: beside.length ? before.conflicts.length + beside.length : conflictCount(after),
+            ...(beside.length ? { count: conflictCount(after) } : {}),
+            // One of main's is not told from hers once git has made one of both.
+            mains: mainsIn(beside.length ? before : after),
+            ...(rewrite ? { rewrite } : {}),
+            theirs: shown.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
+            ...twiceIn(path, after, next, theirs),
+            ...(after.whole === 'deleted-here' ? { deletes: true } : {}),
+            ...(after.whole === 'deleted-there' ? { gone: true, unsure: after.at === null, movedTo: movedTo(peer, path) } : {}),
+          });
+        };
+        tell();
+        return async () => {
+          const more = grew || added.length ? await ask(before.alike) : undefined;
+          if (more?.conflicts.length) alone = more;
+          if (after.whole || theirs.status === 'deleted' || !(grew || alone?.conflicts.length)) return;
+          // Two additions side by side can be moved apart; a rewrite of the same lines cannot. A file both sides created never merges, wherever its lines are put.
+          tell();
           const sides = await sidesOf(path, theirs, peer, start);
-          // The edit alone, where another conflict is open (#425).
-          const alone = more?.conflicts.length ? more : sides;
-          rewrite = sides.base === null || next === null ? 'mine' : await collision(next, alone.base ?? '', alone.theirs ?? '').catch(() => undefined);
-        }
-        forecasts.set(peer.clientId, {
-          from: digest(mine.text ?? '\0'),
-          to: digest(next ?? '\0'),
-          before: conflictCount(before),
-          after: beside.length ? before.conflicts.length + beside.length : conflictCount(after),
-          ...(beside.length ? { count: conflictCount(after) } : {}),
-          // One of main's is not told from hers once git has made one of both.
-          mains: mainsIn(beside.length ? before : after),
-          ...(rewrite ? { rewrite } : {}),
-          theirs: shown.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
-          ...twiceIn(path, after, next, theirs),
-          ...(after.whole === 'deleted-here' ? { deletes: true } : {}),
-          ...(after.whole === 'deleted-there' ? { gone: true, unsure: after.at === null, movedTo: movedTo(peer, path) } : {}),
-        });
+          const on = alone?.conflicts.length ? alone : sides;
+          tell(sides.base === null || next === null ? 'mine' : await collision(next, on.base ?? '', on.theirs ?? '', mine.text ?? '').catch(() => undefined));
+        };
       }),
     );
-    return forecasts;
+    await Promise.all(words.map((find) => find?.()));
   };
 
   /** `path#Symbol`, a path, or a declaration's name that this checkout's graph knows exactly once. */

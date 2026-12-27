@@ -79,6 +79,10 @@ test('#3: how two versions collide: two additions side by side, an addition into
   // They took `c` out, and so does this side, with a line of its own in that place: that one can move too (#425). Not a change to what they took out.
   assert.equal(await collision(text('a', 'b', 'mine', 'd', 'e'), BASE, text('a', 'b', 'd', 'e')), 'theirs');
   assert.equal(await collision(text('a', 'b', 'mine', 'd', 'e'), BASE, text('a', 'e')), 'mine');
+  // A line that both added, changed here: nothing of the base is gone, and it cannot move either. The edit before which it was there tells it from two additions (#425).
+  const [both, value] = [text('a', 'b', 'x = 1', 'c', 'd', 'e'), text('a', 'b', 'x = 2', 'c', 'd', 'e')];
+  assert.equal(await collision(value, BASE, both, both), 'mine');
+  assert.equal(await collision(value, BASE, both, BASE), 'apart');
   // Both rewrite `c`, as two parameters added to a one-line signature do: no placement merges.
   assert.equal(await collision(text('a', 'b', 'c, mine', 'd', 'e'), BASE, text('a', 'b', 'c, theirs', 'd', 'e')), 'mine');
   // This side rewrites `c`, they add right after it: this side's change cannot move either.

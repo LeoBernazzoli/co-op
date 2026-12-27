@@ -473,7 +473,7 @@ export function gateEdit(
     const stuck = measured.some(sameLines);
     // Two additions at the same place: moving one is all it takes, and nothing else needs saying.
     const hint = onTop && forecast(onTop)?.rewrite !== 'apart' ? onTop : undefined;
-    if (hint) session.seen.add(`tight|${pair(hint)}`);
+    for (const hit of measured) if (hit === hint || forecast(hit)?.rewrite === 'theirs') session.seen.add(`tight|${pair(hit)}`);
     return {
       deny:
         head +

@@ -223,10 +223,13 @@ test('the stop beside an open conflict is for his lines alone, and names a way o
 
 test('with a conflict open, an edit is judged alone: a line both changed in the same way is his too, and one that can move is told to (#425)', async (t) => {
   const rows = Array.from({ length: 24 }, (_, i) => `row${i}\n`).join('');
-  const { alice, bob } = await start(t, { files: { 'rows.txt': rows } });
-  const both = rows.replace('row6\n', 'both6\n').replace('row8\n', '');
+  const { alice, bob } = await start(t, { files: { 'rows.txt': rows, 'two.txt': rows } });
+  const both = rows.replace('row6\n', 'both6\n').replace('row8\n', '').replace('row11\n', 'row11\nboth = 30\n');
   writeFileSync(join(bob.clone, 'rows.txt'), both.replace('row4\n', 'his4\n').replace('row14\n', 'row14\nhis\n').replace('row18\n', 'his18\n').replace('row21\n', ''));
   writeFileSync(join(alice.clone, 'rows.txt'), both.replace('row4\n', 'hers4\n'));
+  const six = rows.replace('row6\n', 'both6\n');
+  writeFileSync(join(bob.clone, 'two.txt'), six.replace('row4\n', 'his4\n').replace('row8\n', 'row8\nhis\n'));
+  writeFileSync(join(alice.clone, 'two.txt'), six.replace('row4\n', 'hers4\n'));
   await settled(alice, bob);
   const tell = (from, to) => told(alice, 'rows.txt', from, to);
   // Within three lines of the open one, where git makes one conflict of the two.
@@ -239,6 +242,20 @@ test('with a conflict open, an edit is judged alone: a line both changed in the 
   assert.doesNotMatch(added, /coop adopt/);
   for (const [from, to] of [['row17', 'row17\nhers'], ['row21', 'hers21']]) assert.match(await tell(from, to), /leaves their lines alone[^]*If no placement can merge/, to);
   assert.match(await tell('row18', 'hers18'), /no placement of this edit merges/, 'a rewrite of his line');
+  assert.match(await tell('both = 30', 'both = 60'), /no placement of this edit merges/, 'a line that both added');
+  // In two places near the open one, where only one of them can move.
+  assert.match(await told(alice, 'two.txt', 'both6\nrow7\nrow8', 'hers6\nrow7\nrow8\nhers'), /no placement of this edit merges[^]*coop adopt/);
+});
+
+test('beside an open conflict, a function of her own with the same lines as his is hers alone (#425)', async (t) => {
+  const three = (...lines) => `export function three() {\n${lines.map((line) => `  ${line};\n`).join('')}  return a;\n}\n\n`;
+  const own = 'export function hers() {\n  const a = 1;\n  return a;\n}\n\n';
+  const { alice, bob } = await start(t, { files: { [A]: fn('one') + three('const a = 1', 'const b = 2') } });
+  writeFileSync(join(bob.clone, A), fn('one') + three('const a = 1', 'const b = 22'));
+  writeFileSync(join(alice.clone, A), fn('one') + own + three('const a = 11', 'const b = 2'));
+  await settled(alice, bob);
+  assert.equal(await told(alice, A, 'hers() {\n  const a = 1;', 'hers() {\n  const a = 5;'), '');
+  assert.equal(await told(alice, A, own, ''), '');
 });
 
 test('main rewritten with the same content: what it holds is not her change', async (t) => {

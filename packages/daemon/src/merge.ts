@@ -34,6 +34,8 @@ export interface Trial {
    * conflict of two that are within three lines, so their number does not tell (#408).
    */
   beside?: (next: string) => Promise<{ conflicts: TrialConflict[]; base: string | null; theirs: string }>;
+  /** The same with what both changed alike, which is a change of theirs too (#425). None also where git cannot say. */
+  alike?: Trial['beside'];
   /** A conflict that is not about lines: one side deleted the file the other changed. */
   whole?: 'deleted-here' | 'deleted-there';
   /** The result, when both sides changed the file and it merges. */
@@ -249,21 +251,23 @@ export async function trialMerge(mine: string | null, base: string | null, their
     // One stays, and is none of these: git lined the texts up in another way, and which it was is not known.
     return hers.length && apart.length === conflicts.length ? [] : apart;
   };
-  const beside = async (next: string): Promise<{ conflicts: TrialConflict[]; base: string | null; theirs: string }> => {
-    const { merged: kept } = await mergeTexts(mine, base ?? '', theirs, ['--ours']);
+  let kept: ReturnType<typeof mergeTexts> | undefined;
+  const ours = (): ReturnType<typeof mergeTexts> => (kept ??= mergeTexts(mine, base ?? '', theirs, ['--ours']));
+  const beside: Trial['beside'] = async (next) => {
     // On the base, not on this side's text: a line that `next` takes out again is no change to theirs. Where git cannot tell the two apart, the base stays.
-    const { merged: rest } = await mergeTexts(base ?? '', mine, kept, ['--ours']);
-    const { conflicts } = await trialMerge(next, base, rest);
-    if (conflicts.length) return { conflicts, base, theirs: rest };
-    // What both changed in the same way is not in that: it is in their whole text, on a base that has their lines in the place of these (#425).
-    // shortcut: such a line right against one of these counts as part of it, as for git; look at the lines alone if agents run into it.
-    const { merged: other } = await mergeTexts(mine, base ?? '', theirs, ['--theirs']);
-    const { merged: below } = await mergeTexts(base ?? '', kept, other, ['--theirs']);
-    // This text itself merges on that base, unless git lined the texts up in another way: then nothing is known.
-    const [now, then] = await Promise.all([mine, next].map((text) => trialMerge(text, below, theirs)));
-    return { conflicts: now?.conflicts.length ? [] : (then?.conflicts ?? []), base: below, theirs };
+    const { merged: rest } = await mergeTexts(base ?? '', mine, (await ours()).merged, ['--ours']);
+    return { conflicts: (await trialMerge(next, base, rest)).conflicts, base, theirs: rest };
   };
-  return { conflicts, notMine, beside };
+  const alike: Trial['beside'] = async (next) => {
+    const [{ merged: hers }, { merged: his }] = await Promise.all([ours(), mergeTexts(mine, base ?? '', theirs, ['--theirs'])]);
+    // shortcut: a line both changed alike, right against one of these, counts as part of it, as for git; look at the lines alone if agents run into it.
+    const { merged: below } = await mergeTexts(base ?? '', hers, his, ['--theirs']);
+    // Where git lined the texts up in another way, that has lines of this side only, or this text does not merge on it: then nothing is known.
+    const known = new Set(`${base ?? ''}\n${theirs}`.split('\n'));
+    const sure = below.split('\n').every((line) => known.has(line)) && !(await trialMerge(mine, below, theirs)).conflicts.length;
+    return { conflicts: sure ? (await trialMerge(next, below, theirs)).conflicts : [], base: below, theirs };
+  };
+  return { conflicts, notMine, beside, alike };
 }
 
 /**
@@ -286,8 +290,8 @@ function keeps(side: string[], base: string[]): boolean {
   return true;
 }
 
-/** The strongest kind of collision among the conflicts of a merge with `git merge-file --diff3` markers. */
-export function parseCollision(merged: string): Collision {
+/** The strongest kind of collision among the conflicts of a merge with `git merge-file --diff3` markers. `gone`: the lines that the edit takes out. */
+export function parseCollision(merged: string, gone: ReadonlySet<string> = new Set()): Collision {
   const BASE = `${'|'.repeat(MARKER)} `;
   let found: Collision = 'apart';
   let side: 'none' | 'ours' | 'base' | 'theirs' = 'none';
@@ -307,7 +311,7 @@ export function parseCollision(merged: string): Collision {
       // Their lines in one piece, and this side's around them: these can move (#424). Among theirs they are where they have to be.
       // Where they only took lines out, this side's can when it has none of those: taken out here too, or rewritten, is the same text (#425).
       const around = theirs.some((line) => line.trim()) ? ['', ...ours, ''].join('\n').includes(['', ...theirs, ''].join('\n')) : !base.some((line) => line.trim() && ours.includes(line));
-      if (!around && !keeps(ours, base)) return 'mine';
+      if ((!around && !keeps(ours, base)) || theirs.some((line) => gone.has(line))) return 'mine';
       if (!keeps(theirs, base)) found = 'theirs';
     } else if (side === 'ours') ours.push(line);
     else if (side === 'base') base.push(line);
@@ -389,12 +393,13 @@ export async function joinTouching(mine: string, base: string, theirs: string): 
   return { text: out.join(end) + ((closed(mine) === closed(base) ? closed(theirs) : closed(mine)) ? end : ''), places };
 }
 
-/** How `mine` and `theirs` collide, when they do not merge: see `Collision`. */
-export async function collision(mine: string, base: string, theirs: string): Promise<Collision> {
+/** How `mine` and `theirs` collide, when they do not merge: see `Collision`. `before`: `mine` without the edit that is tried. */
+export async function collision(mine: string, base: string, theirs: string, before = mine): Promise<Collision> {
   const [a, b, c] = [mine, base, theirs].map((text) => text.replace(/\r\n/g, '\n')) as [string, string, string];
   const { conflicts, merged } = await mergeTexts(a, b, c, ['--diff3']);
   // Lines that merge, in a file that does not: .gitattributes keeps git from merging it, wherever they are put.
-  return conflicts ? parseCollision(merged) : 'mine';
+  const now = new Set(a.split('\n'));
+  return conflicts ? parseCollision(merged, new Set(before.split(/\r?\n/).filter((line) => line.trim() && !now.has(line)))) : 'mine';
 }
 
 /** What a branch changed: the text of each file, null for one it deleted, on top of `parents`, commits that git has here. */

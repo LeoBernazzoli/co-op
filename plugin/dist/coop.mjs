@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.0+004c7760a4" : "dev";
+var BUILD = true ? "2.0.0+ff9bd7f478" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1796,8 +1796,8 @@ async function trialMerge(mine, base, theirs, driver = "") {
   if (mine === null) return { conflicts: [], whole: "deleted-here" };
   if (theirs === null) return { conflicts: [], whole: "deleted-there" };
   if (driver === "unset" || driver === "binary") {
-    const [ours, other] = [mine, theirs].map((text2) => text2.replace(/\n$/, "").split("\n"));
-    return { conflicts: [{ lines: [1, ours.length], ours, theirs: other }] };
+    const [ours2, other] = [mine, theirs].map((text2) => text2.replace(/\n$/, "").split("\n"));
+    return { conflicts: [{ lines: [1, ours2.length], ours: ours2, theirs: other }] };
   }
   const { conflicts: count2, merged } = await mergeTexts(mine, base ?? "", theirs, driver === "union" ? ["--union"] : []);
   if (count2 === 0) return { conflicts: [], merged };
@@ -1805,28 +1805,32 @@ async function trialMerge(mine, base, theirs, driver = "") {
   const notMine = async (text2) => {
     const before = text2.replace(/\r\n/g, "\n");
     if (before === base) return [];
-    const [{ merged: kept }, { conflicts: between }] = await Promise.all([mergeTexts(before, base ?? "", theirs, ["--theirs"]), trialMerge(before, base, theirs)]);
-    const hers = (await trialMerge(mine, before, kept)).conflicts;
-    const sides = ({ ours, theirs: theirs2 }) => JSON.stringify([ours, theirs2]);
+    const [{ merged: kept2 }, { conflicts: between }] = await Promise.all([mergeTexts(before, base ?? "", theirs, ["--theirs"]), trialMerge(before, base, theirs)]);
+    const hers = (await trialMerge(mine, before, kept2)).conflicts;
+    const sides = ({ ours: ours2, theirs: theirs2 }) => JSON.stringify([ours2, theirs2]);
     const known = new Set(between.map(sides));
-    const at = ({ lines, guess, ours }) => guess || !ours.length ? null : lines;
+    const at = ({ lines, guess, ours: ours2 }) => guess || !ours2.length ? null : lines;
     const apart = conflicts.filter((one) => known.has(sides(one)) && hers.every((her) => {
       const [a, b] = [at(one), at(her)];
       return a && b && (a[1] + 1 < b[0] || b[1] + 1 < a[0]);
     }));
     return hers.length && apart.length === conflicts.length ? [] : apart;
   };
+  let kept;
+  const ours = () => kept ??= mergeTexts(mine, base ?? "", theirs, ["--ours"]);
   const beside = async (next) => {
-    const { merged: kept } = await mergeTexts(mine, base ?? "", theirs, ["--ours"]);
-    const { merged: rest } = await mergeTexts(base ?? "", mine, kept, ["--ours"]);
-    const { conflicts: conflicts2 } = await trialMerge(next, base, rest);
-    if (conflicts2.length) return { conflicts: conflicts2, base, theirs: rest };
-    const { merged: other } = await mergeTexts(mine, base ?? "", theirs, ["--theirs"]);
-    const { merged: below } = await mergeTexts(base ?? "", kept, other, ["--theirs"]);
-    const [now, then] = await Promise.all([mine, next].map((text2) => trialMerge(text2, below, theirs)));
-    return { conflicts: now?.conflicts.length ? [] : then?.conflicts ?? [], base: below, theirs };
+    const { merged: rest } = await mergeTexts(base ?? "", mine, (await ours()).merged, ["--ours"]);
+    return { conflicts: (await trialMerge(next, base, rest)).conflicts, base, theirs: rest };
   };
-  return { conflicts, notMine, beside };
+  const alike2 = async (next) => {
+    const [{ merged: hers }, { merged: his }] = await Promise.all([ours(), mergeTexts(mine, base ?? "", theirs, ["--theirs"])]);
+    const { merged: below } = await mergeTexts(base ?? "", hers, his, ["--theirs"]);
+    const known = new Set(`${base ?? ""}
+${theirs}`.split("\n"));
+    const sure = below.split("\n").every((line) => known.has(line)) && !(await trialMerge(mine, below, theirs)).conflicts.length;
+    return { conflicts: sure ? (await trialMerge(next, below, theirs)).conflicts : [], base: below, theirs };
+  };
+  return { conflicts, notMine, beside, alike: alike2 };
 }
 function keeps(side, base) {
   let at = 0;
@@ -1837,7 +1841,7 @@ function keeps(side, base) {
   }
   return true;
 }
-function parseCollision(merged) {
+function parseCollision(merged, gone = /* @__PURE__ */ new Set()) {
   const BASE = `${"|".repeat(MARKER)} `;
   let found = "apart";
   let side = "none";
@@ -1855,7 +1859,7 @@ function parseCollision(merged) {
     else if (side === "theirs" && line.startsWith(THEIRS)) {
       side = "none";
       const around = theirs.some((line2) => line2.trim()) ? ["", ...ours, ""].join("\n").includes(["", ...theirs, ""].join("\n")) : !base.some((line2) => line2.trim() && ours.includes(line2));
-      if (!around && !keeps(ours, base)) return "mine";
+      if (!around && !keeps(ours, base) || theirs.some((line2) => gone.has(line2))) return "mine";
       if (!keeps(theirs, base)) found = "theirs";
     } else if (side === "ours") ours.push(line);
     else if (side === "base") base.push(line);
@@ -1913,10 +1917,11 @@ async function joinTouching(mine, base, theirs) {
   const closed = (text2) => text2.endsWith("\n");
   return { text: out.join(end) + ((closed(mine) === closed(base) ? closed(theirs) : closed(mine)) ? end : ""), places: places2 };
 }
-async function collision(mine, base, theirs) {
+async function collision(mine, base, theirs, before = mine) {
   const [a, b, c] = [mine, base, theirs].map((text2) => text2.replace(/\r\n/g, "\n"));
   const { conflicts, merged } = await mergeTexts(a, b, c, ["--diff3"]);
-  return conflicts ? parseCollision(merged) : "mine";
+  const now = new Set(a.split("\n"));
+  return conflicts ? parseCollision(merged, new Set(before.split(/\r?\n/).filter((line) => line.trim() && !now.has(line)))) : "mine";
 }
 function inMerge({ files, moved, conflicts, ours, theirs }, path) {
   const at = moved.get(path) ?? path;
@@ -3417,7 +3422,7 @@ ${who3}
     }
     const stuck = measured.some(sameLines);
     const hint = onTop && forecast(onTop)?.rewrite !== "apart" ? onTop : void 0;
-    if (hint) session.seen.add(`tight|${pair(hint)}`);
+    for (const hit of measured) if (hit === hint || forecast(hit)?.rewrite === "theirs") session.seen.add(`tight|${pair(hit)}`);
     return {
       deny: head + (stuck ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version is not one to build on here. If your task needs it, go on with it, and name this place in your final answer.` : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) + (see2.length ? ` Their version: ${see2.join(" ; ")}` : "") + (hint ? `
 ${buildOnTopHint(fromName(hint.peer))}${undoFirst(hint)}` : "") + `
@@ -5930,12 +5935,14 @@ ${state2}`;
     const builtOn = new Set(within(path).map((on) => on.clientId));
     const targets = code?.editTargets(tool, call, path) ?? null;
     const deadline2 = sleep2(TRIAL_WAIT_MS);
-    const [forecasts, broken, clashes] = await Promise.all([
-      Promise.race([forecastEdit(tool, call, path), deadline2.then(() => /* @__PURE__ */ new Map())]),
+    const known = /* @__PURE__ */ new Map();
+    const [, broken, clashes] = await Promise.all([
+      Promise.race([forecastEdit(tool, call, path, known), deadline2]),
       checkImports(deadline2, { path, tool, call }),
       checkPackage(path, deadline2, { tool, call }),
       unknown && Promise.race([freshCommits(), deadline2])
     ]);
+    const forecasts = new Map(known);
     const hits = hitsOf(path, now);
     await noteLanded([path], deadline2, (id) => builtOn.add(id));
     const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
@@ -7054,17 +7061,16 @@ If it changes what you are about to hand over, deal with it now or say so in you
     );
     return found.flat();
   };
-  const forecastEdit = async (tool, input, path) => {
-    const forecasts = /* @__PURE__ */ new Map();
+  const forecastEdit = async (tool, input, path, forecasts) => {
     const sharing = sharingOn(path);
-    if (sharing.length === 0) return forecasts;
+    if (sharing.length === 0) return;
     const mine = readOwn(path);
-    if ("error" in mine) return forecasts;
+    if ("error" in mine) return;
     const next = afterEdit(tool, input, mine.text);
-    if (next === void 0 || Buffer.byteLength(next ?? "") > LIMITS.maxCodeBytes) return forecasts;
+    if (next === void 0 || Buffer.byteLength(next ?? "") > LIMITS.maxCodeBytes) return;
     const start = startOf(path);
-    const half = sleep2(TRIAL_WAIT_MS / 2);
-    await Promise.all(
+    const half = sleep2(TRIAL_WAIT_MS / 2).then(() => void 0);
+    const words = await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
         if (!theirs.ok) return;
@@ -7072,35 +7078,42 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join("\n")));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join("\n")));
         const grew = after.conflicts.length > before.conflicts.length;
-        const more2 = (grew || added.length) && next !== null ? await Promise.race([before.beside?.(next).catch(() => void 0), half]) : void 0;
-        const beside = grew ? [] : more2?.conflicts ?? [];
-        const text2 = `
+        const ask = async (trial) => next === null ? void 0 : Promise.race([trial?.(next).catch(() => void 0), half]);
+        let alone2 = added.length && !grew ? await ask(before.beside) : void 0;
+        const tell = (rewrite) => {
+          const beside = grew ? [] : alone2?.conflicts ?? [];
+          const text2 = `
 ${toLf(theirs.text)}
 `;
-        const shown = beside.length && beside.every((conflict) => text2.includes(["", ...conflict.theirs, ""].join("\n"))) ? beside : added;
-        let rewrite;
-        if (!after.whole && (beside.length || grew) && theirs.status !== "deleted") {
+          const shown = beside.length && beside.every((conflict) => text2.includes(["", ...conflict.theirs, ""].join("\n"))) ? beside : added;
+          forecasts.set(peer.clientId, {
+            from: digest(mine.text ?? "\0"),
+            to: digest(next ?? "\0"),
+            before: conflictCount(before),
+            after: beside.length ? before.conflicts.length + beside.length : conflictCount(after),
+            ...beside.length ? { count: conflictCount(after) } : {},
+            // One of main's is not told from hers once git has made one of both.
+            mains: mainsIn(beside.length ? before : after),
+            ...rewrite ? { rewrite } : {},
+            theirs: shown.flatMap((conflict, i) => i > 0 && conflict.theirs.length ? ["...", ...conflict.theirs] : conflict.theirs),
+            ...twiceIn(path, after, next, theirs),
+            ...after.whole === "deleted-here" ? { deletes: true } : {},
+            ...after.whole === "deleted-there" ? { gone: true, unsure: after.at === null, movedTo: movedTo(peer, path) } : {}
+          });
+        };
+        tell();
+        return async () => {
+          const more2 = grew || added.length ? await ask(before.alike) : void 0;
+          if (more2?.conflicts.length) alone2 = more2;
+          if (after.whole || theirs.status === "deleted" || !(grew || alone2?.conflicts.length)) return;
+          tell();
           const sides = await sidesOf(path, theirs, peer, start);
-          const alone2 = more2?.conflicts.length ? more2 : sides;
-          rewrite = sides.base === null || next === null ? "mine" : await collision(next, alone2.base ?? "", alone2.theirs ?? "").catch(() => void 0);
-        }
-        forecasts.set(peer.clientId, {
-          from: digest(mine.text ?? "\0"),
-          to: digest(next ?? "\0"),
-          before: conflictCount(before),
-          after: beside.length ? before.conflicts.length + beside.length : conflictCount(after),
-          ...beside.length ? { count: conflictCount(after) } : {},
-          // One of main's is not told from hers once git has made one of both.
-          mains: mainsIn(beside.length ? before : after),
-          ...rewrite ? { rewrite } : {},
-          theirs: shown.flatMap((conflict, i) => i > 0 && conflict.theirs.length ? ["...", ...conflict.theirs] : conflict.theirs),
-          ...twiceIn(path, after, next, theirs),
-          ...after.whole === "deleted-here" ? { deletes: true } : {},
-          ...after.whole === "deleted-there" ? { gone: true, unsure: after.at === null, movedTo: movedTo(peer, path) } : {}
-        });
+          const on = alone2?.conflicts.length ? alone2 : sides;
+          tell(sides.base === null || next === null ? "mine" : await collision(next, on.base ?? "", on.theirs ?? "", mine.text ?? "").catch(() => void 0));
+        };
       })
     );
-    return forecasts;
+    await Promise.all(words.map((find) => find?.()));
   };
   const locate = (node) => {
     const clean = node.trim().replace(/^\.\//, "");

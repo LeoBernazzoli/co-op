@@ -239,6 +239,11 @@ test('#3: an edit that rewrites the lines a teammate rewrote is told to build on
   assert.match(gateEdit(into, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs'), editKey: 'k2', adoptable }).deny, /Both of you rewrite the same lines here/);
   assert.match(gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs', 1), editKey: 'k', adoptable }).deny, /Rewrite the edit[\s\S]*If no placement can merge[^\n]* Before `coop adopt`, undo your change/);
 
+  // The same where their version cannot be taken: the second stop says that no placement merges, and to go on (#425).
+  const alone = newSessionState();
+  assert.match(gateEdit(alone, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs', 1), editKey: 'k1' }).deny, /Rewrite the edit/);
+  assert.match(gateEdit(alone, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs', 1), editKey: 'k2' }).deny, /no placement of this edit merges, and their version is not one to build on here/);
+
   // Where their version cannot be taken, the command is not named.
   assert.doesNotMatch(gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine'), editKey: 'k' }).deny, /coop adopt|coop diff/);
 });
