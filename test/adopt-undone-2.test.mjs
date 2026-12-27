@@ -211,7 +211,7 @@ test('a file taken from another branch of the same teammate stays, and is named 
   await w.write(alice, HELP, 'export const help = 2\n');
   const { code, stdout, stderr } = await all();
   assert.equal(code, 0, stderr);
-  assert.match(stdout, /not taken: src\/list\.ts \(is here from another branch of theirs, .*once that branch is on main and you ran coop restack, take it again\. If they gave that branch up, or it was merged without that work, run coop adopt --drop <file> first\)/);
+  assert.match(stdout, /not taken: src\/list\.ts \(is here from another branch of theirs, .*once that work is on main and you ran coop restack, take it again\. If they gave it up, or that branch was merged without it, run coop adopt --drop <file> first\)/);
   assert.equal(w.read(bob, LIST), TWO.replace('fifthOfAll', 'lastOfAll'));
   assert.equal(w.read(bob, HELP), 'export const help = 2\n');
   const stack = (await bob.coop('stack')).stdout;
@@ -224,39 +224,6 @@ test('a file taken from another branch of the same teammate stays, and is named 
   await bob.coop('adopt', '--drop', LIST);
   assert.equal((await bob.coop('adopt', LIST, '--from', 'alice')).code, 0);
   assert.equal(w.read(bob, LIST), TWO.replace('fifthOfAll', 'lastOfAll').replace('third,', 'thirdOfAll,'));
-});
-
-test('a branch squashed onto a new one is the same work, reworked before that and deleted after it; one with only what came later is not (#399)', async (t) => {
-  const w = await setup(t, ['alice', 'bob']);
-  const { alice, bob } = w;
-  const start = FILES[LIST];
-  const g = (...args) => git(alice.clone, ...args);
-  await w.write(alice, LIST, TWO);
-  await w.commit(alice);
-  await w.adopt(bob, '--all', '--from', 'alice');
-  await w.commit(bob);
-
-  const reworked = TWO.replaceAll('OfAll', 'OfEach');
-  await w.write(alice, LIST, reworked);
-  await w.commit(alice);
-  await g('checkout', '-q', '-b', 'feat/squashed', 'origin/main');
-  await g('merge', '-q', '--squash', 'feat/alice');
-  await w.commit(alice);
-  await g('branch', '-q', '-D', 'feat/alice');
-  await alice.who();
-  assert.doesNotMatch((await bob.coop('adopt', '--all', '--from', 'alice')).stdout, /not taken/);
-  assert.equal(w.read(bob, LIST), reworked);
-  await w.commit(bob);
-
-  // Most of what she wrote there goes to a branch of its own, and what bob took stays behind.
-  const more = (list) => list.replace('third,', 'third,\n  a1,\n  b2,\n  c3,\n  d4,\n  e5,\n  f6,');
-  await w.write(alice, LIST, more(reworked));
-  await w.commit(alice);
-  await g('checkout', '-q', '-b', 'feat/rest', 'origin/main');
-  await w.write(alice, LIST, more(start));
-  await alice.who();
-  assert.match((await bob.coop('adopt', LIST, '--from', 'alice')).stderr, /src\/list\.ts is here from another branch of theirs/);
-  assert.equal(w.read(bob, LIST), reworked);
 });
 
 test('a lock file is left out with a manifest that was taken from another branch of the same teammate (#387)', async (t) => {

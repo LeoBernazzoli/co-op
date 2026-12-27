@@ -415,11 +415,11 @@ export class Stack {
     return this.branches.get(branch)?.served ?? [];
   }
 
-  /** The branches here that gave a version, this one before main came in as well, each with the commit of main under it ('' when unknown). None when this one gave it. */
-  givenElsewhere(branch: string, path: string, hash: string): { by: string; fork: string }[] {
+  /** The commit of main under a version that another branch here gave, or this one before main came in. Empty when this one gave it, or when that is unknown. */
+  givenElsewhere(branch: string, path: string, hash: string): string {
     const is = (item: Served): boolean => item.path === path && item.hash === hash;
-    if (this.served(branch).some(is)) return [];
-    return [...this.branches].flatMap(([by, entry]) => [entry, ...entry.past].flatMap((part) => part.served.filter(is).map(({ fork }) => ({ by, fork }))));
+    if (this.served(branch).some(is)) return '';
+    return [...this.branches.values()].flatMap((entry) => [entry, ...entry.past].flatMap((part) => part.served)).find(is)?.fork ?? '';
   }
 
   /** A teammate took this version of a file to build on. Returns its hash. */

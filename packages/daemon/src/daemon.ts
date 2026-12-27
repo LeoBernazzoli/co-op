@@ -74,7 +74,6 @@ import {
   isIgnored,
   knownAt,
   knownFiles,
-  leftAt,
   isUnmerged,
   mainRef,
   MAX_GIT_AT_ONCE,
@@ -2628,18 +2627,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const apart: string[] = [];
     const given = [...peers.values()].flatMap(buildsOn).flatMap((on) => (on.clientId === clientId ? on.files : []));
     for (const { hash } of given.filter((file) => file.path === path)) {
-      const [key, by] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
-      const fork = by[0]?.fork;
+      const [key, fork] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
       // shortcut: not of a lock file, too large to read every version of. Its conflict is for the package manager to solve.
       if (!fork || isLockFile(path)) continue;
       const [start, version] = [await fileAt(repo.root, fork, path), asFile(stack.snapshot(hash) ?? '')];
-      const since = await Promise.all((await leftAt(repo.root, by.map((one) => one.by))).map((commit) => fileAt(repo.root, commit, path)));
-      // What a branch that gave it made of it counts as well (#399), unless that still has the version: then so must this one.
-      const made = [version, ...since.filter((text) => text !== start && !carries(start, version, text))];
-      const isIn = (text: string | null): boolean => made.some((one) => carries(start, one, text));
-      if (!inCommits.has(key)) inCommits.set(key, (await fileSteps(repo.root, fork, 'HEAD', path)).some(({ after }) => isIn(after)));
+      if (!inCommits.has(key)) inCommits.set(key, (await fileSteps(repo.root, fork, 'HEAD', path)).some(({ after }) => carries(start, version, after)));
       const here = readOwn(path);
-      const has = inCommits.get(key) || isIn('text' in here ? here.text : null);
+      const has = inCommits.get(key) || carries(start, version, 'text' in here ? here.text : null);
       hasGiven.set(key, has);
       if (!has) apart.push(hash);
     }
@@ -3615,7 +3609,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   /** Why `path` cannot be taken from that teammate because it is here from another one, or from another branch of theirs; null when it can. */
   const takenElsewhere = (peer: Presence, path: string): string | null => {
-    const again = (what: string, files: string) => `once that branch is on main and you ran coop restack, take ${what} again. If they gave that branch up, or it was merged without that work, run coop adopt --drop ${files} first`;
+    const again = (what: string, files: string) => `once that work is on main and you ran coop restack, take ${what} again. If they gave it up, or that branch was merged without it, run coop adopt --drop ${files} first`;
     // `hasLeft` does not know it of a lock file, which says nothing true without its manifest.
     const manifest = isLockFile(path) && manifestsOf(path, peer.lights.map((light) => light.path)).find((one) => hasLeft(peer, one));
     if (manifest) return `goes with ${safeName(manifest)}, which is here from another branch of theirs: ${again('both', `${shellPath(manifest)} ${shellPath(path)}`)}`;

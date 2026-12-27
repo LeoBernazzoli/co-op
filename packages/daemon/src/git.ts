@@ -205,12 +205,6 @@ const headLog = async (root: string, most: number): Promise<string[]> => ((await
 /** HEAD's newest reflog entry: what `headMoves` counts from. Empty without a reflog. */
 export const headMark = async (root: string): Promise<string> => (await headLog(root, 1))[0] ?? '';
 
-/** The commit HEAD was on when it last left each of `branches`, deleted since or not. */
-export const leftAt = async (root: string, branches: string[]): Promise<string[]> => {
-  const log = await headLog(root, 500);
-  return branches.flatMap((branch) => log[log.findIndex((line) => line.includes(`\tcheckout: moving from ${branch} to `)) + 1 || log.length]?.split('\t')[0] ?? []);
-};
-
 /**
  * What HEAD's reflog lists since `mark` was its newest entry, the oldest first, each with the file as it is in the commit
  * HEAD was then on; before them the commit it was on at `mark`. Without a mark (taken with an older co-op), since `at`.
