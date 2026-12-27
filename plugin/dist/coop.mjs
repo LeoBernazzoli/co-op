@@ -403,6 +403,7 @@ async function headMoves(root, path, mark, at) {
   return texts ? since.map(([, , what = ""], i) => ({ what: before >= 0 && i === 0 ? "" : what, text: texts[i] })) : [];
 }
 var branchNow = async (root) => (await tryGit(root, ["symbolic-ref", "--quiet", "HEAD"]))?.trim().replace(/^refs\/heads\//, "") ?? "";
+var isFile = (root) => (path) => !statSync2(join2(root, path), { throwIfNoEntry: false })?.isDirectory();
 async function treeStatus(root) {
   const out = await git(root, ["-c", "status.renames=false", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "-z"]);
   const untracked = [];
@@ -425,7 +426,7 @@ async function treeStatus(root) {
     const stat = statSync2(join2(root, path), { throwIfNoEntry: false });
     return stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : "";
   });
-  return { branch, rebasing, head, untracked, state: [out, ...stamps].join("\n") };
+  return { branch, rebasing, head, untracked: untracked.filter(isFile(root)), state: [out, ...stamps].join("\n") };
 }
 async function gitUserName(root) {
   return (await tryGit(root, ["config", "--get", "user.name"]))?.trim() || null;
@@ -678,7 +679,7 @@ async function outsideSparse(root, path) {
   return code === 0 && !stdout;
 }
 async function untrackedFiles(root) {
-  return splitNul(await tryGit(root, ["ls-files", "--others", "--exclude-standard", "-z"]));
+  return splitNul(await tryGit(root, ["ls-files", "--others", "--exclude-standard", "-z"])).filter(isFile(root));
 }
 async function knownFiles(root) {
   return splitNul(await tryGit(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]));
@@ -1270,7 +1271,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+dd3a88c8a2" : "dev";
+var BUILD = true ? "2.0.2+a8c0a51d32" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7442,7 +7443,7 @@ ${toLf(theirs.text)}
       if (left || item.branch && item.branch !== peer.branch) {
         return say(
           `away|${item.hash}`,
-          `coop: ${user} is on another branch now than the one your ${safeName(path)} is built on. If that branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. If not, nothing changes for you: keep what you took.`
+          `coop: ${peer.user} is on another branch now than the one your ${safeName(path)} is built on. If that branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. If not, nothing changes for you: keep what you took.`
         );
       }
       return say(
@@ -8517,7 +8518,7 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
           let peer = called(whose(name))[0];
           let branch = peer && name.endsWith(`:${peer.branch}`) ? peer.branch : "";
           if (!peer && colon > 0 && (peer = called(whose(name.slice(0, colon)))[0])) branch = name.slice(colon + 1);
-          const sent = await sendNote(peer?.user ?? name, text2 && branch ? `(for ${branch}) ${text2}` : text2, String(body.about ?? ""));
+          const sent = await sendNote(peer?.user ?? name, text2.trim() && branch ? `(for ${branch}) ${text2}` : text2, String(body.about ?? ""));
           reply(res, peer && branch ? { ...sent, of: peer.user } : sent);
         } else if (route === "POST /stop") {
           reply(res, { ok: true });
@@ -9640,6 +9641,7 @@ async function restack(args) {
     if (!r.ok) process.exitCode = 1;
     return;
   }
+  const landed = `coop restack ${flags.has("--onto") ? `--onto ${shellPath(flags.get("--onto"))} ` : ""}--landed`;
   const shared2 = r.files.map((file) => {
     const whose = file.role === "taken" ? `taken from ${file.user}` : `given to ${file.user}`;
     return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? "deleted " : ""}on ${r.onto}${r.moved.includes(file.path) ? " after it was taken" : ""}${r.missing.some((one) => one.path === file.path) ? ", but not all of it" : ""}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
@@ -9699,6 +9701,7 @@ async function restack(args) {
     return;
   }
   const lines = [`${r.error ?? "no answer"}.`, ...shared2];
+  if (r.status === "waiting" && !flags.has("--onto") && (!r.files.length || r.files.some((file) => file.role === "taken"))) lines.push(`If the work it is built on comes by another branch than ${r.onto}, name that one: coop restack --onto <branch>.`);
   if (r.status === "waiting" && r.files.length) {
     const several = new Set(r.files.map((file) => file.user)).size > 1 ? " <user>" : "";
     const above = r.files.every((file) => file.role === "given");
@@ -9707,15 +9710,15 @@ async function restack(args) {
       const named2 = r.conflicts.map(({ path, deleted }) => `${safeName(path)}${deleted === "there" ? ` (deleted on ${r.onto}: make your change where that code lives now, and delete the old file)` : ""}`);
       lines.push(`That merge conflicts in ${named2.join(", ")}. Nobody else will solve it: do it in that merge, on your branch.`);
     }
-    lines.push(`If ${above ? "their" : "that"} work is on ${r.onto} in another shape, say so: coop restack --landed${several}.`);
+    lines.push(`If ${above ? "their" : "that"} work is on ${r.onto} in another shape, say so: ${landed}${several}.`);
     if (flags.has("--landed")) lines.push(...nowhere);
   }
   if (r.status === "conflicts") {
     for (const conflict of r.conflicts) if (conflict.count) lines.push(`  ${conflict.path}: ${count(conflict.count, "conflict")}`);
     lines.push("Nothing was changed.");
     const unsure = (role) => new Set(r.files.filter((file) => file.role === role && !file.landed && r.conflicts.some((conflict) => conflict.path === file.path)).map((file) => file.user));
-    for (const user of unsure("taken")) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try coop restack --landed ${shellName(user)}.`);
-    for (const user of unsure("given")) lines.push(`Only if ${personName(user)}'s branch, built on yours, is on ${r.onto} too: coop restack --landed ${shellName(user)} takes these places as they are there, without your lines.`);
+    for (const user of unsure("taken")) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try ${landed} ${shellName(user)}.`);
+    for (const user of unsure("given")) lines.push(`Only if ${personName(user)}'s branch, built on yours, is on ${r.onto} too: ${landed} ${shellName(user)} takes these places as they are there, without your lines.`);
     lines.push(...lacking);
     const deleted = (side, as, between) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => as(conflict.path)).join(between);
     const [here, there, files] = [deleted("here", safeName, ", "), deleted("there", safeName, ", "), deleted("here", shellPath, " ")];
