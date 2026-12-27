@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+5a9f1153b1" : "dev";
+var BUILD = true ? "1.6.0+ecd4ddf9be" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5760,6 +5760,12 @@ ${state2}`;
   };
   const isBuiltOn = (n) => n.id.startsWith("builder|") ? stack.builders(own.branch).some((item) => n.id.startsWith(`builder|${item.to}|`) && buildsHere(item)) : !n.id.startsWith("taken|") || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
   const isNews = (s, n) => !s.seen.has(`notice|${n.id}`) && !(n.tried?.state && s.heard?.get(n.tried.of) === n.tried.state);
+  const markHeard = (s, some) => {
+    for (const n of some) {
+      s.seen.add(`notice|${n.id}`);
+      if (n.tried) (s.heard ??= /* @__PURE__ */ new Map()).set(n.tried.of, n.tried.state);
+    }
+  };
   const unheardBy = (s) => {
     const endedBefore = (n) => n.at < s.began && !n.hold && n.id.startsWith("trial|") && !toldTrial.has(n.id.slice("trial|".length, n.id.lastIndexOf("|")));
     return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !endedBefore(n));
@@ -5778,10 +5784,7 @@ ${state2}`;
       return false;
     });
     const unheard = unheardBy(s);
-    for (const n of unheard) {
-      s.seen.add(`notice|${n.id}`);
-      if (n.tried) (s.heard ??= /* @__PURE__ */ new Map()).set(n.tried.of, n.tried.state);
-    }
+    markHeard(s, unheard);
     const fresh = unheard.flatMap((n) => {
       const all = unheard.flatMap(({ moved }) => moved && moved.peerId === n.moved?.peerId ? moved : []);
       if (all.length < 2) return [n];
@@ -5918,7 +5921,7 @@ ${state2}`;
     if (decision.deny) {
       for (const [peerClientId, forecast] of forecasts) {
         const said = !forecast.unsure || decision.deny.includes("This edit conflicts at merge time");
-        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { count: said ? forecast.after : 0, at: Date.now(), from: forecast.from, to: forecast.to });
+        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { s, count: said ? forecast.after : 0, at: Date.now(), from: forecast.from, to: forecast.to });
       }
       return { path, deny: decision.deny, notes: [], overlapWith: [] };
     }
@@ -6064,7 +6067,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
         const beside = Promise.race([Promise.all([...new Set(edits.map((edit) => edit.path))].slice(0, MAX_FILES_TOLD).map((path2) => besidePushed(s, path2))), sleep2(TRIAL_WAIT_MS)]).catch((error) => void log(`could not try the pushed branches: ${String(error)}`));
         const tried = relay?.connected ? edits.filter((edit) => sharingOn(edit.path).length > 0) : [];
-        if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, true))), sleep2(TRIAL_WAIT_MS)]);
+        if (tried.length) await Promise.race([Promise.all(tried.map((edit) => trialsFor(edit.path, s))), sleep2(TRIAL_WAIT_MS)]);
         else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
         const waiting2 = (await beside ?? []).flat();
         for (const [key3] of waiting2) s.seen.add(key3);
@@ -6551,7 +6554,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const info = code?.code.file(path);
     return conflicts.map((conflict) => ({ ...conflict, symbols: info && conflict.lines ? symbolsAt(info, [conflict.lines], 4) : [] }));
   };
-  const runTrials = async (path, afterOwnEdit = false, atOnce = afterOwnEdit) => {
+  const runTrials = async (path, afterOwnEdit = false, atOnce = afterOwnEdit !== false) => {
     const on = branchOnDisk(repo.gitDir);
     const mine = readOwn(path);
     if (!atOnce && justEmptied(path, mine)) return queueTrial(path);
@@ -6599,11 +6602,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const between = main2 ? "main" : below !== null && (await trial.notMine?.(below))?.length === count2 ? item?.user : void 0;
       const ours = between === void 0 ? count2 - mains : 0;
       const turned = same && count2 > 0 && (ours ? ours > (told.ours ?? count2) : told.ours !== 0);
-      let before = same ? turned ? 0 : told.count : void 0;
+      const before = same ? turned ? 0 : told.count : void 0;
       const warned = forewarned.get(key3);
+      let stopped;
       if (warned && warned.from !== text2) {
         forewarned.delete(key3);
-        if ((afterOwnEdit || warned.to === text2) && Date.now() - warned.at < FOREWARNED_MS && !turned && count2 > 0 && count2 <= warned.count && (before ?? 0) < count2) before = count2;
+        if ((afterOwnEdit === warned.s || warned.to === text2) && Date.now() - warned.at < FOREWARNED_MS && !turned && count2 > 0 && count2 <= warned.count) stopped = warned.s;
       }
       const restructure = report.whole === "deleted-there" && canAdoptFrom(peer, path);
       const onTop = report.whole !== "deleted-there" && count2 > 0 && !mains && canAdoptFrom(peer, path);
@@ -6620,11 +6624,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const prefix = `trial|${key3}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
         addNotice(`${prefix}${++trialSeq}`, note, count2 > 0 && !(after && report.whole === "deleted-there"), { ...short && short !== note ? { again: { topic: `way|${restructure}|${peer.clientId}`, state: "", text: short } } : {}, tried: { of: `${on}|${key3}`, state: count2 > 0 ? digest(JSON.stringify([text2, theirs.status, theirs.text, between])) : "" }, main: main2 });
+        if (stopped) markHeard(stopped, notices.slice(-1));
       }
     };
     await Promise.all(sharingOn(path).map((one) => tryOne(one).catch((error) => log(`trial merge of ${path} with ${one.peer.user} failed: ${String(error)}`))));
   };
-  const trialsFor = (path, afterOwnEdit = false, atOnce = afterOwnEdit) => {
+  const trialsFor = (path, afterOwnEdit = false, atOnce = afterOwnEdit !== false) => {
     const run = (trialQueues.get(path) ?? Promise.resolve()).then(() => runTrials(path, afterOwnEdit, atOnce)).catch((error) => log(`trial merge of ${path} failed: ${String(error)}`)).finally(() => {
       if (trialQueues.get(path) === run) trialQueues.delete(path);
       if (someoneWaits(path)) queueTrial(path, true);

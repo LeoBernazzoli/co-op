@@ -484,6 +484,41 @@ test('what a stop said is not said again by a trial that runs between the write 
   await waitFor(async () => /src\/list\.ts as you have it now would not merge/.test(await told(alice, { tool: 'Bash' })), { what: 'the conflict made by a command' });
 });
 
+test('what a stop said is told to whom it did not stop, and a turn is held for it once (#397)', async (t) => {
+  const { alice, teammate } = await setup(t, { [FILE]: START });
+  await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,').replace('  row30,', '  theirs,') });
+  const conflict = /src\/list\.ts as you have it now would not merge/;
+  const edit = (session, row, agent_id) => ({ tool: 'Edit', file: FILE, toolInput: mineAt(row), session, extra: { agent_id } });
+  const stop = async (one) => assert.equal((await alice.hook('PreToolUse', one)).json?.hookSpecificOutput?.permissionDecision, 'deny');
+  const land = (one, text) => (writeFileSync(join(alice.clone, FILE), text), told(alice, one));
+  const mine = START.replace('  row10,', '  mine10,');
+  const ends = async (session) => JSON.stringify((await alice.hook('Stop', { session })).json);
+
+  assert.equal(await ends('beside'), 'null');
+  await stop(edit('one', 10, 'sub'));
+  assert.doesNotMatch(await land(edit('one', 10, 'sub'), mine), conflict);
+  for (const session of ['beside', 'one']) {
+    assert.match(await ends(session), conflict, session);
+    assert.equal(await ends(session), 'null', 'once');
+  }
+
+  // Solved, and there again: a later session hears of it as it is.
+  assert.match(await land(edit('one', 10), START), /src\/list\.ts now merges cleanly/);
+  await stop(edit('three', 10));
+  assert.doesNotMatch(await land(edit('three', 10), mine), conflict);
+  assert.equal(await ends('three'), 'null');
+  const later = JSON.stringify((await alice.hook('UserPromptSubmit', { session: 'later', prompt: 'go on' })).json);
+  assert.match(later, conflict);
+  assert.doesNotMatch(later, /merges cleanly/);
+
+  // One that was stopped for another edit, and gave that up, was not told of this one.
+  await land(edit('one', 10), START);
+  await stop(edit('four', 10));
+  await stop(edit('five', 30));
+  await land(edit('four', 10), mine);
+  assert.match(await ends('five'), conflict);
+});
+
 test('the hook of an earlier edit does not use up what a stop said, and a command that makes another conflict is still told', async (t) => {
   const { alice, teammate } = await setup(t, { [FILE]: START });
   await teammate('bob', { [FILE]: START.replace('  row10,', '  theirs,') });
