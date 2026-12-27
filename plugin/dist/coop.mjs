@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+8c5e626ca2" : "dev";
+var BUILD = true ? "2.0.2+dd3a88c8a2" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5449,6 +5449,10 @@ ${state2}`;
     const branch = branchName(text(from.slice(colon + 1), LIMITS.maxBranchLength));
     return of(from.slice(0, colon)).filter((peer) => peer.branch === branch);
   };
+  const builtOnName = (on) => {
+    const peer = peers.get(on.clientId);
+    return peer?.as && on.branch ? `${peer.user}:${on.branch}` : fromName(peer ?? on);
+  };
   const checkoutFrom = (from, path) => {
     const changed = (peer) => peer.lights.some((light) => light.kind === "edit" && (!path || light.path === path));
     const named3 = from ? called(from) : [...peers.values()].filter(changed);
@@ -7764,7 +7768,7 @@ ${toLf(theirs.text)}
         newer,
         conflicts: [],
         related,
-        below: below.map((on) => ({ user: fromName(peers.get(on.clientId) ?? on), missing: on.files.filter((file) => !taken2.has(file.path) && !unsafeToWrite(file.path)).length }))
+        below: below.map((on) => ({ user: builtOnName(on), missing: on.files.filter((file) => !taken2.has(file.path) && !unsafeToWrite(file.path)).length }))
       };
     } finally {
       adopting = null;
@@ -7908,7 +7912,7 @@ ${toLf(theirs.text)}
         branch: peer?.branch ?? "",
         online: peer?.online ?? false,
         files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, branch: item.branch, added: item.added, changed: changed.has(item.path) })),
-        on: peer ? buildsOn(peer).map((on) => fromName(peers.get(on.clientId) ?? on)) : []
+        on: peer ? buildsOn(peer).map(builtOnName) : []
       };
     });
     return {
@@ -8509,10 +8513,12 @@ coop restack: ${bases.size} file(s) of this branch and of ${theirNames}'s were b
         } else if (route === "POST /note") {
           const body = JSON.parse(await readBody(req));
           const [name, text2] = [String(body.to ?? ""), String(body.text ?? "")];
-          const peer = called(whose(name))[0];
-          const byBranch = peer && name.endsWith(`:${peer.branch}`);
-          const sent = await sendNote(peer?.user ?? name, text2 && byBranch ? `(for ${peer.branch}) ${text2}` : text2, String(body.about ?? ""));
-          reply(res, byBranch ? { ...sent, of: peer.user } : sent);
+          const colon = name.lastIndexOf(":");
+          let peer = called(whose(name))[0];
+          let branch = peer && name.endsWith(`:${peer.branch}`) ? peer.branch : "";
+          if (!peer && colon > 0 && (peer = called(whose(name.slice(0, colon)))[0])) branch = name.slice(colon + 1);
+          const sent = await sendNote(peer?.user ?? name, text2 && branch ? `(for ${branch}) ${text2}` : text2, String(body.about ?? ""));
+          reply(res, peer && branch ? { ...sent, of: peer.user } : sent);
         } else if (route === "POST /stop") {
           reply(res, { ok: true });
           shutdown();

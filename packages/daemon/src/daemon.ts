@@ -1385,6 +1385,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return of(from.slice(0, colon)).filter((peer) => peer.branch === branch);
   };
 
+  /** Whose work a branch is built on. The branch is the one it was taken from: that checkout may have gone on to another. */
+  const builtOnName = (on: BuiltOn): string => {
+    const peer = peers.get(on.clientId);
+    return peer?.as && on.branch ? `${peer.user}:${on.branch}` : fromName(peer ?? on);
+  };
+
   /** The checkout to take code from: the one that is online and changed `path` (any file, without one). Or why there is none, or no telling which. */
   const checkoutFrom = (from: string, path?: string): Presence | string => {
     const changed = (peer: Presence) => peer.lights.some((light) => light.kind === 'edit' && (!path || light.path === path));
@@ -4319,7 +4325,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         newer,
         conflicts: [],
         related,
-        below: below.map((on) => ({ user: fromName(peers.get(on.clientId) ?? on), missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
+        below: below.map((on) => ({ user: builtOnName(on), missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
       };
     } finally {
       adopting = null;
@@ -4488,7 +4494,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         branch: peer?.branch ?? '',
         online: peer?.online ?? false,
         files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, branch: item.branch, added: item.added, changed: changed.has(item.path) })),
-        on: peer ? buildsOn(peer).map((on) => fromName(peers.get(on.clientId) ?? on)) : [],
+        on: peer ? buildsOn(peer).map(builtOnName) : [],
       };
     });
     return {
@@ -5209,11 +5215,14 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         } else if (route === 'POST /note') {
           const body = JSON.parse(await readBody(req)) as { to?: unknown; text?: unknown; about?: unknown };
           const [name, text] = [String(body.to ?? ''), String(body.text ?? '')];
-          const peer = called(whose(name))[0];
-          const byBranch = peer && name.endsWith(`:${peer.branch}`);
+          const colon = name.lastIndexOf(':');
+          let peer = called(whose(name))[0];
+          let branch = peer && name.endsWith(`:${peer.branch}`) ? peer.branch : '';
+          // That checkout may be on another branch by now: the note is for the person all the same.
+          if (!peer && colon > 0 && (peer = called(whose(name.slice(0, colon)))[0])) branch = name.slice(colon + 1);
           // The relay knows people, not their checkouts: all of theirs get it, so it says which one it is for.
-          const sent = await sendNote(peer?.user ?? name, text && byBranch ? `(for ${peer.branch}) ${text}` : text, String(body.about ?? ''));
-          reply(res, byBranch ? { ...sent, of: peer.user } : sent);
+          const sent = await sendNote(peer?.user ?? name, text && branch ? `(for ${branch}) ${text}` : text, String(body.about ?? ''));
+          reply(res, peer && branch ? { ...sent, of: peer.user } : sent);
         } else if (route === 'POST /stop') {
           reply(res, { ok: true });
           shutdown();

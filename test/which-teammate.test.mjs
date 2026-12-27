@@ -147,6 +147,16 @@ test("what is told of one person's checkouts names the one it is about, and a no
   assert.match((await carol.coop('stack')).stdout, /Their branch is merged first, after maya:feat\/maya1's\. /);
   await change(maya1, 'src/more.ts', '1', '3');
   await heard(bob, /maya:feat\/maya1 changed src\/more\.ts after you built on it/);
+
+  // She goes on to another branch there: what he took is still of the first, and a note for that one still finds her.
+  await git(maya1.clone, 'commit', '-qam', 'done');
+  await git(maya1.clone, 'checkout', '-q', '-b', 'feat/next', 'origin/main');
+  await waitFor(async () => (await carol.who()).peers.some((peer) => peer.branch === 'feat/next'), { timeoutMs: 20_000, what: "maya's new branch" });
+  assert.match((await carol.coop('stack')).stdout, /Their branch is merged first, after maya:feat\/maya1's\. /);
+  assert.match((await carol.coop('adopt', 'src/more.ts', '--from', 'bob')).stdout, /bob's branch is itself built on maya:feat\/maya1's unmerged work/);
+  assert.match((await carol.coop('msg', 'send', 'maya:feat/maya1', 'keep three()')).stdout, /^coop: delivered to 2 online checkout\(s\) of maya\. /);
+  await heard(maya2, /note from carol, .* ago: "\(for feat\/maya1\) keep three\(\)"/);
+  assert.match((await carol.coop('msg', 'send', 'nobody:feat/x', 'hello')).stdout, /^coop: nobody matching "nobody:feat\/x" is online\. /);
 });
 
 test('the command in a stop works for a name with an apostrophe, and is not given for a file co-op never writes', posix, async (t) => {
