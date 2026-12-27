@@ -84,6 +84,24 @@ test('less than most of it is on main, where git would have his function twice: 
   assert.equal(w.read(alice, A), all(THEIRS, THIRD, OTHER, ABOVE)(MAIN));
 });
 
+test('two lines of his that he moved before a first part of his work was merged: git would have them twice, and nothing is written (#417)', async (t) => {
+  const w = await start(t);
+  const { alice, bob } = w;
+  const PAIR = 'open_new()\nclose_new()\n';
+  await w.change(bob, A, all(swap('m4()\n', `m4()\n${PAIR}`), MOST));
+  await w.change(bob, R, LATER);
+  await w.commit(bob);
+  await w.adopt(alice, '--all', '--from', 'bob');
+  await w.change(alice, A, ABOVE);
+  await w.commit(alice);
+  await onMain(w, A, swap('m7()\n', `m7()\n${PAIR}`));
+  await onMain(w, R, LATER);
+  const hers = w.read(alice, A);
+  const result = await w.restack(alice);
+  assert.deepEqual([result.status, result.conflicts, result.missing], ['conflicts', [{ path: A, count: 0 }], MISSING], JSON.stringify(result));
+  assert.equal(w.read(alice, A), hers);
+});
+
 test("the same through alice, of whose own work main has nothing, in two files: both are named", async (t) => {
   const w = await start(t);
   const { alice, bob, carol } = w;
