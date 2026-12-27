@@ -106,7 +106,7 @@ test('a teammate who takes the whole change back is good news too, said once; ma
   await git(bob.clone, 'checkout', '--quiet', '--', TOOLBAR);
   await bob.hook('PostToolUse', { session: 'bob-1', tool: 'Bash' });
   const said = await waitFor(async () => /.*no longer has.*/.exec(context(await alice.hook('PostToolUse', { session: 'alice-2', tool: 'Bash' })))?.[0], { what: 'alice to be told' });
-  assert.equal(said, 'coop: bob no longer has unmerged changes to src/Toolbar.tsx, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.');
+  assert.equal(said, "coop: bob's checkout on feat/bob no longer has unmerged changes to src/Toolbar.tsx, which yours conflicted with. That conflict is gone, unless they went to main or are still committed on that branch: then your branch meets it at the merge.");
   assert.equal((await alice.hook('PostToolUse', { session: 'alice-2', tool: 'Bash' })).stdout, '');
 
   writeFileSync(join(bob.clone, TOOLBAR), theirs);

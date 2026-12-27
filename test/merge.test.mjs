@@ -289,6 +289,7 @@ test('a trial is spoken of when a file stops merging, conflicts in more places, 
   assert.match(noteTrial(report(6), 2), /6 conflicts, in .*; your lines 40-43, and 2 more\./);
   assert.equal(noteTrial(report(0), 2), "coop: src/a b.ts now merges cleanly with bob's unmerged version.");
   assert.match(noteTrial({ path: 'a.ts', user: 'bob', conflicts: [], whole: 'deleted-there' }, undefined), /bob deleted a\.ts, which you are changing/);
+  assert.match(noteTrial({ path: 'a.ts', user: 'bob', as: 'bob:feat/x', conflicts: [], whole: 'deleted-there' }, undefined), /bob:feat\/x deleted a\.ts, .* coop msg send bob "/, 'of two checkouts, the one it is about (#462)');
   // Of one that is main's beside one that is not, the place says so (#385).
   const two = report(2);
   two.conflicts[1].main = true;

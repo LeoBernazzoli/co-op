@@ -52,6 +52,7 @@ import {
   changedFiles,
   checkedOutAt,
   commitWithFiles,
+  commitsMade,
   commitsSince,
   commitsUpTo,
   commonBase,
@@ -476,6 +477,8 @@ export interface MergeCheckReport {
 export interface SendResult {
   ok: boolean;
   online: number;
+  /** Of a note to `user:branch`: the user, whose checkouts all get it. */
+  of?: string;
   error?: string;
 }
 
@@ -827,6 +830,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let ownMain: string | null = null;
   /** The branch's own commits, as of the last scan, and the range they were read from. */
   let ownCommits: Awaited<ReturnType<typeof branchCommits>> & { range: string } = { range: '', commits: [], last: new Map() };
+  /** What `commitsMade` found, and the branch and the commit it was asked for. */
+  let made: { at: string; commits: Map<string, string> } = { at: '', commits: new Map() };
   /** The last commits of main this branch has, and the one it left main at, which they were read from. */
   let mainCommits: { fork: string | null; commits: Set<string> } = { fork: null, commits: new Set() };
   /** What commits made of a file, by range and path: see `sharedBase`. */
@@ -1175,6 +1180,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       ownFork = fork;
       ownMain = trunk?.ref ?? null;
       await readCommits(fork, at);
+      const tip = `${rebasing ?? branch}@${at}`;
+      if (made.at !== tip) made = { at: tip, commits: await commitsMade(repo.root, branch) };
       // Nothing changed since the last scan, by git's own signs: neither did the differences.
       const key = `${base}\n${trunk?.tip}\n${state}`;
       const known = diffed?.key === key ? diffed : null;
@@ -1388,6 +1395,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return of(from.slice(0, colon)).filter((peer) => peer.branch === branch);
   };
 
+  /** Whose work a branch is built on. The branch is the one it was taken from: that checkout may have gone on to another. */
+  const builtOnName = (on: BuiltOn): string => {
+    const peer = peers.get(on.clientId);
+    return peer?.as && on.branch ? `${peer.user}:${on.branch}` : fromName(peer ?? on);
+  };
+
   /** The checkout to take code from: the one that is online and changed `path` (any file, without one). Or why there is none, or no telling which. */
   const checkoutFrom = (from: string, path?: string): Presence | string => {
     const changed = (peer: Presence) => peer.lights.some((light) => light.kind === 'edit' && (!path || light.path === path));
@@ -1447,9 +1460,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
         toldTrial.delete(key);
         triedAt.delete(key);
-        // Taken back or landed: their board looks the same, and only the first is all good news.
+        // Taken back, landed, or committed and the worktree removed: their board looks the same, and only the first is all good news.
         if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
-          addNotice(`trial|${key}|${++trialSeq}`, `coop: ${peer.user} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.`, false, { tried: { of: `${told.on}|${key}`, state: '' } });
+          addNotice(`trial|${key}|${++trialSeq}`, `coop: ${peer.user}'s checkout on ${peer.branch} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main or are still committed on that branch: then your branch meets it at the merge.`, false, { tried: { of: `${told.on}|${key}`, state: '' } });
         }
       }
     }
@@ -1464,7 +1477,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const shown = planned.slice(0, 6).map(safeName).join(', ') + (planned.length > 6 ? ` and ${planned.length - 6} more` : '');
       addNotice(
         `${about}${planned.length}|${planned.join(',')}`,
-        `coop: ${peer.user} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
+        `coop: ${fromName(peer)} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
         false,
         { by },
       );
@@ -1536,16 +1549,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!noticeIds.has(told)) news = stack.builders(own.branch).filter((item) => item.to === peer.clientId && mine.files.some((file) => file.path === item.path)).map((item) => item.path);
     if (news.length === 0) return;
     noticeIds.add(told);
+    const user = fromName(peer);
     const shown = news.slice(0, 4).map(safeName).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
-    const order = stack.adopted(own.branch).length ? `merged before ${peer.user}'s, and after the one it is built on` : `merged before ${peer.user}'s`;
+    const order = stack.adopted(own.branch).length ? `merged before ${user}'s, and after the one it is built on` : `merged before ${user}'s`;
     addNotice(
       `builder|${peer.clientId}|${news.join(',')}`,
-      `coop: ${peer.user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. ` +
+      `coop: ${user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. ` +
         `Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. ` +
         `Your branch is ${order} (then they run coop restack); say so in your final answer. ` +
-        `That is about ${peer.user} only: a stop about another teammate's work still counts, and you can still build on another teammate.`,
+        `That is about ${user} only: a stop about another teammate's work still counts, and you can still build on another teammate.`,
       false,
-      { again: { topic: `builder|${peer.clientId}`, state: order, text: `coop: ${peer.user} now builds on your unmerged version of ${shown} too.` } },
+      { again: { topic: `builder|${peer.clientId}`, state: order, text: `coop: ${user} now builds on your unmerged version of ${shown} too.` } },
     );
   };
 
@@ -1663,7 +1677,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         awaitingSent.get(message.id)?.({ ok: !message.error, online: message.online, error: cleanText(message.error, 300) });
         break;
       case 'overlap': {
-        const user = person(message.user) || 'another developer';
+        const user = fromName(peers.get(message.clientId) ?? { user: person(message.user) || 'another developer' });
         const path = cleanText(message.path, LIMITS.maxPathLength);
         // Several edits of one file are one piece of news, until it was dropped with the change it was about.
         const about = `overlap|${path}|${message.clientId}|`;
@@ -1920,8 +1934,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const all = unheard.flatMap(({ moved }) => (moved && moved.peerId === n.moved?.peerId ? moved : []));
       if (all.length < 2) return [n];
       if (n.moved !== all[0]) return [];
-      const peer = peers.get(n.moved?.peerId ?? '') ?? { user: 'a teammate' };
-      return [{ ...n, id: `taken|${n.moved?.peerId}`, text: noteMoved(peer.user, fromName(peer), all), files: all.length }];
+      return [{ ...n, id: `taken|${n.moved?.peerId}`, text: noteMoved(fromName(peers.get(n.moved?.peerId ?? '') ?? { user: 'a teammate' }), all), files: all.length }];
     });
     const planners = [...new Set(fresh.filter((n) => n.id.startsWith('intent|')).map((n) => n.id.split('|')[1]))];
     const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
@@ -2033,8 +2046,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return known.find((name) => fold(name) === folded && nameOnDisk(repo, join(repo.root, name)) === onDisk) ?? onDisk;
   };
 
-  /** Whether a teammate's change is a commit this branch has too: the copy here is made from it. */
-  const isHere = (light: Light): boolean => light.commit !== undefined && (ownCommits.commits.includes(light.commit) || mainCommits.commits.has(light.commit));
+  /** Whether a teammate's change is a commit this branch has too, or had before an amend or a rebase: the copy here is made from it. */
+  const isHere = (light: Light): boolean => light.commit !== undefined && (ownCommits.commits.includes(light.commit) || made.commits.has(light.commit) || mainCommits.commits.has(light.commit));
   /** The board without what is on main by now, until its author fetches: a commit both branches have is unmerged all the same. */
   const unmerged = (): Presence[] => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
   /** What others are doing to a file. The session's own plan, made in another checkout, is not others'. */
@@ -2726,6 +2739,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const on: BuiltOn | undefined = buildsOn(at).find((item) => item.files.some((file) => file.path === path));
       const version = on?.files.find((file) => file.path === path)?.hash;
       if ((on?.clientId === clientId && hasGiven.get(givenKey(path, version)) !== false) || mine.some((item) => item.hash === version)) hash = version;
+      // The main branch itself, with what they took merged into it by git and not pushed yet. On any other branch the conflict is real: it comes once that work is squashed into main.
+      if (!hash && version && ownMain?.endsWith(`/${own.branch}`)) {
+        const here = readOwn(path);
+        if ('text' in here && here.text !== null && snapshotHash(here.text) === version) return here.text;
+      }
       near ??= mine.find((item) => item.clientId === on?.clientId)?.hash;
       at = on && peers.get(on.clientId);
     }
@@ -2768,6 +2786,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** The newest commit both branches have besides main's: one developer pushed it, the other pulled, merged or checked it out. */
   const sharedCommit = (peer: Presence): string | undefined => ownCommits.commits.find((commit) => peer.commits?.includes(commit));
 
+  /** `path` in the newest commit made here that they still have, when an amend or a rebase replaced it: what they have of it is no change of theirs (#461). */
+  const replaced = async (path: string, peer: Presence): Promise<string | null | undefined> => {
+    const commit = peer.commits?.find((one) => made.commits.has(one));
+    // By its full name: what was read of it is kept.
+    return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, made.commits.get(commit) as string, path) : undefined;
+  };
+
   /** Said before the advice on a conflict with one of `those`: their branch starts from a commit of main that is not here, and what this branch did to `path` may be on it (#409). */
   const fetchFirst = async (path: string, those: Presence[]): Promise<string | undefined> => {
     if (!ownFork || !(ownCommits.last.has(path) || stack.served(own.branch).some((one) => one.path === path))) return;
@@ -2783,6 +2808,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     await lookForGiven(path);
     const snapshot = sharedSnapshot(path, peer);
     if (snapshot !== undefined) return snapshot;
+    const old = await replaced(path, peer);
+    if (old !== undefined && sameText(old, theirs)) return old;
     // The commit both sides' work started from. Their branch may have left main at a commit
     // this checkout has not fetched: then this checkout's own base is the best guess.
     const { ours, text: atOurs } = await startHere();
@@ -2935,7 +2962,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** `deadline`: how long to wait for what git makes of a file that one side deleted, when a hook waits for it: else as long as an answer may take. */
   const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path), deadline?: Promise<void>): Promise<Trial> => {
     const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
-    const trial = await trialMerge(mine, sides.base, sides.theirs, driver);
+    let trial = await trialMerge(mine, sides.base, sides.theirs, driver);
+    // From the commit replaced here too, and only to count fewer: what was taken back here is no conflict to git, whatever they made of it since.
+    const old = conflictCount(trial) ? await replaced(path, peer) : undefined;
+    const again = old === undefined ? trial : await trialMerge(mine, old, theirs.status === 'deleted' ? null : theirs.text, driver);
+    if (conflictCount(again) < conflictCount(trial)) trial = again;
     // With something of main that theirs has not, some may be there without the change made here (#385). Not told apart in a file that either took, or on top of a commit that both have: what was taken out here again looks like main's there.
     if (trial.notMine && !takenAt(path).length && sharedSnapshot(path, peer) === undefined && !sharedCommit(peer)) {
       const { ours, text } = await start();
@@ -3003,9 +3034,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const key = `${peer.clientId}|${path}`;
       if (isLockFile(path) && isBinary(why)) {
         // As sure as a trial that fails: news to a later session too, for as long as it holds.
-        if (!toldTrial.has(key)) addNotice(`trial|${key}|${++trialSeq}`, noteUntried(path, peer.user, why), true);
+        if (!toldTrial.has(key)) addNotice(`trial|${key}|${++trialSeq}`, noteUntried(path, fromName(peer), why), true);
         toldTrial.set(key, { count: 1, branch: peer.branch, on });
-      } else if (isBinary(why) || why.includes('too large')) addNotice(`untried|${key}`, noteUntried(path, peer.user, why), isLockFile(path));
+      } else if (isBinary(why) || why.includes('too large')) addNotice(`untried|${key}`, noteUntried(path, fromName(peer), why), isLockFile(path));
     };
     const tryOne = async ({ peer, light }: { peer: Presence; light: Light }): Promise<void> => {
       const key = `${peer.clientId}|${path}`;
@@ -3919,6 +3950,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const taken = () => stack.adopted(own.branch).find((entry) => entry.path === path && entry.from === peerId);
     const item = taken();
     if (!peer?.online || !item) return;
+    const user = fromName(peer);
     const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
     const prefix = `taken|${peerId}|${path}|`;
     const say = (id: string, text: string, moved?: Notice['moved']) => {
@@ -3939,7 +3971,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       return say(
         `gone|${item.hash}`,
-        `coop: ${peer.user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. ` +
+        `coop: ${user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. ` +
           `If they dropped that work or renamed the file, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`,
       );
     }
@@ -3949,7 +3981,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (item.hash === GONE_HASH) return;
       return say(
         'deleted',
-        `coop: ${peer.user} deleted ${path}, which your branch is built on${movedNote(peer, path)}. To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} ` +
+        `coop: ${user} deleted ${path}, which your branch is built on${movedNote(peer, path)}. To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(user)} ` +
           `(your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`,
       );
     }
@@ -3961,7 +3993,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const fits = trial === null ? '' : conflictCount(trial) === 0 ? ' It still merges with yours.' : ` It no longer merges with yours (coop merge-check ${shellPath(path)}).`;
     say(
       hash,
-      `coop: ${peer.user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))}`,
+      `coop: ${user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(user)}`,
       trial ? { peerId, path, merges: conflictCount(trial) === 0 } : undefined,
     );
   };
@@ -4329,7 +4361,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         newer,
         conflicts: [],
         related,
-        below: below.map((on) => ({ user: fromName(peers.get(on.clientId) ?? on), missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
+        below: below.map((on) => ({ user: builtOnName(on), missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
       };
     } finally {
       adopting = null;
@@ -4484,8 +4516,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const builders = new Map<string, StackReport['builders'][number]>();
     for (const item of stack.builders(own.branch)) {
       const over = !buildsHere(item);
+      const peer = peers.get(item.to);
       let entry = builders.get(`${item.to}|${over}`);
-      if (!entry) builders.set(`${item.to}|${over}`, (entry = { clientId: item.to, user: item.user, over, files: [] }));
+      if (!entry) builders.set(`${item.to}|${over}`, (entry = { clientId: item.to, user: fromName(peer?.branch === item.branch ? peer : item), over, files: [] }));
       entry.files.push({ path: item.path, hash: item.hash });
     }
     const [builtOn = null, ...also] = [...new Set(taken.map((item) => item.from))].map((from) => {
@@ -4497,7 +4530,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         branch: peer?.branch ?? '',
         online: peer?.online ?? false,
         files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, branch: item.branch, added: item.added, changed: changed.has(item.path) })),
-        on: peer ? buildsOn(peer).map((item) => item.user) : [],
+        on: peer ? buildsOn(peer).map(builtOnName) : [],
       };
     });
     return {
@@ -5217,7 +5250,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           reply(res, board());
         } else if (route === 'POST /note') {
           const body = JSON.parse(await readBody(req)) as { to?: unknown; text?: unknown; about?: unknown };
-          reply(res, await sendNote(String(body.to ?? ''), String(body.text ?? ''), String(body.about ?? '')));
+          const [name, text] = [String(body.to ?? ''), String(body.text ?? '')];
+          const colon = name.lastIndexOf(':');
+          let peer = called(whose(name))[0];
+          let branch = peer && name.endsWith(`:${peer.branch}`) ? peer.branch : '';
+          // That checkout may be on another branch by now: the note is for the person all the same.
+          if (!peer && colon > 0 && (peer = called(whose(name.slice(0, colon)))[0])) branch = name.slice(colon + 1);
+          // The relay knows people, not their checkouts: all of theirs get it, so it says which one it is for.
+          const sent = await sendNote(peer?.user ?? name, text.trim() && branch ? `(for ${branch}) ${text}` : text, String(body.about ?? ''));
+          reply(res, peer && branch ? { ...sent, of: peer.user } : sent);
         } else if (route === 'POST /stop') {
           reply(res, { ok: true });
           shutdown();
