@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.1+d90b15cdc8" : "dev";
+var BUILD = true ? "2.0.1+0818bbd457" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1842,14 +1842,15 @@ function keeps(side, base) {
   }
   return true;
 }
-function parseCollision(merged, gone = /* @__PURE__ */ new Set()) {
+function parseCollision(merged, gone = /* @__PURE__ */ new Set(), open = () => false) {
   const BASE = `${"|".repeat(MARKER)} `;
   let found = "apart";
   let side = "none";
   let ours = [];
   let base = [];
   let theirs = [];
-  for (const line of merged.split("\n")) {
+  const lines = merged.split("\n");
+  for (const [at, line] of lines.entries()) {
     if (side === "none" && line.startsWith(OURS)) {
       side = "ours";
       ours = [];
@@ -1859,9 +1860,13 @@ function parseCollision(merged, gone = /* @__PURE__ */ new Set()) {
     else if (side === "base" && line === SPLIT) side = "theirs";
     else if (side === "theirs" && line.startsWith(THEIRS)) {
       side = "none";
-      const around = theirs.some((line2) => line2.trim()) ? ["", ...ours, ""].join("\n").includes(["", ...theirs, ""].join("\n")) : !base.some((line2) => line2.trim() && ours.includes(line2));
+      const from = at - ours.length - base.length - theirs.length - 3;
+      if (open([...lines.slice(Math.max(0, from - 1), from), ...ours, ...lines.slice(at + 1, at + 2)])) continue;
+      const has = (block) => ["", ...ours, ""].join("\n").includes(["", ...block, ""].join("\n"));
+      const around = theirs.some((line2) => line2.trim()) ? has(theirs) : has(base) || !base.some((line2) => line2.trim() && ours.includes(line2));
       if (!around && !keeps(ours, base) || theirs.some((line2) => gone.has(line2))) return "mine";
-      if (!keeps(theirs, base) || !around && keeps(ours, theirs)) found = "theirs";
+      if (!around && (!keeps(theirs, base) || keeps(ours, theirs))) found = "theirs";
+      else if (found === "apart" && !keeps(theirs, base)) found = "beside";
     } else if (side === "ours") ours.push(line);
     else if (side === "base") base.push(line);
     else if (side === "theirs") theirs.push(line);
@@ -1918,12 +1923,18 @@ async function joinTouching(mine, base, theirs) {
   const closed = (text2) => text2.endsWith("\n");
   return { text: out.join(end) + ((closed(mine) === closed(base) ? closed(theirs) : closed(mine)) ? end : ""), places: places2 };
 }
-async function collision(mine, base, theirs, before = mine) {
-  const [a, b, c] = [mine, base, theirs].map((text2) => text2.replace(/\r\n/g, "\n"));
+async function collision(mine, base, theirs, before = "") {
+  const [a, b, c, was] = [mine, base, theirs, before].map((text2) => text2.replace(/\r\n/g, "\n"));
   const { conflicts, merged } = await mergeTexts(a, b, c, ["--diff3"]);
   const now = new Set(`${a}
 ${b}`.split("\n"));
-  return conflicts ? parseCollision(merged, new Set(before.split(/\r?\n/).filter((line) => line.trim() && !now.has(line)))) : "mine";
+  const gone = new Set(was.split("\n").filter((line) => line.trim() && !now.has(line)));
+  const times = (text2, lines) => `
+${text2}
+`.split(`
+${lines.join("\n")}
+`).length - 1;
+  return conflicts ? parseCollision(merged, gone, (lines) => times(a, lines) > 0 && times(was, lines) >= times(a, lines)) : "mine";
 }
 function inMerge({ files, moved, conflicts, ours, theirs }, path) {
   const at = moved.get(path) ?? path;
@@ -3425,7 +3436,7 @@ ${who3}
     }
     const stuck = measured.some(sameLines);
     const hint = onTop && forecast(onTop)?.rewrite !== "apart" ? onTop : void 0;
-    for (const hit of measured) if (hit === hint || forecast(hit)?.rewrite === "theirs") session.seen.add(tight(hit));
+    for (const hit of measured) if (forecast(hit)?.rewrite === "theirs") session.seen.add(tight(hit));
     return {
       deny: head + (stuck ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version is not one to build on here. If your task needs it, go on with it, and name this place in your final answer.` : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) + (see2.length ? ` Their version: ${see2.join(" ; ")}` : "") + (hint ? `
 ${buildOnTopHint(fromName(hint.peer))}${undoFirst(hint)}` : "") + `

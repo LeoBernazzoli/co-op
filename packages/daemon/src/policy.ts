@@ -254,9 +254,9 @@ export interface EditForecast {
   theirs: string[];
   /**
    * How the edit collides (see `Collision` in merge.ts): `mine` when it changes lines they changed too,
-   * `theirs` when it only adds next to lines they rewrote, `apart` when both only added at the same place.
+   * `theirs` when it only adds next to lines they rewrote, `beside` when moving that a line away is enough, `apart` when both only added at the same place.
    */
-  rewrite?: 'apart' | 'theirs' | 'mine';
+  rewrite?: 'apart' | 'beside' | 'theirs' | 'mine';
   /** Their version has no such file: they deleted or moved it. No placement of the edit merges. */
   gone?: boolean;
   /** With `gone`: git did not say in time whether it carries the edit over to where that code is now. */
@@ -475,7 +475,7 @@ export function gateEdit(
     const stuck = measured.some(sameLines);
     // Two additions at the same place: moving one is all it takes, and nothing else needs saying.
     const hint = onTop && forecast(onTop)?.rewrite !== 'apart' ? onTop : undefined;
-    for (const hit of measured) if (hit === hint || forecast(hit)?.rewrite === 'theirs') session.seen.add(tight(hit));
+    for (const hit of measured) if (forecast(hit)?.rewrite === 'theirs') session.seen.add(tight(hit));
     return {
       deny:
         head +

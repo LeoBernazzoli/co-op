@@ -74,11 +74,18 @@ test('#3: how two versions collide: two additions side by side, an addition into
   // They re-indent `b` and `c`; this side only adds between them.
   assert.equal(await collision(text('a', 'b', 'mine', 'c', 'd', 'e'), BASE, text('a', '  b', '  c', 'd', 'e')), 'theirs');
   // Their `c` as they have it, and a line of this side's against it: that one can move (#424). Not one among theirs.
-  assert.equal(await collision(text('a', 'b', 'mine', 'C', 'd', 'e'), BASE, text('a', 'b', 'C', 'd', 'e')), 'theirs');
+  assert.equal(await collision(text('a', 'b', 'mine', 'C', 'd', 'e'), BASE, text('a', 'b', 'C', 'd', 'e')), 'beside');
   assert.equal(await collision(text('a', 'B', 'mine', 'C', 'd', 'e'), BASE, text('a', 'B', 'C', 'd', 'e')), 'mine');
   // They took `c` out, and so does this side, with a line of its own in that place: that one can move too (#425). Not a change to what they took out.
-  assert.equal(await collision(text('a', 'b', 'mine', 'd', 'e'), BASE, text('a', 'b', 'd', 'e')), 'theirs');
+  assert.equal(await collision(text('a', 'b', 'mine', 'd', 'e'), BASE, text('a', 'b', 'd', 'e')), 'beside');
   assert.equal(await collision(text('a', 'b', 'mine', 'd', 'e'), BASE, text('a', 'e')), 'mine');
+  // Nor is it more when `c` stays here and the line stands right against it. Among lines that they took out, it is where it has to be.
+  for (const lines of [['mine', 'c'], ['c', 'mine']]) assert.equal(await collision(text('a', 'b', ...lines, 'd', 'e'), BASE, text('a', 'b', 'd', 'e')), 'beside');
+  assert.equal(await collision(text('a', 'b', 'mine', 'c', 'd', 'e'), BASE, text('a', 'd', 'e')), 'theirs');
+  // A conflict that is open elsewhere in the file says nothing of the edit (#425). One with the same lines that the edit makes does.
+  const two = (first, second) => text('b', first, 'c', 'd', 'e', 'f', 'g', 'b', ...second, 'c');
+  assert.equal(await collision(two('A', ['a', 'mine']), two('a', ['a']), two('X', ['a', 'theirs']), two('A', ['a'])), 'apart');
+  assert.equal(await collision(two('A', ['A']), two('a', ['a']), two('X', ['X']), two('A', ['a'])), 'mine');
   // A line that both added, changed here: nothing of the base is gone, and it cannot move either. The edit before which it was there tells it from two additions (#425).
   const [both, value] = [text('a', 'b', 'x = 1', 'c', 'd', 'e'), text('a', 'b', 'x = 2', 'c', 'd', 'e')];
   assert.equal(await collision(value, BASE, both, both), 'mine');

@@ -45,10 +45,10 @@ async function settled(dev, other) {
 }
 
 let sessions = 0;
-/** What the stop before this edit says to an agent with nothing told yet; '' when there is none. */
-async function told(dev, file, from, to) {
+/** What the stop before this edit says to an agent with nothing told yet, or to the one of `session`; '' when there is none. */
+async function told(dev, file, from, to, session = `s${++sessions}`) {
   assert.ok(read(dev, file).includes(from), 'the text to change is there');
-  const { json } = await dev.hook('PreToolUse', { session: `s${++sessions}`, tool: 'Edit', file, toolInput: { old_string: from, new_string: to } });
+  const { json } = await dev.hook('PreToolUse', { session, tool: 'Edit', file, toolInput: { old_string: from, new_string: to } });
   return json?.hookSpecificOutput?.permissionDecision === 'deny' ? json.hookSpecificOutput.permissionDecisionReason : '';
 }
 const stopped = async (...edit) => (await told(...edit)) !== '';
@@ -241,6 +241,8 @@ test('with a conflict open, an edit is judged alone: a line both changed in the 
   assert.match(added, /1 conflict added, on top of 1 already there[^]*leaves their lines alone/, 'two additions');
   assert.doesNotMatch(added, /coop adopt/);
   for (const [from, to] of [['row17', 'row17\nhers'], ['row21', 'hers21']]) assert.match(await tell(from, to), /leaves their lines alone[^]*If no placement can merge/, to);
+  // He only took lines out, or she has his: each of these merges a line away, so no second stop says that none does.
+  for (const [from, to] of [['row21', 'hers21'], ['row20', 'row20\nhers'], ['row18', 'his18\nhers']]) assert.match(await told(alice, 'rows.txt', from, to, 'one'), /leaves their lines alone/, to);
   assert.match(await tell('row18', 'hers18'), /no placement of this edit merges/, 'a rewrite of his line');
   assert.match(await tell('both = 30', 'both = 60'), /no placement of this edit merges/, 'a line that both added');
   // In two places near the open one, where only one of them can move.

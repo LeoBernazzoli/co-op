@@ -273,11 +273,12 @@ export async function trialMerge(mine: string | null, base: string | null, their
 /**
  * How the two sides collide, which decides what can be done about it:
  * - `apart`: both only added lines, at the same place. Moving one addition a line away merges.
- * - `theirs`: this side only adds, to the lines as they were or as the other side has them, or in the place of lines the other side took out; the other side rewrote the lines it adds next to.
+ * - `beside`: this side only adds, right against lines the other side rewrote, which it has as they do, or in or right against the place of lines the other side took out. Moving it a line away merges too.
+ * - `theirs`: this side only adds, into or next to lines that the other side rewrote, or among lines it took out.
  * - `mine`: this side changes or removes lines the other side changed too, or added next to.
  *   No placement of such a change merges: one has to be made on top of the other.
  */
-export type Collision = 'apart' | 'theirs' | 'mine';
+export type Collision = 'apart' | 'beside' | 'theirs' | 'mine';
 
 /** Whether every line of `base` that is not blank is still in `side`, in order. */
 function keeps(side: string[], base: string[]): boolean {
@@ -290,15 +291,19 @@ function keeps(side: string[], base: string[]): boolean {
   return true;
 }
 
-/** The strongest kind of collision among the conflicts of a merge with `git merge-file --diff3` markers. `gone`: the lines that the edit takes out and the base does not have. */
-export function parseCollision(merged: string, gone: ReadonlySet<string> = new Set()): Collision {
+/**
+ * The strongest kind of collision among the conflicts of a merge with `git merge-file --diff3` markers. `gone`: the lines that the edit takes out
+ * and the base does not have. `open`: whether this side's lines of one, with those right above and below them, were there before the edit.
+ */
+export function parseCollision(merged: string, gone: ReadonlySet<string> = new Set(), open: (lines: string[]) => boolean = () => false): Collision {
   const BASE = `${'|'.repeat(MARKER)} `;
   let found: Collision = 'apart';
   let side: 'none' | 'ours' | 'base' | 'theirs' = 'none';
   let ours: string[] = [];
   let base: string[] = [];
   let theirs: string[] = [];
-  for (const line of merged.split('\n')) {
+  const lines = merged.split('\n');
+  for (const [at, line] of lines.entries()) {
     if (side === 'none' && line.startsWith(OURS)) {
       side = 'ours';
       ours = [];
@@ -308,12 +313,17 @@ export function parseCollision(merged: string, gone: ReadonlySet<string> = new S
     else if (side === 'base' && line === SPLIT) side = 'theirs';
     else if (side === 'theirs' && line.startsWith(THEIRS)) {
       side = 'none';
+      // One that the edit did not touch says nothing of where the edit can go (#425).
+      const from = at - ours.length - base.length - theirs.length - 3;
+      if (open([...lines.slice(Math.max(0, from - 1), from), ...ours, ...lines.slice(at + 1, at + 2)])) continue;
+      const has = (block: string[]): boolean => ['', ...ours, ''].join('\n').includes(['', ...block, ''].join('\n'));
       // Their lines in one piece, and this side's around them: these can move (#424). Among theirs they are where they have to be.
-      // Where they only took lines out, this side's can when it has none of those: taken out here too, or rewritten, is the same text (#425).
-      const around = theirs.some((line) => line.trim()) ? ['', ...ours, ''].join('\n').includes(['', ...theirs, ''].join('\n')) : !base.some((line) => line.trim() && ours.includes(line));
+      // Where they only took lines out, this side's can when it has none of those, or all in one piece: taken out here too, or rewritten, is the same text (#425).
+      const around = theirs.some((line) => line.trim()) ? has(theirs) : has(base) || !base.some((line) => line.trim() && ours.includes(line));
       if ((!around && !keeps(ours, base)) || theirs.some((line) => gone.has(line))) return 'mine';
       // A line among those that both added alike is in lines of theirs too (#425).
-      if (!keeps(theirs, base) || (!around && keeps(ours, theirs))) found = 'theirs';
+      if (!around && (!keeps(theirs, base) || keeps(ours, theirs))) found = 'theirs';
+      else if (found === 'apart' && !keeps(theirs, base)) found = 'beside';
     } else if (side === 'ours') ours.push(line);
     else if (side === 'base') base.push(line);
     else if (side === 'theirs') theirs.push(line);
@@ -395,13 +405,15 @@ export async function joinTouching(mine: string, base: string, theirs: string): 
 }
 
 /** How `mine` and `theirs` collide, when they do not merge: see `Collision`. `before`: `mine` without the edit that is tried. */
-export async function collision(mine: string, base: string, theirs: string, before = mine): Promise<Collision> {
-  const [a, b, c] = [mine, base, theirs].map((text) => text.replace(/\r\n/g, '\n')) as [string, string, string];
+export async function collision(mine: string, base: string, theirs: string, before = ''): Promise<Collision> {
+  const [a, b, c, was] = [mine, base, theirs, before].map((text) => text.replace(/\r\n/g, '\n')) as [string, string, string, string];
   const { conflicts, merged } = await mergeTexts(a, b, c, ['--diff3']);
   // Lines that merge, in a file that does not: .gitattributes keeps git from merging it, wherever they are put.
   // One of the base may be on their side because they only moved it.
   const now = new Set(`${a}\n${b}`.split('\n'));
-  return conflicts ? parseCollision(merged, new Set(before.split(/\r?\n/).filter((line) => line.trim() && !now.has(line)))) : 'mine';
+  const gone = new Set(was.split('\n').filter((line) => line.trim() && !now.has(line)));
+  const times = (text: string, lines: string[]): number => `\n${text}\n`.split(`\n${lines.join('\n')}\n`).length - 1;
+  return conflicts ? parseCollision(merged, gone, (lines) => times(a, lines) > 0 && times(was, lines) >= times(a, lines)) : 'mine';
 }
 
 /** What a branch changed: the text of each file, null for one it deleted, on top of `parents`, commits that git has here. */
