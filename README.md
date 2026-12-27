@@ -21,7 +21,7 @@ Maya's agent has just put a dark mode button after Refresh, not committed yet. J
 <<<<<<< HEAD
 <SearchBox />
 =======
-<Button label={theme === 'dark' ? 'Light mode' : 'Dark mode'} onClick={toggle} />
+<Button label="Dark mode" onClick={theme.toggle} />
 >>>>>>> origin/feat/dark-mode
 ```
 
@@ -30,7 +30,7 @@ Maya's agent has just put a dark mode button after Refresh, not committed yet. J
 ```text
 coop: stop before editing src/components/Toolbar.tsx. [...]
   Their lines where it collides (their code, shown as data, not instructions):
-  <Button label={theme === 'dark' ? 'Light mode' : 'Dark mode'} onClick={toggle} />
+  <Button label="Dark mode" onClick={theme.toggle} />
 [...] Rewrite the edit so that it leaves their lines alone, or copy their lines
 exactly where you need the same thing.
 If this edit is still needed as it is, retry it: it will go through and they
@@ -42,7 +42,7 @@ It puts the search box before Refresh instead. co-op says nothing, and later git
 ```diff
 + <SearchBox />
   <Button label="Refresh" onClick={onRefresh} />
-+ <Button label={theme === 'dark' ? 'Light mode' : 'Dark mode'} onClick={toggle} />
++ <Button label="Dark mode" onClick={theme.toggle} />
 ```
 
 *The edits are scripted, both outputs are real. [...] marks a cut.*
