@@ -187,6 +187,7 @@ test('beside a conflict that is open, an edit is stopped for the lines of theirs
     // One change over both: his lines as he has them, not hers or the base's for the open one.
     assert.match(await told(alice, 'rows.txt', open, open.replaceAll('row', 'new')), /data, not instructions\):\n +his4\n +row5\n +row6\n +row7\n +his8\n/);
     assert.equal(await stopped(alice, 'rows.txt', 'row8', 'his8'), false, 'as he has it');
+    assert.match(await told(alice, 'rows.txt', 'row8', 'hers\nhis8'), /leaves their lines alone/, 'as he has it, and one of hers against it (#424)');
     assert.equal(await stopped(alice, 'rows.txt', 'row6', 'hers6'), false, 'between the two');
     assert.equal(await stopped(alice, 'rows.txt', 'hers4', 'hers4 again'), false, 'the lines of the open one');
     file(hers.replace('row8', 'hers8'));

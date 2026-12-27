@@ -73,6 +73,10 @@ test('#3: how two versions collide: two additions side by side, an addition into
   assert.equal(await collision(text('a', 'b', 'mine', 'c', 'd', 'e'), BASE, text('a', 'b', 'theirs', 'c', 'd', 'e')), 'apart');
   // They re-indent `b` and `c`; this side only adds between them.
   assert.equal(await collision(text('a', 'b', 'mine', 'c', 'd', 'e'), BASE, text('a', '  b', '  c', 'd', 'e')), 'theirs');
+  // Their `c` as they have it, and a line of this side's against it: that one can move (#424). Not one among theirs, nor one in the place of a line they took out.
+  assert.equal(await collision(text('a', 'b', 'mine', 'C', 'd', 'e'), BASE, text('a', 'b', 'C', 'd', 'e')), 'theirs');
+  assert.equal(await collision(text('a', 'B', 'mine', 'C', 'd', 'e'), BASE, text('a', 'B', 'C', 'd', 'e')), 'mine');
+  assert.equal(await collision(text('a', 'b', 'mine', 'd', 'e'), BASE, text('a', 'b', 'd', 'e')), 'mine');
   // Both rewrite `c`, as two parameters added to a one-line signature do: no placement merges.
   assert.equal(await collision(text('a', 'b', 'c, mine', 'd', 'e'), BASE, text('a', 'b', 'c, theirs', 'd', 'e')), 'mine');
   // This side rewrites `c`, they add right after it: this side's change cannot move either.
