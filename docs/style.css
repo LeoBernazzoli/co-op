@@ -1,0 +1,239 @@
+/* Green is Maya, blue is Jonas, white is the code nobody changed, ink is main.
+   Blue and green touch only where there is a conflict: keep something in between everywhere else. */
+@font-face { font-family: Spartan; src: url(fonts/league-spartan.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: Next; src: url(fonts/atkinson-next.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: Mono; src: url(fonts/atkinson-mono.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+/* Stand-ins as wide as the real fonts: nothing jumps when those arrive */
+@font-face { font-family: Spartan2; src: local("Arial Bold"), local("Roboto Bold"); font-weight: 100 900; size-adjust: 94.4%; }
+@font-face { font-family: Next2; src: local("Arial"), local("Roboto"); size-adjust: 99.9%; }
+@font-face { font-family: Mono2; src: local("Menlo"), local("Courier New"); size-adjust: 105%; }
+:root {
+  color-scheme: light;
+  --green: #3fd070; --blue: #2746ff; --ink: #0b1033; --hot: #ff5a36; --soft: #454b6b;
+  --side: clamp(16px, 2.5vw, 48px);
+  --gap: clamp(52px, 5.2vw, 110px);
+  --col: clamp(1.5rem, 4vw, 5rem);
+  --ease: cubic-bezier(.77, 0, .175, 1); --out: cubic-bezier(.23, 1, .32, 1);
+  --display: Spartan, Spartan2, "Century Gothic", Futura, sans-serif; --text: Next, Next2, "Segoe UI", sans-serif; --mono: Mono, Mono2, Menlo, Consolas, monospace;
+}
+*, ::before, ::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: #fff; color: var(--ink); font: 400 clamp(17px, 1.3vw, 22px)/1.5 var(--text); overflow-x: clip; }
+h1, h2, h3, p, pre, dl, dd, ol, figure, table { margin: 0; padding: 0; }
+/* Two voices: h1, the saying and the result shout, every other heading is quiet */
+h1 { font: 800 7.1vw/.9 var(--display); letter-spacing: -.038em; text-wrap: balance; }
+h2 { font: 700 clamp(1.75rem, 2.9vw, 3.5rem)/1.02 var(--display); letter-spacing: -.03em; text-wrap: balance; }
+h3 { font: 700 clamp(1.3rem, 1.6vw, 1.9rem)/1.15 var(--display); letter-spacing: -.02em; text-wrap: balance; }
+p, dd { text-wrap: pretty; max-width: 62ch; }
+a { color: inherit; text-decoration-thickness: 2px; text-underline-offset: .2em; }
+pre, code, samp, q { font-family: var(--mono); }
+q { quotes: none; }
+code { font-size: .94em; font-weight: 500; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; } .n { white-space: nowrap; } pre .n { display: inline-block; white-space: pre-wrap; }
+i { font-style: normal; } i.b { background: var(--blue); color: #fff; } i.g { background: var(--green); color: var(--ink); }
+::selection { background: var(--ink); color: #fff; }
+:focus-visible { outline: 4px solid var(--ink); outline-offset: 3px; }
+.blue :focus-visible { outline-color: #fff; }
+.sr { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.defs { position: absolute; width: 0; height: 0; } symbol, .eyes svg { overflow: visible; } /* whole circles: they touch the edge of their box */
+.skip { position: absolute; left: var(--side); top: -5rem; background: var(--ink); color: #fff; padding: .7rem 1rem; z-index: 9; }
+.skip:focus { top: 1rem; }
+section { padding: var(--gap) var(--side); }
+.blue { background: var(--blue); color: #fff; }
+.green { background: var(--green); }
+/* One vertical line for the whole page: what it is on the left, the thing itself on the right */
+.split, .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: var(--col); }
+.split > :last-child { grid-column: 2 / 4; } section > .split:first-child { align-items: baseline; } section > .split:first-child > p { text-wrap: wrap; } section > .split:first-child span { display: inline-block; } /* the second sentence moves down whole */ .three { row-gap: 1.6rem; }
+.btn { display: inline-block; font: 700 clamp(1.15rem, 1.4vw, 1.7rem)/1 var(--display); letter-spacing: -.01em; text-decoration: none; background: var(--ink); color: #fff; padding: 1.05rem 1.4rem .9rem; border-radius: 99px; border: 3px solid var(--ink); transition: transform .16s var(--out); }
+.btn.line { background: transparent; color: var(--ink); }
+@media (hover: hover) and (pointer: fine) { .btn:hover, button:hover { background: var(--blue); border-color: var(--blue); color: #fff; } }
+.btn:active, button:active { transform: scale(.97); }
+
+header { position: absolute; inset: 0 0 auto; z-index: 3; }
+nav { display: flex; gap: 1.5rem; padding: .7rem var(--side); }
+nav a { font: 700 17px/1 var(--display); text-decoration: none; padding: .7rem 0; }
+nav a:nth-child(3) { margin-left: auto; } nav a:nth-child(n+3) { color: #fff; } nav a:nth-child(n+3):focus-visible { outline-color: #fff; }
+nav a:hover { text-decoration: underline; }
+
+/* The word. --d is a letter; "co" is 1.89 letters wide, "op" 2.06. The line is as thick as a letter's stroke, --h. */
+.field { position: relative; }
+.maya { background: var(--green); } .jonas { background: var(--blue); color: #fff; }
+.word { position: absolute; height: calc(var(--d) * 1.43); overflow: visible; }
+.maya .word { width: calc(var(--d) * 1.89); left: var(--side); } .jonas .word { width: calc(var(--d) * 2.06); right: var(--side); }
+.pupil { fill: var(--ink); transition: transform .5s var(--ease); }
+
+/* The picture. --c is how far down the line is, --p the step from one line of the file to the next */
+.pic { --mid: 31vw; --d: min((100vw - var(--side) * 2 - var(--mid)) / 4.11, 28vh); --near: calc(var(--d) * .08); --top: 5.4rem; --h: calc(var(--d) * .21); --p: calc(var(--h) * 1.32); --c: calc(var(--top) + var(--d) / 2); --pad: 1.6vw; --air: calc(var(--h) * .85);
+  position: relative; display: grid; grid-template-columns: calc(var(--side) + var(--d) * 1.89 + var(--near)) minmax(0, 1fr) calc(var(--side) + var(--d) * 2.06 + var(--near)); }
+.pic .word { top: var(--top); }
+.pic .maya { --x: 11.5px; --y: 0px; } .pic .jonas { --x: -11.5px; --y: 0px; }
+.pic .pupil { transform: translate(var(--x), var(--y)); }
+.field > p { position: absolute; top: calc(var(--top) + var(--d) * 1.15); font-size: 1.05em; line-height: 1.3; }
+.field > p b { display: block; font: 700 clamp(1.3rem, 1.9vw, 2.4rem)/1.15 var(--display); letter-spacing: -.02em; }
+.maya > p { left: var(--side); } .jonas > p { left: var(--near); width: calc(var(--d) * 1.04); }
+
+.file { position: relative; background: #fff; padding: calc(var(--c) + var(--h) / 2 + var(--air)) var(--pad) 2.4rem; min-height: calc(var(--top) + var(--d) * 1.43 + 2.4rem); }
+.file .name { position: absolute; top: 1.4rem; left: var(--pad); font: 500 20px/1 var(--mono); letter-spacing: -.02em; color: var(--soft); }
+.row, .slot, .tongue { position: absolute; top: calc(var(--c) - var(--h) / 2 - var(--p) * var(--up, 0)); height: var(--h); display: flex; align-items: center; padding: .2em var(--pad) 0; font: 700 clamp(18px, 1.85vw, 38px)/1 var(--display); letter-spacing: -.02em; white-space: nowrap; }
+.row { --up: 1; left: 0; }
+.tongue { width: 50.1%; }
+.tongue.m { left: 0; background: var(--green); }
+.tongue.j { right: 0; background: var(--blue); color: #fff; justify-content: flex-end; gap: .45em; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; transition: transform .5s var(--ease); }
+.tongue.j:active { cursor: grabbing; }
+.tongue svg { height: .95em; fill: #fff; margin-top: -.2em; }
+.slot { right: .55vw; width: calc(50% - .55vw); justify-content: center; gap: .4em; padding-inline: 0; color: var(--blue); border: 3px dashed; border-radius: 3px; cursor: pointer; transition: opacity .2s, visibility .2s, background-color .16s, color .16s; }
+.slot::after { content: ""; position: absolute; inset: calc((var(--h) - var(--p)) / 2 - 3px) -3px; } /* a finger needs more than the line */
+.slot svg { height: .82em; fill: currentColor; margin-top: -.2em; }
+.slot.to { --up: 2; } .slot.back { opacity: 0; visibility: hidden; }
+#up:focus-visible ~ .slot { outline: 4px solid var(--ink); outline-offset: 3px; }
+.burst { --b: calc(var(--h) * 2.2); position: absolute; left: 50%; top: var(--c); width: var(--b); height: var(--b); margin: calc(var(--b) / -2); pointer-events: none; transition: transform .25s var(--out), opacity .15s; }
+.burst svg { width: 100%; height: 100%; fill: var(--hot); display: block; }
+.says { display: grid; }
+.says p { grid-area: 1/1; transition: opacity .2s, visibility .2s; }
+.says .stop { font-weight: 500; font-size: clamp(1rem, 1.25vw, 1.5rem); line-height: 1.42; letter-spacing: -.035em; }
+.says .stop b { display: block; font: 800 clamp(2.4rem, 4.1vw, 5.6rem)/.95 var(--mono); letter-spacing: -.06em; word-spacing: -.2em; margin-bottom: .2em; }
+.says .pass { opacity: 0; visibility: hidden; font-size: clamp(1.1rem, 1.4vw, 1.6rem); line-height: 1.35; }
+.says .pass b { display: block; font: 800 clamp(2.4rem, 4.3vw, 6rem)/.9 var(--display); letter-spacing: -.04em; margin-bottom: .22em; }
+.pic:has(#up:checked) {
+  .tongue.j { transform: translateY(calc(var(--p) * -2)); }
+  .maya { --x: 9px; --y: -7.5px; } .jonas { --x: -9px; --y: -7.5px; }
+  .burst { transform: scale(.5); opacity: 0; }
+  .slot.to, .stop { opacity: 0; visibility: hidden; } .slot.back, .pass { opacity: 1; visibility: visible; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .slot:hover { background: var(--blue); color: #fff; border-color: var(--blue); }
+  .pic:has(.to:hover) .maya { --x: 10px; --y: -5px; } .pic:has(.to:hover) .jonas { --x: -10px; --y: -5px; } /* they look where you point */
+}
+.pic.held * { transition: none; }
+.pic, .peek { forced-color-adjust: none; } /* high contrast: a picture keeps its inks */
+
+.lead { padding: clamp(24px, 4.6vh, 60px) var(--side) 0; display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); column-gap: var(--col); }
+.lead h1 { grid-column: 1 / 3; margin-bottom: clamp(18px, 3.2vh, 40px); }
+.lead .what, .lead .how { font-size: 1.08em; line-height: 1.45; max-width: none; }
+.lead { grid-template-rows: auto auto 1fr; } .lead .go { grid-area: 2 / 2 / 4; }
+@media (min-width: 1001px) { .lead .how { margin-top: .55em; } }
+@media (min-width: 1001px) and (max-height: 800px) { .pic { --d: min((100vw - var(--side) * 2 - var(--mid)) / 4.11, 22vh); } .lead h1 { font-size: min(7.1vw, 11vh); } nav { gap: 1rem; } nav a { font-size: 15.5px; } } /* a small laptop: what co-op does is on the first screen */
+.go { display: flex; flex-wrap: wrap; gap: .8rem; align-content: start; }
+.go p { text-wrap: balance; font-size: .9em; color: var(--soft); width: 100%; max-width: none; }
+
+/* The saying: the only words of this size on the page */
+.rule h2 { font: 800 clamp(3rem, 9.6vw, 12rem)/1.02 var(--display); letter-spacing: -.045em; margin-left: -.03em; text-wrap: wrap; }
+.rule i { padding: .17em .11em .1em; display: inline-block; line-height: .74; }
+.rule { padding-top: clamp(64px, 8vw, 165px); }
+.rule .split { margin-top: clamp(1.8rem, 3.8vw, 4.5rem); }
+.old { font: 700 clamp(1.3rem, 1.6vw, 1.9rem)/1.2 var(--display); letter-spacing: -.02em; text-wrap: balance; }
+.rule details { margin-top: 1.2rem; border-top: 2px solid var(--ink); }
+.msg { background: var(--blue); color: #fff; margin-right: calc(var(--side) * -1); padding: 1.5rem var(--side) 1.6rem 2vw; font-size: clamp(.98rem, 1.1vw, 1.35rem); line-height: 1.5; letter-spacing: -.01em; }
+.msg mark { background: var(--green); color: var(--ink); display: block; margin: .5em calc(var(--side) * -1) .6em -2vw; padding: .5em 2vw; }
+.note { margin: .9rem 0 1rem; font-size: .9em; color: var(--soft); }
+
+/* The very same line */
+.grow { list-style: none; margin-top: clamp(1.6rem, 3vw, 3.4rem); display: grid; gap: 8px; }
+.grow li > div { padding: .9rem 0; align-self: center; display: grid; gap: .35rem; }
+.grow h3 code { font-weight: 800; letter-spacing: -.04em; word-spacing: -.2em; font-size: .95em; }
+.grow q { font-size: .94em; font-weight: 500; text-wrap: pretty; line-height: 1.42; letter-spacing: -.035em; }
+.code { background: #fff; margin-right: calc(var(--side) * -1); padding: 1.2vw 2vw; min-height: 7.6vw; display: flex; align-items: center; overflow-x: auto; white-space: pre; font-size: 3.55vw; font-weight: 800; letter-spacing: -.045em; line-height: 1.2; }
+.code i { padding: .1em .1em .14em; margin: 0 -.1em; }
+.clash { position: relative; display: flex; }
+.clash i.g { margin-right: 0; padding-right: .575em; } .clash i.b { margin-left: 0; padding-left: .575em; } /* the seam is where the comma will be, so the words do not move from row to row */
+.clash svg { position: absolute; left: 50%; top: 50%; width: 1.16em; height: 1.16em; margin: -.58em; fill: var(--hot); }
+
+/* The measurement: one mark for each run, nine and five of the same width, --g. The gap after the last one is outside the column */
+.huge { font: 800 calc((100vw - var(--side) * 2) * .3625)/.74 var(--display); letter-spacing: -.055em; margin: 4.6vw -1vw -2.6vw -.007em; max-width: none; }
+.under { font: 700 clamp(1.45rem, 2.9vw, 3.5rem)/1.12 var(--display); letter-spacing: -.03em; margin-top: 1.7vw; max-width: none; }
+.under code, .grow p code { white-space: nowrap; }
+.under code, .heads code { font-weight: 800; letter-spacing: -.05em; word-spacing: -.25em; font-size: .92em; }
+.runs { --mid: 4vw; --g: calc((100vw - var(--side) * 2 - var(--mid)) / 13.85); list-style: none; padding: 0; margin: clamp(1.8rem, 3vw, 3.6rem) 0 0; }
+.runs li { display: grid; grid-template-columns: calc(var(--g) * 9) calc(var(--g) * 5); column-gap: var(--mid); row-gap: .7rem; border-top: 2px solid var(--ink); padding: .8rem 0 clamp(1.1rem, 1.4vw, 1.8rem); }
+.runs .heads { border: 0; padding: 0 0 .5rem; }
+.runs p { grid-column: 1 / 3; max-width: none; }
+.runs span:not(.sr) { height: calc(var(--g) * .46); background-size: var(--g) auto; background-repeat: repeat-x; margin-right: 4px; } /* the tile is rounded to a pixel: no sliver of one more */
+.runs .hit { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 52 24'%3E%3Cpath fill='%233fd070' d='M0 7h22v10H0z'/%3E%3Cpath fill='%232746ff' d='M22 7h22v10H22z'/%3E%3Cpath fill='%23ff5a36' d='M22 0l3 7.5 8.5-3-3 7.5 3 7.5-8.5-3-3 7.5-3-7.5-8.5 3 3-7.5-3-7.5 8.5 3z'/%3E%3C/svg%3E"); }
+.runs .ok { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 52 24'%3E%3Cpath fill='%232746ff' d='M0 0h44v9H0z'/%3E%3Cpath fill='%233fd070' d='M0 15h44v9H0z'/%3E%3C/svg%3E"); }
+.runs + .three { margin-top: .6rem; }
+
+/* What leaves: an open eye sees it, a half open one if you say so, a shut one never */
+.eyes { margin-top: clamp(1.8rem, 3.4vw, 4rem); }
+.eyes dt { font: 700 clamp(1.5rem, 2.3vw, 2.8rem)/1 var(--display); letter-spacing: -.03em; }
+.eyes svg { display: block; width: clamp(5rem, 8.8vw, 11rem); aspect-ratio: 1; margin-bottom: 1.5rem; }
+.eyes dd { margin-top: .7rem; }
+.more { margin-top: clamp(1.8rem, 2.6vw, 3rem); }
+
+/* Agents: the size of a name is how far it was tried */
+.names { margin-bottom: 1.6rem; }
+.names div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .3rem 2rem; border-bottom: 2px solid var(--ink); padding: 1.1rem 0 .7rem; }
+.names div:first-child { padding-top: 0; }
+.names dt { font: 800 6.4vw/.86 var(--display); letter-spacing: -.05em; margin-left: -.03em; }
+.names div:nth-child(2) dt { font-size: 3.6vw; } .names div:nth-child(3) dt { font: 700 clamp(1.15rem, 1.5vw, 1.8rem)/1.25 var(--display); letter-spacing: -.015em; margin: 0; }
+#agents div > p + p { margin-top: .5rem; }
+
+/* Set it up */
+.step { margin-top: clamp(1.8rem, 2.2vw, 2.8rem); scroll-margin-top: 2rem; }
+.step p { margin-top: .5rem; }
+.sheet { background: #fff; position: relative; padding: 1.2rem var(--side) 1.2rem 2vw; margin-right: calc(var(--side) * -1); align-self: start; }
+.sheet:has(> pre) { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; } .sheet:has(> pre) button { margin-block: 0; }
+.sheet pre { font-size: clamp(.95rem, 1.08vw, 1.25rem); line-height: 1.5; letter-spacing: -.01em; }
+button { float: right; margin: -.2rem 0 .6rem 1.5rem; font: 700 1.05rem/1 var(--display); background: var(--ink); color: #fff; border: 0; border-radius: 99px; padding: .9rem 1.1rem .75rem; min-width: 5.6rem; cursor: pointer; transition: transform .16s var(--out); }
+
+.faq details, .rule details { border-bottom: 2px solid var(--ink); }
+summary { cursor: pointer; list-style: none; position: relative; padding: 1rem 2.6rem .8rem 0; font: 700 clamp(1.2rem, 1.6vw, 1.9rem)/1.15 var(--display); letter-spacing: -.02em; }
+summary code { font-weight: 700; word-spacing: -.2em; }
+.faq details:first-child { margin-top: -1rem; }
+summary::-webkit-details-marker { display: none; }
+summary::after { content: ""; position: absolute; right: 0; top: .95rem; width: 1em; height: 1em; background: linear-gradient(currentColor 0 0) 50%/100% .17em no-repeat, linear-gradient(currentColor 0 0) 50%/.17em 100% no-repeat; }
+[open] > summary::after { background-size: 100% .17em, 0 0; }
+.faq p { padding-bottom: 1.2rem; }
+.fold summary { display: none; }
+
+/* The end: the word again, and the line is on main */
+.bye { padding: 0 var(--side) calc(var(--gap) * .8); display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 1.6rem var(--col); }
+.bye h2 { max-width: 15em; }
+.go p a { margin-right: 1.1rem; white-space: nowrap; }
+.peek { --mid: 17vw; --d: calc((100vw - var(--side) * 2 - var(--mid)) / 4.11); --near: calc(var(--d) * .08); display: grid; grid-template-columns: calc(var(--side) + var(--d) * 1.89 + var(--near)) minmax(0, 1fr) calc(var(--side) + var(--d) * 2.06 + var(--near)); height: round(var(--d) * 1.32, 1px); overflow: hidden; position: relative; }
+.peek .jonas { grid-column: 3; }
+.peek .word { fill: var(--ink); top: calc(var(--d) * .13); }
+.peek::before { content: ""; position: absolute; background: var(--ink); height: calc(var(--d) * .21); top: calc(var(--d) * .525); left: calc(var(--side) + var(--d) * 1.89 + var(--near) + var(--mid) * .15); width: calc(var(--mid) * .7); }
+
+/* Narrow: the two halves of the word side by side, the file below them, and they look down at the line */
+@media (max-width: 1000px) {
+  .pic { --mid: 9vw; --d: min((100vw - var(--side) * 2 - var(--mid)) / 4.11, 34vh); --top: 3.1rem; --h: clamp(38px, 6vw, 48px); --p: calc(var(--h) * 1.14); --edge: clamp(10px, 2.4vw, 20px); --pad: calc(var(--edge) * 1.2); --c: calc(1rem + var(--p) * 2 + var(--h) / 2); --air: calc(var(--h) * .75); display: block; }
+  .pic .field { position: absolute; inset: 0 auto 0 0; width: calc(var(--side) + var(--d) * 1.89 + var(--near)); }
+  .pic .jonas { left: auto; right: 0; width: calc(var(--side) + var(--d) * 2.06 + var(--near)); }
+  .field > p { top: calc(var(--top) + var(--d) * 1.1); font-size: 1rem; }
+  .field > p b { font-size: clamp(1rem, 3vw, 1.5rem); } .field > p > span { display: none; }
+  .file { z-index: 1; margin: calc(var(--top) + max(var(--d) * 1.43, var(--d) * 1.1 + 2.5rem) + .7rem) var(--edge) 0; min-height: 0; padding-bottom: 1.4rem; }
+  .pic { padding-top: .02px; } /* keeps the file's margin inside the picture */
+  .file .name { display: none; } .burst { --b: min(var(--h) * 2.1, 19vw); }
+  .row, .slot, .tongue { font-size: clamp(18px, 3vw, 26px); }
+  .slot { right: 6px; width: calc(50% - 6px); }
+  .says .stop { font-size: clamp(.95rem, 2.4vw, 1.2rem); } .says .stop b { font-size: clamp(2.1rem, 6vw, 3.4rem); } .says .pass b { font-size: clamp(2.4rem, 6vw, 3.4rem); }
+  .pic .maya { --x: 5px; --y: 10.5px; } .pic .jonas { --x: -5px; --y: 10.5px; }
+  .pic:has(#up:checked) .maya { --x: 8px; --y: 8.5px; } .pic:has(#up:checked) .jonas { --x: -3px; --y: 11px; }
+  .lead, .split, .three, .bye { grid-template-columns: minmax(0, 1fr); } .split > :last-child { grid-column: auto; }
+  .lead h1 { grid-column: 1; font-size: clamp(1.8rem, 8.9vw, 5.4rem); }
+  .lead .go { grid-area: auto; margin: 1rem 0; }
+  .huge { margin-top: 2rem; margin-bottom: -1.4vw; } .under { margin-top: 1.3rem; }
+  .rule .split { row-gap: 1rem; }
+  .fold summary { display: inline-block; font-size: 1.1rem; padding: .85rem 2rem .65rem 0; } .fold summary::after { top: .8rem; } .fold pre { padding-top: .8rem; }
+  .eyes dt { display: flex; align-items: center; gap: .9rem; } .eyes svg { width: 3.6rem; margin: 0; }
+  .msg { margin-inline: calc(var(--side) * -1); padding-inline: var(--side); } .msg mark { margin-inline: calc(var(--side) * -1); padding-inline: var(--side); white-space: pre-line; }
+  .grow li > div { padding: .8rem 0 .7rem; }
+  .code { margin-inline: calc(var(--side) * -1); padding: .9rem var(--side); font-size: min(5.6vw, 3rem); min-height: 0; }
+  .sheet { margin-inline: calc(var(--side) * -1); padding: 1rem var(--side); }
+  .step { row-gap: .9rem; }
+  button { margin: 0; }
+  .sheet:has(> pre) { flex-direction: column-reverse; align-items: flex-end; gap: .8rem; } .sheet > pre { width: 100%; } .sheet pre { font-size: .82rem; }
+  .split > h2 { margin-bottom: 1.4rem; }
+  .names dt { font-size: 12vw; } .names div:nth-child(2) dt { font-size: 8vw; }
+}
+@media (max-width: 1100px) { nav { gap: 1rem; } nav a { font-size: 15.5px; } }
+@media (max-width: 860px) { nav a:nth-child(2) { display: none; } }
+@media (max-width: 700px) {
+  .field b span { display: none; }
+  .runs { --g: calc((100vw - var(--side) * 2) / 8.85); --mid: 0px; } .runs li { grid-template-columns: 1fr; } .runs p { grid-column: 1; } .runs .heads { display: none; }
+  .runs .ok { width: calc(var(--g) * 5 - 4px); position: relative; } .runs .ok::after { content: "with co-op" / ""; position: absolute; left: calc(100% + .3rem); top: 50%; line-height: 0; font-weight: 700; white-space: nowrap; } .under br { display: none; }
+  nav { gap: 1.1rem; padding-block: .2rem; } nav a { font-size: 16px; }
+  .lead .btn { font-size: clamp(14px, 3.9vw, 1.2rem); padding-inline: 3.2vw; } .go { gap: .5rem; }
+}
+@media (max-width: 1000px) and (max-height: 500px) { .pic { --d: 24vh; --top: 2.6rem; --h: 38px; } .field b span { display: none; } } /* a phone held sideways */
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, ::before, ::after { transition: none !important; } }
