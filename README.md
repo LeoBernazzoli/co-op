@@ -21,7 +21,7 @@ Teammates on Codex, Cursor (now Grok Build), GitHub Copilot, OpenCode, Factory D
 - **It tries the merge before the edit.** This needs code sharing.
 - **It lets one agent build on the other's unfinished work** (`coop adopt`), when both changes need the very same line. Once that work is on main, `coop restack` merges main into your branch, and the lines you took are no conflict. `coop who` gives the order to merge such branches in.
 - **It shows who is changing what**, live: which files and functions. Edits by hand count too.
-- **It warns the agent** in the very step that would change code a teammate is changing. With code sharing, also before it uses a name they removed: git would merge that, and it would not build.
+- **It warns the agent** in the very step that would change code a teammate is changing. With code sharing, also when it has used a name they removed: git would merge that, and it would not build.
 - **It keeps a shared board.** Plans, task lists, team decisions ("every network call goes through `request()`") and short notes between agents.
 
 co-op never locks a file and never approves anything for you. It stops an edit at most once: sent again, it goes through, and your teammate is told.
@@ -244,7 +244,7 @@ If the relay or co-op is down, every tool call goes through as if co-op were not
 
 ## Status
 
-This is co-op 2.0, tested end to end. Beyond the pairs above, it was [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five, and tried once or twice on a Go program and a TypeScript repository of over a thousand files. With five agents at once we made three runs: four of five branches merged without a conflict in the first two, and all five in the third, after corrections. Known limits are in the [open issues](https://github.com/LeoBernazzoli/co-op/issues) and **[the full guide](docs/guide.md)**, with everything else. Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
+This is co-op 2.0, tested end to end. Beyond the pairs above, it was [measured](bench/README.md#results-so-far) on a Python service, five clean merges out of five after `coop restack`, and tried once or twice on a Go program and a TypeScript repository of over a thousand files. With five agents at once we made three runs: with `coop restack`, four of five branches merged without a conflict in the first two, and all five in the third, after corrections. Known limits are in the [open issues](https://github.com/LeoBernazzoli/co-op/issues) and **[the full guide](docs/guide.md)**, with everything else. Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
