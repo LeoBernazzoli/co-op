@@ -1,7 +1,7 @@
 // The relay knows each person (#139): accesses made and taken back by commands, and what one can and cannot do with one.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -388,6 +388,34 @@ test('a real checkout gets in with an address and a secret given apart, and coop
   await says(bob, /your invite does not open this repository \(retrying; ask whoever runs the relay to add \S+origin to your access with coop-server allow: this checkout then gets in by itself\)/);
   await command('remove', 'alice');
   await says(alice, /your invite was removed \(retrying; ask whoever runs the relay for a new invite, set it/);
+});
+
+test('#434: two people swapped their invites: the way out that coop status gives works, with a tool call between its steps', async (t) => {
+  const { invite, relay: start } = folder(t);
+  const world = await makeWorld({ 'a.txt': 'a\n' }, ['carol']);
+  const secret = async (name) => (await invite(name, join(world.dir, 'origin.git'))).split('#')[1];
+  const [theirs, own] = [await secret('Alice'), await secret('Carol')];
+  const relay = await start();
+  const swapped = developer('carol', world.clones.carol, relay, theirs);
+  const carol = developer('carol', world.clones.carol, relay, own);
+  t.after(async () => {
+    await carol.stop();
+    world.cleanup();
+  });
+  const says = (dev, pattern) => waitFor(async () => pattern.test((await dev.coop('status')).stdout), { what: `${pattern}` });
+  await swapped.hook('SessionStart');
+  await says(swapped, /^relay: +connected/m);
+  await carol.hook('SessionStart', { session: 'carol-2' });
+  await says(carol, /first used with another person's invite \(to use it with yours: delete \.git\/coop\/client-id, then run coop stop, then start a new session\)/);
+  const step = () => carol.hook('PreToolUse', { session: 'carol-2', tool: 'Bash', toolInput: { command: 'true' } });
+  await step();
+  rmSync(join(world.clones.carol, '.git', 'coop', 'client-id'));
+  await step();
+  await carol.coop('stop');
+  await step();
+  await carol.hook('SessionStart', { session: 'carol-3' });
+  await says(carol, /^relay: +connected/m);
+  assert.match((await carol.coop('status')).stdout, /^user: +Carol$/m);
 });
 
 test('refused connections are one line an hour for each person and reason, one for all strangers, without what they sent', async (t) => {
