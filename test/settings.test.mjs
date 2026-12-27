@@ -162,7 +162,8 @@ test('status says when the relay cannot be reached', async () => {
 });
 
 test('#437: while the first try goes on, status says that it can take a while', async () => {
-  const silent = createServer(() => {}).listen(0, '127.0.0.1');
+  // On Windows the daemon that stops resets the connection.
+  const silent = createServer((client) => client.on('error', () => {})).listen(0, '127.0.0.1');
   await new Promise((resolve) => silent.once('listening', resolve));
   const url = `ws://127.0.0.1:${silent.address().port}`;
   const waiting = developer('dana', world.clones.dana, { url }, TOKEN);
