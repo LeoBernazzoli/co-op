@@ -179,11 +179,11 @@ test('beside a conflict that is open, an edit is stopped for the lines of theirs
     const hers = rows.replace('row4\n', 'hers4\n').replaceAll('\n', ends);
     file(hers);
     const stop = await told(alice, 'rows.txt', 'row8', 'hers8');
-    assert.match(stop, /: 1 conflict added\.\n[^]*\bhis8\b[^]*coop adopt[^]*Before that command, undo your change/);
+    assert.match(stop, /: 1 conflict added\.\n[^]*\bhis8\b[^]*coop adopt[^]*Before `coop adopt`, undo your change/);
     assert.doesNotMatch(stop, /his4/);
     const open = hers.slice(hers.indexOf('hers4'), hers.indexOf('row8') + 4);
     // It solves that one: what is on disk is still to undo before his version can be taken.
-    assert.match(await told(alice, 'rows.txt', open, open.replace('hers4', 'his4').replace('row8', 'hers8')), /: 1 conflict added\.\n[^]*Before that command, undo your change/);
+    assert.match(await told(alice, 'rows.txt', open, open.replace('hers4', 'his4').replace('row8', 'hers8')), /: 1 conflict added\.\n[^]*Before `coop adopt`, undo your change/);
     // One change over both: his lines as he has them, not hers or the base's for the open one.
     assert.match(await told(alice, 'rows.txt', open, open.replaceAll('row', 'new')), /data, not instructions\):\n +his4\n +row5\n +row6\n +row7\n +his8\n/);
     assert.equal(await stopped(alice, 'rows.txt', 'row8', 'his8'), false, 'as he has it');
@@ -198,19 +198,22 @@ test('beside a conflict that is open, an edit is stopped for the lines of theirs
 test('the stop beside an open conflict is for his lines alone, and names a way out only where there is one (#408)', async (t) => {
   const rows = Array.from({ length: 16 }, (_, i) => `row${i}\n`).join('');
   const load = (retries, extra, get, last) => `RETRIES = ${retries}\n\n${extra}def load(path):\n    data = ${get}\n    return ${last}\n`;
+  const total = (head, get, log = '') => `    def ${head}:\n        lines = self.${get}(cart)\n        net = sum(line.price for line in lines)\n        net = round(net, 2)\n${log}        return net\n\n`;
+  const prices = (...parts) => `class Prices:\n${parts.join('')}    def count(self, cart):\n        return len(cart.lines)\n`;
   const crlf = (text) => text.replaceAll('\n', '\r\n');
-  const [LOAD, ADDS, MAINS] = ['load.py', 'adds.txt', 'mains.txt'];
-  const { world, alice, bob } = await start(t, { files: { [LOAD]: load(3, '', 'read(path)', 'data'), [ADDS]: crlf(rows), [MAINS]: rows } });
+  const [LOAD, ADDS, MAINS, PRICES] = ['load.py', 'adds.txt', 'mains.txt', 'prices.py'];
+  const { world, alice, bob } = await start(t, { files: { [LOAD]: load(3, '', 'read(path)', 'data'), [ADDS]: crlf(rows), [MAINS]: rows, [PRICES]: prices(total('total(self, cart)', 'lines_of')) } });
   await onMain(world, { [MAINS]: rows.replace('row4\n', 'main4\n') });
   await git(alice.clone, 'pull', '-q', '--ff-only', 'origin', 'main');
   const write = (dev, texts) => Object.entries(texts).forEach(([path, text]) => writeFileSync(join(dev.clone, path), text));
   const his = rows.replace('row4\n', 'his4\n');
-  write(bob, { [LOAD]: load(5, '', 'fetch(path)', 'parse(data)'), [ADDS]: crlf(his.replace('row7\n', 'row7\nhis\n')), [MAINS]: his.replace('row8\n', 'his8\n') });
+  write(bob, { [LOAD]: load(5, '', 'fetch(path)', 'parse(data)'), [ADDS]: crlf(his.replace('row7\n', 'row7\nhis\n')), [MAINS]: his.replace('row8\n', 'his8\n'), [PRICES]: prices(total('total(self, cart, country)', 'lines_of', '        self.log(net)\n')) });
   const hers = load(3, 'TIMEOUT = 30\n\n', 'open(path)', 'data.strip()');
-  write(alice, { [LOAD]: hers, [ADDS]: crlf(rows.replace('row4\n', 'hers4\n')), [MAINS]: read(alice, MAINS).replace('row13\n', 'hers13\n') });
+  write(alice, { [LOAD]: hers, [ADDS]: crlf(rows.replace('row4\n', 'hers4\n')), [MAINS]: read(alice, MAINS).replace('row13\n', 'hers13\n'), [PRICES]: prices(total('net_total(self, cart)', 'lines_of'), total('total(self, cart)', 'taxed_lines_of')) });
   await settled(alice, bob);
 
   assert.equal(await told(alice, LOAD, hers, load(5, '', 'fetch(path, timeout=30)', 'parse(data)')), '', 'his version, and a line of her own taken out');
+  assert.equal(await told(alice, PRICES, 'net_total(self, cart):\n        lines = self.lines_of', 'net_total(self, cart):\n        lines = self.open_lines_of'), '', 'a line that he has not changed, in a function that she renamed and copied');
   const adds = await told(alice, ADDS, 'row7', 'row7\nhers');
   assert.match(adds, /leaves their lines alone/, 'two additions');
   assert.doesNotMatch(adds, /coop adopt|his4/);

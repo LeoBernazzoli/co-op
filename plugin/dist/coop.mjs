@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.0+7e1a130c6a" : "dev";
+var BUILD = true ? "2.0.0+f7580d1f0f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1818,7 +1818,7 @@ async function trialMerge(mine, base, theirs, driver = "") {
   };
   const beside = async (next) => {
     const { merged: kept } = await mergeTexts(mine, base ?? "", theirs, ["--ours"]);
-    const { merged: rest } = await mergeTexts(base ?? "", mine, kept);
+    const { merged: rest } = await mergeTexts(base ?? "", mine, kept, ["--ours"]);
     return { conflicts: (await trialMerge(next, base, rest)).conflicts, rest };
   };
   return { conflicts, notMine, beside };
@@ -3331,7 +3331,7 @@ function gateEdit(session, path, hits, now, targets = null, {
   const sameLines = (hit) => {
     const measured2 = forecast(hit);
     if (measured2?.rewrite === "mine") return !importsOnly;
-    return measured2?.rewrite === "theirs" && (measured2.before > 0 || session.seen.has(`tight|${pair(hit)}`));
+    return measured2?.rewrite === "theirs" && (measured2.before > 0 && measured2.count === void 0 || session.seen.has(`tight|${pair(hit)}`));
   };
   const fresh = hits.filter(
     (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && !session.seen.has(retryKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS)
@@ -3397,6 +3397,7 @@ ${codeLines(theirs)}` : `
 ${who3}
 `;
     const open = (hit) => forecast(hit)?.before ?? 0;
+    const undoFirst = (hit) => open(hit) ? " Before `coop adopt`, undo your change that conflicts here already, and make it again after it: else nothing is taken." : "";
     const able = measured.filter((hit) => adoptable.has(hit.peer.clientId)).sort((a, b) => open(a) - open(b));
     const onTop = able.find(sameLines) ?? able[0];
     if (onTop && sameLines(onTop)) {
@@ -3404,7 +3405,7 @@ ${who3}
       const again = session.seen.has(told2);
       session.seen.add(told2);
       return {
-        deny: head + (again ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer))) + (open(onTop) ? " Before that command, undo your change that conflicts here already, and make it again after it: else nothing is taken." : "") + ONLY_IF_NOT + also(measured),
+        deny: head + (again ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer))) + undoFirst(onTop) + ONLY_IF_NOT + also(measured),
         overlapWith: []
       };
     }
@@ -3413,7 +3414,7 @@ ${who3}
     if (hint) session.seen.add(`tight|${pair(hint)}`);
     return {
       deny: head + (stuck ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version is not one to build on here. If your task needs it, go on with it, and name this place in your final answer.` : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) + (see2.length ? ` Their version: ${see2.join(" ; ")}` : "") + (hint ? `
-${buildOnTopHint(fromName(hint.peer))}` : "") + `
+${buildOnTopHint(fromName(hint.peer))}${undoFirst(hint)}` : "") + `
 If this edit is still needed as it is, retry it: it will go through and they will be notified.` + also(measured),
       overlapWith: []
     };

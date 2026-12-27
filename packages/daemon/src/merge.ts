@@ -251,8 +251,8 @@ export async function trialMerge(mine: string | null, base: string | null, their
   };
   const beside = async (next: string): Promise<{ conflicts: TrialConflict[]; rest: string }> => {
     const { merged: kept } = await mergeTexts(mine, base ?? '', theirs, ['--ours']);
-    // On the base, not on this side's text: a line that `next` takes out again is no change to theirs.
-    const { merged: rest } = await mergeTexts(base ?? '', mine, kept);
+    // On the base, not on this side's text: a line that `next` takes out again is no change to theirs. Where git cannot tell the two apart, the base stays.
+    const { merged: rest } = await mergeTexts(base ?? '', mine, kept, ['--ours']);
     return { conflicts: (await trialMerge(next, base, rest)).conflicts, rest };
   };
   return { conflicts, notMine, beside };

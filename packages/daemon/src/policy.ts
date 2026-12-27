@@ -373,7 +373,7 @@ export function gateEdit(
   const sameLines = (hit: Hit): boolean => {
     const measured = forecast(hit);
     if (measured?.rewrite === 'mine') return !importsOnly;
-    return measured?.rewrite === 'theirs' && (measured.before > 0 || session.seen.has(`tight|${pair(hit)}`));
+    return measured?.rewrite === 'theirs' && ((measured.before > 0 && measured.count === undefined) || session.seen.has(`tight|${pair(hit)}`));
   };
   const fresh = hits.filter(
     (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && !session.seen.has(retryKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS),
@@ -452,6 +452,7 @@ export function gateEdit(
     const head = `coop: stop before editing ${path}. A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file${targets?.length ? ` (in ${nameList(targets)})` : ''}:\n${who}\n`;
     const open = (hit: Hit): number => forecast(hit)?.before ?? 0;
     // `coop adopt` takes nothing of a file that conflicts already.
+    const undoFirst = (hit: Hit): string => (open(hit) ? ' Before `coop adopt`, undo your change that conflicts here already, and make it again after it: else nothing is taken.' : '');
     const able = measured.filter((hit) => adoptable.has(hit.peer.clientId)).sort((a, b) => open(a) - open(b));
     const onTop = able.find(sameLines) ?? able[0];
     if (onTop && sameLines(onTop)) {
@@ -462,7 +463,7 @@ export function gateEdit(
         deny:
           head +
           (again ? `Same lines again, and the same way out: ${adoptAll(fromName(onTop.peer))}, then write this edit inside their lines.` : buildOnTop(fromName(onTop.peer))) +
-          (open(onTop) ? ' Before that command, undo your change that conflicts here already, and make it again after it: else nothing is taken.' : '') +
+          undoFirst(onTop) +
           ONLY_IF_NOT +
           also(measured),
         overlapWith: [],
@@ -480,7 +481,7 @@ export function gateEdit(
           ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version is not one to build on here. If your task needs it, go on with it, and name this place in your final answer.`
           : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) +
         (see.length ? ` Their version: ${see.join(' ; ')}` : '') +
-        (hint ? `\n${buildOnTopHint(fromName(hint.peer))}` : '') +
+        (hint ? `\n${buildOnTopHint(fromName(hint.peer))}${undoFirst(hint)}` : '') +
         `\nIf this edit is still needed as it is, retry it: it will go through and they will be notified.` +
         also(measured),
       overlapWith: [],

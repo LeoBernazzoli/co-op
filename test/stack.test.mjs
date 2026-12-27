@@ -209,7 +209,7 @@ test('#3: an edit that rewrites the lines a teammate rewrote is told to build on
   assert.doesNotMatch(second, /their task|Both of you rewrite/);
 
   // That command takes nothing while the file conflicts already, so it is said what to undo, or whose version can be taken as it is (#408).
-  const undo = / Before that command, undo your change that conflicts here already, and make it again after it: else nothing is taken\.\nOnly if you cannot/;
+  const undo = / Before `coop adopt`, undo your change that conflicts here already, and make it again after it: else nothing is taken\.\nOnly if you cannot/;
   for (const told of [session, newSessionState()]) assert.match(gateEdit(told, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine', 1), editKey: 'k3', adoptable }).deny, undo);
   const both = [bob, { ...bob, clientId: 'client-carol', user: 'carol' }];
   const forecasts = new Map([...forecast('mine', 1), ['client-carol', forecast('mine').get('client-bob')]]);
@@ -238,6 +238,9 @@ test('#3: an edit that rewrites the lines a teammate rewrote is told to build on
   assert.match(gateEdit(into, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs'), editKey: 'k1', adoptable }).deny, /Rewrite the edit[\s\S]*If no placement can merge/);
   assert.match(gateEdit(into, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs'), editKey: 'k2', adoptable }).deny, /Both of you rewrite the same lines here/);
   assert.match(gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs', 1), editKey: 'k', adoptable }).deny, /Both of you rewrite the same lines here/);
+  // Beside one that is open, the edit was tried alone: the same as with none.
+  const beside = new Map([['client-bob', { ...forecast('theirs', 1).get('client-bob'), count: 1 }]]);
+  assert.match(gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: beside, editKey: 'k', adoptable }).deny, /Rewrite the edit[\s\S]*If no placement can merge[^\n]* Before `coop adopt`, undo your change/);
 
   // Where their version cannot be taken, the command is not named.
   assert.doesNotMatch(gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine'), editKey: 'k' }).deny, /coop adopt|coop diff/);
