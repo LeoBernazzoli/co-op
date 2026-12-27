@@ -2774,23 +2774,25 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (large) void steps.finally(() => fileStepsOf.delete(range));
     }
     const text = theirs.status === 'deleted' ? null : toLf(theirs.text);
-    /** Whether main has a change, line for line, where their branch starts and still today: they may have changed those lines since (#409), and main may have undone it. */
-    const landed = async (before: string, after: string): Promise<boolean> => {
-      for (const at of [theirs.base, pushed.tip]) {
-        const there = at ? toLf(await checkedOutAt(repo.root, at, path)) : null;
-        if (there === null || !carries(before, after, there) || (await mergeFile(there, before, after)).merged !== there) return false;
-      }
+    /** Whether main has something where their branch starts and still today: it may have taken it back (#409). */
+    const onMain = async (has: (there: string | null) => boolean | Promise<boolean>): Promise<boolean> => {
+      for (const at of [theirs.base, pushed.tip]) if (!at || !(await has(toLf(await checkedOutAt(repo.root, at, path))))) return false;
       return true;
     };
+    // Without their main here, a conflict that was told is not taken back for lines that only look alike (#409).
+    const share = met === null && toldTrial.has(`${peer.clientId}|${path}`) ? 1 : undefined;
     let base = start;
     for (const { commit, before, after } of await steps) {
       const key = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
       // About 45 ms each for 3 MB: hooks are answered in between.
       if (large) await new Promise(setImmediate);
-      if (!seenIn.has(key) && !carries(toLf(before), toLf(after), text)) {
-        // All of this branch up to here: of an earlier commit main may have only a part.
-        const upTo = `${range}|${commit}|${theirs.base}|${pushed.tip}`;
-        if (met === ours && !allOnMain.has(upTo)) allOnMain.set(upTo, await landed(toLf(start ?? ''), toLf(after ?? '')));
+      const [was, now] = [toLf(before), toLf(after)];
+      const had = seenIn.has(key) || carries(was, now, text, share);
+      // With their main here, that says whether a commit is on it: the same lines in their text can be their own.
+      if (!had || (met === ours && !(await onMain((there) => carries(was, now, there))))) {
+        // They may have changed those lines since: then all of this branch up to here has to be on main, since of an earlier commit it may have only a part.
+        const [upTo, first] = [`${range}|${commit}|${theirs.base}|${pushed.tip}`, toLf(start)];
+        if (met === ours && !allOnMain.has(upTo)) allOnMain.set(upTo, await onMain(async (there) => there === now || (there !== null && now !== null && carries(first, now, there) && (await mergeFile(there, first ?? '', now)).merged === there)));
         if (allOnMain.get(upTo)) base = after;
         continue;
       }

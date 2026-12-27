@@ -192,35 +192,60 @@ test('work of which most lines are on their main, but not in that place, not all
   const [GUARD, NONE, THROW] = ['  if (!user) return null\n', '', '  if (!user) throw new Error(id)\n'];
   const steps = (lines, retries) => `export function steps() {\n  open()\n${lines}  close()\n}\n\nexport const limits = {\n  wait: 10,\n  retries: ${retries},\n  size: 100,\n}\n`;
   const sizes = (size, name) => `export const size = ${size}\n\nexport function area() {\n  return size * size\n}\n\nexport const name = '${name}'\n`;
-  const [A, B, C] = ['src/guard.ts', 'src/steps.ts', 'src/size.ts'];
-  const { alice, bob, ...w } = await setup(t, ['alice', 'bob'], { [A]: guard(NONE, NONE), [B]: steps('', 1), [C]: sizes(1, 'a') });
+  const [A, B, C, SEEN] = ['src/guard.ts', 'src/steps.ts', 'src/size.ts', 'src/seen.ts'];
+  const { alice, bob, ...w } = await setup(t, ['alice', 'bob'], { [A]: guard(NONE, NONE), [B]: steps('', 1), [C]: sizes(1, 'a'), [SEEN]: sizes(1, 'a') });
   await w.write(bob, A, guard(GUARD, NONE));
   await w.write(bob, B, steps('  log(id, user)\n  count(id)\n  trace(id)\n', 3));
-  await w.write(bob, C, sizes(2, 'a'));
+  for (const file of [C, SEEN]) await w.write(bob, file, sizes(2, 'a'));
   await w.commit(bob);
   // Beside those lines, and all of it on main.
   await w.write(bob, B, steps('  log(id, user)\n  count(id)\n  trace(id)\n  flush(id)\n', 3));
   await w.commit(bob);
-  await w.write(bob, C, sizes(2, 'b'));
+  for (const file of [C, SEEN]) await w.write(bob, file, sizes(2, 'b'));
   // The same line at another place, and his pull request as it was before he amended it.
   writeFileSync(join(w.seed, A), guard(NONE, GUARD));
   writeFileSync(join(w.seed, B), steps('  log(id, user)\n  count(id)\n  trace(id)\n  flush(id)\n', 1));
-  writeFileSync(join(w.seed, C), sizes(2, 'a'));
+  for (const file of [C, SEEN]) writeFileSync(join(w.seed, file), sizes(2, 'a'));
   await push(w.seed, ['commit', '-qam', 'landed']);
   for (const dev of [alice, bob]) await git(dev.clone, 'fetch', '-q', 'origin');
   await git(alice.clone, 'merge', '-q', '--ff-only', 'origin/main');
-  await w.write(alice, C, sizes(3, 'a'));
+  // Of one of these two, bob has seen a version of hers with his line still in it.
+  await w.write(alice, SEEN, `// hers\n${sizes(2, 'a')}`);
+  assert.match((await bob.coop('merge-check', SEEN)).stdout, /merges cleanly/);
+  for (const file of [C, SEEN]) await w.write(alice, file, sizes(3, 'a'));
   await w.write(alice, A, guard(THROW, THROW));
   await w.write(alice, B, steps('  log(id, user)\n  measure(id)\n', 5));
   const { stdout } = await bob.coop('merge-check');
   assert.match(stdout, /src\/guard\.ts with alice's unmerged version: 1 conflict/);
   assert.match(stdout, /src\/steps\.ts with alice's unmerged version: 2 conflicts/);
-  assert.match(stdout, /src\/size\.ts with alice's unmerged version: merges cleanly/);
-  // Main takes this one back.
-  writeFileSync(join(w.seed, C), sizes(1, 'a'));
+  for (const file of [C, SEEN]) assert.ok(stdout.includes(`${file} with alice's unmerged version: merges cleanly`), stdout);
+  // Main takes these two back.
+  for (const file of [C, SEEN]) writeFileSync(join(w.seed, file), sizes(1, 'a'));
   await push(w.seed, ['commit', '-qam', 'reverted']);
   await git(bob.clone, 'fetch', '-q', 'origin');
-  await waitFor(async () => /src\/size\.ts with alice's unmerged version: 1 conflict/.test((await bob.coop('merge-check', C)).stdout), { what: 'the conflict that main brought back' });
+  for (const file of [C, SEEN]) await waitFor(async () => (await bob.coop('merge-check', file)).stdout.includes(`${file} with alice's unmerged version: 1 conflict`), { what: `the conflict that main brought back in ${file}` });
+});
+
+test('a conflict that was told stands when they merge a newer main, though most of the lines are the same (#409)', async (t) => {
+  const { alice, bob, ...w } = await setup(t, ['alice', 'bob']);
+  const flow = (sort, save) => FILES[FLOW].replace('  save()\n', `  open()\n  read()\n  parse()\n  ${sort}()\n  ${save}()\n  save()\n`);
+  await w.write(bob, FLOW, flow('bobSort', 'bobSave'));
+  await w.commit(bob);
+  await w.write(alice, FLOW, flow('aliceSort', 'aliceSave'));
+  await w.commit(alice);
+  await waitFor(async () => /would not merge with alice's/.test(await said(bob)), { what: 'the conflict' });
+  writeFileSync(join(w.seed, NOTE), 'export const note = 2\n');
+  await push(w.seed, ['commit', '-qam', 'another file']);
+  await git(alice.clone, 'fetch', '-q', 'origin');
+  await git(alice.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  await alice.who();
+  const head = await git(alice.clone, 'rev-parse', 'HEAD');
+  await waitFor(async () => head.startsWith((await bob.who()).peers[0].commits?.[0] ?? '-'), { what: "bob to see alice's merge" });
+  const check = async () => (await bob.coop('merge-check', FLOW)).stdout;
+  assert.match(await check(), /1 conflict\n[^]*first run `git fetch`/);
+  await git(bob.clone, 'fetch', '-q', 'origin');
+  await waitFor(async () => !(await check()).includes('git fetch'), { what: 'the fetch to be seen' });
+  assert.match(await check(), /1 conflict\n/);
 });
 
 test('what a commit made of a file is in a version only when the lines it added are', () => {

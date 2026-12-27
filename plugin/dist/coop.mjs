@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.0+b224ee7a0b" : "dev";
+var BUILD = true ? "2.0.0+0efdbc1ebd" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4425,12 +4425,12 @@ async function undonePart(fork, taken2, text2, main2, elsewhere) {
   return kept === 0 ? { text: null, lost: false } : { text: merged, lost: lacking(merged) };
 }
 var LANDED = 0.6;
-function carries(before, after, text2) {
+function carries(before, after, text2, share = LANDED) {
   if (text2 === after) return true;
   if (text2 === null || after === null) return false;
   const [was, now] = [lineCounts(before), lineCounts(text2)];
   const added = more(was, lineCounts(after));
-  return shared(added, more(was, now)) >= LANDED * Math.max(1, size(added)) && landedScore(before, after, text2) >= LANDED;
+  return shared(added, more(was, now)) >= share * Math.max(1, size(added)) && landedScore(before, after, text2) >= LANDED;
 }
 function importSpecifiers(text2, python = false) {
   const found = /* @__PURE__ */ new Set();
@@ -6478,20 +6478,20 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (large) void steps.finally(() => fileStepsOf.delete(range));
     }
     const text2 = theirs.status === "deleted" ? null : toLf(theirs.text);
-    const landed = async (before, after) => {
-      for (const at of [theirs.base, pushed.tip]) {
-        const there = at ? toLf(await checkedOutAt(repo.root, at, path)) : null;
-        if (there === null || !carries(before, after, there) || (await mergeFile(there, before, after)).merged !== there) return false;
-      }
+    const onMain2 = async (has) => {
+      for (const at of [theirs.base, pushed.tip]) if (!at || !await has(toLf(await checkedOutAt(repo.root, at, path)))) return false;
       return true;
     };
+    const share = met === null && toldTrial.has(`${peer.clientId}|${path}`) ? 1 : void 0;
     let base = start;
     for (const { commit, before, after } of await steps) {
       const key3 = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
       if (large) await new Promise(setImmediate);
-      if (!seenIn.has(key3) && !carries(toLf(before), toLf(after), text2)) {
-        const upTo = `${range}|${commit}|${theirs.base}|${pushed.tip}`;
-        if (met === ours && !allOnMain.has(upTo)) allOnMain.set(upTo, await landed(toLf(start ?? ""), toLf(after ?? "")));
+      const [was, now] = [toLf(before), toLf(after)];
+      const had = seenIn.has(key3) || carries(was, now, text2, share);
+      if (!had || met === ours && !await onMain2((there) => carries(was, now, there))) {
+        const [upTo, first] = [`${range}|${commit}|${theirs.base}|${pushed.tip}`, toLf(start)];
+        if (met === ours && !allOnMain.has(upTo)) allOnMain.set(upTo, await onMain2(async (there) => there === now || there !== null && now !== null && carries(first, now, there) && (await mergeFile(there, first ?? "", now)).merged === there));
         if (allOnMain.get(upTo)) base = after;
         continue;
       }
