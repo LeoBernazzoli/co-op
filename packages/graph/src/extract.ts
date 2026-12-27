@@ -7,10 +7,11 @@
  * trade for a relevance filter, where a rare false "these two are related" costs
  * one line of context and a missed one costs a merge conflict.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { brotliDecompressSync } from 'node:zlib';
 import { Language, Parser, type Node } from 'web-tree-sitter';
 import { declaredFields, freeNames, importedFields, importedPythonFields, pythonFields, pythonSignature, repeated, signatures } from './fields.ts';
 import { extractGo } from './go.ts';
@@ -56,10 +57,10 @@ export const isSupported = (path: string): boolean => grammarOf(path) !== undefi
 /** Parses a file's text; null when the language is not supported or the text cannot be parsed. */
 export type Extractor = (path: string, source: string, check?: Check) => FileInfo | null;
 
-/** The .wasm files sit next to the bundle when installed, and in node_modules when run from source. */
+/** The .wasm files sit next to the bundle when installed, the grammars packed as .br, and in node_modules when run from source. */
 function wasm(file: string, pkg: string): string {
   const bundled = join(dirname(fileURLToPath(import.meta.url)), file);
-  return existsSync(bundled) ? bundled : createRequire(import.meta.url).resolve(`${pkg}/${file}`);
+  return existsSync(bundled) ? bundled : createRequire(import.meta.url).resolve(`${pkg}/${file.replace(/\.br$/, '')}`);
 }
 
 /** `new(3)`, a value given to `new` as from Go 1.26, which the grammar takes for an error. Not `new(T)`, nor a function or a method called `new`. */
@@ -77,7 +78,8 @@ export async function loadGrammars(paths: Iterable<string>): Promise<boolean> {
   const missing = (Object.keys(PACKAGES) as Grammar[]).filter((grammar) => packages.has(PACKAGES[grammar]) && !parsers.has(grammar));
   for (const grammar of missing) {
     const parser = new Parser();
-    parser.setLanguage(await Language.load(wasm(`tree-sitter-${grammar}.wasm`, PACKAGES[grammar])));
+    const file = wasm(`tree-sitter-${grammar}.wasm.br`, PACKAGES[grammar]);
+    parser.setLanguage(await Language.load(file.endsWith('.br') ? brotliDecompressSync(readFileSync(file)) : file));
     parsers.set(grammar, parser);
   }
   return missing.length > 0;

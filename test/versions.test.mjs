@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { gunzipSync } from 'node:zlib';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { COOP, developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/flow.ts';
@@ -18,7 +18,8 @@ function published(dir) {
   mkdirSync(dist);
   for (const name of ['coop.mjs', 'graph.mjs']) writeFileSync(join(dist, name), gunzipSync(readFileSync(new URL(`fixtures/v1.4.1/${name}.gz`, import.meta.url))));
   // The grammars are the same files as in 1.4.1.
-  for (const name of readdirSync(dirname(COOP))) if (name.endsWith('.wasm')) copyFileSync(join(dirname(COOP), name), join(dist, name));
+  copyFileSync(join(dirname(COOP), 'web-tree-sitter.wasm'), join(dist, 'web-tree-sitter.wasm'));
+  for (const name of readdirSync(dirname(COOP))) if (name.endsWith('.br')) writeFileSync(join(dist, name.slice(0, -3)), brotliDecompressSync(readFileSync(join(dirname(COOP), name))));
   return join(dist, 'coop.mjs');
 }
 

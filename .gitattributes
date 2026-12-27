@@ -3,3 +3,4 @@
 * text=auto eol=lf
 # cmd reads batch files with CRLF.
 *.cmd text eol=crlf
+*.br binary
