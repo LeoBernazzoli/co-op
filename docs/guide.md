@@ -1383,6 +1383,7 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 - **Only while her checkout is online**, because the relay keeps no code. It goes offline when her computer sleeps, and 30 minutes after the last tool call, prompt or `coop` command in it. An edit that would clash with her unfinished work is then not stopped. For 12 more hours your agent gets one line that names her when it edits a file she changed.
 - **Only the branch a checkout is on counts.** Your teammate opens a pull request and starts the next branch: the first one is no longer on the board. A conflict with it is told [from what your clone has fetched](#when-a-pushed-branch-waits-for-its-review), after the edit, and it cannot be taken with `coop adopt`.
 - **Your branches share commits that are not on `main` yet.** Both checkouts and the relay need 1.4.1 or later. With an older one the trial starts from `main`, and may report a conflict that git does not have.
+- **You amend or rebase commits that she has checked out.** What she still has of the ones you made on that branch in this clone does not count as her change. Her agent can still be told of a conflict with yours, though she changed nothing, until she takes the new commits.
 - **With git older than 2.44** a trial cannot line up two versions exactly as `git merge` does. Where both sides moved or rewrote whole functions, it may miss a conflict.
 - **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. For a file she moved, the new path counts, and with git older than 2.41 such a file is tried as text. A merge driver of your own is not run: the file is tried as text.
 
@@ -1837,6 +1838,8 @@ A file from `main` can use a function or a component as it was before your branc
 
 The branch that the others are built on is merged first, then the one built on it, and so on (from the bottom up). After each merge, whoever is above runs `coop restack`.
 
+If you merge in your own clone, push `main` right after. Until then an agent there is not told of a conflict between the branch it merged and the one built on it, as long as the files are as that one took them. An agent on any other branch that merged the lower one with git is told: once that work is squashed into `main`, the conflict is real.
+
 When any branch is built on another, `coop who` ends with the order for the whole team, each after everyone it is built on. Here alice builds on bob's branch, and carol on alice's:
 
 ```
@@ -1928,7 +1931,7 @@ There is one card per file, one row per declaration, and an arrow for "uses". Ea
 "The same code" is what [a stop](#when-an-edit-is-stopped) goes by. It is the same declaration, a class and one of its members, or a whole file and anything in it. At least one of the two has to be changing it, not only planning to.
 
 - **Many changes in one file.** The board names at most 24 declarations of a file. Past that a stop goes by the whole file.
-- **A change that is a commit both branches have**, such as one your branch was started from, is not an overlap.
+- **A change that is a commit both branches have**, such as one your branch was started from, is not an overlap. Nor is a commit you made on your branch in this clone and have since amended or rebased, when a teammate still has the old one.
 - **All overlaps count**, also when the picture has no room for everything. Past 100 the list says how many more there are.
 
 ## Decisions

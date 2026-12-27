@@ -52,6 +52,7 @@ import {
   changedFiles,
   checkedOutAt,
   commitWithFiles,
+  commitsMade,
   commitsSince,
   commitsUpTo,
   commonBase,
@@ -824,6 +825,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let ownMain: string | null = null;
   /** The branch's own commits, as of the last scan, and the range they were read from. */
   let ownCommits: Awaited<ReturnType<typeof branchCommits>> & { range: string } = { range: '', commits: [], last: new Map() };
+  /** What `commitsMade` found, and the branch and the commit it was asked for. */
+  let made: { at: string; commits: Set<string> } = { at: '', commits: new Set() };
   /** The last commits of main this branch has, and the one it left main at, which they were read from. */
   let mainCommits: { fork: string | null; commits: Set<string> } = { fork: null, commits: new Set() };
   /** What commits made of a file, by range and path: see `sharedBase`. */
@@ -1170,6 +1173,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       ownFork = fork;
       ownMain = trunk?.ref ?? null;
       await readCommits(fork, at);
+      const tip = `${rebasing ?? branch}@${at}`;
+      if (made.at !== tip) made = { at: tip, commits: await commitsMade(repo.root, rebasing ?? branch) };
       // Nothing changed since the last scan, by git's own signs: neither did the differences.
       const key = `${base}\n${trunk?.tip}\n${state}`;
       const known = diffed?.key === key ? diffed : null;
@@ -2023,8 +2028,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return known.find((name) => fold(name) === folded && nameOnDisk(repo, join(repo.root, name)) === onDisk) ?? onDisk;
   };
 
-  /** Whether a teammate's change is a commit this branch has too: the copy here is made from it. */
-  const isHere = (light: Light): boolean => light.commit !== undefined && (ownCommits.commits.includes(light.commit) || mainCommits.commits.has(light.commit));
+  /** Whether a teammate's change is a commit this branch has too, or had before an amend or a rebase: the copy here is made from it. */
+  const isHere = (light: Light): boolean => light.commit !== undefined && (ownCommits.commits.includes(light.commit) || made.commits.has(light.commit) || mainCommits.commits.has(light.commit));
   /** The board without what is on main by now, until its author fetches: a commit both branches have is unmerged all the same. */
   const unmerged = (): Presence[] => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
   const hitsOf = (path: string, now: number): Hit[] => {
@@ -2713,6 +2718,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const on: BuiltOn | undefined = buildsOn(at).find((item) => item.files.some((file) => file.path === path));
       const version = on?.files.find((file) => file.path === path)?.hash;
       if ((on?.clientId === clientId && hasGiven.get(givenKey(path, version)) !== false) || mine.some((item) => item.hash === version)) hash = version;
+      // The main branch itself, with what they took merged into it by git and not pushed yet. On any other branch the conflict is real: it comes once that work is squashed into main.
+      if (!hash && version && ownMain?.endsWith(`/${own.branch}`)) {
+        const here = readOwn(path);
+        if ('text' in here && here.text !== null && snapshotHash(here.text) === version) return here.text;
+      }
       near ??= mine.find((item) => item.clientId === on?.clientId)?.hash;
       at = on && peers.get(on.clientId);
     }
@@ -2755,6 +2765,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** The newest commit both branches have besides main's: one developer pushed it, the other pulled, merged or checked it out. */
   const sharedCommit = (peer: Presence): string | undefined => ownCommits.commits.find((commit) => peer.commits?.includes(commit));
 
+  /** `path` in the newest commit made here that they still have, when an amend or a rebase replaced it: what they have of it is no change of theirs (#461). */
+  const replaced = async (path: string, peer: Presence): Promise<string | null | undefined> => {
+    const commit = peer.commits?.find((one) => made.commits.has(one));
+    return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, commit, path) : undefined;
+  };
+
   /** Said before the advice on a conflict with one of `those`: their branch starts from a commit of main that is not here, and what this branch did to `path` may be on it (#409). */
   const fetchFirst = async (path: string, those: Presence[]): Promise<string | undefined> => {
     if (!ownFork || !(ownCommits.last.has(path) || stack.served(own.branch).some((one) => one.path === path))) return;
@@ -2770,6 +2786,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     await lookForGiven(path);
     const snapshot = sharedSnapshot(path, peer);
     if (snapshot !== undefined) return snapshot;
+    const old = await replaced(path, peer);
+    if (old !== undefined && sameText(old, theirs)) return old;
     // The commit both sides' work started from. Their branch may have left main at a commit
     // this checkout has not fetched: then this checkout's own base is the best guess.
     const { ours, text: atOurs } = await startHere();
@@ -2922,7 +2940,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** `deadline`: how long to wait for what git makes of a file that one side deleted, when a hook waits for it: else as long as an answer may take. */
   const tryMerge = async (path: string, mine: string | null, theirs: CodeReply, peer: Presence, start = startOf(path), deadline?: Promise<void>): Promise<Trial> => {
     const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
-    const trial = await trialMerge(mine, sides.base, sides.theirs, driver);
+    let trial = await trialMerge(mine, sides.base, sides.theirs, driver);
+    // From the commit replaced here too, and only to count fewer: what was taken back here is no conflict to git, whatever they made of it since.
+    const old = conflictCount(trial) ? await replaced(path, peer) : undefined;
+    const again = old === undefined ? trial : await trialMerge(mine, old, theirs.status === 'deleted' ? null : theirs.text, driver);
+    if (conflictCount(again) < conflictCount(trial)) trial = again;
     // With something of main that theirs has not, some may be there without the change made here (#385). Not told apart in a file that either took, or on top of a commit that both have: what was taken out here again looks like main's there.
     if (trial.notMine && !takenAt(path).length && sharedSnapshot(path, peer) === undefined && !sharedCommit(peer)) {
       const { ours, text } = await start();

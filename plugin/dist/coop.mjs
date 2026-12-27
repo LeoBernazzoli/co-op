@@ -896,6 +896,10 @@ async function branchCommits(root, base, head) {
 async function commitsUpTo(root, fork) {
   return new Set((await tryGit(root, ["rev-list", "-n", "500", fork]))?.split("\n").map((commit) => commit.slice(0, 12)));
 }
+async function commitsMade(root, branch) {
+  const log = await tryGit(root, ["log", "-g", "-n", "100", "--format=%H %gs", `refs/heads/${branch}`, "--"]) ?? "";
+  return new Set([...log.matchAll(/^(\w{12})\w* (?:commit|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm)].map((entry) => entry[1]));
+}
 async function headCommit(root) {
   return (await tryGit(root, ["rev-parse", "--verify", "--quiet", "HEAD"]))?.trim() || null;
 }
@@ -1270,7 +1274,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+699546c4d1" : "dev";
+var BUILD = true ? "2.0.2+b039335750" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5032,6 +5036,7 @@ async function runDaemon(repo, origin) {
   let ownFork = null;
   let ownMain = null;
   let ownCommits = { range: "", commits: [], last: /* @__PURE__ */ new Map() };
+  let made = { at: "", commits: /* @__PURE__ */ new Set() };
   let mainCommits = { fork: null, commits: /* @__PURE__ */ new Set() };
   const fileStepsOf = /* @__PURE__ */ new Map();
   const seenIn = /* @__PURE__ */ new Set();
@@ -5281,6 +5286,8 @@ async function runDaemon(repo, origin) {
       ownFork = fork;
       ownMain = trunk?.ref ?? null;
       await readCommits(fork, at);
+      const tip = `${rebasing ?? branch}@${at}`;
+      if (made.at !== tip) made = { at: tip, commits: await commitsMade(repo.root, rebasing ?? branch) };
       const key3 = `${base}
 ${trunk?.tip}
 ${state2}`;
@@ -5952,7 +5959,7 @@ ${state2}`;
     const [folded, onDisk] = [fold(path), nameOnDisk(repo, file)];
     return known.find((name) => fold(name) === folded && nameOnDisk(repo, join9(repo.root, name)) === onDisk) ?? onDisk;
   };
-  const isHere = (light) => light.commit !== void 0 && (ownCommits.commits.includes(light.commit) || mainCommits.commits.has(light.commit));
+  const isHere = (light) => light.commit !== void 0 && (ownCommits.commits.includes(light.commit) || made.commits.has(light.commit) || mainCommits.commits.has(light.commit));
   const unmerged2 = () => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
   const hitsOf = (path, now) => {
     const large = (statSync4(join9(repo.root, path), { throwIfNoEntry: false })?.size ?? 0) > LIMITS.maxCodeBytes;
@@ -6493,6 +6500,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const on = buildsOn(at).find((item) => item.files.some((file) => file.path === path));
       const version3 = on?.files.find((file) => file.path === path)?.hash;
       if (on?.clientId === clientId && hasGiven.get(givenKey(path, version3)) !== false || mine.some((item) => item.hash === version3)) hash = version3;
+      if (!hash && version3 && ownMain?.endsWith(`/${own.branch}`)) {
+        const here = readOwn(path);
+        if ("text" in here && here.text !== null && snapshotHash(here.text) === version3) return here.text;
+      }
       near ??= mine.find((item) => item.clientId === on?.clientId)?.hash;
       at = on && peers.get(on.clientId);
     }
@@ -6524,6 +6535,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return () => asked2 ??= freshCommits().then(async (ours) => ({ ours, text: ours ? await (isLockFile(path) ? lockAt(ours, path) : checkedOutAt(repo.root, ours, path)) : null }));
   };
   const sharedCommit = (peer) => ownCommits.commits.find((commit) => peer.commits?.includes(commit));
+  const replaced = async (path, peer) => {
+    const commit = peer.commits?.find((one) => made.commits.has(one));
+    return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, commit, path) : void 0;
+  };
   const fetchFirst = async (path, those) => {
     if (!ownFork || !(ownCommits.last.has(path) || stack.served(own.branch).some((one) => one.path === path))) return;
     for (const peer of those) {
@@ -6535,6 +6550,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     await lookForGiven(path);
     const snapshot = sharedSnapshot(path, peer);
     if (snapshot !== void 0) return snapshot;
+    const old = await replaced(path, peer);
+    if (old !== void 0 && sameText(old, theirs)) return old;
     const { ours, text: atOurs } = await startHere();
     if (!ours) return null;
     const sameMain = !theirs.base || ours === theirs.base;
@@ -6646,7 +6663,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const tryMerge = async (path, mine, theirs, peer, start = startOf(path), deadline2) => {
     const [sides, driver] = await Promise.all([sidesOf(path, theirs, peer, start), mergeAttribute(repo.root, path)]);
-    const trial = await trialMerge(mine, sides.base, sides.theirs, driver);
+    let trial = await trialMerge(mine, sides.base, sides.theirs, driver);
+    const old = conflictCount(trial) ? await replaced(path, peer) : void 0;
+    const again = old === void 0 ? trial : await trialMerge(mine, old, theirs.status === "deleted" ? null : theirs.text, driver);
+    if (conflictCount(again) < conflictCount(trial)) trial = again;
     if (trial.notMine && !takenAt(path).length && sharedSnapshot(path, peer) === void 0 && !sharedCommit(peer)) {
       const { ours, text: text2 } = await start();
       const common = text2 === null ? null : await commonBase(repo.root, ours ?? "", theirs.base);

@@ -957,6 +957,16 @@ export async function commitsUpTo(root: string, fork: string): Promise<Set<strin
   return new Set((await tryGit(root, ['rev-list', '-n', '500', fork]))?.split('\n').map((commit) => commit.slice(0, 12)));
 }
 
+/**
+ * The newest commits made on `branch` here, by its reflog: an amend, a rebase or a reset leaves them out of its history.
+ * Not those that were only fetched: after a merge given up they are a teammate's work. Named as in `branchCommits`.
+ */
+export async function commitsMade(root: string, branch: string): Promise<Set<string>> {
+  const log = (await tryGit(root, ['log', '-g', '-n', '100', '--format=%H %gs', `refs/heads/${branch}`, '--'])) ?? '';
+  // A rebase that ends on the very commit it went onto had none to move.
+  return new Set([...log.matchAll(/^(\w{12})\w* (?:commit|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm)].map((entry) => entry[1] as string));
+}
+
 export async function headCommit(root: string): Promise<string | null> {
   return (await tryGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD']))?.trim() || null;
 }
