@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+fabeca5403" : "dev";
+var BUILD = true ? "2.0.2+5ce28981f9" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6130,7 +6130,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
         const waiting2 = (await beside ?? []).flat();
         for (const [key3] of waiting2) s.seen.add(key3);
-        return context("PostToolUse", [takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting2.map(([, note]) => note), planNote]);
+        return context("PostToolUse", [input.visiting ? void 0 : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting2.map(([, note]) => note), planNote]);
       }
       default:
         return null;

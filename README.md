@@ -6,7 +6,7 @@ Your coding agent cannot see what your teammate's agent is doing. Both change th
 
 co-op tries that merge first, before your agent edits a file that a teammate is changing. If the two would clash, your agent is stopped once and sees the teammate's unfinished lines. It puts its change elsewhere, builds on theirs, or sends the same edit again: nothing is locked.
 
-It is a free, open source plugin for Claude Code, for teams of two to five. Teammates on Codex (tried once) and [ten other agents](docs/guide.md#which-agent-does-what) (automated tests only) can join. One of you runs the small server that connects you. If it is down, your agent works as if co-op were not installed.
+It is a free, open source plugin for Claude Code, for teams of two to five. Teammates on Codex (tried once) and [ten other agents](docs/guide.md#which-agent-does-what) (automated tests only) can join. One of you runs the small server that connects you. If it is down, your agent works as if co-op were not installed. Once a teammate has been away for 30 minutes, or their computer sleeps, your agent is told of their unfinished work but no longer stopped for it.
 
 [Try it alone](#try-it-alone) · [Set it up](#set-it-up) · [A teammate sent me an invite](#2-join-everyone-in-your-repository) · [The guide](docs/guide.md)
 

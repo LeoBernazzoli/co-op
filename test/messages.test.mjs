@@ -638,7 +638,7 @@ test('a session of another checkout that only reads a file here hears who is on 
   const read = { tool: 'Read', absoluteFile: join(carol.clone, 'src/cart.ts') };
   const told = `${await alice.said('PreToolUse', read)}\n${await alice.said('PostToolUse', read)}`;
   assert.match(told, /heads-up about src\/cart\.ts: bob/);
-  assert.doesNotMatch(told, /note from bob/);
+  assert.doesNotMatch(told, /note from bob|other developers' agents/);
   assert.match(await carol.said(), /note from bob/);
 });
 

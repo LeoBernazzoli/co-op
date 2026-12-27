@@ -2289,7 +2289,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
         const waiting = ((await beside) ?? []).flat();
         for (const [key] of waiting) s.seen.add(key);
-        return context('PostToolUse', [takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting.map(([, note]) => note), planNote]);
+        return context('PostToolUse', [input.visiting ? undefined : takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting.map(([, note]) => note), planNote]);
       }
       default:
         return null;
