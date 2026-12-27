@@ -127,7 +127,7 @@ test('at the end of a turn, of many versions of one file only the latest is to b
   // git may merge the versions left out without a word too: in one sentence, the latest by name, and the rest of those that were read.
   const left = reason.split('\n').filter((line) => /dev\d/.test(line));
   assert.equal(left.length, 1, reason);
-  assert.match(left[0], /^coop: you are about to finish, and dev11's, dev10's, dev9's, dev8's and 5 more teammates' unmerged src\/page\.ts uses `getUser`, which your src\/api\.ts no longer has\. One file is built on one teammate, so theirs cannot be taken as well: keep what it uses too, .*settle it with them/);
+  assert.match(left[0], /^coop: you are about to finish, and dev11's, dev10's, dev9's, dev8's and 5 more teammates' unmerged src\/page\.ts uses `getUser`, which your src\/api\.ts no longer has\. One file is built on one teammate, so theirs cannot be taken as well: keep what theirs uses as well, .*settle it with them/);
   for (const order of orders) {
     const { code, stderr } = await alice.coop(...order.split(' '));
     assert.equal(code, 0, `${order}: ${stderr}`);
