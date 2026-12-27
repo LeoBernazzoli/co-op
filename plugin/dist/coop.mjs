@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.1+a2e347994b" : "dev";
+var BUILD = true ? "2.0.1+39ff1148ef" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -9084,7 +9084,7 @@ async function connection(r, fork) {
   const set = agent === "Claude Code" ? "it with /plugin configure coop@coop" : "team_token in ~/.coop/config.json";
   const then = `then start a new ${agent} session`;
   if (!r.server) return `no relay configured (with your invite at hand, set ${set}, ${then})`;
-  if (!r.relayProblem) return `NOT connected to ${r.server} (retrying)`;
+  if (!r.relayProblem) return `NOT connected to ${r.server} yet (the first try can take 15 seconds: ask again then)`;
   if (r.relayProblem === INVITE_NOT_WHOLE) return `NOT connected to ${r.server}: ${r.relayProblem} (set ${set}, ${then})`;
   if (isFinal(r.relayProblem)) return `NOT connected to ${r.server}: ${r.relayProblem} (fix it, ${then})`;
   if (/does not open/.test(r.relayProblem) && /start a new session/.test((fork === void 0 ? await forkOf(r) : fork) ?? "")) {

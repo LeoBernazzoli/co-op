@@ -3,6 +3,7 @@
 // `coop status` says why the relay link is down.
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { WebSocketServer } from 'ws';
@@ -158,6 +159,17 @@ test('status says when the relay cannot be reached', async () => {
   const away = developer('dana', world.clones.dana, { url: 'ws://127.0.0.1:9' }, TOKEN);
   await away.hook('SessionStart');
   await waitFor(async () => (await relayLine(away)) === 'NOT connected to ws://127.0.0.1:9: cannot reach it: check that the relay is running, that you are on its network or VPN, and that its port is open (retrying)', { what: 'the unreachable relay to be reported' });
+});
+
+test('#437: while the first try goes on, status says that it can take a while', async () => {
+  const silent = createServer(() => {}).listen(0, '127.0.0.1');
+  await new Promise((resolve) => silent.once('listening', resolve));
+  const url = `ws://127.0.0.1:${silent.address().port}`;
+  const waiting = developer('dana', world.clones.dana, { url }, TOKEN);
+  await waiting.hook('SessionStart');
+  assert.equal(await relayLine(waiting), `NOT connected to ${url} yet (the first try can take 15 seconds: ask again then)`);
+  await waiting.stop();
+  silent.close();
 });
 
 test("a relay's own words about a refusal never reach coop status, which agents read", async () => {
