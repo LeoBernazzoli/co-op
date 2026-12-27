@@ -825,6 +825,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const fileStepsOf = new Map<string, ReturnType<typeof fileSteps>>();
   /** Commits seen in a teammate's version of a file: still theirs when they rewrite those lines later. */
   const seenIn = new Set<string>();
+  /** Whether main has all that this branch did to a file up to a commit: see `sharedBase`. */
+  const allOnMain = new Map<string, boolean>();
   /** Whether a version of theirs is all on main, by the commits here it was compared with: a hook asks git once. */
   const landedOn = new WeakMap<CodeReply, { on: string; here: boolean }>();
   /** Files taken that were not on main when last looked at, by `fork|version`: every scan asks, and for a large lock file that is 50 ms. */
@@ -1413,7 +1415,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       for (const light of own.lights) {
         if (light.kind !== 'edit' || !theirs.has(light.path)) continue;
         const before = previous?.lights.find((l) => l.kind === 'edit' && l.path === light.path)?.touchedAt;
-        if (before !== theirs.get(light.path) || !previous?.code) queueTrial(light.path, true);
+        // At their next commit a file told as conflicting is asked for again: now, so that no edit waits for it (#409).
+        const committed = previous?.commits?.[0] !== peer.commits?.[0] && toldTrial.has(`${peer.clientId}|${light.path}`);
+        if (before !== theirs.get(light.path) || !previous?.code || committed) queueTrial(light.path, true);
       }
       queueMoved();
     }
@@ -1994,7 +1998,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   const context = (event: 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit', lines: (string | undefined)[]): object | null => {
-    const text = [...new Set(lines)].filter(Boolean).join('\n');
+    const text = lines.filter(Boolean).join('\n');
     return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null;
   };
 
@@ -2085,8 +2089,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const unchanged = !own.lights.some((light) => light.kind === 'edit' && light.path === path);
     const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
     const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
-    const first = decision.deny || decision.note ? await Promise.race([fetchFirst(path, [...peers.values()].filter((peer) => forecasts.get(peer.clientId)?.after)), deadline.then(() => undefined)]) : undefined;
     if (decision.deny) {
+      const added = [...forecasts].flatMap(([id, { before, after }]) => (after > before ? (peers.get(id) ?? []) : []));
+      const first = await Promise.race([fetchFirst(path, added), deadline.then(() => undefined)]);
       // What the stop just said is not said again when the edit goes through as it is. 0 for what it called not known yet, also when an earlier stop knew it (#353).
       for (const [peerClientId, forecast] of forecasts) {
         const said = !forecast.unsure || decision.deny.includes('This edit conflicts at merge time');
@@ -2100,7 +2105,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return {
       path,
       notes: [
-        first,
         decision.note,
         noteClashes(s, [...sharingOn(path).flatMap(({ peer }) => clashIn(path, path, peer, forecasts.get(peer.clientId)?.twice ?? [])), ...clashes]),
         noteImports(s, broken),
@@ -2734,7 +2738,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     for (const peer of those) {
       const base = theirVersions.get(`${peer.clientId}|${path}`)?.reply.base;
       // One that is here was found by the trial, and kept.
-      if (base && sharedSnapshot(path, peer) === undefined && !(await commonBase(repo.root, ownFork, base))) return `coop: first run \`${await fetchMain(repo.root)}\`: ${peer.user}'s branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
+      if (base && sharedSnapshot(path, peer) === undefined && !(await commonBase(repo.root, ownFork, base))) return `coop: first run \`${await fetchMain(repo.root)}\`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
     }
   };
 
@@ -2770,7 +2774,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (large) void steps.finally(() => fileStepsOf.delete(range));
     }
     const text = theirs.status === 'deleted' ? null : toLf(theirs.text);
-    /** Whether main has a commit's change, line for line, where their branch starts and still today: they may have changed those lines since (#409), and main may have undone it. */
+    /** Whether main has a change, line for line, where their branch starts and still today: they may have changed those lines since (#409), and main may have undone it. */
     const landed = async (before: string, after: string): Promise<boolean> => {
       for (const at of [theirs.base, pushed.tip]) {
         const there = at ? toLf(await checkedOutAt(repo.root, at, path)) : null;
@@ -2783,7 +2787,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const key = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
       // About 45 ms each for 3 MB: hooks are answered in between.
       if (large) await new Promise(setImmediate);
-      if (!seenIn.has(key) && !carries(toLf(before), toLf(after), text) && !(met === ours && (await landed(toLf(before ?? ''), toLf(after ?? ''))))) continue;
+      if (!seenIn.has(key) && !carries(toLf(before), toLf(after), text)) {
+        // All of this branch up to here: of an earlier commit main may have only a part.
+        const upTo = `${range}|${commit}|${theirs.base}|${pushed.tip}`;
+        if (met === ours && !allOnMain.has(upTo)) allOnMain.set(upTo, await landed(toLf(start ?? ''), toLf(after ?? '')));
+        if (allOnMain.get(upTo)) base = after;
+        continue;
+      }
       seenIn.add(key);
       if (base === before || base === null || before === null || after === null) base = after;
       else {

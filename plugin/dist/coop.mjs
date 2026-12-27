@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.0+0c72979a8a" : "dev";
+var BUILD = true ? "2.0.0+b224ee7a0b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4972,6 +4972,7 @@ async function runDaemon(repo, origin) {
   let mainCommits = { fork: null, commits: /* @__PURE__ */ new Set() };
   const fileStepsOf = /* @__PURE__ */ new Map();
   const seenIn = /* @__PURE__ */ new Set();
+  const allOnMain = /* @__PURE__ */ new Map();
   const landedOn = /* @__PURE__ */ new WeakMap();
   const notLanded = /* @__PURE__ */ new Map();
   let settledAt = "";
@@ -5413,7 +5414,8 @@ ${state2}`;
       for (const light of own.lights) {
         if (light.kind !== "edit" || !theirs.has(light.path)) continue;
         const before = previous?.lights.find((l) => l.kind === "edit" && l.path === light.path)?.touchedAt;
-        if (before !== theirs.get(light.path) || !previous?.code) queueTrial(light.path, true);
+        const committed = previous?.commits?.[0] !== peer.commits?.[0] && toldTrial.has(`${peer.clientId}|${light.path}`);
+        if (before !== theirs.get(light.path) || !previous?.code || committed) queueTrial(light.path, true);
       }
       queueMoved();
     }
@@ -5874,7 +5876,7 @@ ${state2}`;
     return said.length ? { ...output, systemMessage: said.join("\n") } : output;
   };
   const context = (event, lines) => {
-    const text2 = [...new Set(lines)].filter(Boolean).join("\n");
+    const text2 = lines.filter(Boolean).join("\n");
     return text2 ? { hookSpecificOutput: { hookEventName: event, additionalContext: text2 } } : null;
   };
   const pathOf = (file) => {
@@ -5935,8 +5937,9 @@ ${state2}`;
     const unchanged = !own.lights.some((light) => light.kind === "edit" && light.path === path);
     const adoptable = new Set(hits.filter((hit) => canAdoptFrom(hit.peer, path) && !forecasts.get(hit.peer.clientId)?.mains && !(unchanged && forecasts.get(hit.peer.clientId)?.before)).map((hit) => hit.peer.clientId));
     const decision = gateEdit(s, path, hits, now, targets, { forecasts, editKey, adoptable, builtOn });
-    const first = decision.deny || decision.note ? await Promise.race([fetchFirst(path, [...peers.values()].filter((peer) => forecasts.get(peer.clientId)?.after)), deadline2.then(() => void 0)]) : void 0;
     if (decision.deny) {
+      const added = [...forecasts].flatMap(([id, { before, after }]) => after > before ? peers.get(id) ?? [] : []);
+      const first = await Promise.race([fetchFirst(path, added), deadline2.then(() => void 0)]);
       for (const [peerClientId, forecast] of forecasts) {
         const said = !forecast.unsure || decision.deny.includes("This edit conflicts at merge time");
         if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { s, count: said ? forecast.count ?? forecast.after : 0, at: Date.now(), from: forecast.from, to: forecast.to });
@@ -5949,7 +5952,6 @@ ${state2}`;
     return {
       path,
       notes: [
-        first,
         decision.note,
         noteClashes(s, [...sharingOn(path).flatMap(({ peer }) => clashIn(path, path, peer, forecasts.get(peer.clientId)?.twice ?? [])), ...clashes]),
         noteImports(s, broken),
@@ -6450,7 +6452,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!ownFork || !(ownCommits.last.has(path) || stack.served(own.branch).some((one) => one.path === path))) return;
     for (const peer of those) {
       const base = theirVersions.get(`${peer.clientId}|${path}`)?.reply.base;
-      if (base && sharedSnapshot(path, peer) === void 0 && !await commonBase(repo.root, ownFork, base)) return `coop: first run \`${await fetchMain(repo.root)}\`: ${peer.user}'s branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
+      if (base && sharedSnapshot(path, peer) === void 0 && !await commonBase(repo.root, ownFork, base)) return `coop: first run \`${await fetchMain(repo.root)}\`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.`;
     }
   };
   const sharedBase = async (path, theirs, peer, startHere = startOf(path)) => {
@@ -6487,7 +6489,12 @@ If it changes what you are about to hand over, deal with it now or say so in you
     for (const { commit, before, after } of await steps) {
       const key3 = `${peer.clientId}|${peer.branch}|${path}|${commit}`;
       if (large) await new Promise(setImmediate);
-      if (!seenIn.has(key3) && !carries(toLf(before), toLf(after), text2) && !(met === ours && await landed(toLf(before ?? ""), toLf(after ?? "")))) continue;
+      if (!seenIn.has(key3) && !carries(toLf(before), toLf(after), text2)) {
+        const upTo = `${range}|${commit}|${theirs.base}|${pushed.tip}`;
+        if (met === ours && !allOnMain.has(upTo)) allOnMain.set(upTo, await landed(toLf(start ?? ""), toLf(after ?? "")));
+        if (allOnMain.get(upTo)) base = after;
+        continue;
+      }
       seenIn.add(key3);
       if (base === before || base === null || before === null || after === null) base = after;
       else {

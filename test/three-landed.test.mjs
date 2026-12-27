@@ -88,7 +88,7 @@ test('a branch that landed without ever being shared is not tried against one th
   await assertQuiet(bob, 'carol');
 });
 
-const FIRST = "coop: first run `git fetch`: alice's branch starts from a commit of main that this clone does not have, and your change may be on it already.\n";
+const FIRST = "coop: first run `git fetch`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.\n";
 /** Whether an edit of FLOW is stopped, and what its agent is told of it. */
 const stopOf = async (dev, from, to) => (await dev.hook('PreToolUse', { tool: 'Edit', file: FLOW, toolInput: { old_string: from, new_string: to } })).json?.hookSpecificOutput?.permissionDecisionReason ?? '';
 const push = async (dir, ...args) => {
@@ -135,17 +135,18 @@ for (const [how, land] of [
 }
 
 test('a conflict is told in full before the fetch and after it, and a commit of theirs asks for their version again only once one was told (#409)', async (t) => {
-  const { alice, bob, ...w } = await setup(t, ['alice', 'bob']);
-  await w.write(bob, FLOW, FILES[FLOW].replace('load()', 'load(tax)'));
+  const flow = `${FILES[FLOW]}\nexport const limits = {\n  wait: 10,\n  retries: 1,\n  size: 100,\n}\n`;
+  const { alice, bob, carol, ...w } = await setup(t, ['alice', 'bob', 'carol'], { [FLOW]: flow });
+  await w.write(bob, FLOW, flow.replace('load()', 'load(tax)'));
   await w.commit(bob);
-  await w.write(alice, FLOW, FILES[FLOW].replace('save()', 'save(all)'));
+  await w.write(alice, FLOW, flow.replace('save()', 'save(all)'));
   assert.match((await bob.coop('merge-check')).stdout, /merges cleanly/);
   const sent = () => readFileSync(join(alice.clone, '.git/coop/daemon.log'), 'utf8').split(`sent ${FLOW} `).length;
   const commit = async (...args) => {
     await git(alice.clone, ...args);
     await alice.who();
     const head = await git(alice.clone, 'rev-parse', 'HEAD');
-    await waitFor(async () => head.startsWith((await bob.who()).peers[0].commits?.[0] ?? '-'), { what: "bob to see alice's commit" });
+    await waitFor(async () => head.startsWith((await bob.who()).peers.find((p) => p.user === 'alice').commits?.[0] ?? '-'), { what: "bob to see alice's commit" });
   };
   const before = sent();
   await commit('commit', '-qam', 'one');
@@ -153,14 +154,19 @@ test('a conflict is told in full before the fetch and after it, and a commit of 
   assert.equal(sent(), before, 'the version that is here is used');
 
   // Alice copies his line by hand, and her text stays as it is when she merges the main that has it.
-  await w.write(alice, FLOW, FILES[FLOW].replace('load()', 'load(tax, rate)').replace('save()', 'save(all)'));
+  await w.write(alice, FLOW, flow.replace('load()', 'load(tax, rate)').replace('save()', 'save(all)'));
   await waitFor(async () => /would not merge with alice's/.test(await said(bob)), { what: 'the conflict' });
+  const told = sent();
   await commit('commit', '-qam', 'two');
+  await waitFor(() => sent() > told, { what: 'her version to be asked for again, before any edit needs it' });
   await w.land(bob, [alice]);
   await commit('merge', '-q', '-X', 'ours', '-m', 'main', 'origin/main');
   const asked = await stopOf(bob, 'save()', 'save(1)');
   assert.ok(asked.startsWith(`${FIRST}coop: stop before editing`), asked);
   assert.match(asked, /1 conflict added[^]*save\(all\)[^]*coop adopt --all --from alice/);
+  // A stop for carol's lines alone says nothing of alice's main.
+  await w.write(carol, FLOW, flow.replace('size: 100', 'size: 200'));
+  assert.match(await stopOf(bob, 'size: 100', 'size: 300'), /^coop: stop before editing[^]*size: 200/);
   await git(bob.clone, 'fetch', '-q', 'origin');
   assert.match(await stopOf(bob, 'save()', 'save(2)'), /^coop: stop before editing[^]*1 conflict added[^]*save\(all\)[^]*coop adopt --all --from alice/);
 });
@@ -185,30 +191,36 @@ test('work of which most lines are on their main, but not in that place, not all
   const guard = (find, remove) => `export function find(id) {\n  const user = users.get(id)\n${find}  log(id)\n  return user.name\n}\n\nexport function remove(id) {\n  const user = users.get(id)\n${remove}  audit(id)\n  users.delete(user.id)\n}\n`;
   const [GUARD, NONE, THROW] = ['  if (!user) return null\n', '', '  if (!user) throw new Error(id)\n'];
   const steps = (lines, retries) => `export function steps() {\n  open()\n${lines}  close()\n}\n\nexport const limits = {\n  wait: 10,\n  retries: ${retries},\n  size: 100,\n}\n`;
+  const sizes = (size, name) => `export const size = ${size}\n\nexport function area() {\n  return size * size\n}\n\nexport const name = '${name}'\n`;
   const [A, B, C] = ['src/guard.ts', 'src/steps.ts', 'src/size.ts'];
-  const { alice, bob, ...w } = await setup(t, ['alice', 'bob'], { [A]: guard(NONE, NONE), [B]: steps('', 1), [C]: 'export const size = 1\n' });
+  const { alice, bob, ...w } = await setup(t, ['alice', 'bob'], { [A]: guard(NONE, NONE), [B]: steps('', 1), [C]: sizes(1, 'a') });
   await w.write(bob, A, guard(GUARD, NONE));
   await w.write(bob, B, steps('  log(id, user)\n  count(id)\n  trace(id)\n', 3));
-  await w.write(bob, C, 'export const size = 2\n');
+  await w.write(bob, C, sizes(2, 'a'));
   await w.commit(bob);
+  // Beside those lines, and all of it on main.
+  await w.write(bob, B, steps('  log(id, user)\n  count(id)\n  trace(id)\n  flush(id)\n', 3));
+  await w.commit(bob);
+  await w.write(bob, C, sizes(2, 'b'));
   // The same line at another place, and his pull request as it was before he amended it.
   writeFileSync(join(w.seed, A), guard(NONE, GUARD));
-  writeFileSync(join(w.seed, B), steps('  log(id, user)\n  count(id)\n  trace(id)\n', 1));
-  writeFileSync(join(w.seed, C), 'export const size = 2\n');
+  writeFileSync(join(w.seed, B), steps('  log(id, user)\n  count(id)\n  trace(id)\n  flush(id)\n', 1));
+  writeFileSync(join(w.seed, C), sizes(2, 'a'));
   await push(w.seed, ['commit', '-qam', 'landed']);
   for (const dev of [alice, bob]) await git(dev.clone, 'fetch', '-q', 'origin');
   await git(alice.clone, 'merge', '-q', '--ff-only', 'origin/main');
-  // Main took this one back after she started from it.
-  writeFileSync(join(w.seed, C), 'export const size = 1\n');
-  await push(w.seed, ['commit', '-qam', 'reverted']);
-  await git(bob.clone, 'fetch', '-q', 'origin');
-  await w.write(alice, C, 'export const size = 3\n');
+  await w.write(alice, C, sizes(3, 'a'));
   await w.write(alice, A, guard(THROW, THROW));
   await w.write(alice, B, steps('  log(id, user)\n  measure(id)\n', 5));
   const { stdout } = await bob.coop('merge-check');
   assert.match(stdout, /src\/guard\.ts with alice's unmerged version: 1 conflict/);
   assert.match(stdout, /src\/steps\.ts with alice's unmerged version: 2 conflicts/);
-  assert.match(stdout, /src\/size\.ts with alice's unmerged version: 1 conflict/);
+  assert.match(stdout, /src\/size\.ts with alice's unmerged version: merges cleanly/);
+  // Main takes this one back.
+  writeFileSync(join(w.seed, C), sizes(1, 'a'));
+  await push(w.seed, ['commit', '-qam', 'reverted']);
+  await git(bob.clone, 'fetch', '-q', 'origin');
+  await waitFor(async () => /src\/size\.ts with alice's unmerged version: 1 conflict/.test((await bob.coop('merge-check', C)).stdout), { what: 'the conflict that main brought back' });
 });
 
 test('what a commit made of a file is in a version only when the lines it added are', () => {
