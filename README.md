@@ -2,7 +2,7 @@
 
 **Catch the merge conflict before your coding agent writes it.**
 
-Two people's agents on one repository work blind: git shows the clash only when you merge. co-op is a Claude Code plugin that tries that merge first. Before your agent edits a file a teammate is changing, co-op tries the edit against their unfinished version, if they share it. If the two would clash, your agent sees their lines and puts its change where it fits, or builds on theirs.
+Two people's agents on one repository work blind: git shows the clash only when you merge. co-op is a plugin for Claude Code and eleven other coding agents that tries that merge first. Before your agent edits a file a teammate is changing, co-op tries the edit against their unfinished version, if they share it. If the two would clash, your agent sees their lines and puts its change where it fits, or builds on theirs.
 
 In our last measurement, 15 of 15 merges were clean after `coop restack` (5 of 15 before it), against 0 of 27 without co-op: two Claude Code agents at a time, one building on the other in every run, three pairs of features made to clash, one small app, code sharing on ([details](#does-it-help)).
 
@@ -14,7 +14,7 @@ In our last measurement, 15 of 15 merges were clean after `coop restack` (5 of 1
 
 *Jonas's agent wants to put a search box exactly where Maya's agent just put a dark-mode switch. co-op shows it Maya's line. The agent tries the other end of the toolbar, that merges, and co-op says nothing. The tool calls are scripted; the answers are the hook's own.*
 
-Teammates on Codex, Cursor (now Grok Build), GitHub Copilot, OpenCode, Factory Droid, Google Antigravity, Amp, Devin, Cline, Junie or Kiro (the last three in the terminal) share the same board. These eleven are new and covered by the test suite. Codex is also tried in a live session, the others not yet ([what works in each](docs/guide.md#which-agent-does-what)).
+Teammates on Codex, Cursor (now Grok Build), GitHub Copilot, OpenCode, Factory Droid, Google Antigravity, Amp, Devin, Cline, Junie or Kiro (the last three in the terminal) share the same board. These eleven are covered by the test suite. Codex is also tried in a live session, the others not yet ([what works in each](docs/guide.md#which-agent-does-what)).
 
 ## What co-op does
 
@@ -45,13 +45,13 @@ co-op never locks a file and never approves anything for you. It stops an edit a
 | **A git worktree or clone for each agent** | Keeps the agents out of each other's files. A clash shows at the merge. | Works on top of them: tries that merge before the edit. |
 | **A merge queue**, such as [GitHub's](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) | Tests each pull request with the latest main and those ahead of it. One that conflicts leaves the queue. | Works earlier, while the code is written. It does not test main: use both. |
 | **Announced plans, file reservations** | Agents say what they will change, and the others plan around it. | Shares plans too, but goes by the changes themselves. Reserves nothing. |
-| **A board inside one product**, such as [Projects in Grok Build](https://cursor.com/blog/projects-multiplayer), formerly Cursor | One team's people and agents share tasks and context. Their agents can spot an overlap and agree who goes first. | A board for different agents (only Claude Code tried live), on your own relay, with the trial merge. |
+| **A board inside one product**, such as [Projects in Grok Build](https://cursor.com/blog/projects-multiplayer), formerly Cursor | One team's people and agents share tasks and context. Their agents can spot an overlap and agree who goes first. | A board for different agents (Claude Code and Codex tried live), on your own relay, with the trial merge. |
 
 ## How it works
 
 ![How it works: each laptop runs co-op next to Claude Code; a relay your team runs connects them](docs/images/how-it-works.png)
 
-Next to each Claude Code runs a small co-op program. It reads your git changes and keeps in touch with a **relay**, a small server your team runs that passes messages between checkouts. Before every edit and every read, Claude Code asks it whether there is anything to know.
+Next to each agent runs a small co-op program. It reads your git changes and keeps in touch with a **relay**, a small server your team runs that passes messages between checkouts. Before every edit, and in most agents at every read, the agent asks it whether there is anything to know.
 
 ## Which languages?
 
@@ -79,7 +79,7 @@ Five runs of each pair with co-op and code sharing, December 24, 2026 (a build f
 
 With co-op, one agent usually builds on the other's work. The merge counted is then the one after its owner runs `coop restack`: without that command, most of them would still conflict.
 
-Getting to a merge that builds and passes its tests costs about the same with co-op: from 16% less to 6% more, depending on the pair, than two agents without it plus the one that fixes their merge. It takes about as long too: from 57 seconds less to 25 seconds more. These are three pairs we made up, on one small app: your repository will differ.
+Getting to a merge that builds and passes its tests costs about the same with co-op: from 17% less to 6% more, depending on the pair, than two agents without it plus the one that fixes their merge. It takes about as long too: from 57 seconds less to 25 seconds more. These are three pairs we made up, on one small app: your repository will differ.
 
 The batch that 1.0 was released on had 15 clean merges out of 15 too, the two before it 14 each. Single runs of later builds, up to 1.1, were clean 11 times out of 12.
 
@@ -216,11 +216,11 @@ claude plugin marketplace update coop
 claude plugin update coop@coop
 ```
 
-In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. In OpenCode: `git -C ~/.config/opencode/plugins/coop pull`, then a new session. The other agents: [the guide](docs/guide.md#which-agent-does-what).
+In Codex: `codex plugin marketplace upgrade coop && codex plugin add coop@coop`, then start it again and trust the hooks once more in `/hooks`. In OpenCode: `git -C ~/.config/opencode/plugins/coop pull`, then a new session. The other agents: [the guide](docs/guide.md#which-agent-does-what). If your `coop` script is from before 2.0, write it again as the setup prompt of your agent has it now: it says which agent you use.
 
 The relay: `cd ~/co-op-relay && git pull && npm install && npm run build && node packages/server/dist/coop-server.cjs install`. A relay with one team token, from before 1.4, goes on working: stop it and start it again as you did the first time, or [invite everyone](docs/guide.md#install) and drop the token.
 
-To go back to an older version in Claude Code, keep your invite at hand, since the first of these deletes it: `claude plugin marketplace remove coop`, `claude plugin marketplace add LeoBernazzoli/co-op#v1.5.0`, `claude plugin install coop@coop --config share_code=true`, then `/plugin configure coop@coop`. You stay on that version until you remove the marketplace and add `LeoBernazzoli/co-op` again.
+To go back to an older version in Claude Code, keep your invite at hand, since the first of these deletes it, and your other options with it: `claude plugin marketplace remove coop`, `claude plugin marketplace add LeoBernazzoli/co-op#v1.6.0`, `claude plugin install coop@coop --config share_code=true` (without `--config …` if you do not share your code), then `/plugin configure coop@coop`. You stay on that version until you remove the marketplace and add `LeoBernazzoli/co-op` again.
 
 To remove it, run these and quit Claude Code:
 

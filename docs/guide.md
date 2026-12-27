@@ -4,7 +4,7 @@
 
 A shared board between the coding agents of different developers working on the same repository.
 
-Git keeps two developers isolated until the pull request: their agents find out they changed the same code only at merge time, when both have already built on diverging versions. co-op is a Claude Code plugin that tells each agent, inside the tool call, when someone else's agent is working on the same spot, what it is doing and what it plans to do.
+Git keeps two developers isolated until the pull request: their agents find out they changed the same code only at merge time, when both have already built on diverging versions. co-op is a plugin for Claude Code and [eleven other coding agents](#which-agent-does-what) that tells each one, inside the tool call, when someone else's agent is working on the same spot, what it is doing and what it plans to do.
 
 **Setting it up:** [install](#install) · [when it does not connect](#when-it-does-not-connect) · [forks](#working-from-forks) · [the relay as a service](#the-relay-as-a-service), [in a container](#the-relay-in-a-container), [its backup](#backup), [with TLS](#tls) · [your agent](#which-agent-does-what) · [settings](#settings)
 
@@ -336,7 +336,7 @@ A team does not have to update on one day. **Update the relay first**, then peop
 - **1.3 does not take the relay's address from an invite.** Set `server_url` as well, or update.
 - **1.2 and earlier may be on another board.** 1.3 changed how a board is named for addresses with capital letters or ssh aliases, and for Azure DevOps or Bitbucket Server. [Forks](#working-from-forks) that the project lists are on its board from 1.4.1 on.
 - **In 2.x two things never change.** One is the protocol number: a relay refuses a checkout with another one. The other is how a board gets its name from the repository's address: with two names, two people sit on two boards.
-- **On one machine, update every agent together and restart them**: the agents in one checkout share its background process. In a session still open on 1.4.1 or older, `coop restack` changes nothing and says to start a new one. The first session on 1.5 does not take over a plan or task list saved by 1.4.1 or older: teammates see them again when your agent writes new ones.
+- **On one machine, update every agent together and restart them**: the agents in one checkout share its background process. In a session still open on 1.4.1 or older, `coop restack` changes nothing and says to start a new one. The first session on 1.5 or later does not take over a plan or task list saved by 1.4.1 or older: teammates see them again when your agent writes new ones. The same goes for a task list begun before 2.0.
 
 ### Working from forks
 
@@ -599,7 +599,7 @@ What does not:
 - A file changed by a shell command is seen after the fact, as in Claude Code.
 - Windows is not tried.
 
-This is checked with Codex 0.179.0: its plugin commands, its hook list and its sandbox were run. The test suite replays the hook inputs its source describes. One session with a model (GPT-6.3 Astra, on macOS, 27 December 2026) was followed from its hook log. Codex heard of a teammate's change, took it with `coop adopt` and built on it. An edit that would clash was stopped before it was written. Sent again, it passed, and the end of the turn was held until Codex had made it fit. The two branches then merged clean. The setup prompt of the README was not part of that session: its invite and rule were in place already.
+This is checked with Codex 0.179.0: its plugin commands, its hook list and its sandbox were run. The test suite replays the hook inputs its source describes. One session with a model (GPT-6.3 Astra, on macOS, 27 December 2026) was followed from its hook log. Codex heard of a teammate's change, took it with `coop adopt` and built on it. An edit that would clash was stopped before it was written. Sent again, it passed, and the end of the turn was held until Codex had made it fit. After `coop restack` the two branches merged clean. The setup prompt of the README was not part of that session: its invite and rule were in place already.
 
 #### The file `~/.coop/config.json`
 
@@ -1394,7 +1394,7 @@ co-op remembers the exact text it took. From then on:
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. Your agent is told to say in its final answer that the branch now depends on his.
 - **His agent is told, once,** that his branch is merged before yours, and once more if co-op's background process started again since. It is told too that this says nothing about other teammates. A stop about somebody else still counts, and he can still build on another branch.
 - **When his version moves**, your agent is told whether it still merges, several files in one line. `coop adopt` again takes the new version, merged with what you changed since. Nothing is said of a version you have taken by then, or of his work once it is on `main` and in your branch.
-- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back. What he does to such a file there is tried from `main`, as git will merge it, and taking it is not offered: what you have from the first branch would go. `coop adopt --all` leaves the file out and says why, and refuses it if you name it. Take it again once the first branch is on `main` and you have restacked, or run `coop adopt --drop <file>` first if he gave that branch up, or if it was merged without that work. A lock file is left out with the manifest it belongs to. `coop stack` names the branch of each file that came from another one than the one he is on. Both checkouts and the relay need a version after 1.6.0. With an older one the trial starts from the version you took, and may be wrong until he is back.
+- **When he is on another branch**, your agent is told so once for each file you took (four at most, then how many more), with what to do if the first one was merged. A conflict already told is not told again when he comes back. What he does to such a file there is tried from `main`, as git will merge it, and taking it is not offered: what you have from the first branch would go. `coop adopt --all` leaves the file out and says why, and refuses it if you name it. Take it again once the first branch is on `main` and you have restacked, or run `coop adopt --drop <file>` first if he gave that branch up, or if it was merged without that work. A lock file is left out with the manifest it belongs to. `coop stack` names the branch of each file that came from another one than the one he is on. Both checkouts and the relay need 2.0 or later. With an older one the trial starts from the version you took, and may be wrong until he is back.
 - **When you rename your branch** (`git branch -m`) or start a new one from it (`git checkout -b`), the dependency goes along. During a rebase the branch stays built on his work.
 - **When carol changes a file you built on**, your edits are tried as `coop restack` will merge them. Her version is compared starting from the version you took, not from `main`. Next to a line that bob changed, the two can give different answers.
 
@@ -1910,6 +1910,8 @@ With real Claude Code sessions (2.1.332 and 2.1.341) in two clones, most of them
 - with code sharing, an agent stopped by the trial merge moved its button one unchanged line away, and `git merge` joined the two branches without a conflict;
 - an agent stopped where no placement merges ran `coop adopt`, made its change inside the other's lines, and told its user which branch goes first. A plain `git merge` of the two then conflicted; after `coop restack` it was clean, with both changes in it;
 - an agent whose file stopped merging just before it finished was held once, and dealt with it or reported it.
+
+One session of Codex is described [in its section](#codex).
 
 Without a model in the loop:
 
