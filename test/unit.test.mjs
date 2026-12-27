@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { areaLabel, credentialShaped, normalizeRemote, parseHunkAreas, roomFor, secretFile } from '../packages/daemon/src/git.ts';
 import { applyTaskCall, mentionedFiles } from '../packages/daemon/src/plan.ts';
-import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
+import { ACTIVE_WINDOW_MS, gateEdit, gatePlan, hitsOn, holdAbove, holdImports, holdLeft, newSessionState, noteImports, noteMoved, notePlan, noteRead, noteTeam, shellName, shellPath } from '../packages/daemon/src/policy.ts';
 import { PROTOCOL_VERSION, sanitizePresenceUpdate } from '../packages/protocol/src/index.ts';
 
 const NOW = 1_800_000_000_000;
@@ -345,6 +345,23 @@ test('files that lack the same names are listed in one sentence, and the owner i
   const both = holdAbove(newSessionState(), [...hits, { ...hits[0], peer: { ...alice, clientId: 'client-bob', user: 'bob' } }]).split('\n');
   assert.equal(both.length, 2);
   for (const text of both) assert.match(text, /Do not stop to ask.*Run `coop adopt --all --from (alice|bob)`.*Then change their files.*build and test.*Say in your final answer/);
+});
+
+test('what does not fit a version that cannot be taken is told once, with whom to settle it and without a command that would be refused (#454)', () => {
+  const [bob, dave] = ['bob', 'dave'].map((user) => peer({ code: true, clientId: `client-${user}`, user }));
+  const names = [{ consumer: 'src/page.ts', source: 'src/api.ts', peer: bob, missing: ['getUser'], adoptable: true, apart: true }];
+  const session = newSessionState();
+  assert.equal(
+    holdLeft(session, names, []),
+    "coop: you are about to finish, and bob's unmerged src/page.ts uses `getUser`, which your src/api.ts no longer has. One file is built on one teammate, so theirs cannot be taken as well: " +
+      'keep what it uses too, its import in that file included, or tell your user which branch has to follow the other, and settle it with bob (coop msg send bob "...").',
+  );
+  assert.equal(holdLeft(session, names, []), undefined, 'told once');
+  const files = [{ peer: dave, path: 'packages/@app/a.ts', count: 2 }, { peer: dave, path: 'packages/@app/b.ts', count: 1, whole: 'deleted-there', apart: true }];
+  assert.match(
+    holdLeft(newSessionState(), names, files),
+    /your packages\/@app\/a\.ts does not merge with dave's unmerged version\. packages\/@app\/b\.ts, which you changed, is deleted or moved in dave's unmerged version\. One file.*its import in that file included, and make yours fit theirs too \(coop merge-check <file> shows both sides\), or tell your user.*settle it with them/,
+  );
 });
 
 test('several files that moved after they were taken: one command, of those that still merge (#218)', () => {

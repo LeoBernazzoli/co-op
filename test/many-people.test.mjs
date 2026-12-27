@@ -103,7 +103,7 @@ test('at the end of a turn, a teammate who seems done is heard whoever else has 
   assert.match((await alice.hook('Stop')).json?.reason ?? '', /zoe's unmerged src\/page\.ts uses `getUser`, which your src\/api\.ts no longer has/);
 });
 
-test('at the end of a turn, of many versions of one file only the latest is to be built on, and every command that is given works (#454)', async (t) => {
+test('at the end of a turn, of many versions of one file only the latest is to be built on, the others are named, and every command that is given works (#454)', async (t) => {
   const util = 'export const pad = String\n// one\n// two\nexport const trim = String\n';
   const { alice, teammate } = await setup(t, { 'src/api.ts': 'export function getUser(id: string) {\n  return id\n}\n', 'src/util.ts': util });
   const page = (user) => `import { getUser } from './api'\nexport const user = getUser('${user}')\n`;
@@ -124,12 +124,16 @@ test('at the end of a turn, of many versions of one file only the latest is to b
   assert.deepEqual(orders, ['carol', 'zoe', 'yan'].map((user) => `adopt --all --from ${user}`), reason);
   // What only the version left out removed is told, without a command.
   assert.match(reason, /src\/mine\.ts uses `trim`, which bob's unmerged src\/util\.ts no longer has\..*settle it with bob/);
-  assert.doesNotMatch(reason, /dev\d/);
+  // git may merge the versions left out without a word too: in one sentence, the latest by name, and the rest of those that were read.
+  const left = reason.split('\n').filter((line) => /dev\d/.test(line));
+  assert.equal(left.length, 1, reason);
+  assert.match(left[0], /^coop: you are about to finish, and dev11's, dev10's, dev9's, dev8's and 5 more teammates' unmerged src\/page\.ts uses `getUser`, which your src\/api\.ts no longer has\. One file is built on one teammate, so theirs cannot be taken as well: keep what it uses too, .*settle it with them/);
   for (const order of orders) {
     const { code, stderr } = await alice.coop(...order.split(' '));
     assert.equal(code, 0, `${order}: ${stderr}`);
   }
   assert.equal(readFileSync(join(alice.clone, 'src/page.ts'), 'utf8'), page('zoe'));
+  assert.equal((await alice.hook('Stop')).json, null, 'said once');
 });
 
 test('five people on one file: the edit is tried against all four others, and merge-check against everyone', async (t) => {

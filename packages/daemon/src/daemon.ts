@@ -109,6 +109,7 @@ import {
   noteDecisions,
   holdAbove,
   holdAdded,
+  holdLeft,
   isTest,
   holdImports,
   isBinary,
@@ -2190,9 +2191,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const broken = followableImports(imports, taken);
         const hits = followable(above.hits, ({ consumer }) => consumer, taken);
         const held = followable(unfit, ({ path, whole }) => (whole === 'deleted-here' ? '' : path), taken);
-        const onTop = holdAbove(s, hits, held);
+        // A file that the one named deleted too is gone on both sides, and merges.
+        const open = unfit.filter((item) => !held.includes(item) && !held.some(({ path, whole }) => path === item.path && whole === 'deleted-there' && whole === item.whole));
+        const onTop = [holdAbove(s, hits, held), holdLeft(s, above.hits.filter((hit) => !hits.includes(hit)), open)].filter(Boolean).join('\n');
         const isTrialOf = (n: Notice, files: Unfit[]): boolean => files.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`));
-        const first = onTop ? [...new Set(notices.flatMap((n) => (isTrialOf(n, held) && n.first) || []))] : [];
+        const first = onTop ? [...new Set(notices.flatMap((n) => (isTrialOf(n, unfit) && n.first) || []))] : [];
         // What the hold says in full is not said again as "tell your user".
         if (onTop) notices = notices.filter((n) => !isTrialOf(n, unfit));
         // The way out that it gave is the same for what they delete next: the `again` of runTrials.

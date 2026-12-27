@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+d9d225bd15" : "dev";
+var BUILD = true ? "2.0.2+5a7f810ae7" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3497,8 +3497,8 @@ function noteClashes(session, clashes) {
   return lines.join("\n") || void 0;
 }
 var seeName = (source, name, user) => `coop show ${shellPath(/^[\w$.]+$/.test(name) ? `${source}#${name}` : source)} --from ${shellName(user)}`;
+var changedAt = (peer, path) => peer?.lights.find((light) => light.kind === "edit" && light.path === path)?.touchedAt ?? -1;
 function followable(items, pathOf, taken2) {
-  const changedAt = (peer, path) => peer?.lights.find((light) => light.kind === "edit" && light.path === path)?.touchedAt ?? -1;
   const latest = /* @__PURE__ */ new Map();
   for (const item of items) {
     const path = pathOf(item);
@@ -3621,6 +3621,21 @@ function holdAbove(session, hits, unfit2 = []) {
     );
   }
   return lines.join("\n") || void 0;
+}
+function holdLeft(session, hits, unfit2) {
+  const fresh = ({ peer }) => !session.seen.has(`left-stop|${peer.clientId}`);
+  const names = hits.filter(fresh).sort((a, b) => changedAt(b.peer, b.consumer) - changedAt(a.peer, a.consumer));
+  const files = unfit2.filter(fresh);
+  const reasons = /* @__PURE__ */ new Map();
+  const add = (reason, { peer }) => reasons.set(reason, (reasons.get(reason) ?? /* @__PURE__ */ new Set()).add(fromName(peer)));
+  for (const hit of names) for (const reason of misfits([hit], "\0 unmerged ", "your")) add(reason, hit);
+  for (const file of files) add(file.whole ? `${safeName(file.path)}, which you changed, is deleted or moved in \0 unmerged version.` : `your ${safeName(file.path)} does not merge with \0 unmerged version.`, file);
+  if (!reasons.size) return void 0;
+  for (const { peer } of [...names, ...files]) session.seen.add(`left-stop|${peer.clientId}`);
+  const whose = (those) => those.slice(0, MAX_HITS_SHOWN).map((name) => `${name}'s`).join(", ") + (those.length > MAX_HITS_SHOWN ? ` and ${those.length - MAX_HITS_SHOWN} more teammates'` : "");
+  const users = [...new Set([...names, ...files].map(({ peer }) => peer.user))];
+  const ways = [names.length ? "keep what it uses too, its import in that file included" : "", files.length ? "make yours fit theirs too (coop merge-check <file> shows both sides)" : ""].filter(Boolean).join(", and ");
+  return `coop: you are about to finish, and ${[...reasons].map(([reason, those]) => reason.replace("\0", () => whose([...those]))).join(" ")} One file is built on one teammate, so theirs cannot be taken as well: ${ways}, or tell your user which branch has to follow the other, and settle it with ` + (users.length > 1 ? 'them (coop msg send <user> "...").' : `${users[0]} (coop msg send ${shellName(users[0])} "...").`);
 }
 var isTest = (path) => /(^|\/)(tests?|__tests__|specs?)\/|(^|\/)test_[^/]*$|[._-](test|spec)\.\w+$|Tests?\.(java|cs)$/.test(path);
 var MAX_ADDED_NAMED = 3;
@@ -5285,8 +5300,8 @@ ${state2}`;
         const loose = new Set(untracked);
         const rank = (path) => written.has(path) ? 0 : loose.has(path) ? 2 : 1;
         const timed = files.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_TIMED);
-        const changedAt = new Map(timed.map((path) => [path, statSync4(join9(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
-        files = timed.sort((a, b) => rank(a) - rank(b) || changedAt.get(b) - changedAt.get(a)).slice(0, LIMITS.maxLights);
+        const changedAt2 = new Map(timed.map((path) => [path, statSync4(join9(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
+        files = timed.sort((a, b) => rank(a) - rank(b) || changedAt2.get(b) - changedAt2.get(a)).slice(0, LIMITS.maxLights);
       }
       wasCut = cut;
       const { hunks: read, complete } = known ? { hunks: known.hunks, complete: true } : base ? await fileHunks(repo.root, base, files) : { hunks: /* @__PURE__ */ new Map(), complete: true };
@@ -6064,9 +6079,10 @@ ${state2}`;
         const broken = followableImports(imports, taken2);
         const hits = followable(above.hits, ({ consumer }) => consumer, taken2);
         const held = followable(unfit2, ({ path: path2, whole }) => whole === "deleted-here" ? "" : path2, taken2);
-        const onTop = holdAbove(s, hits, held);
+        const open = unfit2.filter((item) => !held.includes(item) && !held.some(({ path: path2, whole }) => path2 === item.path && whole === "deleted-there" && whole === item.whole));
+        const onTop = [holdAbove(s, hits, held), holdLeft(s, above.hits.filter((hit) => !hits.includes(hit)), open)].filter(Boolean).join("\n");
         const isTrialOf = (n, files) => files.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`));
-        const first = onTop ? [...new Set(notices.flatMap((n) => isTrialOf(n, held) && n.first || []))] : [];
+        const first = onTop ? [...new Set(notices.flatMap((n) => isTrialOf(n, unfit2) && n.first || []))] : [];
         if (onTop) notices = notices.filter((n) => !isTrialOf(n, unfit2));
         if (onTop) {
           for (const { peer, whole } of held) if (whole === "deleted-there") (s.toldLast ??= /* @__PURE__ */ new Map()).set(`way|true|${peer.clientId}`, "");
@@ -6957,8 +6973,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       for (const [path, to] of all?.moved ?? []) if (all?.conflicts.has(to) && all.ours.get(path) != null && !all.theirs.has(path) && canAdoptFrom(peer, path)) found.unfit.push({ peer, path, to, whole: "deleted-there", count: 1, apart: true });
     });
     const files = [];
-    const changedAt = (peer) => Math.max(0, ...peer.lights.map((light) => light.touchedAt));
-    for (const peer of [...peers.values()].sort((a, b) => changedAt(b) - changedAt(a))) {
+    const changedAt2 = (peer) => Math.max(0, ...peer.lights.map((light) => light.touchedAt));
+    for (const peer of [...peers.values()].sort((a, b) => changedAt2(b) - changedAt2(a))) {
       if (!peer.online || !peer.code) continue;
       const apart = isApart(peer);
       if (apart && (!mine.size || peer.lights.some((light) => light.kind === "edit" && light.touchedAt > serverNow() - DONE_AFTER_MS))) continue;
