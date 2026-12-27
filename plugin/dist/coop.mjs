@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.0+c4458528fc" : "dev";
+var BUILD = true ? "2.0.0+88ea518f3d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4998,7 +4998,7 @@ async function runDaemon(repo, origin) {
         root: place,
         shared: true,
         plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
-        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen }))
+        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt || s.tasks.size && sharePlan).map(([id, s]) => ({ id, prompt: sharePrompt ? s.prompt : "", promptAt: s.promptAt, lastSeen: s.lastSeen, tasks: sharePlan ? [...s.tasks] : [] }))
       };
       writeFileSync5(memoryPath, JSON.stringify(saved), { mode: 384 });
     } catch (error) {
@@ -5012,7 +5012,7 @@ async function runDaemon(repo, origin) {
       if (saved.root !== place || !saved.shared) return;
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== "string" || typeof item.prompt !== "string") continue;
-        sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, tasks: /* @__PURE__ */ new Map(), holds: 0, began: 0 });
+        sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, tasks: new Map(Array.isArray(item.tasks) ? item.tasks : []), holds: 0, began: 0 });
       }
       const plan2 = saved.plan ? sanitizePlanUpdate(saved.plan) : null;
       if (plan2 && saved.plan && (plan2.title || plan2.text || plan2.tasks.length)) {

@@ -251,6 +251,9 @@ test('a plan and a task survive a restart of the daemon', async () => {
     await dana.hook('UserPromptSubmit', { prompt: 'Rework a' });
     await dana.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: '# Rework a\n\nChange `src/a.ts`.\n' } });
     await waitFor(async () => /Rework a/.test((await eli.coop('plan', 'dana')).stdout), { what: "eli to read dana's plan" });
+    const task = (tool, toolInput, id) => dana.hook('PostToolUse', { tool, toolInput, ...(id ? { toolResponse: { task: { id, subject: toolInput.subject } } } : {}) });
+    await task('TaskCreate', { subject: 'first' }, '1');
+    await task('TaskCreate', { subject: 'second' }, '2');
 
     await dana.stop();
     await dana.hook('PreToolUse', { tool: 'Read', file: 'README.md' });
@@ -259,6 +262,10 @@ test('a plan and a task survive a restart of the daemon', async () => {
     assert.equal(again.peers[0].what, 'Rework a', 'the task is still what dana is working on');
     assert.match((await eli.coop('plan', 'dana')).stdout, /Rework a/, 'the plan was not replaced by "no plan"');
     assert.ok(again.peers[0].lights.some((l) => l.kind === 'intent' && l.path === 'src/a.ts'), 'and it still lights the file it names');
+    // Its task list goes on where it was: the first is done, and a third comes after the two.
+    await task('TaskUpdate', { taskId: '1', status: 'completed' });
+    await task('TaskCreate', { subject: 'third' }, '3');
+    await waitFor(async () => /1\/3 tasks done/.test((await eli.coop('plan', 'dana')).stdout), { what: 'the task list after a restart' });
   } finally {
     for (const dev of [dana, eli]) await dev.stop();
     await relay2.stop();
