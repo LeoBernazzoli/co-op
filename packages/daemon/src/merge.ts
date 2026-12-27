@@ -261,7 +261,7 @@ export async function trialMerge(mine: string | null, base: string | null, their
 /**
  * How the two sides collide, which decides what can be done about it:
  * - `apart`: both only added lines, at the same place. Moving one addition a line away merges.
- * - `theirs`: this side only adds; the other side rewrote the lines it adds next to.
+ * - `theirs`: this side only adds, to the lines as they were or as the other side has them; the other side rewrote the lines it adds next to.
  * - `mine`: this side changes or removes lines the other side changed too, or added next to.
  *   No placement of such a change merges: one has to be made on top of the other.
  */
@@ -296,7 +296,9 @@ export function parseCollision(merged: string): Collision {
     else if (side === 'base' && line === SPLIT) side = 'theirs';
     else if (side === 'theirs' && line.startsWith(THEIRS)) {
       side = 'none';
-      if (!keeps(ours, base)) return 'mine';
+      // Their lines in one piece, and this side's around them: these can move (#424). Among theirs they are where they have to be.
+      const around = theirs.some((line) => line.trim()) && ['', ...ours, ''].join('\n').includes(['', ...theirs, ''].join('\n'));
+      if (!around && !keeps(ours, base)) return 'mine';
       if (!keeps(theirs, base)) found = 'theirs';
     } else if (side === 'ours') ours.push(line);
     else if (side === 'base') base.push(line);

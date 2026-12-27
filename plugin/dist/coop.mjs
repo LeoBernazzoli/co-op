@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.0+f7580d1f0f" : "dev";
+var BUILD = true ? "2.0.0+3f1d0c2dfa" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1849,7 +1849,8 @@ function parseCollision(merged) {
     else if (side === "base" && line === SPLIT) side = "theirs";
     else if (side === "theirs" && line.startsWith(THEIRS)) {
       side = "none";
-      if (!keeps(ours, base)) return "mine";
+      const around = theirs.some((line2) => line2.trim()) && ["", ...ours, ""].join("\n").includes(["", ...theirs, ""].join("\n"));
+      if (!around && !keeps(ours, base)) return "mine";
       if (!keeps(theirs, base)) found = "theirs";
     } else if (side === "ours") ours.push(line);
     else if (side === "base") base.push(line);
