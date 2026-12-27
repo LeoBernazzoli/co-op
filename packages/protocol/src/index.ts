@@ -72,7 +72,7 @@ export interface Light {
   touchedAt: number;
   /** The commit that made the file what it is there, one of the branch's `commits`. Absent with a change not committed, and from an older checkout or relay. */
   commit?: string;
-  /** Of an `intent`: a short digest of the id of the session whose plan it is, which can carry it out in another checkout. Absent from an older checkout or relay. */
+  /** Of an `intent`: a short digest of the id of the session whose plan it is, which can carry it out in another checkout. Absent when a subagent wrote it, and from an older checkout or relay. */
   by?: string;
 }
 

@@ -384,13 +384,15 @@ test("a session's own plan is not told to it or its subagents in another worktre
   const at = (clone) => developer('dana', clone, relay2, 'own-plan');
   const dana = at(world2.clones.dana);
   const [mine, other] = ['mine', 'other'].map((branch) => at(join(world2.dir, branch)));
+  // In a worktree `stop()` finds no daemon.
+  const stopped = (dev) => waitFor(async () => /no daemon running/.test((await dev.coop('stop')).stdout), { what: 'the daemon to stop' });
   t.after(async () => {
-    for (const dev of [dana, mine, other]) await dev.stop();
+    for (const dev of [dana, mine, other]) await stopped(dev);
     await relay2.stop();
     world2.cleanup();
   });
   for (const branch of ['mine', 'other']) await git(dana.clone, 'worktree', 'add', '--quiet', '-b', branch, join(world2.dir, branch), 'main');
-  const present = (dev) => dev.hook('PreToolUse', { session: 'planner', tool: 'ExitPlanMode', toolInput: { plan: `# Rework\n\nChange ${paths.join(', ')}.\n` } });
+  const present = (dev, by = { session: 'planner' }, files = paths) => dev.hook('PreToolUse', { ...by, tool: 'ExitPlanMode', toolInput: { plan: `# Rework\n\nChange ${files.join(', ')}.\n` } });
   const planned = (dev, what) => waitFor(async () => (await dev.who()).peers.some((p) => p.what === what && p.lights.some((l) => l.kind === 'intent')), { what: `the plan, with the task "${what}"` });
   const edit = { tool: 'Edit', toolInput: { old_string: 'n = 1', new_string: 'n = 2' } };
   const subagent = { session: 'planner', extra: { agent_id: 'one' } };
@@ -414,4 +416,18 @@ test("a session's own plan is not told to it or its subagents in another worktre
   // That the planning session looked into this worktree does not make its plan the one of the session here.
   await dana.hook('PreToolUse', { session: 'planner', tool: 'Read', absoluteFile: join(other.clone, 'src/c.ts') });
   assert.match(context(await other.hook('PreToolUse', { session: 'second', ...edit, file: 'src/c.ts' })), /plans to change it/);
+
+  // Another session of the main clone plans to change the same file: that the first plan was not told does not keep this one back.
+  await dana.hook('UserPromptSubmit', { session: 'third', prompt: 'Another' });
+  await present(dana, { session: 'third' }, ['src/a.ts']);
+  await waitFor(async () => (await mine.who()).peers.some((p) => p.what === 'Another' && p.lights.length === 1), { what: 'the plan of the other session' });
+  assert.match(context(await mine.hook('PostToolUse', { ...subagent, tool: 'Grep' })), /dana plans to change src\/a\.ts, where you have unmerged changes/);
+  assert.equal(context(await mine.hook('PostToolUse', { session: 'new', tool: 'Grep' })).split('dana plans to change').length, 2, 'both plans in one sentence');
+
+  // The plan a subagent wrote is news to the others, also from a daemon that was started again.
+  await present(mine, subagent, ['src/b.ts']);
+  await stopped(mine);
+  await mine.hook('PostToolUse', { ...subagent, tool: 'Bash' });
+  await waitFor(async () => (await other.who()).peers.some((p) => p.branch === 'mine' && p.online && p.lights.some((l) => l.kind === 'intent')), { what: "the subagent's plan" });
+  assert.match(context(await other.hook('PreToolUse', { session: 'planner', extra: { agent_id: 'two' }, ...edit, file: 'src/b.ts' })), /branch mine\) plans to change it/);
 });

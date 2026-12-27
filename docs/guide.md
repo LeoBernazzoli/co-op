@@ -157,7 +157,7 @@ When in doubt co-op says nothing. So these conflicts are not told:
 - **Edits in such a file** are tried against four teammates' versions at a time. Every minute it is the turn of whoever changed it last and of the three others who waited longest, for as long as someone's changes are untried. `coop merge-check` tries them all at once.
 - **More than four plan to change files the agent has unmerged changes in.** It is told of the latest four and how many more there are.
 - **The hourly limit.** A checkout may ask for teammates' versions 3,000 times an hour, more than a team of five needs. If it reaches that, the agent is told that its edits are not all being tried.
-- **Subagents.** In Claude Code a subagent counts as part of the session that started it, one line on the board. Each has a context of its own, so it is stopped and told for itself. Neither the session nor its subagents are told of its own plan when they carry it out in another worktree. Teammates' notes go to the session.
+- **Subagents.** In Claude Code a subagent counts as part of the session that started it, one line on the board. Each has a context of its own, so it is stopped and told for itself. Neither the session nor its subagents are told of its own plan when they carry it out in another worktree. The plan a subagent wrote in its own worktree is told to the others. Teammates' notes go to the session.
 
 #### When a call has to wait
 
@@ -2073,7 +2073,7 @@ co-op never writes your secret to disk, never shows it, and never sends it to an
 - Names of the declarations (functions, classes and so on) that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files. They come from the [code graph](#the-code-graph), and never include a name shaped like a key or a token. For any other file, and for a file whose name says it holds secrets, only its path.
 - The ids (hashes) of a branch's own newest commits, at most 50, and which of them last changed each file.
 - Whose work a branch is built on, or is taking at that moment, with the name of the branch it was taken from.
-- Plans, task lists and the current prompt, unless switched off. With a plan that names files goes a short hash of its session's id, by which co-op knows a session's own plan in another worktree. co-op never sends the id itself.
+- Plans, task lists and the current prompt, unless switched off. With a plan that names files, unless a subagent wrote it, goes a short hash of its session's id, by which co-op knows a session's own plan in another worktree. co-op never sends the id itself.
 - Decisions and notes.
 - File contents and diffs, only from checkouts that switched code sharing on, and then only in passing: in memory, never written to its database.
 

@@ -1272,7 +1272,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+94cdc157e0" : "dev";
+var BUILD = true ? "2.0.2+6c640ce555" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5100,7 +5100,7 @@ async function runDaemon(repo, origin) {
         for (const pair of Array.isArray(saved.plan.symbols) ? saved.plan.symbols : []) {
           if (Array.isArray(pair) && typeof pair[0] === "string" && Array.isArray(pair[1])) symbols.set(pair[0], pair[1].filter((name) => typeof name === "string"));
         }
-        ownPlan = { title: plan2.title, text: plan2.text, tasks: plan2.tasks, nodes: plan2.nodes, symbols, begun: new Set(Array.isArray(saved.plan.begun) ? saved.plan.begun : []), at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? "") };
+        ownPlan = { title: plan2.title, text: plan2.text, tasks: plan2.tasks, nodes: plan2.nodes, symbols, begun: new Set(Array.isArray(saved.plan.begun) ? saved.plan.begun : []), at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? ""), isSubagent: saved.plan.isSubagent === true };
         if (!saved.tasks && !lists.size) lists.set("", new Map(plan2.tasks.map((task, i) => [String(i + 1), task])));
       }
     } catch {
@@ -5194,7 +5194,7 @@ async function runDaemon(repo, origin) {
     const author = sessions.get(ownPlan.sessionId);
     if (!author || Date.now() - author.lastSeen > INTENT_TTL_MS) return [];
     const named3 = ownPlan.symbols;
-    const by = planner(ownPlan.sessionId);
+    const by = ownPlan.isSubagent ? void 0 : planner(ownPlan.sessionId);
     return nodes.filter((node) => !edited.has(node) && !begun.has(node)).map((node) => ({ nodeId: node, path: node, kind: "intent", areas: [], ...named3.has(node) ? { symbols: named3.get(node) } : {}, touchedAt: at, by }));
   };
   const rescan = () => {
@@ -5397,14 +5397,14 @@ ${state2}`;
       void rescan();
     }, RESCAN_DEBOUNCE_MS);
   };
-  const setPlanText = async (sessionId, text2) => {
+  const setPlanText = async ({ id: sessionId, isSubagent }, text2) => {
     const clean = text2.slice(0, LIMITS.maxPlanText);
     const symbols = code?.namedIn(clean) ?? /* @__PURE__ */ new Map();
     const nodes = [.../* @__PURE__ */ new Set([...mentionedFiles(clean, await knownFiles(repo.root)), ...symbols.keys()])].sort().slice(0, LIMITS.maxPlanNodes);
     const open = (tasks2) => tasks2.some((task) => task.status !== "completed");
     if (!open([...lists.get(sessionId)?.values() ?? []])) lists.delete(sessionId);
     const tasks = ownPlan && open(ownPlan.tasks) ? ownPlan.tasks : [];
-    ownPlan = { title: planTitle(clean), text: clean, tasks, nodes, symbols, begun: /* @__PURE__ */ new Set(), at: Date.now(), sessionId };
+    ownPlan = { title: planTitle(clean), text: clean, tasks, nodes, symbols, begun: /* @__PURE__ */ new Set(), at: Date.now(), sessionId, isSubagent };
     remember();
     publishPlan();
     await rescan();
@@ -5504,15 +5504,17 @@ ${state2}`;
         }
       }
     }
-    const planned = peer.lights.filter((l) => l.kind === "intent" && mine.has(l.path) && !noticeIds.has(`intent|${peer.clientId}|${l.path}`)).map((l) => l.path);
+    const by = peer.lights.find((l) => l.kind === "intent")?.by;
+    const about = `intent|${peer.clientId}|${by}|`;
+    const planned = peer.lights.filter((l) => l.kind === "intent" && mine.has(l.path) && !noticeIds.has(about + l.path)).map((l) => l.path);
     if (planned.length > 0) {
-      for (const path of planned) noticeIds.add(`intent|${peer.clientId}|${path}`);
+      for (const path of planned) noticeIds.add(about + path);
       const shown = planned.slice(0, 6).map(safeName).join(", ") + (planned.length > 6 ? ` and ${planned.length - 6} more` : "");
       addNotice(
-        `intent|${peer.clientId}|${planned.length}|${planned.join(",")}`,
+        `${about}${planned.length}|${planned.join(",")}`,
         `coop: ${peer.user} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
         false,
-        { by: peer.lights.find((l) => l.kind === "intent")?.by }
+        { by }
       );
     }
     noteBuilder(peer);
@@ -5887,12 +5889,12 @@ ${state2}`;
     s.filesTold = [...recent, ...others.map(() => Date.now())];
     const inFull = [...aboutFiles.filter(ownEdit).slice(0, MAX_FILES_TOLD), ...others];
     const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
-    const lines = fresh.filter((n) => !counted.has(n) && (!n.id.startsWith("intent|") || !untold.has(n.id.split("|")[1]))).map(({ text: text2, again }) => {
+    const lines = [...new Set(fresh.filter((n) => !counted.has(n) && (!n.id.startsWith("intent|") || !untold.has(n.id.split("|")[1]))).map(({ text: text2, again }) => {
       if (!again) return text2;
       if (s.toldLast?.get(again.topic) === again.state) return again.text;
       (s.toldLast ??= /* @__PURE__ */ new Map()).set(again.topic, again.state);
       return text2;
-    });
+    }))];
     lines.unshift(...new Set(fresh.flatMap(({ first }) => first ?? [])));
     for (const id of new Set([...counted].map((n) => n.id.split("|")[1] ?? ""))) {
       const theirs = [...counted].filter((n) => n.id.split("|")[1] === id);
@@ -6113,7 +6115,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       }
       case "PreToolUse": {
         if (tool === "ExitPlanMode") {
-          if (typeof input.tool_input?.plan === "string" && input.tool_input.plan.trim()) await setPlanText(sessionId, input.tool_input.plan);
+          if (typeof input.tool_input?.plan === "string" && input.tool_input.plan.trim()) await setPlanText(s, input.tool_input.plan);
           if (!ownPlan || !relay?.connected) return null;
           const now2 = serverNow();
           const decision = gatePlan(s, planOverlaps(now2, s), now2);
@@ -6147,7 +6149,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         let planNote;
         if (EDIT_TOOLS.has(tool) && typeof file === "string" && isPlanFile(file)) {
           try {
-            if (statSync4(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(sessionId, readFileSync8(file, "utf8"));
+            if (statSync4(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(s, readFileSync8(file, "utf8"));
           } catch (error) {
             log(`could not read plan file: ${String(error)}`);
           }

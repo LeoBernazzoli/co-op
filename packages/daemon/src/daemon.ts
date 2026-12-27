@@ -853,7 +853,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   let version = 0;
   let lastPublished = '';
   /** `begun`: the files it names that have been changed since it was written. Once merged they are not planned any more. */
-  let ownPlan: (OwnPlan & { at: number; sessionId: string; symbols: Map<string, string[]>; begun: Set<string> }) | null = null;
+  let ownPlan: (OwnPlan & { at: number; sessionId: string; isSubagent?: boolean; symbols: Map<string, string[]>; begun: Set<string> }) | null = null;
   /** The code graph of this checkout; null until loaded, and for good when it cannot be. */
   let code: LocalGraph | null = null;
   let graphLoading = true;
@@ -922,7 +922,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         for (const pair of Array.isArray(saved.plan.symbols) ? saved.plan.symbols : []) {
           if (Array.isArray(pair) && typeof pair[0] === 'string' && Array.isArray(pair[1])) symbols.set(pair[0], pair[1].filter((name): name is string => typeof name === 'string'));
         }
-        ownPlan = { title: plan.title, text: plan.text, tasks: plan.tasks, nodes: plan.nodes, symbols, begun: new Set(Array.isArray(saved.plan.begun) ? saved.plan.begun : []), at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? '') };
+        ownPlan = { title: plan.title, text: plan.text, tasks: plan.tasks, nodes: plan.nodes, symbols, begun: new Set(Array.isArray(saved.plan.begun) ? saved.plan.begun : []), at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? ''), isSubagent: saved.plan.isSubagent === true };
         // Up to 1.6 the tasks were saved without their ids, which count from 1, nor whose they are: '' until one goes on with them.
         if (!saved.tasks && !lists.size) lists.set('', new Map(plan.tasks.map((task, i) => [String(i + 1), task])));
       }
@@ -1046,7 +1046,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const author = sessions.get(ownPlan.sessionId);
     if (!author || Date.now() - author.lastSeen > INTENT_TTL_MS) return [];
     const named = ownPlan.symbols;
-    const by = planner(ownPlan.sessionId);
+    // A subagent's plan is news to its session and to the others of it.
+    const by = ownPlan.isSubagent ? undefined : planner(ownPlan.sessionId);
     return nodes
       .filter((node) => !edited.has(node) && !begun.has(node))
       .map((node) => ({ nodeId: node, path: node, kind: 'intent', areas: [], ...(named.has(node) ? { symbols: named.get(node) } : {}), touchedAt: at, by }));
@@ -1315,7 +1316,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- this checkout's plan ------------------------------------------------------------------
 
-  const setPlanText = async (sessionId: string, text: string): Promise<void> => {
+  const setPlanText = async ({ id: sessionId, isSubagent }: LocalSession, text: string): Promise<void> => {
     const clean = text.slice(0, LIMITS.maxPlanText);
     // Files the plan names, plus the files of the declarations it names in code spans.
     const symbols = code?.namedIn(clean) ?? new Map<string, string[]>();
@@ -1324,7 +1325,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const open = (tasks: PlanTask[]) => tasks.some((task) => task.status !== 'completed');
     if (!open([...(lists.get(sessionId)?.values() ?? [])])) lists.delete(sessionId);
     const tasks = ownPlan && open(ownPlan.tasks) ? ownPlan.tasks : [];
-    ownPlan = { title: planTitle(clean), text: clean, tasks, nodes, symbols, begun: new Set(), at: Date.now(), sessionId };
+    ownPlan = { title: planTitle(clean), text: clean, tasks, nodes, symbols, begun: new Set(), at: Date.now(), sessionId, isSubagent };
     remember();
     publishPlan();
     await rescan();
@@ -1454,16 +1455,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
 
     // Someone now plans to change files this checkout already has unmerged work in: say so once.
-    // By file: a plan of theirs that is carried out, or grows, is not news again for the rest of it.
-    const planned = peer.lights.filter((l) => l.kind === 'intent' && mine.has(l.path) && !noticeIds.has(`intent|${peer.clientId}|${l.path}`)).map((l) => l.path);
+    // By file: a plan of theirs that is carried out, or grows, is not news again for the rest of it. The plan of another session there is.
+    const by = peer.lights.find((l) => l.kind === 'intent')?.by;
+    const about = `intent|${peer.clientId}|${by}|`;
+    const planned = peer.lights.filter((l) => l.kind === 'intent' && mine.has(l.path) && !noticeIds.has(about + l.path)).map((l) => l.path);
     if (planned.length > 0) {
-      for (const path of planned) noticeIds.add(`intent|${peer.clientId}|${path}`);
+      for (const path of planned) noticeIds.add(about + path);
       const shown = planned.slice(0, 6).map(safeName).join(', ') + (planned.length > 6 ? ` and ${planned.length - 6} more` : '');
       addNotice(
-        `intent|${peer.clientId}|${planned.length}|${planned.join(',')}`,
+        `${about}${planned.length}|${planned.join(',')}`,
         `coop: ${peer.user} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
         false,
-        { by: peer.lights.find((l) => l.kind === 'intent')?.by },
+        { by },
       );
     }
 
@@ -1930,14 +1933,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     s.filesTold = [...recent, ...others.map(() => Date.now())];
     const inFull = [...aboutFiles.filter(ownEdit).slice(0, MAX_FILES_TOLD), ...others];
     const counted = new Set(aboutFiles.filter((n) => !inFull.includes(n)));
-    const lines = fresh
+    // Two plans from one checkout can make the same sentence.
+    const lines = [...new Set(fresh
       .filter((n) => !counted.has(n) && (!n.id.startsWith('intent|') || !untold.has(n.id.split('|')[1])))
       .map(({ text, again }) => {
         if (!again) return text;
         if (s.toldLast?.get(again.topic) === again.state) return again.text;
         (s.toldLast ??= new Map()).set(again.topic, again.state);
         return text;
-      });
+      }))];
     lines.unshift(...new Set(fresh.flatMap(({ first }) => first ?? [])));
     for (const id of new Set([...counted].map((n) => n.id.split('|')[1] ?? ''))) {
       const theirs = [...counted].filter((n) => n.id.split('|')[1] === id);
@@ -2234,7 +2238,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       case 'PreToolUse': {
         if (tool === 'ExitPlanMode') {
           // Some versions pass the plan in the call; others only write it to the plan file (captured below).
-          if (typeof input.tool_input?.plan === 'string' && input.tool_input.plan.trim()) await setPlanText(sessionId, input.tool_input.plan);
+          if (typeof input.tool_input?.plan === 'string' && input.tool_input.plan.trim()) await setPlanText(s, input.tool_input.plan);
           if (!ownPlan || !relay?.connected) return null;
           const now = serverNow();
           const decision = gatePlan(s, planOverlaps(now, s), now);
@@ -2271,7 +2275,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         let planNote: string | undefined;
         if (EDIT_TOOLS.has(tool) && typeof file === 'string' && isPlanFile(file)) {
           try {
-            if (statSync(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(sessionId, readFileSync(file, 'utf8'));
+            if (statSync(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(s, readFileSync(file, 'utf8'));
           } catch (error) {
             log(`could not read plan file: ${String(error)}`);
           }
