@@ -108,11 +108,11 @@ export class People {
   allow(rawName: string, rawRepos: string[]): { name: string; repos: string[] } | null {
     const added = rawRepos.map(boardOf);
     if (added.length === 0) throw new Error('say which repository to add: --repo <url>, once for each');
-    const person = this.list().find((one) => one.key === nameKey(rawName.trim()));
-    if (!person) return null;
-    const repos = [...new Set([...person.repos, ...added])];
-    this.db.prepare('UPDATE access SET repos = ? WHERE name_key = ? AND removed = 0').run(JSON.stringify(repos), person.key);
-    return { name: person.name, repos };
+    // One statement: two of these commands at the same time both count.
+    const row = this.db
+      .prepare('UPDATE access SET repos = (SELECT json_group_array(DISTINCT value) FROM (SELECT value FROM json_each(repos) UNION ALL SELECT value FROM json_each(?))) WHERE name_key = ? AND removed = 0 RETURNING *')
+      .get(JSON.stringify(added), nameKey(rawName.trim()));
+    return row ? personFromRow(row) : null;
   }
 
   /** False when nobody has that name. */

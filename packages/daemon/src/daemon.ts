@@ -883,7 +883,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         root: place,
         shared: true,
         plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
-        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
+        sessions: [...sessions].filter(([, s]) => (s.prompt && sharePrompt) || (s.tasks.size && sharePlan)).map(([id, s]) => ({ id, prompt: sharePrompt ? s.prompt : '', promptAt: s.promptAt, lastSeen: s.lastSeen, tasks: sharePlan ? [...s.tasks] : [] })),
       };
       writeFileSync(memoryPath, JSON.stringify(saved), { mode: 0o600 });
     } catch (error) {
@@ -898,7 +898,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (saved.root !== place || !saved.shared) return;
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== 'string' || typeof item.prompt !== 'string') continue;
-        sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, tasks: new Map(), holds: 0, began: 0 });
+        sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, tasks: new Map(Array.isArray(item.tasks) ? (item.tasks as [string, PlanTask][]) : []), holds: 0, began: 0 });
       }
       const plan = saved.plan ? sanitizePlanUpdate(saved.plan) : null;
       if (plan && saved.plan && (plan.title || plan.text || plan.tasks.length)) {

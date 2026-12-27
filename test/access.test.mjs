@@ -183,6 +183,13 @@ test('allow opens one more repository to the same secret, while the relay runs, 
   await working.settled();
   assert.equal(working.closed, false, 'who is connected stays so');
 
+  // Several at the same time: each one counts.
+  const more = Array.from({ length: 8 }, (_, i) => `github.com/acme/more${i}`);
+  await Promise.all(more.map((repo) => command('allow', 'maya', '--repo', repo)));
+  const { stdout } = await command('allow', 'maya', '--repo', DOCS);
+  assert.deepEqual(more.filter((repo) => !stdout.includes(repo)), []);
+  assert.equal(stdout.match(/acme\/docs/g).length, 1, 'one that was open already is not listed twice');
+
   assert.match((await command('allow', 'maya')).stderr, /--repo/);
   assert.match((await command('allow', 'maya', '--repo', 'shop')).stderr, /not the address of a repository/);
   await command('remove', 'maya');
