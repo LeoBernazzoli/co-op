@@ -168,6 +168,8 @@ test('a conflict is told in full before the fetch and after it, and a commit of 
   await w.write(carol, FLOW, flow.replace('size: 100', 'size: 200'));
   assert.match(await stopOf(bob, 'size: 100', 'size: 300'), /^coop: stop before editing[^]*size: 200/);
   await git(bob.clone, 'fetch', '-q', 'origin');
+  // With a scan that ends while the edit is tried, that one stop is half of before the fetch.
+  await waitFor(async () => !(await bob.who()).own.some((light) => light.path === FLOW), { what: 'bob to see that main has his change' });
   assert.match(await stopOf(bob, 'save()', 'save(2)'), /^coop: stop before editing[^]*1 conflict added[^]*save\(all\)[^]*coop adopt --all --from alice/);
 });
 

@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.1+39ff1148ef" : "dev";
+var BUILD = true ? "2.0.1+d90b15cdc8" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7073,7 +7073,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (next === void 0 || Buffer.byteLength(next ?? "") > LIMITS.maxCodeBytes) return;
     const start = startOf(path);
     const half = sleep2(TRIAL_WAIT_MS / 2).then(() => void 0);
-    const words = await Promise.all(
+    const unsure = await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
         if (!theirs.ok) return;
@@ -7104,19 +7104,19 @@ ${toLf(theirs.text)}
             ...after.whole === "deleted-there" ? { gone: true, unsure: after.at === null, movedTo: movedTo(peer, path) } : {}
           });
         };
+        const found = grew || !added.length || alone2?.conflicts.length;
+        if (found) tell();
+        const more2 = grew || added.length ? await ask(before.alike) : void 0;
+        if (!found && !more2) return tell;
+        if (more2?.conflicts.length) alone2 = more2;
         tell();
-        return async () => {
-          const more2 = grew || added.length ? await ask(before.alike) : void 0;
-          if (more2?.conflicts.length) alone2 = more2;
-          if (after.whole || theirs.status === "deleted" || !(grew || alone2?.conflicts.length)) return;
-          tell();
-          const sides = await sidesOf(path, theirs, peer, start);
-          const on = alone2?.conflicts.length ? alone2 : sides;
-          tell(sides.base === null || next === null ? "mine" : await collision(next, on.base ?? "", on.theirs ?? "", mine.text ?? "").catch(() => void 0));
-        };
+        if (after.whole || theirs.status === "deleted" || !(grew || alone2?.conflicts.length)) return;
+        const sides = await sidesOf(path, theirs, peer, start);
+        const on = alone2?.conflicts.length ? alone2 : sides;
+        tell(sides.base === null || next === null ? "mine" : await collision(next, on.base ?? "", on.theirs ?? "", mine.text ?? "").catch(() => void 0));
       })
     );
-    await Promise.all(words.map((find) => find?.()));
+    for (const tell of unsure) tell?.();
   };
   const locate = (node) => {
     const clean = node.trim().replace(/^\.\//, "");
