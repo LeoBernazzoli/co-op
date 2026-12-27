@@ -399,7 +399,9 @@ test("a session's own plan is not told to it or its subagents in another worktre
   await dana.hook('UserPromptSubmit', { session: 'planner', prompt: 'Rework' });
   await present(dana);
 
+  await other.hook('SessionStart', { session: 'second' });
   await mine.hook('PreToolUse', { ...subagent, tool: 'Read', file: 'README.md' });
+  await waitFor(async () => (await mine.who()).peers.length === 2, { what: 'both other checkouts' });
   await planned(mine, 'Rework');
   assert.equal((await mine.hook('PreToolUse', { ...subagent, ...edit, file: 'src/a.ts' })).stdout, '');
   writeFileSync(join(mine.clone, 'src/a.ts'), 'export const n = 2;\n');
@@ -409,9 +411,8 @@ test("a session's own plan is not told to it or its subagents in another worktre
   await planned(mine, 'Go on');
   assert.equal((await mine.hook('PostToolUse', { ...subagent, tool: 'Grep' })).stdout, '');
   assert.equal((await present(mine)).stdout, '', 'nor does its plan, written again there, meet the first');
-  assert.match(context(await mine.hook('PostToolUse', { session: 'second', tool: 'Grep' })), /dana plans to change src\/a\.ts, where you have unmerged changes/);
+  assert.match(context(await mine.hook('PostToolUse', { session: 'second', tool: 'Grep' })), /dana:feat\/dana plans to change src\/a\.ts, where you have unmerged changes/);
 
-  await other.hook('SessionStart', { session: 'second' });
   await planned(other, 'Go on');
   // That the planning session looked into this worktree does not make its plan the one of the session here.
   await dana.hook('PreToolUse', { session: 'planner', tool: 'Read', absoluteFile: join(other.clone, 'src/c.ts') });
@@ -421,8 +422,8 @@ test("a session's own plan is not told to it or its subagents in another worktre
   await dana.hook('UserPromptSubmit', { session: 'third', prompt: 'Another' });
   await present(dana, { session: 'third' }, ['src/a.ts']);
   await waitFor(async () => (await mine.who()).peers.some((p) => p.what === 'Another' && p.lights.length === 1), { what: 'the plan of the other session' });
-  assert.match(context(await mine.hook('PostToolUse', { ...subagent, tool: 'Grep' })), /dana plans to change src\/a\.ts, where you have unmerged changes/);
-  assert.equal(context(await mine.hook('PostToolUse', { session: 'new', tool: 'Grep' })).split('dana plans to change').length, 2, 'both plans in one sentence');
+  assert.match(context(await mine.hook('PostToolUse', { ...subagent, tool: 'Grep' })), /dana:feat\/dana plans to change src\/a\.ts, where you have unmerged changes/);
+  assert.equal(context(await mine.hook('PostToolUse', { session: 'new', tool: 'Grep' })).split('plans to change').length, 2, 'both plans in one sentence');
 
   // The plan a subagent wrote is news to the others, also from a daemon that was started again.
   await present(mine, subagent, ['src/b.ts']);
