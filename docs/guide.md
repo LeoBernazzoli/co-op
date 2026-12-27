@@ -1693,9 +1693,9 @@ co-op looks at the content of `main`, not at its history, so a squash or a rebas
 
 This last check, which `coop adopt` makes too, has limits:
 
-- **A function of two lines** whose second copy is not right beside the first is not seen: it is there twice.
+- **A line alone** whose second copy is not right beside the first is not seen: it is there twice. The same goes for two lines when one of them was in the file before, or when `main` or your branch had one of them more than once.
 - **A function in a place where most of the lines that git adds are new** is not seen either, and is there twice. This happens when the function was rewritten since, or when another new one stands right beside it.
-- **Two new blocks with half of their lines equal**, such as two tests or two entries of a data file, look like one block. Then `coop restack` stops without need until his work is on `main`, and `coop adopt` until he has merged `main`.
+- **Two new blocks with half of their lines equal**, such as two tests or two entries of a data file, look like one block. So do two equal new lines that each of you wrote. Then `coop restack` stops without need until his work is on `main`, and `coop adopt` until he has merged `main`.
 
 #### Changes that only touch
 

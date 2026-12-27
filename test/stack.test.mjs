@@ -282,6 +282,12 @@ test('what a merge puts in twice: half of a block is here already, and the line 
   assert.equal(twice(first, first), true);
   assert.equal(twice(first.replace('read()', 'readAll()'), first), true, 'a line rewritten since');
   assert.equal(twice(first + text('check()', ''), text('check()', '')), false, 'a line alone');
+  // Two lines whose copy is somewhere else (#417).
+  const pair = text('const WIDTH = 80', 'const HEIGHT = 24');
+  assert.equal(twice(text('other()') + pair, pair), true);
+  assert.equal(twice(text('other()') + pair + text('other()') + pair, pair), false, 'one side had it more than once: a common pair');
+  assert.equal(twice(text('other()', 'const WIDTH = 80', 'const DEPTH = 2'), pair), false, 'one of the two only');
+  assert.equal(twice(text('other()', 'check()', 'main()'), text('check()', 'main()')), false, 'one of the two was there before');
   // Two people add different code that opens alike.
   assert.equal(twice(text('beforeEach(() => {', '  seed()', '  login()', '  open()', '})', ''), text('beforeEach(() => {', '  freeze()', '  empty()', '  stop()', '})', '')), false);
   assert.equal(twice(text('@Test', '@Tag("slow")', 'void opens() {', '  open();', '  check();', '}', ''), text('@Test', '@Tag("slow")', 'void closes() {', '  close();', '  count();', '}', '')), false);

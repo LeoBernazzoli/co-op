@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.0+fb689b43ab" : "dev";
+var BUILD = true ? "2.0.0+ad2a30b4a2" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4280,13 +4280,14 @@ function cameBack(base, version2, text2, main2, result) {
   return [...more(lineCounts(text2), lineCounts(result))].some(([line, count2]) => out.has(line) && count2 > (added.get(line) ?? 0));
 }
 function putTwice(fork, main2, result, diff2) {
-  const [before, again] = [lineCounts(fork), more(lineCounts(main2), lineCounts(result))];
+  const [before, now] = [lineCounts(fork), lineCounts(result)];
+  const again = more(lineCounts(main2), now);
   return diff2.split(/^@@[^\n]*\n/m).slice(1).some((hunk) => {
     const block = hunk.replace(/^-.*\n?|^\+/gm, "");
     const fresh = [...lineCounts(block).keys()].filter((line) => /[\p{L}\d]/u.test(line) && !before.has(line));
     if (!fresh.length || fresh.filter((line) => again.has(line)).length * 2 < fresh.length) return false;
     if ([...hunk.matchAll(/^-\s*(\S.+)/gm)].some(([, line = ""]) => block.includes(line.trim()))) return false;
-    return lineCounts(block).size > 2 || result.includes(block + block);
+    return lineCounts(block).size > 2 || fresh.length > 1 && fresh.every((line) => again.has(line) && now.get(line) === 2) || result.includes(block + block);
   });
 }
 async function onNewerMain(ancestor, fork, version2, flags, landed = async () => null) {
