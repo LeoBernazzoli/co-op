@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+5a7f810ae7" : "dev";
+var BUILD = true ? "2.0.2+699546c4d1" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3634,7 +3634,7 @@ function holdLeft(session, hits, unfit2) {
   for (const { peer } of [...names, ...files]) session.seen.add(`left-stop|${peer.clientId}`);
   const whose = (those) => those.slice(0, MAX_HITS_SHOWN).map((name) => `${name}'s`).join(", ") + (those.length > MAX_HITS_SHOWN ? ` and ${those.length - MAX_HITS_SHOWN} more teammates'` : "");
   const users = [...new Set([...names, ...files].map(({ peer }) => peer.user))];
-  const ways = [names.length ? "keep what it uses too, its import in that file included" : "", files.length ? "make yours fit theirs too (coop merge-check <file> shows both sides)" : ""].filter(Boolean).join(", and ");
+  const ways = [names.length ? "keep what theirs uses as well, its import in that file included" : "", files.length ? "make yours fit theirs too (coop merge-check <file> shows both sides)" : ""].filter(Boolean).join(", and ");
   return `coop: you are about to finish, and ${[...reasons].map(([reason, those]) => reason.replace("\0", () => whose([...those]))).join(" ")} One file is built on one teammate, so theirs cannot be taken as well: ${ways}, or tell your user which branch has to follow the other, and settle it with ` + (users.length > 1 ? 'them (coop msg send <user> "...").' : `${users[0]} (coop msg send ${shellName(users[0])} "...").`);
 }
 var isTest = (path) => /(^|\/)(tests?|__tests__|specs?)\/|(^|\/)test_[^/]*$|[._-](test|spec)\.\w+$|Tests?\.(java|cs)$/.test(path);

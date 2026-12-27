@@ -354,7 +354,7 @@ test('what does not fit a version that cannot be taken is told once, with whom t
   assert.equal(
     holdLeft(session, names, []),
     "coop: you are about to finish, and bob's unmerged src/page.ts uses `getUser`, which your src/api.ts no longer has. One file is built on one teammate, so theirs cannot be taken as well: " +
-      'keep what it uses too, its import in that file included, or tell your user which branch has to follow the other, and settle it with bob (coop msg send bob "...").',
+      'keep what theirs uses as well, its import in that file included, or tell your user which branch has to follow the other, and settle it with bob (coop msg send bob "...").',
   );
   assert.equal(holdLeft(session, names, []), undefined, 'told once');
   const files = [{ peer: dave, path: 'packages/@app/a.ts', count: 2 }, { peer: dave, path: 'packages/@app/b.ts', count: 1, whole: 'deleted-there', apart: true }];

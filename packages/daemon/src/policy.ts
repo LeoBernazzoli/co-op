@@ -827,7 +827,7 @@ export function holdLeft(session: SessionState, hits: BrokenImport[], unfit: Unf
   for (const { peer } of [...names, ...files]) session.seen.add(`left-stop|${peer.clientId}`);
   const whose = (those: string[]): string => those.slice(0, MAX_HITS_SHOWN).map((name) => `${name}'s`).join(', ') + (those.length > MAX_HITS_SHOWN ? ` and ${those.length - MAX_HITS_SHOWN} more teammates'` : '');
   const users = [...new Set([...names, ...files].map(({ peer }) => peer.user))];
-  const ways = [names.length ? 'keep what it uses too, its import in that file included' : '', files.length ? 'make yours fit theirs too (coop merge-check <file> shows both sides)' : ''].filter(Boolean).join(', and ');
+  const ways = [names.length ? 'keep what theirs uses as well, its import in that file included' : '', files.length ? 'make yours fit theirs too (coop merge-check <file> shows both sides)' : ''].filter(Boolean).join(', and ');
   return (
     `coop: you are about to finish, and ${[...reasons].map(([reason, those]) => reason.replace('\0', () => whose([...those]))).join(' ')} ` +
     `One file is built on one teammate, so theirs cannot be taken as well: ${ways}, or tell your user which branch has to follow the other, and settle it with ` +
