@@ -365,15 +365,31 @@ test('known by the time an agent hears of it, it is not told as not known where 
   assert.match(await told(alice, { tool: 'Bash' }), /bob deleted src\/f2\.ts, which you are changing: that is a conflict at merge time\. Same way out: /);
 });
 
-/** A git that takes 14 seconds to merge two branches, once for each time that `busy` is written. */
-const slowGit = (t) => {
+/** A git that takes 14 seconds for a command with `what` in it, by default to merge two branches, once for each time that `busy` is written. */
+const slowGit = (t, what = 'merge-tree') => {
   const dir = mkdtempSync(join(tmpdir(), 'coop-slow-'));
   t.after(() => removeTree(dir));
   const busy = join(dir, 'busy');
-  writeFileSync(join(dir, 'git'), `#!/bin/sh\ncase "$*" in *merge-tree*) mv '${busy}' '${busy}.now' 2>/dev/null && sleep 14;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(dir, 'git'), `#!/bin/sh\ncase "$*" in *${what}*) mv '${busy}' '${busy}.now' 2>/dev/null && sleep 14;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
   return { busy, PATH: `${dir}:${process.env.PATH}` };
 };
 const SHELL = { skip: process.platform === 'win32' && 'its git stands in as a shell script' };
+
+test('beside an open conflict, a line that both changed alike is stopped while a third one does not answer: by what git says, or by a guess where it says nothing in time (#425)', SHELL, async (t) => {
+  // Only the question about such a line is asked with it.
+  const { busy, PATH } = slowGit(t, '--theirs');
+  const { alice, teammate } = await setup(t, { [FILE]: START }, { COOP_TRIAL_WAIT_MS: '4000', COOP_CODE_TIMEOUT_MS: '20000', PATH });
+  const both = START.replace('  row12,', '  both,');
+  await teammate('bob', { [FILE]: both.replace('  row10,', '  his,') }, { touchedAt: Date.now() });
+  writeFileSync(join(alice.clone, FILE), both.replace('  row10,', '  mine,'));
+  const said = async (session) => (await alice.hook('PreToolUse', { session, tool: 'Edit', file: FILE, toolInput: { old_string: '  both,', new_string: '  hers,' } })).stdout;
+  writeFileSync(busy, '');
+  assert.match(await said('all answer'), /adds no conflict/);
+  await teammate('mute', { [FILE]: START.replace('  row40,', '  mute,') }, { answer: null });
+  writeFileSync(busy, '');
+  assert.match(await said('git does not answer'), /"deny".*Another developer's agent is changing the same code right now.*bob/);
+  assert.match(await said('git answers'), /"deny".*bob[^:]*: 1 conflict added\..*both,/);
+});
 
 test('at the end of a turn that git is too slow for, an agent is told of what may be a conflict, and merge-check waits longer for git (#353)', SHELL, async (t) => {
   const { busy, PATH } = slowGit(t);

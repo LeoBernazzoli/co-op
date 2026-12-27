@@ -3524,8 +3524,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const start = startOf(path);
     // What git makes of a file that was moved is worth half the wait: past it the hook would be left without the rest.
     const half = sleep(TRIAL_WAIT_MS / 2).then(() => undefined);
-    // First every conflict that is found at once, then what more git is asked, for the words above all: the wait may be over before that (#425).
-    const words = await Promise.all(
+    // Each by their own answer: one who does not answer holds up nothing of what is known of the others (#425).
+    const unsure = await Promise.all(
       sharing.map(async ({ peer, light }) => {
         const theirs = await theirVersion(peer, light);
         if (!theirs.ok) return;
@@ -3557,20 +3557,22 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
             ...(after.whole === 'deleted-there' ? { gone: true, unsure: after.at === null, movedTo: movedTo(peer, path) } : {}),
           });
         };
+        // Told at once: the wait may be over before git answers what more it is asked, for the words above all (#425).
+        const found = grew || !added.length || alone?.conflicts.length;
+        if (found) tell();
+        const more = grew || added.length ? await ask(before.alike) : undefined;
+        // That it adds none is then not known: while someone does not answer, the place is guessed.
+        if (!found && !more) return tell;
+        if (more?.conflicts.length) alone = more;
         tell();
-        return async () => {
-          const more = grew || added.length ? await ask(before.alike) : undefined;
-          if (more?.conflicts.length) alone = more;
-          if (after.whole || theirs.status === 'deleted' || !(grew || alone?.conflicts.length)) return;
-          // Two additions side by side can be moved apart; a rewrite of the same lines cannot. A file both sides created never merges, wherever its lines are put.
-          tell();
-          const sides = await sidesOf(path, theirs, peer, start);
-          const on = alone?.conflicts.length ? alone : sides;
-          tell(sides.base === null || next === null ? 'mine' : await collision(next, on.base ?? '', on.theirs ?? '', mine.text ?? '').catch(() => undefined));
-        };
+        if (after.whole || theirs.status === 'deleted' || !(grew || alone?.conflicts.length)) return;
+        // Two additions side by side can be moved apart; a rewrite of the same lines cannot. A file both sides created never merges, wherever its lines are put.
+        const sides = await sidesOf(path, theirs, peer, start);
+        const on = alone?.conflicts.length ? alone : sides;
+        tell(sides.base === null || next === null ? 'mine' : await collision(next, on.base ?? '', on.theirs ?? '', mine.text ?? '').catch(() => undefined));
       }),
     );
-    await Promise.all(words.map((find) => find?.()));
+    for (const tell of unsure) tell?.();
   };
 
   /** `path#Symbol`, a path, or a declaration's name that this checkout's graph knows exactly once. */
