@@ -1043,7 +1043,7 @@ export interface TrialReport {
   /** As in `Presence`. */
   as?: string;
   /** Each conflict: the lines of this checkout's file, and the declarations there, when known. */
-  conflicts: { lines: [number, number] | null; symbols: string[]; main?: true }[];
+  conflicts: { lines: [number, number] | null; symbols: string[]; main?: true; taken?: string }[];
   whole?: 'deleted-here' | 'deleted-there';
   /** With `whole`: see UNLESS_CARRIED. */
   unsure?: boolean;
@@ -1194,11 +1194,11 @@ export function noteTrial(
     return `${said} ${adopt === 'first' ? `${buildOnRestructure(fromName(report))} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
   }
   if (isLockFile(path) && !main) return noteLock(path, user, fromName(report), manifests, adopt !== 'no');
-  const where = [...report.conflicts].sort((a, b) => Number(a.main ?? false) - Number(b.main ?? false)).slice(0, 4).map((conflict) => {
+  const where = [...report.conflicts].sort((a, b) => Number(Boolean(a.main || a.taken)) - Number(Boolean(b.main || b.taken))).slice(0, 4).map((conflict) => {
     const lines = conflict.lines ? linesOf(conflict.lines) : '';
     const names = conflict.symbols.length ? nameList(conflict.symbols.slice(0, 3)) : '';
-    // Beside one that is not main's: what is said below of the lines is for that one.
-    const whose = conflict.main && !main ? "main's: leave it as it is" : '';
+    // Beside one of what was changed here: what is said below of the lines is for that one.
+    const whose = between !== undefined || !(conflict.main || conflict.taken) ? '' : `${conflict.main ? "main's" : `you took it from ${conflict.taken}`}: leave it as it is`;
     return names && lines ? `${names} (your ${lines}${whose && `; ${whose}`})` : names || (lines ? `your ${lines}${whose && ` (${whose})`}` : 'a place that could not be told');
   });
   const more = report.conflicts.length > where.length ? `, and ${report.conflicts.length - where.length} more` : '';
