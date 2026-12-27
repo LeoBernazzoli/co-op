@@ -3474,9 +3474,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Their side of the conflicts that were not there before the edit.
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join('\n')));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join('\n')));
+        const beside = added.length && next !== null && after.conflicts.length <= before.conflicts.length ? ((await before.beside?.(next)) ?? []) : [];
         // Two additions side by side can be moved apart; a rewrite of the same lines cannot.
         let rewrite: EditForecast['rewrite'];
-        if (!after.whole && after.conflicts.length > before.conflicts.length && theirs.status !== 'deleted') {
+        if (!after.whole && (beside.length || after.conflicts.length > before.conflicts.length) && theirs.status !== 'deleted') {
           // A file both sides created never merges, wherever its lines are put.
           const sides = await sidesOf(path, theirs, peer, start);
           rewrite = sides.base === null || next === null ? 'mine' : await collision(next, sides.base, sides.theirs ?? '').catch(() => undefined);
@@ -3485,10 +3486,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           from: digest(mine.text ?? '\0'),
           to: digest(next ?? '\0'),
           before: conflictCount(before),
-          after: conflictCount(after),
+          after: beside.length ? before.conflicts.length + beside.length : conflictCount(after),
           mains: mainsIn(after),
           ...(rewrite ? { rewrite } : {}),
-          theirs: added.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
+          theirs: (beside.length ? beside : added).flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
           ...twiceIn(path, after, next, theirs),
           ...(after.whole === 'deleted-here' ? { deletes: true } : {}),
           ...(after.whole === 'deleted-there' ? { gone: true, unsure: after.at === null, movedTo: movedTo(peer, path) } : {}),

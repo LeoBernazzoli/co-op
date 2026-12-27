@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.0+88ea518f3d" : "dev";
+var BUILD = true ? "2.0.0+aeb157a440" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1816,7 +1816,8 @@ async function trialMerge(mine, base, theirs, driver = "") {
     }));
     return hers.length && apart.length === conflicts.length ? [] : apart;
   };
-  return { conflicts, notMine };
+  const beside = async (next) => (await trialMerge(next, mine, (await mergeTexts(mine, base ?? "", theirs, ["--ours"])).merged)).conflicts;
+  return { conflicts, notMine, beside };
 }
 function keeps(side, base) {
   let at = 0;
@@ -7015,8 +7016,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
         const [before, after] = await Promise.all([tryMerge(path, mine.text, theirs, peer, start, half), tryMerge(path, next, theirs, peer, start, half)]);
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join("\n")));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join("\n")));
+        const beside = added.length && next !== null && after.conflicts.length <= before.conflicts.length ? await before.beside?.(next) ?? [] : [];
         let rewrite;
-        if (!after.whole && after.conflicts.length > before.conflicts.length && theirs.status !== "deleted") {
+        if (!after.whole && (beside.length || after.conflicts.length > before.conflicts.length) && theirs.status !== "deleted") {
           const sides = await sidesOf(path, theirs, peer, start);
           rewrite = sides.base === null || next === null ? "mine" : await collision(next, sides.base, sides.theirs ?? "").catch(() => void 0);
         }
@@ -7024,10 +7026,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
           from: digest(mine.text ?? "\0"),
           to: digest(next ?? "\0"),
           before: conflictCount(before),
-          after: conflictCount(after),
+          after: beside.length ? before.conflicts.length + beside.length : conflictCount(after),
           mains: mainsIn(after),
           ...rewrite ? { rewrite } : {},
-          theirs: added.flatMap((conflict, i) => i > 0 && conflict.theirs.length ? ["...", ...conflict.theirs] : conflict.theirs),
+          theirs: (beside.length ? beside : added).flatMap((conflict, i) => i > 0 && conflict.theirs.length ? ["...", ...conflict.theirs] : conflict.theirs),
           ...twiceIn(path, after, next, theirs),
           ...after.whole === "deleted-here" ? { deletes: true } : {},
           ...after.whole === "deleted-there" ? { gone: true, unsure: after.at === null, movedTo: movedTo(peer, path) } : {}

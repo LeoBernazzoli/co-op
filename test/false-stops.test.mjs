@@ -162,6 +162,33 @@ for (const share of [true, false]) {
   });
 }
 
+test('beside a conflict that is open, an edit is stopped for the lines of theirs that it meets, and for no others (#408)', async (t) => {
+  const rows = Array.from({ length: 12 }, (_, i) => `row${i}\n`).join('');
+  const { alice, bob } = await start(t, { files: { 'rows.txt': rows } });
+  const his = rows.replace('row4\n', 'his4\n');
+  const file = (text) => writeFileSync(join(alice.clone, 'rows.txt'), text);
+  writeFileSync(join(bob.clone, 'rows.txt'), his);
+  await settled(alice, bob);
+  file(rows.replace('row4\n', 'hers4\n'));
+  assert.equal(await stopped(alice, 'rows.txt', 'row8', 'hers8'), false, 'he has not changed that line');
+  // git makes one conflict of two with three lines between them.
+  writeFileSync(join(bob.clone, 'rows.txt'), his.replace('row8\n', 'his8\n'));
+  await settled(alice, bob);
+  for (const ends of ['\n', '\r\n']) {
+    const hers = rows.replace('row4\n', 'hers4\n').replaceAll('\n', ends);
+    file(hers);
+    const { json } = await alice.hook('PreToolUse', { session: `beside${ends.length}`, tool: 'Edit', file: 'rows.txt', toolInput: { old_string: 'row8', new_string: 'hers8' } });
+    assert.match(json?.hookSpecificOutput?.permissionDecisionReason ?? '', /1 conflict added, on top of 1 already there\.[^]*\bhis8\b/);
+    assert.doesNotMatch(json.hookSpecificOutput.permissionDecisionReason, /his4/);
+    assert.equal(await stopped(alice, 'rows.txt', 'row8', 'his8'), false, 'as he has it');
+    assert.equal(await stopped(alice, 'rows.txt', 'row6', 'hers6'), false, 'between the two');
+    assert.equal(await stopped(alice, 'rows.txt', 'hers4', 'hers4 again'), false, 'the lines of the open one');
+    file(hers.replace('row8', 'hers8'));
+    assert.equal(await stopped(alice, 'rows.txt', 'hers4', 'his4'), false, 'one solved, the other left');
+    assert.equal(await stopped(alice, 'rows.txt', 'hers8', 'hers8 again'), false, 'both open');
+  }
+});
+
 test('main rewritten with the same content: what it holds is not her change', async (t) => {
   const { world, alice } = await start(t);
   await onMain(world, { [B]: FILES[B].replace('return 1', 'return 9') });
