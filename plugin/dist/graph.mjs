@@ -1,8 +1,9 @@
 // packages/graph/src/extract.ts
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliDecompressSync } from "node:zlib";
 
 // node_modules/web-tree-sitter/web-tree-sitter.js
 var __defProp = Object.defineProperty;
@@ -5756,7 +5757,7 @@ var grammarOf = (path) => GRAMMARS[extname(path).toLowerCase()];
 var isSupported = (path) => grammarOf(path) !== void 0 && !/(^|\/)vendor\/.*\.go$/i.test(path);
 function wasm(file, pkg) {
   const bundled = join(dirname(fileURLToPath(import.meta.url)), file);
-  return existsSync(bundled) ? bundled : createRequire(import.meta.url).resolve(`${pkg}/${file}`);
+  return existsSync(bundled) ? bundled : createRequire(import.meta.url).resolve(`${pkg}/${file.replace(/\.br$/, "")}`);
 }
 var GO_NEW_VALUE = /(?<!\.|func |\) )\bnew\((?!\s*(?:(?:\*|\[\w*\]|map\[[\w.*]+\]|(?:<-)?chan(?:<-)? )*[\p{L}_]\w*(?:\.\w+)?(?:\[[\p{L}_*[][^{()"]*\])?|\w+ [\w.[\]]+|(?:struct|interface) ?\{[^}]*\})\s*\))/gu;
 var loading = null;
@@ -5767,7 +5768,8 @@ async function loadGrammars(paths) {
   const missing = Object.keys(PACKAGES).filter((grammar) => packages.has(PACKAGES[grammar]) && !parsers.has(grammar));
   for (const grammar of missing) {
     const parser = new Parser();
-    parser.setLanguage(await Language.load(wasm(`tree-sitter-${grammar}.wasm`, PACKAGES[grammar])));
+    const file = wasm(`tree-sitter-${grammar}.wasm.br`, PACKAGES[grammar]);
+    parser.setLanguage(await Language.load(file.endsWith(".br") ? brotliDecompressSync(readFileSync(file)) : file));
     parsers.set(grammar, parser);
   }
   return missing.length > 0;
