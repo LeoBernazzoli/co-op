@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+699546c4d1" : "dev";
+var BUILD = true ? "2.0.2+fca7005c95" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4871,8 +4871,9 @@ var ADOPTED_CHECK_DEBOUNCE_MS = 600;
 var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS?(\.local)?\.md|AGENTS\.override\.md|GEMINI\.md|REVIEW\.md|_agents?|opencode\.jsonc?)(\/|$)/i;
 var OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 var isDetached = (branch) => branch.startsWith("detached@");
-var duringRebase = (branch) => `a rebase of ${branch} is under way: finish it (git rebase --continue) or give it up (git rebase --abort) first`;
-var duringMerge = (branch) => `a merge into ${branch} is under way: finish it (git commit) or give it up (git merge --abort) first`;
+var NOT_YOURS = "If another session in this folder is doing it, leave it to that one, and run this once it is done.";
+var duringRebase = (branch) => `a rebase of ${branch} is under way. Finish it first (git rebase --continue), then run this command again. ${NOT_YOURS}`;
+var duringMerge = (branch) => `a merge into ${branch} is under way. Finish it first (git commit), then run this command again. ${NOT_YOURS}`;
 var MAX_TOGETHER = 100;
 var NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
 var MAX_THEIR_BYTES = 40 * 1024 * 1024;
@@ -5851,8 +5852,10 @@ ${state2}`;
     const endedBefore = (n) => n.at < s.began && !n.hold && n.id.startsWith("trial|") && !toldTrial.has(n.id.slice("trial|".length, n.id.lastIndexOf("|")));
     return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !endedBefore(n));
   };
-  const scanBeforeNews = async (s) => {
-    if (unheardBy(s).some((n) => /^(trial|overlap|taken)\|/.test(n.id))) await Promise.race([rescan(), sleep2(TRIAL_WAIT_MS)]);
+  const scanBeforeNews = async (s, always = false) => {
+    if (!always && !unheardBy(s).some((n) => /^(trial|overlap|taken)\|/.test(n.id))) return;
+    const conflicting = () => new Set(unheardBy(s).flatMap((n) => trialKey(n)?.replace(/^[^|]*\|/, "") ?? []));
+    await Promise.race([rescan().then(() => Promise.all([...conflicting()].map((path) => trialsFor(path)))), sleep2(TRIAL_WAIT_MS)]);
   };
   const takeMail = (s, edited = [], visiting = false) => {
     notices = notices.filter((n) => {
@@ -6053,7 +6056,7 @@ ${state2}`;
           remember();
           publish();
         }
-        await scanBeforeNews(s);
+        await scanBeforeNews(s, true);
         return tellPerson(s, context("UserPromptSubmit", [takeTeam(s), ...takeMail(s)]));
       }
       case "Stop": {

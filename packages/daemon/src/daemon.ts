@@ -233,8 +233,10 @@ const NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS?(\.local)?\.md
 const OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 /** A branch name that is a commit instead: see `treeStatus`. */
 const isDetached = (branch: string): boolean => branch.startsWith('detached@');
-const duringRebase = (branch: string): string => `a rebase of ${branch} is under way: finish it (git rebase --continue) or give it up (git rebase --abort) first`;
-const duringMerge = (branch: string): string => `a merge into ${branch} is under way: finish it (git commit) or give it up (git merge --abort) first`;
+/** Never to give it up: that throws away what another session in the folder has not committed (#464). */
+const NOT_YOURS = 'If another session in this folder is doing it, leave it to that one, and run this once it is done.';
+const duringRebase = (branch: string): string => `a rebase of ${branch} is under way. Finish it first (git rebase --continue), then run this command again. ${NOT_YOURS}`;
+const duringMerge = (branch: string): string => `a merge into ${branch} is under way. Finish it first (git commit), then run this command again. ${NOT_YOURS}`;
 /** How many files of a teammate's are asked for when git is asked what a merge makes of all that both changed (#297). */
 const MAX_TOGETHER = 100;
 /** Why a file is not sent, as long as it stays as it is. Their checkout's own words come in quotes. */
@@ -1882,9 +1884,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return notices.filter((n) => isNews(s, n) && isCurrent(n) && isBuiltOn(n) && !endedBefore(n));
   };
 
-  /** Looks at the working tree again when there is word of a conflict or of a file taken to tell: a switch of branch or a reset since the last scan can have ended it. */
-  const scanBeforeNews = async (s: LocalSession): Promise<void> => {
-    if (unheardBy(s).some((n) => /^(trial|overlap|taken)\|/.test(n.id))) await Promise.race([rescan(), sleep(TRIAL_WAIT_MS)]);
+  /** Looks at the working tree again when there is word of a conflict or of a file taken to tell: a switch of branch, a reset or the command that just ran can have ended it. `always`: also when there is none, for what comes next. */
+  const scanBeforeNews = async (s: LocalSession, always = false): Promise<void> => {
+    if (!always && !unheardBy(s).some((n) => /^(trial|overlap|taken)\|/.test(n.id))) return;
+    const conflicting = () => new Set(unheardBy(s).flatMap((n) => trialKey(n)?.replace(/^[^|]*\|/, '') ?? []));
+    await Promise.race([rescan().then(() => Promise.all([...conflicting()].map((path) => trialsFor(path)))), sleep(TRIAL_WAIT_MS)]);
   };
 
   /**
@@ -2160,7 +2164,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           remember();
           publish();
         }
-        await scanBeforeNews(s);
+        // The person may have switched branches or stashed since the last scan: the edits that follow are judged by the tree as it is now.
+        await scanBeforeNews(s, true);
         return tellPerson(s, context('UserPromptSubmit', [takeTeam(s), ...takeMail(s)]));
       }
       case 'Stop': {

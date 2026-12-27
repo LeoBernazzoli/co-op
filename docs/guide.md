@@ -163,6 +163,8 @@ When in doubt co-op says nothing. So these conflicts are not told:
 
 A call that has to start the daemon waits for the relay's first answer. An edit waits half a second at most. A `coop` command, `coop adopt` too, waits three seconds at most. Neither waits when there is no relay or it cannot be reached. A daemon that does not answer has five seconds before another takes its place.
 
+At each prompt co-op looks at your files again first. A branch you switched to or a stash you made in your own terminal then counts for the edits that follow. This took 20 to 60 ms with 5,000 files, and waits 1.2 seconds at most. What you do there while the agent works on a prompt is seen after the agent's next edit or command, or within 20 seconds.
+
 ## Install
 
 The [README](../README.md#set-it-up) has prompts that do all of this. Here are the same steps by hand, with every option.
@@ -1464,7 +1466,7 @@ co-op remembers the exact text it took. From then on:
 - **A lock file does not merge** (`package-lock.json`, `Cargo.lock`, `uv.lock` and the like). This does not stop the command: his replaces yours. Then run the package manager's install, which adds your dependencies again. Of `go.sum`, the lines of both are kept.
 - **An agent whose lock file does not merge with a teammate's** is told to do this too, instead of placing lines by hand. The message names the manifests, the files that list the dependencies. That is after an install. When the agent edits the lock file itself, the stop before that edit speaks as for any other file.
 - **Your branches share more than `main`.** Your changes are counted from the newest commit that both have.
-- **A rebase or a merge is under way in your checkout.** `coop adopt` and `coop restack` refuse, because it can still be given up. A file cannot be taken from his checkout either while he is in the middle of a merge.
+- **A rebase or a merge is under way in your checkout.** `coop adopt` and `coop restack` refuse, because it can still be given up. Finish it first, then run the command again. The commands say so, and to leave it to the other session when one in the same folder is doing it. A file cannot be taken from his checkout either while he is in the middle of a merge.
 - **He renamed a file in upper and lower case only** (`help.ts` to `Help.ts`). On a disk that does not tell the two apart, as on most Macs, `coop adopt` leaves both names out and says so. The rename comes with `main`. The same goes for a new file in a folder renamed that way.
 - **`git sparse-checkout` keeps a file off your disk.** The file counts as neither undone nor deleted. `coop adopt` does not take a newer version of it, because `git add` would leave that out of your commit. It says to add its folder first. The same goes for a new file in a folder that is away (this needs git 2.41).
 

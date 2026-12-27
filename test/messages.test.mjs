@@ -118,6 +118,42 @@ test('a conflict that ended before anyone heard of it is not told; when it comes
   assert.doesNotMatch(await alice.said('PostToolUse', { session: 'last', tool: 'Bash' }), conflict, 'he undid his');
 });
 
+test('a conflict that the command itself ended, or the person before a prompt, is not told (#464)', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const conflict = /src\/cart\.ts as you have it now would not merge with bob's unmerged version/;
+  await alice.said();
+  let sum = 0;
+  for (const hook of [[], prompt()]) {
+    await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+    const his = CART.replace('sum = 0', `sum = ${++sum + 100}`);
+    await bob.put({ 'src/cart.ts': his });
+    await sees(alice, 'src/cart.ts');
+    await alice.heard(conflict, { session: `other-${sum}` });
+    // As `git pull` does when he has pushed. Not with `put`, which looks at the tree.
+    writeFileSync(join(alice.clone, 'src/cart.ts'), his);
+    assert.doesNotMatch(await alice.said(...hook), conflict, hook[0]);
+  }
+});
+
+test('after a stash or a switch of branch by hand, the edit that follows a prompt is judged by the tree as it is (#464)', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+  await sees(alice, 'src/cart.ts');
+  await alice.adopt('--all', '--from', 'bob');
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100').replace('return 2', 'return 3') });
+  for (const byHand of [['stash', '-q'], ['switch', '-q', '-c', 'feat/next', 'origin/main']]) {
+    await git(alice.clone, ...byHand);
+    const session = byHand[0];
+    await alice.hook(...prompt(session));
+    const { json } = await alice.hook('PreToolUse', { session, tool: 'Edit', file: 'src/cart.ts', toolInput: { old_string: 'sum = 0', new_string: 'sum = 7' } });
+    assert.match(json?.hookSpecificOutput.permissionDecisionReason ?? '', /would not merge with a teammate's unmerged version/, session);
+    if (session === 'switch') break;
+    await git(alice.clone, 'stash', 'pop', '-q');
+    await git(alice.clone, 'commit', '-qam', 'built on his');
+    await alice.who();
+  }
+});
+
 test('news of a file that was taken ends when its newer version is taken, and when the branch is restacked', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART, 'src/other.ts': 'export const x = 1\n' });
   await alice.said();
