@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.0+f450a91d0b" : "dev";
+var BUILD = true ? "2.0.0+7b1c48c105" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1401,7 +1401,7 @@ function request(state, method, path, body, timeoutMs) {
     socket.on("end", () => {
       const answer = Buffer.concat(chunks).toString("utf8");
       const status3 = /^HTTP\/1\.\d (\d+)/.exec(answer)?.[1];
-      if (status3 !== "200") return reject(new Error(`daemon answered ${status3 ?? "nothing"}`));
+      if (status3 !== "200") return reject(new Error(`daemon answered ${status3 ?? "nothing: it was stopped or replaced meanwhile. What you asked may be done all the same: look (coop stack, coop status) before you run this again"}`));
       try {
         resolve5(JSON.parse(answer.slice(answer.indexOf("\r\n\r\n"))));
       } catch (error) {

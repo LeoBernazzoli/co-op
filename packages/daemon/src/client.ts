@@ -43,7 +43,7 @@ export function request<T>(state: DaemonState, method: 'GET' | 'POST', path: str
     socket.on('end', () => {
       const answer = Buffer.concat(chunks).toString('utf8');
       const status = /^HTTP\/1\.\d (\d+)/.exec(answer)?.[1];
-      if (status !== '200') return reject(new Error(`daemon answered ${status ?? 'nothing'}`));
+      if (status !== '200') return reject(new Error(`daemon answered ${status ?? 'nothing: it was stopped or replaced meanwhile. What you asked may be done all the same: look (coop stack, coop status) before you run this again'}`));
       try {
         resolve(JSON.parse(answer.slice(answer.indexOf('\r\n\r\n'))) as T);
       } catch (error) {
