@@ -337,7 +337,7 @@ async function connection(r: Link, fork?: string | null): Promise<string> {
         : /know your invite/.test(r.relayProblem)
           ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite`
           : /does not open/.test(r.relayProblem)
-            ? `; ask whoever runs the relay to add ${r.key} to your access with coop-server allow: this checkout then gets in by itself`
+            ? `; if this repository is your team's, ask whoever runs the relay to add ${r.key} to your access with coop-server allow: this checkout then gets in by itself`
             : '';
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }

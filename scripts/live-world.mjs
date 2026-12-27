@@ -85,4 +85,5 @@ const stop = async () => {
 };
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
+process.on('SIGHUP', stop); // its terminal window was closed
 setInterval(() => {}, 60_000);

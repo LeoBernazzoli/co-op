@@ -1992,7 +1992,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const problem = relayProblem();
     const said: string[] = [];
     const tell = (key: string, line: string) => void (s.seen.has(key) || (s.seen.add(key), said.push(line)));
-    if (problem) tell('not-connected', `co-op is not connected to your team's relay: ${problem}. See: coop status`);
+    // The plugin is on in all of a person's repositories, their own ones too (#448).
+    const alien = problem?.includes('does not open') ? ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message" : '';
+    if (problem) tell('not-connected', `co-op is not connected to your team's relay: ${problem}${alien}. See: coop status`);
     if (config?.server && config.notApplied) tell('not-applied', `co-op does not apply a setting: ${config.notApplied}.`);
     return said.length ? { ...output, systemMessage: said.join('\n') } : output;
   };
@@ -2020,7 +2022,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const isHere = (light: Light): boolean => light.commit !== undefined && (ownCommits.commits.includes(light.commit) || mainCommits.commits.has(light.commit));
   /** The board without what is on main by now, until its author fetches: a commit both branches have is unmerged all the same. */
   const unmerged = (): Presence[] => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
-  const hitsOf = (path: string, now: number): Hit[] => hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light));
+  const hitsOf = (path: string, now: number): Hit[] => {
+    // Of a file this large `coop show` gives nothing: no message sends the agent there (#448).
+    const large = (statSync(join(repo.root, path), { throwIfNoEntry: false })?.size ?? 0) > LIMITS.maxCodeBytes;
+    return hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light)).map((hit) => (large ? { ...hit, peer: { ...hit.peer, code: false } } : hit));
+  };
 
   /** Files this checkout's plan names that other checkouts are changing or plan to change. */
   const planOverlaps = (now: number): PlanOverlap[] =>

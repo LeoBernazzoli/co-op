@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { sanitizeUser } from '@coop/protocol';
-import { gitUserName, projectOf, settingsOnMain, type Project } from './git.ts';
+import { gitUserName, projectOf, repoKey, settingsOnMain } from './git.ts';
 import { FILE_NOT_VALID, INVITE_NOT_WHOLE, RELAY_NOT_CONFIRMED, REPOSITORY_FILE_NOT_VALID, SECRET_IN_ADDRESS, SECRET_IN_REPOSITORY, TOKEN_NOT_FOR_REPOSITORY } from './relay.ts';
 import type { Repo } from './repo.ts';
 
@@ -36,8 +36,8 @@ export interface Config {
    * its working tree to build on it (`coop adopt`). On unless switched off.
    */
   adopt: boolean;
-  /** The project whose board this checkout is on instead of its own fork's: a session that finds another one starts a new daemon. */
-  project: Project | null;
+  /** What names this checkout's board (see `repoKey`): a session that finds another one, an origin set by now or a fork's project, starts a new daemon. */
+  board: string | null;
 }
 
 /** First non-empty value among the given environment variables. */
@@ -175,7 +175,7 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
     // A team can switch it on for its repository in `.coop.json`; each developer's own setting wins.
     shareCode: teamShares || asked(share),
     adopt: file !== null && enabled(String(shared.adopt ?? 'true').trim()) && enabled(env('COOP_ADOPT') ?? setting('adopt')),
-    project: await projectOf(repo.root),
+    board: await repoKey(repo.root),
   };
 }
 
@@ -188,9 +188,9 @@ export async function resolveConfig(repo: Repo): Promise<Config> {
 export function settingsDigest(config: Config): string {
   // COOP_GRAPH is read by the daemon as it starts (codegraph.ts): it is one of these settings too.
   const graph = process.env.COOP_GRAPH?.trim() ?? '';
-  // So is what Node itself reads once, as it starts: which certificates are trusted, and the proxy the relay link goes through,
+  // So is the Node.js it runs on, which may have been too old (#448), and what Node itself reads once, as it starts: which certificates are trusted, and the proxy the relay link goes through,
   // whose address counts only with that switch at 1. It can hold a password, so it is put in no message, file or log.
   const proxy = process.env.NODE_USE_ENV_PROXY === '1' ? ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy'] : [];
   const node = ['NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'NODE_USE_ENV_PROXY', ...proxy].map((name) => process.env[name] ?? '');
-  return createHash('sha256').update(JSON.stringify({ ...config, graph, node })).digest('hex').slice(0, 24);
+  return createHash('sha256').update(JSON.stringify({ ...config, graph, node, version: process.version })).digest('hex').slice(0, 24);
 }

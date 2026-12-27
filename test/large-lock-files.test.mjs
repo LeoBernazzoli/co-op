@@ -227,6 +227,10 @@ test('bun.lockb changed on both sides conflicts, and it is said with the way out
   write(bob, 'src/data.ts', large(2));
   write(alice, 'src/data.ts', `${large(1)}// more\n`);
   await sees(alice, bob, 'src/data.ts');
+  const edit = { tool: 'Edit', toolInput: { file_path: join(alice.clone, 'src/data.ts'), old_string: 'first = 1', new_string: 'first = 3' }, session: 'first' };
+  const stop = (await alice.hook('PreToolUse', edit)).json.hookSpecificOutput.permissionDecisionReason;
+  assert.match(stop, /^coop: stop before editing src\/data\.ts\. .*Prefer another part of your task first/s);
+  assert.doesNotMatch(stop, /coop show/, 'it gives nothing of a file this large (#448)');
   const note = /you and bob both changed src\/data\.ts, and the two versions were not compared: your src\/data\.ts is too large \(\d+ KB\)\. git may find a conflict there/;
   const told = async () => JSON.stringify((await alice.hook('PostToolUse', { tool: 'Bash', toolInput: { command: 'true' } })).json ?? '');
   assert.equal((await alice.hook('Stop')).json, null, 'not worth another turn');

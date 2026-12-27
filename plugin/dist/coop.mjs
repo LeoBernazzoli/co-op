@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+0818bbd457" : "dev";
+var BUILD = true ? "2.0.2+c932925c60" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1365,14 +1365,14 @@ async function resolveConfig(repo) {
     // A team can switch it on for its repository in `.coop.json`; each developer's own setting wins.
     shareCode: teamShares || asked(share),
     adopt: file !== null && enabled(String(shared2.adopt ?? "true").trim()) && enabled(env("COOP_ADOPT") ?? setting("adopt")),
-    project: await projectOf(repo.root)
+    board: await repoKey(repo.root)
   };
 }
 function settingsDigest(config) {
   const graph2 = process.env.COOP_GRAPH?.trim() ?? "";
   const proxy = process.env.NODE_USE_ENV_PROXY === "1" ? ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"] : [];
   const node = ["NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA", "NODE_USE_ENV_PROXY", ...proxy].map((name) => process.env[name] ?? "");
-  return createHash2("sha256").update(JSON.stringify({ ...config, graph: graph2, node })).digest("hex").slice(0, 24);
+  return createHash2("sha256").update(JSON.stringify({ ...config, graph: graph2, node, version: process.version })).digest("hex").slice(0, 24);
 }
 
 // packages/daemon/src/client.ts
@@ -5895,7 +5895,8 @@ ${state2}`;
     const problem = relayProblem();
     const said = [];
     const tell = (key3, line) => void (s.seen.has(key3) || (s.seen.add(key3), said.push(line)));
-    if (problem) tell("not-connected", `co-op is not connected to your team's relay: ${problem}. See: coop status`);
+    const alien = problem?.includes("does not open") ? ". If this repository is not your team's, nothing is missing: in Claude Code, `claude plugin disable coop@coop --scope local`, run here, ends this message" : "";
+    if (problem) tell("not-connected", `co-op is not connected to your team's relay: ${problem}${alien}. See: coop status`);
     if (config?.server && config.notApplied) tell("not-applied", `co-op does not apply a setting: ${config.notApplied}.`);
     return said.length ? { ...output, systemMessage: said.join("\n") } : output;
   };
@@ -5914,7 +5915,10 @@ ${state2}`;
   };
   const isHere = (light) => light.commit !== void 0 && (ownCommits.commits.includes(light.commit) || mainCommits.commits.has(light.commit));
   const unmerged2 = () => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
-  const hitsOf = (path, now) => hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light));
+  const hitsOf = (path, now) => {
+    const large = (statSync4(join9(repo.root, path), { throwIfNoEntry: false })?.size ?? 0) > LIMITS.maxCodeBytes;
+    return hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light)).map((hit) => large ? { ...hit, peer: { ...hit.peer, code: false } } : hit);
+  };
   const planOverlaps = (now) => (ownPlan?.nodes ?? []).map((node) => ({ path: node, hits: hitsOf(node, now) })).filter((o) => o.hits.length > 0);
   const nearHits = (path, targets) => {
     const relations = code?.relations(path, targets) ?? [];
@@ -9101,7 +9105,7 @@ async function connection(r, fork) {
   if (/does not open/.test(r.relayProblem) && /start a new session/.test((fork === void 0 ? await forkOf(r) : fork) ?? "")) {
     return `NOT connected to ${r.server}: ${r.relayProblem} (see the fork: line ${fork ? "below" : "of coop status"})`;
   }
-  const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite was removed/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}` : /know your invite/.test(r.relayProblem) ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite` : /does not open/.test(r.relayProblem) ? `; ask whoever runs the relay to add ${r.key} to your access with coop-server allow: this checkout then gets in by itself` : "";
+  const fix = /^no invite or team token/.test(r.relayProblem) ? `; set ${set}, ${then}` : /wrong team token/.test(r.relayProblem) ? `; ask whoever runs the relay for the team token, set ${set}, ${then}` : /your invite was removed/.test(r.relayProblem) ? `; ask whoever runs the relay for a new invite, set ${set}, ${then}` : /know your invite/.test(r.relayProblem) ? `; paste the whole line again: set ${set}, ${then}. If it was whole, ask whoever runs the relay for a new invite` : /does not open/.test(r.relayProblem) ? `; if this repository is your team's, ask whoever runs the relay to add ${r.key} to your access with coop-server allow: this checkout then gets in by itself` : "";
   return `NOT connected to ${r.server}: ${r.relayProblem} (retrying${fix})`;
 }
 function boardName(key2) {

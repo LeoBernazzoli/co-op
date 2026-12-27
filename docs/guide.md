@@ -201,7 +201,7 @@ claude plugin install coop@coop --config share_code=true
 
 Leave out `--config share_code=true` to keep [your code](#unmerged-code-on-request) on your machine.
 
-1. Run `/plugin configure coop@coop` inside Claude Code.
+1. Run `/plugin configure coop@coop` inside Claude Code, started in a terminal. In VS Code, type `/plugins` and choose **Configure options** instead. For the desktop app, do it in a terminal.
 2. Paste the whole line you were given as **Your invite**, and leave the other fields as they are.
 3. If nobody on your team has done it yet, [allow `coop`](#which-coop-commands-an-agent-may-run) in the repository's `.claude/settings.json`, and commit that file.
 4. Start a new session.
@@ -214,7 +214,7 @@ Teammates who use another agent find its steps [below](#which-agent-does-what).
 
 #### To try it without installing anything
 
-Start Claude Code with the plugin for one session (not on top of an installed copy: both would run):
+Start Claude Code with the plugin for one session (it replaces an installed copy for that session):
 
 ```bash
 export COOP_TOKEN='<your invite>'   # with a team token, also COOP_SERVER=ws://<relay-host>:7667 COOP_USER=<your-name>
@@ -311,23 +311,23 @@ Ask your agent for `coop status` and look at the `relay:` and `board:` lines. Af
 
 | It says | What to do |
 | --- | --- |
-| `no relay configured` | No invite is set: [README](../README.md#2-join-everyone-in-your-repository). |
-| `an invite is set but it is not whole` | Paste the entire line again: the address, a `#` and the secret. |
+| `no relay configured` | No invite is set: [README](../README.md#2-join-everyone-in-your-repository). If you did set it and started your agent again, its hooks do not find `node`: see the last row. |
+| `an invite is set but it is not whole`, `its address is not valid` | Paste the entire line again, with nothing before or after it: the address with its `ws://` or `wss://`, a `#` and the secret. |
 | `~/.coop/config.json is not valid JSON` | Compare the file with the example in the same line. |
 | `your team token is not sent there`, `nothing is sent there` | The address comes only from the repository's `.coop.json`. If it is your team's relay, put it in **Relay address** (`server_url`, or `COOP_SERVER`) yourself. |
 | `this repository's .coop.json is not valid JSON` | Correct the file, for example a comma too many. Until then nothing in it counts, and `coop adopt` is off. |
 | `setting: NOT applied` | Something is written in a settings file and does not count. The line says what and why. co-op also tells you, once per session. |
 | `NOT connected to … yet` | It is still trying for the first time. Ask again after 15 seconds: then the line says why. |
-| `cannot reach it` | Is the relay's machine on and awake, and are you on its network or VPN? `nc -vz -w 5 <host> 7667` from your machine (on a Mac `-G 5`) tells whether the port answers: if not, open it in the firewall there. |
+| `cannot reach it` | Is the relay's machine on and awake, and are you on its network or VPN? `nc -vz -w 5 <host> 7667` from your machine (on a Mac `-G 5`) tells whether the port answers. If not, run `node ~/.coop/coop-server.cjs install` there again, which starts the relay if it had stopped. Then open the port in the firewall there. |
 | `cannot reach it`, and the relay's address has changed | On its machine, run `install` again with `--address`, for the invites to come. The secrets stay good: each person replaces the address in their invite, the part before the `#`, and pastes the line again. A host name, or an IP address reserved for that machine in the router, does not change. |
 | `cannot reach it`, where programs go out through a proxy | Node.js has to be told to use the proxy: `NODE_USE_ENV_PROXY=1` and its address in `HTTPS_PROXY`, see [TLS](#through-a-proxy-on-the-way-out). Through a proxy, a certificate that is not trusted says `cannot reach it` too. |
 | `its TLS certificate is not trusted on this machine` | Tell Node.js which certificates to trust: `NODE_EXTRA_CA_CERTS`, or `NODE_USE_SYSTEM_CA=1` when this machine already trusts it, see [TLS](#a-certificate-your-machines-do-not-trust). |
 | `it does not know your invite` | Paste the whole line again. If it is whole, it is for another relay, or was replaced by a newer one: ask for a new invite. |
-| `your invite does not open this repository` | If it says to see the `fork:` line, do what that says. Otherwise ask whoever runs the relay to add what `board:` shows (`coop-server allow`). |
+| `your invite does not open this repository` | If it says to see the `fork:` line, do what that says. If `board:` is your own fork, do not have it added: see [Working from forks](#working-from-forks). If the repository is your team's, ask whoever runs the relay to add what `board:` shows (`coop-server allow`). If it is not, nothing is missing: the relay gets your name, the branch's and a hash of the repository's address, and refuses them. `claude plugin disable coop@coop --scope local`, run in that clone, ends the message and that too. |
 | `connected`, but you do not see a teammate | Compare the `relay:` and `board:` lines: you two must be on the same relay and the same board. A teammate shows up once they have started a session in that clone. |
 | `the relay is older than this plugin` | It works, without what only newer versions do. Whoever runs the relay [updates it](../README.md#update-or-remove-it). |
 | `coop: command not found` | In your own terminal that is normal: see [Commands](#commands). In your agent, the plugin is not installed, or the session is older than it. |
-| nothing at all, ever | The hooks need `node` on the `PATH` your agent starts with: check `node --version` there. |
+| `node: command not found` under a hook that failed, or nothing at all, ever | The hooks need `node` on the `PATH` your agent starts with: check `node --version` there. |
 
 ### Versions that work together
 

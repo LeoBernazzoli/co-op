@@ -385,7 +385,8 @@ test('a real checkout gets in with an address and a secret given apart, and coop
   await says(alice, /^connected/);
   assert.match((await alice.coop('status')).stdout, /^user: +Alice$/m, 'the name teammates see, not the one set here');
   assert.match((await alice.coop('who')).stdout, /^coop: Alice on feat\/alice, /);
-  await says(bob, /your invite does not open this repository \(retrying; ask whoever runs the relay to add \S+origin to your access with coop-server allow: this checkout then gets in by itself\)/);
+  await says(bob, /your invite does not open this repository \(retrying; if this repository is your team's, ask whoever runs the relay to add \S+origin to your access with coop-server allow: this checkout then gets in by itself\)/);
+  assert.match((await bob.hook('Stop', { session: 'later' })).json.systemMessage, /does not open this repository\. If this repository is not your team's, nothing is missing: .*`claude plugin disable coop@coop --scope local`/);
   await command('remove', 'alice');
   await says(alice, /your invite was removed \(retrying; ask whoever runs the relay for a new invite, set it/);
 });

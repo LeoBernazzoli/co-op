@@ -49,7 +49,7 @@ It puts the search box before Refresh instead. co-op says nothing, and later git
 
 Often another place is not enough. In all 15 [test runs below](#does-it-help), one agent built on the other's work:
 
-- **Both need the very same line.** Jonas's agent copies Maya's unfinished files into his and builds on them (`coop adopt`). Her branch is [then merged first](docs/guide.md#what-to-know-before-relying-on-it). His pull request shows a conflict until his agent runs `git fetch` and `coop restack`.
+- **Both need the very same line.** Jonas's agent copies Maya's unfinished files into his and builds on them (`coop adopt`). Her branch is [then merged first](docs/guide.md#what-to-know-before-relying-on-it). His pull request shows a conflict until his agent runs `git fetch` and `coop restack`, and pushes.
 - **Maya removes something that Jonas's new code uses.** git would merge that, and the build would fail. co-op warns his agent, in TypeScript, JavaScript and [five other languages](docs/guide.md#what-works-in-which-language).
 
 Ask your agent for `coop view`, a live page of who is changing what, here in a scripted demo:
@@ -64,7 +64,7 @@ Ask your agent for `coop view`, a live page of who is changing what, here in a s
 
 ## Does it help?
 
-We wrote three pairs of clashing features for a small React app. Two Claude Code agents built each pair at once, nine times without co-op and five with it. A clean merge has no conflict, builds and passes the tests.
+We wrote three pairs of clashing features for a small React app. Two Claude Code agents built each pair at once, nine times without co-op and five with the last build we measured. A clean merge has no conflict, builds and passes the tests.
 
 **Without co-op, none of the 27 merges was clean. With it, all 15 were:** 5 straight away, the other 10 after `coop restack`.
 
@@ -104,7 +104,7 @@ Set up a co-op relay for my team on this machine, from https://github.com/LeoBer
 5. Show me what install printed. Do not invite anyone: that prints a secret, so I do it myself.
 ```
 
-If your teammates need another address than the printed one, such as a VPN's, [change it](docs/guide.md#the-relay-once-per-team) now. Then invite each person, yourself too, in a terminal there. After `--repo` paste what `git remote get-url origin` prints in your repository, as it is:
+If your teammates need another address than the printed one, such as a VPN's, [change it](docs/guide.md#the-relay-once-per-team) now. Then invite each person, yourself too, in a terminal there. After `--repo` paste what `git remote get-url origin` prints in your repository (if its host is an ssh alias of yours, write the real one):
 
 ```bash
 node ~/.coop/coop-server.cjs invite maya --repo github.com/acme/shop
@@ -114,7 +114,7 @@ The last line it prints is Maya's invite, a secret: send her the whole line priv
 
 ### 2. Join: everyone, in your repository
 
-In Claude Code, in your clone of the repository, paste this. It lets teammates' agents read the files you are changing, and yours run every `coop` command without asking ([read what that means](#what-leaves-your-machine) first).
+In a terminal, start `claude` in your clone of the repository and paste this. Do it in a terminal even if you use the desktop app: that is where your invite is entered. It lets teammates' agents read the files you are changing, and yours run every `coop` command without asking ([read what that means](#what-leaves-your-machine) first).
 
 ```text
 Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
@@ -131,7 +131,7 @@ The rest is yours:
 2. Quit Claude Code, start it again and ask for `coop status`. If it does not say `connected`, [look it up](docs/guide.md#when-it-does-not-connect).
 3. Commit `.claude/settings.json`, so that your teammates get the rule too.
 
-Then work as usual: co-op speaks up when your work meets a teammate's.
+Then work as usual: co-op speaks up when your work meets a teammate's. The plugin is on in your other repositories too: where your invite does not open one, it says so at each session, and [tells you how to end that](docs/guide.md#when-it-does-not-connect).
 
 <details>
 <summary><b>Codex:</b> paste this one instead (macOS or Linux)</summary>

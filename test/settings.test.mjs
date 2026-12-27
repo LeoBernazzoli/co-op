@@ -268,6 +268,22 @@ test('the proxy and the certificates that Node.js reads as it starts are setting
   }
 });
 
+test('#448: a session on another Node.js, or in a repository whose origin was corrected, starts a new daemon', async (t) => {
+  const version = Object.getOwnPropertyDescriptor(process, 'version');
+  t.after(() => Object.defineProperty(process, 'version', version));
+  const clone = world.clones.erin;
+  const origin = (await git(clone, 'remote', 'get-url', 'origin')).trim();
+  t.after(() => git(clone, 'remote', 'set-url', 'origin', origin));
+  const digest = async () => settingsDigest(await resolved(clone));
+  const before = await digest();
+  assert.equal(await digest(), before);
+  await git(clone, 'remote', 'set-url', 'origin', 'https://github.com/acme/shop.git');
+  assert.notEqual(await digest(), before);
+  await git(clone, 'remote', 'set-url', 'origin', origin);
+  Object.defineProperty(process, 'version', { ...version, value: 'v20.19.5' });
+  assert.notEqual(await digest(), before);
+});
+
 test("a repository's file takes coop adopt away however it is written, and also when it is broken, which is said", async () => {
   const clone = world.clones.erin;
   const env = { COOP_TOKEN: INVITE };
