@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+9c124567d1" : "dev";
+var BUILD = true ? "2.0.0+c4458528fc" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -7125,7 +7125,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     return place2 ? ` (${sameName(place2)})` : "";
   };
   const takenElsewhere = (peer, path) => {
-    const again = (what, files) => `once that branch is on main and you ran coop restack, take ${what} again. If they gave that branch up, or it was merged without that work, run coop adopt --drop ${files} first`;
+    const again = (what, files) => `once that work is on main and you ran coop restack, take ${what} again. If they gave it up, or that branch was merged without it, run coop adopt --drop ${files} first`;
     const manifest = isLockFile(path) && manifestsOf(path, peer.lights.map((light) => light.path)).find((one) => hasLeft(peer, one));
     if (manifest) return `goes with ${safeName(manifest)}, which is here from another branch of theirs: ${again("both", `${shellPath(manifest)} ${shellPath(path)}`)}`;
     const here = stack.adopted(own.branch).find((item) => item.path === path);
