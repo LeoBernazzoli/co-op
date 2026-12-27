@@ -149,8 +149,42 @@ for (const share of [true, false]) {
   });
 }
 
-test('his commits that she only had for a while are his: after a merge or a rebase given up, a clash with them is one (#461)', async (t) => {
-  const { alice, bob } = await start(t);
+for (const share of [true, false]) {
+  test(`a commit she moves to another branch is a change there, ${share ? 'with' : 'without'} code sharing (#461)`, async (t) => {
+    const { alice, bob } = await start(t, { share });
+    put(alice, A, LINE, HERS);
+    // Of another second than the other commits.
+    await git(alice.clone, 'commit', '-qam', 'on the wrong branch', '--date=2001-01-01T00:00:00Z');
+    await git(alice.clone, 'push', '-q', 'origin', 'HEAD:refs/heads/feat/moved');
+    put(alice, B, 'return 1', 'return 2');
+    await commit(alice);
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'switch', '-q', 'feat/moved');
+    for (const command of [['rebase', '--onto', 'origin/main', 'HEAD~1'], ['reset', '--hard', 'origin/main']]) {
+      await git(alice.clone, command[0], '-q', ...command.slice(1));
+      await settled(alice, bob);
+      assert.equal(await stopped(alice, A, LINE, LINE.replace('1;', '7;')), true, command[0]);
+    }
+  });
+}
+
+test('a rebase that waits for a conflict with main to be settled: who still has her old commit is not in the way (#461)', async (t) => {
+  const { world, alice, bob } = await start(t);
+  put(alice, A, LINE, HERS);
+  await commit(alice);
+  await push(alice);
+  await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+  await onMain(world, { [A]: FILES[A].replace('a = 1', 'a = 50') });
+  await git(alice.clone, 'fetch', '-q');
+  await assert.rejects(git(alice.clone, 'rebase', '-q', 'origin/main'));
+  writeFileSync(join(alice.clone, A), FILES[A].replace('a = 1', 'a = 161'));
+  await settled(alice, bob);
+  assert.match((await alice.coop('merge-check', A)).stdout, /merges cleanly/);
+});
+
+test('his commits that she took are his: after a merge or a rebase given up, or a rebase of them, a clash with them is one (#461)', async (t) => {
+  const { world, alice, bob } = await start(t);
   put(bob, A, LINE, HERS);
   await commit(bob);
   await push(bob);
@@ -163,6 +197,12 @@ test('his commits that she only had for a while are his: after a merge or a reba
     await settled(alice, bob);
     assert.equal(await stopped(alice, A, LINE, LINE.replace('1;', '7;')), true, `${command[0]} given up`);
   }
+  await git(alice.clone, 'merge', '--ff-only', '-q', 'origin/feat/bob');
+  await onMain(world, { [B]: FILES[B].replace('return 1', 'return 9') });
+  await git(alice.clone, 'fetch', '-q');
+  await git(alice.clone, 'rebase', '-q', 'origin/main');
+  await settled(alice, bob);
+  assert.equal(await stopped(alice, A, 'a = 111', 'a = 112'), true, 'rebased with her branch');
 });
 
 test('a commit of his that she has too and he takes back is a change of his, though his file is then as hers was before (#461)', async (t) => {

@@ -897,8 +897,11 @@ async function commitsUpTo(root, fork) {
   return new Set((await tryGit(root, ["rev-list", "-n", "500", fork]))?.split("\n").map((commit) => commit.slice(0, 12)));
 }
 async function commitsMade(root, branch) {
-  const log = await tryGit(root, ["log", "-g", "-n", "100", "--format=%H %gs", `refs/heads/${branch}`, "--"]) ?? "";
-  return new Set([...log.matchAll(/^(\w{12})\w* (?:commit|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm)].map((entry) => entry[1]));
+  const log = async (...args) => await tryGit(root, ["log", ...args, `refs/heads/${branch}`, "--"]) ?? "";
+  const [times, made] = await Promise.all([log("-n", "500", "--format=%at"), log("-g", "-n", "100", "--format=%H %at %gs")]);
+  const now = new Set(times.split("\n"));
+  const entries = made.matchAll(/^(\w+) (\d+) (?:commit|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm);
+  return new Map([...entries].filter((entry) => now.has(entry[2])).map(([, commit = ""]) => [commit.slice(0, 12), commit]));
 }
 async function headCommit(root) {
   return (await tryGit(root, ["rev-parse", "--verify", "--quiet", "HEAD"]))?.trim() || null;
@@ -1274,7 +1277,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+b039335750" : "dev";
+var BUILD = true ? "2.0.2+0b466b3a2d" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5036,7 +5039,7 @@ async function runDaemon(repo, origin) {
   let ownFork = null;
   let ownMain = null;
   let ownCommits = { range: "", commits: [], last: /* @__PURE__ */ new Map() };
-  let made = { at: "", commits: /* @__PURE__ */ new Set() };
+  let made = { at: "", commits: /* @__PURE__ */ new Map() };
   let mainCommits = { fork: null, commits: /* @__PURE__ */ new Set() };
   const fileStepsOf = /* @__PURE__ */ new Map();
   const seenIn = /* @__PURE__ */ new Set();
@@ -5287,7 +5290,7 @@ async function runDaemon(repo, origin) {
       ownMain = trunk?.ref ?? null;
       await readCommits(fork, at);
       const tip = `${rebasing ?? branch}@${at}`;
-      if (made.at !== tip) made = { at: tip, commits: await commitsMade(repo.root, rebasing ?? branch) };
+      if (made.at !== tip) made = { at: tip, commits: await commitsMade(repo.root, branch) };
       const key3 = `${base}
 ${trunk?.tip}
 ${state2}`;
@@ -6537,7 +6540,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   const sharedCommit = (peer) => ownCommits.commits.find((commit) => peer.commits?.includes(commit));
   const replaced = async (path, peer) => {
     const commit = peer.commits?.find((one) => made.commits.has(one));
-    return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, commit, path) : void 0;
+    return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, made.commits.get(commit), path) : void 0;
   };
   const fetchFirst = async (path, those) => {
     if (!ownFork || !(ownCommits.last.has(path) || stack.served(own.branch).some((one) => one.path === path))) return;

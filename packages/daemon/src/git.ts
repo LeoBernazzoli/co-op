@@ -958,13 +958,18 @@ export async function commitsUpTo(root: string, fork: string): Promise<Set<strin
 }
 
 /**
- * The newest commits made on `branch` here, by its reflog: an amend, a rebase or a reset leaves them out of its history.
- * Not those that were only fetched: after a merge given up they are a teammate's work. Named as in `branchCommits`.
+ * The newest commits made on `branch` here, by its reflog, that it still has or that an amend or a rebase replaced: full names, by those `branchCommits` gives.
+ * The one that replaces another keeps its author's time. One moved to another branch leaves none here: it is a change there.
+ * Not those that were only fetched: they are a teammate's work.
+ * shortcut: of two made in the same second, one that was moved passes for replaced, compare what each changed if that is met.
  */
-export async function commitsMade(root: string, branch: string): Promise<Set<string>> {
-  const log = (await tryGit(root, ['log', '-g', '-n', '100', '--format=%H %gs', `refs/heads/${branch}`, '--'])) ?? '';
+export async function commitsMade(root: string, branch: string): Promise<Map<string, string>> {
+  const log = async (...args: string[]) => (await tryGit(root, ['log', ...args, `refs/heads/${branch}`, '--'])) ?? '';
+  const [times, made] = await Promise.all([log('-n', '500', '--format=%at'), log('-g', '-n', '100', '--format=%H %at %gs')]);
+  const now = new Set(times.split('\n'));
   // A rebase that ends on the very commit it went onto had none to move.
-  return new Set([...log.matchAll(/^(\w{12})\w* (?:commit|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm)].map((entry) => entry[1] as string));
+  const entries = made.matchAll(/^(\w+) (\d+) (?:commit|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm);
+  return new Map([...entries].filter((entry) => now.has(entry[2] as string)).map(([, commit = '']) => [commit.slice(0, 12), commit]));
 }
 
 export async function headCommit(root: string): Promise<string | null> {

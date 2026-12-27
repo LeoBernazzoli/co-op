@@ -826,7 +826,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** The branch's own commits, as of the last scan, and the range they were read from. */
   let ownCommits: Awaited<ReturnType<typeof branchCommits>> & { range: string } = { range: '', commits: [], last: new Map() };
   /** What `commitsMade` found, and the branch and the commit it was asked for. */
-  let made: { at: string; commits: Set<string> } = { at: '', commits: new Set() };
+  let made: { at: string; commits: Map<string, string> } = { at: '', commits: new Map() };
   /** The last commits of main this branch has, and the one it left main at, which they were read from. */
   let mainCommits: { fork: string | null; commits: Set<string> } = { fork: null, commits: new Set() };
   /** What commits made of a file, by range and path: see `sharedBase`. */
@@ -1174,7 +1174,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       ownMain = trunk?.ref ?? null;
       await readCommits(fork, at);
       const tip = `${rebasing ?? branch}@${at}`;
-      if (made.at !== tip) made = { at: tip, commits: await commitsMade(repo.root, rebasing ?? branch) };
+      if (made.at !== tip) made = { at: tip, commits: await commitsMade(repo.root, branch) };
       // Nothing changed since the last scan, by git's own signs: neither did the differences.
       const key = `${base}\n${trunk?.tip}\n${state}`;
       const known = diffed?.key === key ? diffed : null;
@@ -2768,7 +2768,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** `path` in the newest commit made here that they still have, when an amend or a rebase replaced it: what they have of it is no change of theirs (#461). */
   const replaced = async (path: string, peer: Presence): Promise<string | null | undefined> => {
     const commit = peer.commits?.find((one) => made.commits.has(one));
-    return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, commit, path) : undefined;
+    // By its full name: what was read of it is kept.
+    return commit && !ownCommits.commits.includes(commit) ? checkedOutAt(repo.root, made.commits.get(commit) as string, path) : undefined;
   };
 
   /** Said before the advice on a conflict with one of `those`: their branch starts from a commit of main that is not here, and what this branch did to `path` may be on it (#409). */
