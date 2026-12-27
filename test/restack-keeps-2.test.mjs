@@ -69,8 +69,32 @@ test('a conflict in a file that may be on main in another shape names the comman
   const refused = await bob.coop('restack');
   assert.equal(refused.code, 1, refused.stdout);
   assert.match(refused.stderr, /src\/adds\.ts: 1 conflict\nNothing was changed\.\nIf all of alice's branch is on origin\/main, in another shape, first try coop restack --landed alice\.\nThese are places/);
+  assert.match((await bob.coop('restack', '--onto', 'origin/main')).stderr, /first try coop restack --onto origin\/main --landed alice\.\n/);
   assert.equal((await w.restack(bob, '--landed', 'alice')).status, 'done');
   assert.equal(w.read(bob, A), all(swap('m10()', 'limit(2500)'), LATER)(MAIN));
+});
+
+test('work that another branch than main took in first: coop restack says to name that branch, and that works (#465)', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  const mine = (await git(bob.clone, 'branch', '--show-current')).trim();
+  await w.change(alice, A, swap('m10()', 'limit(1000)'));
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.change(bob, A, swap('limit(1000)', 'limit(max(1000))'));
+  await w.commit(bob);
+  await w.commit(alice);
+  // As whoever collects the work of several worktrees does it, in a branch of this clone alone.
+  await git(bob.clone, 'fetch', '-q', alice.clone, 'HEAD');
+  await git(bob.clone, 'switch', '-q', '-c', 'parent', 'origin/main');
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'FETCH_HEAD');
+  await git(bob.clone, 'switch', '-q', mine);
+  const told = await bob.coop('restack');
+  assert.equal(told.code, 1, told.stdout);
+  assert.match(told.stderr, /already contains origin\/main .*\nIf the work it is built on comes by another branch than origin\/main, name that one: coop restack --onto <branch>\.\n/);
+  assert.equal((await bob.coop('restack', '--onto', 'parent')).code, 0);
+  await git(bob.clone, 'switch', '-q', 'parent');
+  await git(bob.clone, 'merge', '-q', '--no-edit', mine);
+  assert.match(w.read(bob, A), /limit\(max\(1000\)\)/);
 });
 
 test('who rewrites all that a teammate added is built on it, also after a new branch or a reset', async (t) => {

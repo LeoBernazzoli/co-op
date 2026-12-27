@@ -878,6 +878,7 @@ async function restack(args: string[]): Promise<void> {
     if (!r.ok) process.exitCode = 1;
     return;
   }
+  const landed = `coop restack ${flags.has('--onto') ? `--onto ${shellPath(flags.get('--onto') as string)} ` : ''}--landed`;
   const shared = r.files.map((file) => {
     const whose = file.role === 'taken' ? `taken from ${file.user}` : `given to ${file.user}`;
     return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? 'deleted ' : ''}on ${r.onto}${r.moved.includes(file.path) ? ' after it was taken' : ''}${r.missing.some((one) => one.path === file.path) ? ', but not all of it' : ''}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
@@ -960,6 +961,7 @@ async function restack(args: string[]): Promise<void> {
     return;
   }
   const lines = [`${r.error ?? 'no answer'}.`, ...shared];
+  if (r.status === 'waiting' && !flags.has('--onto') && (!r.files.length || r.files.some((file) => file.role === 'taken'))) lines.push(`If the work it is built on comes by another branch than ${r.onto}, name that one: coop restack --onto <branch>.`);
   if (r.status === 'waiting' && r.files.length) {
     const several = new Set(r.files.map((file) => file.user)).size > 1 ? ' <user>' : '';
     const above = r.files.every((file) => file.role === 'given');
@@ -968,7 +970,7 @@ async function restack(args: string[]): Promise<void> {
       const named = r.conflicts.map(({ path, deleted }) => `${safeName(path)}${deleted === 'there' ? ` (deleted on ${r.onto}: make your change where that code lives now, and delete the old file)` : ''}`);
       lines.push(`That merge conflicts in ${named.join(', ')}. Nobody else will solve it: do it in that merge, on your branch.`);
     }
-    lines.push(`If ${above ? 'their' : 'that'} work is on ${r.onto} in another shape, say so: coop restack --landed${several}.`);
+    lines.push(`If ${above ? 'their' : 'that'} work is on ${r.onto} in another shape, say so: ${landed}${several}.`);
     if (flags.has('--landed')) lines.push(...nowhere);
   }
   if (r.status === 'conflicts') {
@@ -976,8 +978,8 @@ async function restack(args: string[]): Promise<void> {
     lines.push('Nothing was changed.');
     // Counted as not there by the share of its lines on main: then what conflicts is their work with itself.
     const unsure = (role: string) => new Set(r.files.filter((file) => file.role === role && !file.landed && r.conflicts.some((conflict) => conflict.path === file.path)).map((file) => file.user));
-    for (const user of unsure('taken')) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try coop restack --landed ${shellName(user)}.`);
-    for (const user of unsure('given')) lines.push(`Only if ${personName(user)}'s branch, built on yours, is on ${r.onto} too: coop restack --landed ${shellName(user)} takes these places as they are there, without your lines.`);
+    for (const user of unsure('taken')) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try ${landed} ${shellName(user)}.`);
+    for (const user of unsure('given')) lines.push(`Only if ${personName(user)}'s branch, built on yours, is on ${r.onto} too: ${landed} ${shellName(user)} takes these places as they are there, without your lines.`);
     lines.push(...lacking);
     const deleted = (side: 'here' | 'there', as: (path: string) => string, between: string) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => as(conflict.path)).join(between);
     const [here, there, files] = [deleted('here', safeName, ', '), deleted('there', safeName, ', '), deleted('here', shellPath, ' ')];
