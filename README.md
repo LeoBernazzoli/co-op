@@ -1,4 +1,4 @@
-<h1><img src="docs/images/co-op.svg" width="100%" alt="co-op. The letters co and op are two pairs of eyes, looking at one line of code that both want to change."></h1>
+# co-op
 
 **Catch the merge conflict before your coding agent writes it.**
 
