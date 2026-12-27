@@ -114,7 +114,7 @@ The last line it prints is Maya's invite, a secret: send her the whole line priv
 
 ### 2. Join: everyone, in your repository
 
-In a terminal, start `claude` in your clone of the repository and paste this. Do it in a terminal even if you use the desktop app: that is where your invite is entered. It lets teammates' agents read the files you are changing, and yours run every `coop` command without asking ([read what that means](#what-leaves-your-machine) first).
+In a terminal, start `claude` in your clone of the repository and paste this. Not in the desktop app: the terminal is where your invite is entered. It lets teammates' agents read the files you are changing, and yours run every `coop` command without asking ([read what that means](#what-leaves-your-machine) first).
 
 ```text
 Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
