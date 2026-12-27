@@ -95,7 +95,7 @@ import {
 import { pack, unpack } from './delta.ts';
 import { collision, inMerge, joinTouching, lineEnds, mergeBranches, mergeFile, trialMerge, type Together, type Trial, type TrialConflict } from './merge.ts';
 import { GONE, GONE_HASH, LANDED, Stack, type Adopted, type Served, asFile, cameBack, carries, goNeeds, importSpecifiers, holds, landedAlone, landedShare, landedScore, landedWhole, lacks, lostInMerge, droppedByBase, isUndone, madeOf, movedAway, onNewerMain, putTwice, rustNeeds, siblingsOf, snapshotHash, textHash, tookOut, typeNeeds, undonePart } from './stack.ts';
-import { applyTaskCall, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
+import { applyTaskCall, createdTaskId, isPlanFile, mentionedFiles, planTitle, tasksFromTodos } from './plan.ts';
 import {
   branchName,
   buildsOn,
@@ -576,8 +576,6 @@ interface LocalSession extends SessionState {
   prompt: string;
   promptAt: number;
   lastSeen: number;
-  /** The session's task list, by task id, when it is built one call at a time. */
-  tasks: Map<string, PlanTask>;
   /** How many times this session was kept from finishing to hear something, since the last prompt. */
   holds: number;
   /** When its context began; 0 for one that goes on from an earlier one. */
@@ -874,6 +872,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * daemon can have other settings.
    */
   const memoryPath = join(stateDir(repo), 'memory.json');
+  /** Each session's task list, by task id, when it is built one call at a time. Apart from the session, which may be resumed after its end (#415). */
+  const lists = new Map<string, Map<string, PlanTask>>();
   const remember = (): void => {
     // Saved once the settings are read.
     if (!config) return;
@@ -883,7 +883,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         root: place,
         shared: true,
         plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
-        sessions: [...sessions].filter(([, s]) => (s.prompt && sharePrompt) || (s.tasks.size && sharePlan)).map(([id, s]) => ({ id, prompt: sharePrompt ? s.prompt : '', promptAt: s.promptAt, lastSeen: s.lastSeen, tasks: sharePlan ? [...s.tasks] : [] })),
+        tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
+        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
       };
       writeFileSync(memoryPath, JSON.stringify(saved), { mode: 0o600 });
     } catch (error) {
@@ -893,13 +894,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const recall = (): void => {
     try {
       if (Date.now() - statSync(memoryPath).mtimeMs > REMEMBER_MS) return;
-      const saved = JSON.parse(readFileSync(memoryPath, 'utf8')) as { root?: unknown; shared?: unknown; plan?: Record<string, unknown> | null; sessions?: Record<string, unknown>[] };
+      const saved = JSON.parse(readFileSync(memoryPath, 'utf8')) as { root?: unknown; shared?: unknown; plan?: Record<string, unknown> | null; tasks?: [string, [string, PlanTask][]][]; sessions?: Record<string, unknown>[] };
       // Copied along with the folder: the plan and the tasks are another checkout's. Without `shared`, 1.4.1 or earlier wrote it, by other rules.
       if (saved.root !== place || !saved.shared) return;
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== 'string' || typeof item.prompt !== 'string') continue;
-        sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, tasks: new Map(Array.isArray(item.tasks) ? (item.tasks as [string, PlanTask][]) : []), holds: 0, began: 0 });
+        sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0 });
+        // Where 2.0.0 had them.
+        if (Array.isArray(item.tasks) && item.tasks.length) lists.set(item.id, new Map(item.tasks as [string, PlanTask][]));
       }
+      for (const [id, tasks] of saved.tasks ?? []) lists.set(id, new Map(tasks));
       const plan = saved.plan ? sanitizePlanUpdate(saved.plan) : null;
       if (plan && saved.plan && (plan.title || plan.text || plan.tasks.length)) {
         const symbols = new Map<string, string[]>();
@@ -907,6 +911,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (Array.isArray(pair) && typeof pair[0] === 'string' && Array.isArray(pair[1])) symbols.set(pair[0], pair[1].filter((name): name is string => typeof name === 'string'));
         }
         ownPlan = { title: plan.title, text: plan.text, tasks: plan.tasks, nodes: plan.nodes, symbols, begun: new Set(Array.isArray(saved.plan.begun) ? saved.plan.begun : []), at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? '') };
+        // Up to 1.6 the tasks were saved without their ids, which count from 1, nor whose they are: '' until one goes on with them.
+        if (!saved.tasks && !lists.size) lists.set('', new Map(plan.tasks.map((task, i) => [String(i + 1), task])));
       }
     } catch {
       // Nothing saved, or not readable: start empty.
@@ -915,7 +921,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   const session = (id: string): LocalSession => {
     let s = sessions.get(id);
-    if (!s) sessions.set(id, (s = { ...newSessionState(), prompt: '', promptAt: 0, lastSeen: 0, tasks: new Map(), holds: 0, began: Date.now() }));
+    if (!s) sessions.set(id, (s = { ...newSessionState(), prompt: '', promptAt: 0, lastSeen: 0, holds: 0, began: Date.now() }));
     s.lastSeen = Date.now();
     return s;
   };
@@ -1301,8 +1307,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const nodes = [...new Set([...mentionedFiles(clean, await knownFiles(repo.root)), ...symbols.keys()])].sort().slice(0, LIMITS.maxPlanNodes);
     // A task list that is all done was the last plan's. One still open stays: a plan file is written again while the work goes on.
     const open = (tasks: PlanTask[]) => tasks.some((task) => task.status !== 'completed');
-    const listed = sessions.get(sessionId)?.tasks;
-    if (listed && !open([...listed.values()])) listed.clear();
+    if (!open([...(lists.get(sessionId)?.values() ?? [])])) lists.delete(sessionId);
     const tasks = ownPlan && open(ownPlan.tasks) ? ownPlan.tasks : [];
     ownPlan = { title: planTitle(clean), text: clean, tasks, nodes, symbols, begun: new Set(), at: Date.now(), sessionId };
     remember();
@@ -2236,11 +2241,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         } else if (tool === 'TodoWrite') {
           const tasks = tasksFromTodos(input.tool_input?.todos);
           if (tasks) {
-            s.tasks.clear();
+            lists.delete(sessionId);
             setPlanTasks(sessionId, tasks);
           }
         } else if (tool === 'TaskCreate' || tool === 'TaskUpdate') {
-          if (applyTaskCall(s.tasks, tool, input.tool_input ?? {}, input.tool_response)) setPlanTasks(sessionId, [...s.tasks.values()]);
+          const begins = tool === 'TaskCreate' && createdTaskId(input.tool_response) === '1';
+          const of = lists.has(sessionId) || begins ? sessionId : '';
+          const tasks = lists.get(of) ?? new Map<string, PlanTask>();
+          if (applyTaskCall(tasks, tool, input.tool_input ?? {}, input.tool_response)) {
+            // As the last one: the oldest are not saved.
+            lists.delete(of);
+            lists.set(sessionId, tasks);
+            setPlanTasks(sessionId, [...tasks.values()]);
+          }
         }
         for (const edit of edits) written.add(edit.path);
         if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
