@@ -235,6 +235,8 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     if (!repo) return;
     // Reading a file of another checkout starts nothing there: it may be a folder from anywhere, with git settings of its own.
     const start = repo.root === home?.root || EDIT_TOOLS.has(tool);
+    // Without a checkout of its own, as in Junie's calls that do not name it, a session hears its notes only here.
+    input.visiting = home !== null && !start;
     if (input.hook_event_name === 'SessionStart') commandForDroid();
     // A session starting brings the settings the daemon should run with (plugin options reach
     // hooks, not the agent's shell): a daemon still running with other ones is replaced. Not on a

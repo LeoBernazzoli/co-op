@@ -267,6 +267,8 @@ export interface HookInput {
   agent_id?: unknown;
   /** Set by the hook when the same call may come twice: what tells it from the others. */
   call_id?: string;
+  /** Set by the hook: the session works in another checkout, and only reads a file of this one. */
+  visiting?: boolean;
   /** On Stop: the agent is already going on because a Stop hook held it. */
   stop_hook_active?: unknown;
   /** On SessionStart: startup, resume, clear or compact. */
@@ -1885,9 +1887,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /**
    * Everything waiting for an agent in this checkout: notices from other
    * checkouts (once per session) and teammates' notes (once, then acknowledged
-   * so the relay stops redelivering them). `edited`: the files the call it goes with changed.
+   * so the relay stops redelivering them). `edited`: the files the call it goes with changed. `visiting`: see HookInput.
    */
-  const takeMail = (s: LocalSession, edited: string[] = []): string[] => {
+  const takeMail = (s: LocalSession, edited: string[] = [], visiting = false): string[] => {
     notices = notices.filter((n) => {
       const key = trialKey(n);
       if (isCurrent(n)) return true;
@@ -1940,8 +1942,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     }
     if (untold.size) lines.push(`coop: ${untold.size} more teammate${untold.size === 1 ? ' plans' : 's plan'} to change files where you have unmerged changes: coop who`);
 
-    // Teammates' notes are given once: to the session, which outlives its subagents and answers to the user.
-    if (inbox.length > 0 && !s.isSubagent) {
+    // Teammates' notes are given once: to the session, which outlives its subagents and answers to the user, and to one that works here.
+    if (inbox.length > 0 && !s.isSubagent && !visiting) {
       const now = serverNow();
       lines.push(describeNotes(inbox, now));
       // The relay takes 200 at a time.
@@ -2230,7 +2232,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           // An edit follows a read: their version is asked for now, so that the trial at the edit does not wait for the link (#43).
           for (const { peer, light } of sharingOn(path)) prepareTrial(path, peer, light).catch((error) => log(`could not prepare a trial of ${path}: ${String(error)}`));
           await noteLanded([path], sleep(TRIAL_WAIT_MS), (id) => builtOn.add(id));
-          return context('PreToolUse', [...takeMail(s), noteRead(s, path, hitsOf(path, now), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
+          return context('PreToolUse', [...takeMail(s, [], input.visiting), noteRead(s, path, hitsOf(path, now), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
         if (!edits.length) return null;
         const verdicts = await Promise.all(edits.map((edit) => checkEdit(s, edit, now)));
@@ -2287,7 +2289,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
         const waiting = ((await beside) ?? []).flat();
         for (const [key] of waiting) s.seen.add(key);
-        return context('PostToolUse', [takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path)), ...waiting.map(([, note]) => note), planNote]);
+        return context('PostToolUse', [takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting.map(([, note]) => note), planNote]);
       }
       default:
         return null;

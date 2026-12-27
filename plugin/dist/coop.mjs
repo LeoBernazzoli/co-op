@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+c932925c60" : "dev";
+var BUILD = true ? "2.0.2+fabeca5403" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5815,7 +5815,7 @@ ${state2}`;
   const scanBeforeNews = async (s) => {
     if (unheardBy(s).some((n) => /^(trial|overlap|taken)\|/.test(n.id))) await Promise.race([rescan(), sleep2(TRIAL_WAIT_MS)]);
   };
-  const takeMail = (s, edited = []) => {
+  const takeMail = (s, edited = [], visiting = false) => {
     notices = notices.filter((n) => {
       const key3 = trialKey(n);
       if (isCurrent(n)) return true;
@@ -5861,7 +5861,7 @@ ${state2}`;
       }));
     }
     if (untold.size) lines.push(`coop: ${untold.size} more teammate${untold.size === 1 ? " plans" : "s plan"} to change files where you have unmerged changes: coop who`);
-    if (inbox.length > 0 && !s.isSubagent) {
+    if (inbox.length > 0 && !s.isSubagent && !visiting) {
       const now = serverNow();
       lines.push(describeNotes(inbox, now));
       for (let i = 0; i < inbox.length; i += 200) relay?.send({ t: "ack", ids: inbox.slice(i, i + 200).map((note) => note.id) });
@@ -6077,7 +6077,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           const builtOn = new Set(within(path).map((on) => on.clientId));
           for (const { peer, light } of sharingOn(path)) prepareTrial(path, peer, light).catch((error) => log(`could not prepare a trial of ${path}: ${String(error)}`));
           await noteLanded([path], sleep2(TRIAL_WAIT_MS), (id) => builtOn.add(id));
-          return context("PreToolUse", [...takeMail(s), noteRead(s, path, hitsOf(path, now), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
+          return context("PreToolUse", [...takeMail(s, [], input.visiting), noteRead(s, path, hitsOf(path, now), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
         if (!edits.length) return null;
         const verdicts = await Promise.all(edits.map((edit) => checkEdit(s, edit, now)));
@@ -6130,7 +6130,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         else if (!NO_WRITE_TOOLS.has(tool)) await scanBeforeNews(s);
         const waiting2 = (await beside ?? []).flat();
         for (const [key3] of waiting2) s.seen.add(key3);
-        return context("PostToolUse", [takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path)), ...waiting2.map(([, note]) => note), planNote]);
+        return context("PostToolUse", [takeTeam(s, true), ...takeMail(s, edits.map((edit) => edit.path), input.visiting), ...waiting2.map(([, note]) => note), planNote]);
       }
       default:
         return null;
@@ -9034,6 +9034,7 @@ async function hook(eventFromArgv) {
     repo = (file && !isPlanFile(file) ? findRepo(file) : null) ?? home;
     if (!repo) return;
     const start = repo.root === home?.root || EDIT_TOOLS.has(tool);
+    input.visiting = home !== null && !start;
     if (input.hook_event_name === "SessionStart") commandForDroid();
     const starting = input.hook_event_name === "SessionStart" && input.source !== "compact";
     const config = starting ? await resolveConfig(repo) : null;

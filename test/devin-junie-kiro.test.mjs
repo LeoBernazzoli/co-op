@@ -130,6 +130,9 @@ test('Junie: told at the prompt and before a read, stopped once before each way 
   const heard = await junie('PreToolUse', { tool_name: 'open_entire_file', tool_input: { path: at('junie', 'Read') } });
   assert.deepEqual(Object.keys(heard), ['additionalContext'], 'and no decision, which would answer for the user');
   assert.match(heard.additionalContext, /junieRead\.ts/);
+  await claude.coop('msg', 'send', 'junie', 'hello');
+  await waitFor(async () => (await people.junie.coop('msg', 'inbox')).stdout.includes('hello'), { what: 'the note' });
+  assert.match((await junie('PreToolUse', { tool_name: 'open_entire_file', tool_input: { path: at('junie', 'Read') } })).additionalContext, /note from claude/, 'its call names no checkout');
 
   for (const what of ['Edit', 'New', 'Patch']) await teammate('junie', what);
   const project = { project_path: people.junie.clone, cwd: join(world.dir, '.junie') };
