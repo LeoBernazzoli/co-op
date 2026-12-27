@@ -629,6 +629,19 @@ test('each subagent is stopped for itself, and a note waits for the session that
   assert.match(await alice.said(), /note from bob/);
 });
 
+test('a session of another checkout that only reads a file here hears who is on it, and leaves the notes to a session of this one', async (t) => {
+  const { alice, bob, carol, sees } = await team(t, { 'src/cart.ts': CART }, ['alice', 'bob', 'carol'], false);
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+  await sees(carol, 'src/cart.ts', true, bob);
+  await bob.coop('msg', 'send', 'carol', 'hello');
+  await waitFor(async () => (await carol.coop('msg', 'inbox')).stdout.includes('hello'), { what: 'the note' });
+  const read = { tool: 'Read', absoluteFile: join(carol.clone, 'src/cart.ts') };
+  const told = `${await alice.said('PreToolUse', read)}\n${await alice.said('PostToolUse', read)}`;
+  assert.match(told, /heads-up about src\/cart\.ts: bob/);
+  assert.doesNotMatch(told, /note from bob|other developers' agents/);
+  assert.match(await carol.said(), /note from bob/);
+});
+
 test('a conflict that only a subagent heard of is not told to it again when it comes back', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
   const conflict = /would not merge with bob's unmerged version/;
