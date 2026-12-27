@@ -2082,7 +2082,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // What the stop just said is not said again when the edit goes through as it is. 0 for what it called not known yet, also when an earlier stop knew it (#353).
       for (const [peerClientId, forecast] of forecasts) {
         const said = !forecast.unsure || decision.deny.includes('This edit conflicts at merge time');
-        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { s, count: said ? forecast.after : 0, at: Date.now(), from: forecast.from, to: forecast.to });
+        if (forecast.after > forecast.before) forewarned.set(`${peerClientId}|${path}`, { s, count: said ? (forecast.count ?? forecast.after) : 0, at: Date.now(), from: forecast.from, to: forecast.to });
       }
       return { path, deny: decision.deny, notes: [], overlapWith: [] };
     }
@@ -3487,22 +3487,29 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Their side of the conflicts that were not there before the edit.
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join('\n')));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join('\n')));
-        const beside = added.length && next !== null && after.conflicts.length <= before.conflicts.length ? ((await before.beside?.(next)) ?? []) : [];
+        // Past half the wait, or when git fails, there is no answer to this one alone.
+        const more = added.length && next !== null && after.conflicts.length <= before.conflicts.length ? await Promise.race([before.beside?.(next).catch(() => undefined), half]) : undefined;
+        const beside = more?.conflicts ?? [];
+        // A block that reaches over an open conflict is not as they have it.
+        const text = `\n${toLf(theirs.text)}\n`;
+        const shown = beside.length && beside.every((conflict) => text.includes(['', ...conflict.theirs, ''].join('\n'))) ? beside : added;
         // Two additions side by side can be moved apart; a rewrite of the same lines cannot.
         let rewrite: EditForecast['rewrite'];
         if (!after.whole && (beside.length || after.conflicts.length > before.conflicts.length) && theirs.status !== 'deleted') {
           // A file both sides created never merges, wherever its lines are put.
           const sides = await sidesOf(path, theirs, peer, start);
-          rewrite = sides.base === null || next === null ? 'mine' : await collision(next, sides.base, sides.theirs ?? '').catch(() => undefined);
+          rewrite = sides.base === null || next === null ? 'mine' : await collision(next, sides.base, (beside.length ? more?.rest : sides.theirs) ?? '').catch(() => undefined);
         }
         forecasts.set(peer.clientId, {
           from: digest(mine.text ?? '\0'),
           to: digest(next ?? '\0'),
           before: conflictCount(before),
           after: beside.length ? before.conflicts.length + beside.length : conflictCount(after),
-          mains: mainsIn(after),
+          ...(beside.length ? { count: conflictCount(after) } : {}),
+          // One of main's is not told from hers once git has made one of both.
+          mains: mainsIn(beside.length ? before : after),
           ...(rewrite ? { rewrite } : {}),
-          theirs: (beside.length ? beside : added).flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
+          theirs: shown.flatMap((conflict, i) => (i > 0 && conflict.theirs.length ? ['...', ...conflict.theirs] : conflict.theirs)),
           ...twiceIn(path, after, next, theirs),
           ...(after.whole === 'deleted-here' ? { deletes: true } : {}),
           ...(after.whole === 'deleted-there' ? { gone: true, unsure: after.at === null, movedTo: movedTo(peer, path) } : {}),

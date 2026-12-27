@@ -204,9 +204,18 @@ test('#3: an edit that rewrites the lines a teammate rewrote is told to build on
   assert.doesNotMatch(first, /Rewrite the edit so that it leaves their lines alone|If this edit is still needed as it is/);
 
   // The second time it is one line, and their task is not quoted again.
-  const second = gateEdit(session, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine', 1), editKey: 'k2', adoptable }).deny;
+  const second = gateEdit(session, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine'), editKey: 'k2', adoptable }).deny;
   assert.match(second, /\nSame lines again, and the same way out: coop adopt --all --from bob, then write this edit inside their lines\.\nOnly if you cannot/);
   assert.doesNotMatch(second, /their task|Both of you rewrite/);
+
+  // That command takes nothing while the file conflicts already, so it is said what to undo, or whose version can be taken as it is (#408).
+  const undo = / Before that command, undo your change that conflicts here already, and make it again after it: else nothing is taken\.\nOnly if you cannot/;
+  for (const told of [session, newSessionState()]) assert.match(gateEdit(told, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine', 1), editKey: 'k3', adoptable }).deny, undo);
+  const both = [bob, { ...bob, clientId: 'client-carol', user: 'carol' }];
+  const forecasts = new Map([...forecast('mine', 1), ['client-carol', forecast('mine').get('client-bob')]]);
+  const free = gateEdit(newSessionState(), 'a.ts', hitsOn('a.ts', both, NOW), NOW, ['Toolbar'], { forecasts, editKey: 'k', adoptable: new Set(forecasts.keys()) }).deny;
+  assert.match(free, /\n {4}coop adopt --all --from carol\n/);
+  assert.doesNotMatch(free, undo);
 
   // Two additions at the same place: moving one is all it takes. Nothing about building on anyone.
   const apart = gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Settings'], { forecasts: forecast('apart'), editKey: 'k', adoptable }).deny;
