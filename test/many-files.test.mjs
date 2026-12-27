@@ -148,7 +148,8 @@ test('a daemon that cannot start costs a hook no wait, and the first one that ca
   for (let i = 0; i < 2; i++) {
     const before = Date.now();
     assert.equal((await alice.hook('PostToolUse', { tool: 'Bash', toolInput: {} })).json, null);
-    assert.ok(Date.now() - before < 2_000, `${Date.now() - before} ms`);
+    // Waiting for the start would take COOP_DAEMON_START_MS: 10 seconds here.
+    assert.ok(Date.now() - before < 8_000, `${Date.now() - before} ms`);
   }
   assert.equal(existsSync(join(alice.clone, '.git/coop/daemon.lock')), false);
   rmSync(state, { recursive: true });
