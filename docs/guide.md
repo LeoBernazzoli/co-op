@@ -558,7 +558,7 @@ Every agent below is on the same board, with the live view, and is stopped once 
 | Agent | Who else is at work | About a file it opens | End of a turn held once | Task list on the board | Tried in a session |
 | --- | --- | --- | --- | --- | --- |
 | Claude Code | at the prompt | before the call | yes | yes | yes |
-| [Codex](#codex) | at the prompt | at the edit only | yes | no | not yet |
+| [Codex](#codex) | at the prompt | at the edit only | yes | no | [once](#codex) |
 | [Cursor](#cursor) | after the next tool call | after the call | yes | no | not yet |
 | [Copilot](#copilot) | at the prompt | before the call | yes | no | not yet |
 | [OpenCode](#opencode) | at the prompt | after the call | yes | yes | not yet |
@@ -599,7 +599,7 @@ What does not:
 - A file changed by a shell command is seen after the fact, as in Claude Code.
 - Windows is not tried.
 
-This is checked with Codex 0.179.0: its plugin commands, its hook list and its sandbox were run. The test suite replays the hook inputs its source describes. A session with a model is not checked yet.
+This is checked with Codex 0.179.0: its plugin commands, its hook list and its sandbox were run. The test suite replays the hook inputs its source describes. One session with a model (GPT-6.3 Astra, on macOS, 27 December 2026) was followed from its hook log. Codex heard of a teammate's change, took it with `coop adopt` and built on it. An edit that would clash was stopped before it was written. Sent again, it passed, and the end of the turn was held until Codex had made it fit. The two branches then merged clean. The setup prompt of the README was not part of that session: its invite and rule were in place already.
 
 #### The file `~/.coop/config.json`
 

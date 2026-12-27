@@ -14,7 +14,7 @@ In our last measurement, 15 of 15 merges were clean after `coop restack` (5 of 1
 
 *Jonas's agent wants to put a search box exactly where Maya's agent just put a dark-mode switch. co-op shows it Maya's line. The agent tries the other end of the toolbar, that merges, and co-op says nothing. The tool calls are scripted; the answers are the hook's own.*
 
-Teammates on Codex, Cursor (now Grok Build), GitHub Copilot, OpenCode, Factory Droid, Google Antigravity, Amp, Devin, Cline, Junie or Kiro (the last three in the terminal) share the same board. These eleven are new: covered by the test suite, not yet in a live session ([what works in each](docs/guide.md#which-agent-does-what)).
+Teammates on Codex, Cursor (now Grok Build), GitHub Copilot, OpenCode, Factory Droid, Google Antigravity, Amp, Devin, Cline, Junie or Kiro (the last three in the terminal) share the same board. These eleven are new and covered by the test suite. Codex is also tried in a live session, the others not yet ([what works in each](docs/guide.md#which-agent-does-what)).
 
 ## What co-op does
 
