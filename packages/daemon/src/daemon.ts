@@ -74,6 +74,7 @@ import {
   isIgnored,
   knownAt,
   knownFiles,
+  leftAt,
   isUnmerged,
   mainRef,
   MAX_GIT_AT_ONCE,
@@ -2623,13 +2624,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const apart: string[] = [];
     const given = [...peers.values()].flatMap(buildsOn).flatMap((on) => (on.clientId === clientId ? on.files : []));
     for (const { hash } of given.filter((file) => file.path === path)) {
-      const [key, fork] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
+      const [key, by] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
+      const fork = by[0]?.fork;
       // shortcut: not of a lock file, too large to read every version of. Its conflict is for the package manager to solve.
       if (!fork || isLockFile(path)) continue;
       const [start, version] = [await fileAt(repo.root, fork, path), asFile(stack.snapshot(hash) ?? '')];
-      if (!inCommits.has(key)) inCommits.set(key, (await fileSteps(repo.root, fork, 'HEAD', path)).some(({ after }) => carries(start, version, after)));
+      const since = await Promise.all((await leftAt(repo.root, by.map((one) => one.by))).map((commit) => fileAt(repo.root, commit, path)));
+      // What a branch that gave it made of it counts as well (#399), unless that still has the version: then so must this one.
+      const made = [version, ...since.filter((text) => text !== start && !carries(start, version, text))];
+      const isIn = (text: string | null): boolean => made.some((one) => carries(start, one, text));
+      if (!inCommits.has(key)) inCommits.set(key, (await fileSteps(repo.root, fork, 'HEAD', path)).some(({ after }) => isIn(after)));
       const here = readOwn(path);
-      const has = inCommits.get(key) || carries(start, version, 'text' in here ? here.text : null);
+      const has = inCommits.get(key) || isIn('text' in here ? here.text : null);
       hasGiven.set(key, has);
       if (!has) apart.push(hash);
     }

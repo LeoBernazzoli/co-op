@@ -393,6 +393,10 @@ async function cameFrom(root, branch) {
 }
 var headLog = async (root, most) => (await tryGit(root, ["log", "-g", "-n", String(most), "--date=unix", "--format=%H%x09%gd%x09%gs", "HEAD", "--"]) ?? "").split("\n").filter(Boolean);
 var headMark = async (root) => (await headLog(root, 1))[0] ?? "";
+var leftAt = async (root, branches) => {
+  const log = await headLog(root, 500);
+  return branches.flatMap((branch) => log[log.findIndex((line) => line.includes(`	checkout: moving from ${branch} to `)) + 1 || log.length]?.split("	")[0] ?? []);
+};
 async function headMoves(root, path, mark, at) {
   const log = await headLog(root, 500);
   const time = (line) => Number(/@\{(\d+)\}/.exec(line)?.[1]);
@@ -572,7 +576,7 @@ ${listed}`;
     if (tip) tips.set(name === remoteHead ? defaultRef : name, tip);
   }
   const mergeBase = async (tip) => (await tryGit(root, ["merge-base", tip, ...heads]))?.trim() ?? "";
-  const leftAt = async (tip) => {
+  const leftAt2 = async (tip) => {
     const missing = await tryGit(root, ["rev-list", "--first-parent", "--parents", tip, ...heads.map((commit) => `^${commit}`)]);
     return missing === "" ? tip : missing?.trim().split("\n").pop()?.split(" ")[1];
   };
@@ -588,10 +592,10 @@ ${listed}`;
   for (const ref of developRefs) {
     const tip = tips.get(ref);
     if (!tip || tip === main2 || main2 && ref.startsWith("refs/heads/") && trunk.ref?.startsWith("refs/remotes/")) continue;
-    const here = await leftAt(tip);
+    const here = await leftAt2(tip);
     if (!here) continue;
     if (main2) {
-      const there = await leftAt(main2);
+      const there = await leftAt2(main2);
       if (!there || (await gitResult(root, ["merge-base", "--is-ancestor", here, there])).code !== 1) continue;
     }
     trunk = { ref, tip, base: await mergeBase(tip) };
@@ -1269,7 +1273,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "1.6.0+5a9f1153b1" : "dev";
+var BUILD = true ? "1.6.0+8f28539641" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4113,11 +4117,11 @@ var Stack = class {
   served(branch) {
     return this.branches.get(branch)?.served ?? [];
   }
-  /** The commit of main under a version that another branch here gave, or this one before main came in. Empty when this one gave it, or when that is unknown. */
+  /** The branches here that gave a version, this one before main came in as well, each with the commit of main under it ('' when unknown). None when this one gave it. */
   givenElsewhere(branch, path, hash) {
     const is = (item) => item.path === path && item.hash === hash;
-    if (this.served(branch).some(is)) return "";
-    return [...this.branches.values()].flatMap((entry) => [entry, ...entry.past].flatMap((part) => part.served)).find(is)?.fork ?? "";
+    if (this.served(branch).some(is)) return [];
+    return [...this.branches].flatMap(([by, entry]) => [entry, ...entry.past].flatMap((part) => part.served.filter(is).map(({ fork }) => ({ by, fork }))));
   }
   /** A teammate took this version of a file to build on. Returns its hash. */
   serve(branch, to, user, path, text2, under = [], fork = "") {
@@ -6360,12 +6364,16 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const apart = [];
     const given = [...peers.values()].flatMap(buildsOn).flatMap((on) => on.clientId === clientId ? on.files : []);
     for (const { hash } of given.filter((file) => file.path === path)) {
-      const [key3, fork] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
+      const [key3, by] = [givenKey(path, hash), stack.givenElsewhere(own.branch, path, hash)];
+      const fork = by[0]?.fork;
       if (!fork || isLockFile(path)) continue;
       const [start, version3] = [await fileAt(repo.root, fork, path), asFile(stack.snapshot(hash) ?? "")];
-      if (!inCommits.has(key3)) inCommits.set(key3, (await fileSteps(repo.root, fork, "HEAD", path)).some(({ after }) => carries(start, version3, after)));
+      const since = await Promise.all((await leftAt(repo.root, by.map((one) => one.by))).map((commit) => fileAt(repo.root, commit, path)));
+      const made = [version3, ...since.filter((text2) => text2 !== start && !carries(start, version3, text2))];
+      const isIn = (text2) => made.some((one) => carries(start, one, text2));
+      if (!inCommits.has(key3)) inCommits.set(key3, (await fileSteps(repo.root, fork, "HEAD", path)).some(({ after }) => isIn(after)));
       const here = readOwn(path);
-      const has = inCommits.get(key3) || carries(start, version3, "text" in here ? here.text : null);
+      const has = inCommits.get(key3) || isIn("text" in here ? here.text : null);
       hasGiven.set(key3, has);
       if (!has) apart.push(hash);
     }
