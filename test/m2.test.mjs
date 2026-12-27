@@ -1,6 +1,6 @@
 // Plans and notes, end to end without Claude: two clones, one relay, the real hook binary and CLI.
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
@@ -266,6 +266,52 @@ test('a plan and a task survive a restart of the daemon', async () => {
     await task('TaskUpdate', { taskId: '1', status: 'completed' });
     await task('TaskCreate', { subject: 'third' }, '3');
     await waitFor(async () => /1\/3 tasks done/.test((await eli.coop('plan', 'dana')).stdout), { what: 'the task list after a restart' });
+  } finally {
+    for (const dev of [dana, eli]) await dev.stop();
+    await relay2.stop();
+    world2.cleanup();
+  }
+});
+
+test('the task list of each session goes on when the session is resumed, after a restart and after an update from 1.6 (#415)', async () => {
+  const world2 = await makeWorld({ 'README.md': '# x\n' }, ['dana', 'eli']);
+  const relay2 = await startRelay(world2.dir, 'resume-token');
+  const dana = developer('dana', world2.clones.dana, relay2, 'resume-token');
+  const eli = developer('eli', world2.clones.eli, relay2, 'resume-token');
+  const adds = (session, id, subject) => dana.hook('PostToolUse', { session, tool: 'TaskCreate', toolInput: { subject }, toolResponse: { task: { id, subject } } });
+  const marks = (session, taskId, status = 'completed') => dana.hook('PostToolUse', { session, tool: 'TaskUpdate', toolInput: { taskId, status } });
+  const shows = (...tasks) => waitFor(async () => ((await eli.coop('plan', 'dana')).stdout.match(/\[.\] .*/g) ?? []).join() === tasks.join(), { what: `eli to see ${tasks}` });
+  const memory = join(dana.clone, '.git', 'coop', 'memory.json');
+  try {
+    for (const dev of [dana, eli]) await dev.hook('SessionStart');
+    for (const [i, subject] of ['one', 'two', 'three'].entries()) await adds('first', String(i + 1), subject);
+    await marks('first', '1', 'deleted');
+    for (const [i, subject] of ['red', 'green'].entries()) await adds('second', String(i + 1), subject);
+
+    await dana.hook('SessionEnd', { session: 'first' });
+    await dana.hook('SessionStart', { session: 'first', extra: { source: 'resume' } });
+    await marks('first', '2');
+    await adds('first', '4', 'four');
+    await shows('[x] two', '[ ] three', '[ ] four');
+
+    await dana.hook('SessionEnd', { session: 'second' });
+    await dana.stop();
+    await marks('second', '1');
+    await shows('[x] red', '[ ] green');
+
+    // 1.6 saved neither the ids nor whose they are. A new session has a list of its own; the one that goes on has the old one.
+    await dana.stop();
+    const { tasks: _, ...saved } = JSON.parse(readFileSync(memory, 'utf8'));
+    writeFileSync(memory, JSON.stringify(saved));
+    await adds('new', '1', 'blue');
+    await shows('[ ] blue');
+    await adds('second', '3', 'yellow');
+    await shows('[x] red', '[ ] green', '[ ] yellow');
+
+    await dana.stop();
+    await developer('dana', dana.clone, relay2, 'resume-token', { COOP_SHARE_PLAN: 'false' }).hook('PostToolUse', { session: 'second', tool: 'TaskUpdate', toolInput: { taskId: '3', status: 'completed' } });
+    await shows();
+    assert.doesNotMatch(readFileSync(memory, 'utf8'), /yellow|four/);
   } finally {
     for (const dev of [dana, eli]) await dev.stop();
     await relay2.stop();

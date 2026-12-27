@@ -336,7 +336,7 @@ A team does not have to update on one day. **Update the relay first**, then peop
 - **1.3 does not take the relay's address from an invite.** Set `server_url` as well, or update.
 - **1.2 and earlier may be on another board.** 1.3 changed how a board is named for addresses with capital letters or ssh aliases, and for Azure DevOps or Bitbucket Server. [Forks](#working-from-forks) that the project lists are on its board from 1.4.1 on.
 - **In 2.x two things never change.** One is the protocol number: a relay refuses a checkout with another one. The other is how a board gets its name from the repository's address: with two names, two people sit on two boards.
-- **On one machine, update every agent together and restart them**: the agents in one checkout share its background process. In a session still open on 1.4.1 or older, `coop restack` changes nothing and says to start a new one. The first session on 1.5 or later does not take over a plan or task list saved by 1.4.1 or older: teammates see them again when your agent writes new ones. The same goes for a task list begun before 2.0.
+- **On one machine, update every agent together and restart them**: the agents in one checkout share its background process. In a session still open on 1.4.1 or older, `coop restack` changes nothing and says to start a new one. The first session on 1.5 or later does not take over a plan or task list saved by 1.4.1 or older: teammates see them again when your agent writes new ones. A task list begun on 1.5 or 1.6 goes on, but those versions did not save which task is which: if one was deleted from it, or two sessions had a list, teammates may see the wrong task as done.
 
 ### Working from forks
 
@@ -2056,7 +2056,7 @@ These are in the checkout's git directory (`.git/coop/`), for its owner only. On
 
 - The daemon's port and secret.
 - Its log, with the names of teammates who were given code.
-- The current prompt of each session, your plan and your task list, so that they survive a restart of the daemon. Only while you share them.
+- The current prompt of each session, your plan and the task lists of the last 50 sessions, so that they survive a restart of the daemon. A task list is kept when its session ends, for when it is resumed. Only while you share them.
 - The folder they belong to: a copy of the checkout must not take them for its own.
 - For a branch built on a teammate's work or built on by one, the versions that were shared (`stack.json`, `snapshots/`).
 

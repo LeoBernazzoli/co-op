@@ -18,7 +18,7 @@ export function tasksFromTodos(todos: unknown): PlanTask[] | null {
 }
 
 /** The id Claude Code gave a new task, wherever its answer carries it. */
-function createdTaskId(response: unknown): string | null {
+export function createdTaskId(response: unknown): string | null {
   if (typeof response === 'string') return /#(\d+)/.exec(response)?.[1] ?? null;
   if (typeof response !== 'object' || response === null) return null;
   const r = response as Record<string, unknown>;

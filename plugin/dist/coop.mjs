@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.0+88ea518f3d" : "dev";
+var BUILD = true ? "2.0.0+9aa49f599f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4990,6 +4990,7 @@ async function runDaemon(repo, origin) {
   let idleMinutes = 0;
   const serverNow = () => Date.now() + clockOffset;
   const memoryPath = join9(stateDir(repo), "memory.json");
+  const lists = /* @__PURE__ */ new Map();
   const remember = () => {
     if (!config) return;
     const { sharePrompt, sharePlan } = config;
@@ -4998,7 +4999,8 @@ async function runDaemon(repo, origin) {
         root: place,
         shared: true,
         plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
-        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt || s.tasks.size && sharePlan).map(([id, s]) => ({ id, prompt: sharePrompt ? s.prompt : "", promptAt: s.promptAt, lastSeen: s.lastSeen, tasks: sharePlan ? [...s.tasks] : [] }))
+        tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
+        sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen }))
       };
       writeFileSync5(memoryPath, JSON.stringify(saved), { mode: 384 });
     } catch (error) {
@@ -5012,8 +5014,10 @@ async function runDaemon(repo, origin) {
       if (saved.root !== place || !saved.shared) return;
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== "string" || typeof item.prompt !== "string") continue;
-        sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, tasks: new Map(Array.isArray(item.tasks) ? item.tasks : []), holds: 0, began: 0 });
+        sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0 });
+        if (Array.isArray(item.tasks) && item.tasks.length) lists.set(item.id, new Map(item.tasks));
       }
+      for (const [id, tasks] of saved.tasks ?? []) lists.set(id, new Map(tasks));
       const plan2 = saved.plan ? sanitizePlanUpdate(saved.plan) : null;
       if (plan2 && saved.plan && (plan2.title || plan2.text || plan2.tasks.length)) {
         const symbols = /* @__PURE__ */ new Map();
@@ -5021,13 +5025,14 @@ async function runDaemon(repo, origin) {
           if (Array.isArray(pair) && typeof pair[0] === "string" && Array.isArray(pair[1])) symbols.set(pair[0], pair[1].filter((name) => typeof name === "string"));
         }
         ownPlan = { title: plan2.title, text: plan2.text, tasks: plan2.tasks, nodes: plan2.nodes, symbols, begun: new Set(Array.isArray(saved.plan.begun) ? saved.plan.begun : []), at: Number(saved.plan.at) || Date.now(), sessionId: String(saved.plan.sessionId ?? "") };
+        if (!saved.tasks && !lists.size) lists.set("", new Map(plan2.tasks.map((task, i) => [String(i + 1), task])));
       }
     } catch {
     }
   };
   const session = (id) => {
     let s = sessions.get(id);
-    if (!s) sessions.set(id, s = { ...newSessionState(), prompt: "", promptAt: 0, lastSeen: 0, tasks: /* @__PURE__ */ new Map(), holds: 0, began: Date.now() });
+    if (!s) sessions.set(id, s = { ...newSessionState(), prompt: "", promptAt: 0, lastSeen: 0, holds: 0, began: Date.now() });
     s.lastSeen = Date.now();
     return s;
   };
@@ -5319,8 +5324,7 @@ ${state2}`;
     const symbols = code?.namedIn(clean) ?? /* @__PURE__ */ new Map();
     const nodes = [.../* @__PURE__ */ new Set([...mentionedFiles(clean, await knownFiles(repo.root)), ...symbols.keys()])].sort().slice(0, LIMITS.maxPlanNodes);
     const open = (tasks2) => tasks2.some((task) => task.status !== "completed");
-    const listed2 = sessions.get(sessionId)?.tasks;
-    if (listed2 && !open([...listed2.values()])) listed2.clear();
+    if (!open([...lists.get(sessionId)?.values() ?? []])) lists.delete(sessionId);
     const tasks = ownPlan && open(ownPlan.tasks) ? ownPlan.tasks : [];
     ownPlan = { title: planTitle(clean), text: clean, tasks, nodes, symbols, begun: /* @__PURE__ */ new Set(), at: Date.now(), sessionId };
     remember();
@@ -6057,11 +6061,18 @@ If it changes what you are about to hand over, deal with it now or say so in you
         } else if (tool === "TodoWrite") {
           const tasks = tasksFromTodos(input.tool_input?.todos);
           if (tasks) {
-            s.tasks.clear();
+            lists.delete(sessionId);
             setPlanTasks(sessionId, tasks);
           }
         } else if (tool === "TaskCreate" || tool === "TaskUpdate") {
-          if (applyTaskCall(s.tasks, tool, input.tool_input ?? {}, input.tool_response)) setPlanTasks(sessionId, [...s.tasks.values()]);
+          const begins = tool === "TaskCreate" && createdTaskId(input.tool_response) === "1";
+          const of = lists.has(sessionId) || begins ? sessionId : "";
+          const tasks = lists.get(of) ?? /* @__PURE__ */ new Map();
+          if (applyTaskCall(tasks, tool, input.tool_input ?? {}, input.tool_response)) {
+            lists.delete(of);
+            lists.set(sessionId, tasks);
+            setPlanTasks(sessionId, [...tasks.values()]);
+          }
         }
         for (const edit of edits) written.add(edit.path);
         if (!NO_WRITE_TOOLS.has(tool)) scheduleRescan();
