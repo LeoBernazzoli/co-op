@@ -290,7 +290,11 @@ async function story(w, seed, round, rand, seen, name) {
       assert.ok(now || !before.get(path) || mainDeleted, `${path} left the branch: ${dump}`);
       const deleted = now === null && (result.carried.includes(path) || (!before.get(path) && goneFor[p.who].has(path)));
       const times = (list, one) => list.filter((other) => other === one).length;
-      assert.ok(lines.every((one) => times(lines, one) <= Math.max(1, times(onMain.get(path) ?? [], one))), `doubled in ${path}: ${dump}`);
+      // Of a file that waits, a block of one or two lines whose copy is not right beside it is not seen: a limit that the guide names.
+      const doubled = lines.map((one) => (times(lines, one) > Math.max(1, times(onMain.get(path) ?? [], one)) ? 'x' : ' ')).join('');
+      const short = !/xxx/.test(doubled) && result.files.some((file) => file.path === path && !file.landed);
+      if (short && doubled.includes('x')) seen('short and twice');
+      assert.ok(short || !doubled.includes('x'), `doubled in ${path}: ${dump}`);
       // Took out the very line that a teammate had rewritten, after undoing that: the file looks as if theirs was taken out.
       const both = [...meant[p.who].get(path)].some((one) => one.startsWith('main_') && !(onMain.get(path) ?? []).includes(one));
       // Or went on by hand right beside the place that was undone, or in it: a line of their own there looks like that one rewritten.
