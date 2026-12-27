@@ -339,6 +339,33 @@ A team does not have to update on one day. **Update the relay first**, then peop
 - **In 2.x two things never change.** One is the protocol number: a relay refuses a checkout with another one. The other is how a board gets its name from the repository's address: with two names, two people sit on two boards.
 - **On one machine, update every agent together and restart them**: the agents in one checkout share its background process. In a session still open on 1.4.1 or older, `coop restack` changes nothing and says to start a new one. The first session on 1.5 or later does not take over a plan or task list saved by 1.4.1 or older: teammates see them again when your agent writes new ones. A task list begun on 1.5 or 1.6 goes on, but those versions did not save which task is which: if one was deleted from it, or two sessions had a list, teammates may see the wrong task as done.
 
+### Updating, going back and removing
+
+A [new version](https://github.com/LeoBernazzoli/co-op/releases) changes nothing until you ask for it. Update the relay first, then people in any order: the [README](../README.md#update-or-remove-it) has the commands for the relay and for Claude Code.
+
+- **Codex:** `codex plugin marketplace upgrade coop && codex plugin add coop@coop`. Then start it again and trust the hooks once more in `/hooks`.
+- **The other agents:** their [sections](#which-agent-does-what) say how to update and how to remove co-op.
+- **Your `coop` script is from before 2.0.** Replace it with the one in your agent's setup prompt, which also tells co-op which agent you use.
+- **A relay with one team token, from before 1.4,** goes on working. Stop it and start it again as you did the first time, or [invite everyone](#install) and drop the token.
+
+**To go back to an older version in Claude Code**, keep your invite at hand: the first of these commands deletes it, and your other options with it.
+
+```bash
+claude plugin marketplace remove coop
+claude plugin marketplace add LeoBernazzoli/co-op#v1.6.0
+claude plugin install coop@coop --config share_code=true
+```
+
+Leave out `--config share_code=true` if you do not share your code. Then run `/plugin configure coop@coop`. You stay on that version until you remove the marketplace and add `LeoBernazzoli/co-op` again.
+
+**What is left after you remove it:**
+
+- **Claude Code:** `~/.claude/plugins/cache/coop`, which you can delete, and `"Bash(coop:*)"` and `"PowerShell(coop:*)"` in `.claude/settings.json`.
+- **Codex:** remove it with `codex plugin remove coop@coop && codex plugin marketplace remove coop`. Then delete the `coop` script, `~/.coop/config.json` and `.codex/rules/coop.rules`.
+- **Agents that use `~/.coop/config.json`:** delete that file once none of them needs it.
+- **Each clone:** `.git/coop/` (of a git worktree, `.git/worktrees/<name>/coop/` in the main clone) and the refs under `refs/coop/`, which you can [delete](#for-whoever-approves-it) once your branches are merged. A background process that is still running stops by itself after 30 minutes.
+- **The relay's machine:** run `node ~/.coop/coop-server.cjs uninstall`, then delete `~/co-op-relay` and `~/.coop`.
+
 ### Working from forks
 
 A fork has another `origin`, so by itself it is on another board. To have everyone on the project's, the team lists the forks in `.coop.json` on the project's main branch:
@@ -604,7 +631,7 @@ This is checked with Codex 0.179.0: its plugin commands, its hook list and its s
 
 #### The file `~/.coop/config.json`
 
-Codex plugins have no options, so co-op reads this file, which you make. The agents below use it too. Your invite is all it needs: `{ "team_token": "<your invite>" }`. You can add `share_code` and `adopt`, and with a team token `server_url` and `display_name`, as in [Settings](#settings).
+Codex plugins have no options, so co-op reads this file, which you make. The agents below use it too. Your invite is all it needs: `{ "team_token": "<your invite>" }`. You can add `share_code` and `adopt`, and with a team token `server_url` and `display_name`, as in [Settings](#settings). The file can also hold a single setting: `{ "share_prompt": false }`.
 
 - **It counts for the relay it names and no other.** Its secret is not sent to the address in a repository's `.coop.json`, nor to one in `COOP_SERVER`.
 - **What it switches off counts for every relay:** `share_prompt`, `share_plan`, `share_code` or `adopt` set to `false`.
@@ -713,7 +740,21 @@ This is checked against the program of Copilot CLI 1.0.129, which was read and n
 
 ### OpenCode
 
-OpenCode loads co-op as one of its plugins, and a checkout where it works is on the board like any other. It takes OpenCode 2.6 or newer: OpenCode 1 cannot run this plugin. The [README](../README.md#2-join-everyone-in-your-repository) has the prompt that sets it up:
+OpenCode loads co-op as one of its plugins, and a checkout where it works is on the board like any other. It takes OpenCode 2.6 or newer: OpenCode 1 cannot run this plugin.
+
+Paste this into OpenCode, in your clone of the repository (macOS or Linux):
+
+```text
+Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+1. Check that Node.js 22.13 or newer, git 2.40 or newer and OpenCode 2.6 or newer are installed.
+2. Run `git clone --depth 1 https://github.com/LeoBernazzoli/co-op ~/.config/opencode/plugins/coop`.
+3. Create ~/.coop/config.json, readable only by me (chmod 600), with exactly this in it:
+   { "team_token": "PASTE YOUR INVITE HERE", "share_code": true }
+   If the file is already there, change nothing and tell me.
+4. Do not ask me for my invite, and do not open ~/.coop/config.json again. Tell me to paste the whole line I was given into it with an editor, to run `opencode service restart`, to start a new session here, and to ask you for `coop status`: it should say "relay: connected".
+```
+
+What each step is for:
 
 - **The plugin** is a clone of this repository in `~/.config/opencode/plugins/coop`, a folder OpenCode loads plugins from by itself. To update it, `git -C ~/.config/opencode/plugins/coop pull`, then start a new session. To remove it, delete that folder. OpenCode does not run what is installed in Claude Code, so nothing runs twice.
 - **Node.js.** The plugin starts `node`, which must be on the `PATH` of OpenCode's server. Without it co-op says nothing and every call goes through. If `coop status` says it is connected but your agent hears nothing, run `opencode service restart` from a terminal where `node --version` works.
@@ -1074,7 +1115,9 @@ To try co-op on one machine, run `node scripts/live-world.mjs` in a clone of thi
 - a prompt to paste into each
 - how to merge the two
 
-Leave it running. Ctrl-C stops the relay and the clones' daemons, and deletes the repository and its clones.
+Leave it running. Ctrl-C stops the relay and the clones' daemons, and deletes the repository and its clones. The `co-op` folder you cloned stays: delete it yourself.
+
+Each command starts a real Claude Code session on your account. They set variables the way `sh` does, which PowerShell and cmd do not accept: on Windows, paste them into Git Bash (not tried yet).
 
 The commands that start Claude Code use the plugin of the clone you ran the script in, through `--plugin-dir`. Their settings come from environment variables, which win over an installed plugin's options.
 
@@ -1183,6 +1226,18 @@ Other files, and checkouts where the graph is [off](#settings), are handled per 
 
 - **How much is read:** up to 8,000 source files of at most 512 KB each. `coop status` says how many are left out past that number.
 - **When:** as the daemon first reaches the relay. Where there is no relay, at the first `coop` command or look at the live view.
+
+#### What works in which language
+
+Any repository works, because co-op tries real git merges on whole files. How much more it understands depends on the language:
+
+| | TypeScript, JavaScript, Python, Go, Java, C#, Rust | Everything else |
+| --- | --- | --- |
+| Who is changing which file, plans, notes, decisions | yes | yes |
+| Trying the merge before an edit, `coop adopt`, `coop restack` | yes | yes |
+| Which **function** a teammate is changing | yes | no, only the file |
+| A warning when your code uses something a teammate removed or renamed | yes | no |
+| Bringing along the files that an adopted file needs | yes | no: name them, or `coop adopt --all` |
 
 #### What the graph holds
 
@@ -1900,6 +1955,21 @@ The plugin ships a skill (`coop:board`) that tells the agent when to record one 
 - More than 30 an hour from one checkout.
 - A text of [more than 600 characters](#notes-to-a-teammate).
 
+## How it compares
+
+The products linked here were read about on their own pages in December 2026, not installed or run.
+
+| | What it does | co-op |
+| --- | --- | --- |
+| **A git worktree or clone for each agent** | Keeps the agents out of each other's files. A clash shows at the merge. | Works on top of them: tries that merge before the edit. |
+| **A conflict checker for local worktrees**, such as [Clash](https://github.com/clash-sh/clash) | Merges the latest commits of the worktrees on one machine, and asks you before a write to a file that conflicts or has uncommitted changes in another one. No server. | Tries the edit itself against a teammate's unfinished version, if they share it, through your own relay. Then helps the agent out: `coop adopt`, `coop restack`. |
+| **A hosted warning service**, such as [AgentMash](https://github.com/agentmash-dev/agentmash-cli) | Tells an agent that a teammate's agent changed the same file or, in JavaScript and TypeScript, renamed a function that it edits. Nothing to host. | Runs on your own relay and, with code sharing on, tries the edit as a git merge. |
+| **A merge queue**, such as [GitHub's](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) | Tests each pull request with the latest main and those ahead of it. One that conflicts leaves the queue. | Works earlier, while the code is written. It does not test main: use both. |
+| **Announced plans**, such as [Foremerge](https://github.com/naw103/foremerge), **or file reservations** | Agents say what they will change, and the others plan around it. | Shares plans too, but goes by the changes themselves. Reserves nothing. |
+| **A board inside one product**, such as [Projects in Grok Build](https://cursor.com/blog/projects-multiplayer), formerly Cursor | One team's people and agents share tasks and context. Their agents can spot an overlap and agree who goes first. | A board for different agents (Claude Code and Codex tried live), on your own relay, with the trial merge. |
+
+**If you work alone** with several agents, each in a git worktree of its own, co-op treats each worktree like a teammate, under your own name. You still run a relay, and this use has not been measured. A checker for local worktrees needs no server.
+
 ## What was checked live
 
 With real Claude Code sessions (2.1.332 and 2.1.341) in two clones, most of them headless (`claude -p`):
@@ -1988,6 +2058,7 @@ co-op never writes your secret to disk, never shows it, and never sends it to an
 
 - **It crosses the network unencrypted**, unless the relay speaks [TLS](#tls).
 - **In `~/.coop/config.json`**, if you keep it there for an agent without plugin options, that file is yours to protect.
+- **In Claude Code**, `/plugin configure` stores it as a secret.
 - **In a prompt:** an invite pasted there reaches the board without its secret. It has still gone to the model.
 - **On the relay's machine** the database is readable by its owner only. Whoever can write to it decides who gets in.
 
@@ -2044,6 +2115,8 @@ Text from teammates always says whose it is, and is framed as information. The a
 
 #### What co-op does on your machine
 
+co-op runs one background process for each checkout you work in, and a short check at your agent's prompts and tool calls. In [our measurements](../bench/README.md#many-people) the median check took 45 to 90 ms. An edit has two, one before it and one after.
+
 co-op can stop an edit once; it can never approve one. It never returns `allow`, so your permission settings decide exactly as before. A relay that is down stops nothing: every tool call goes through, and hooks tell the agent nothing but news that had already come in, and of pushed branches that your clone has. You are told once per session, in co-op's own words, never the relay's.
 
 - **[Amp](#amp)** is the one exception, in words and not in effect. It wants an `allow` from every plugin that does not stop a call. That `allow` skips no question to you, because Amp asks none that it would skip.
@@ -2053,7 +2126,7 @@ co-op can stop an edit once; it can never approve one. It never returns `allow`,
 
 #### What co-op keeps in a checkout
 
-These are in the checkout's git directory (`.git/coop/`), for its owner only. On Windows, where those permissions do not apply, they are as private as the checkout's folder. Nothing there is committed to your branches.
+These are in the checkout's git directory (`.git/coop/`; for a git worktree, `.git/worktrees/<name>/coop/` in the main clone), for its owner only. On Windows, where those permissions do not apply, they are as private as the checkout's folder. Nothing there is committed to your branches.
 
 - The daemon's port and secret.
 - Its log, with the names of teammates who were given code.
@@ -2080,7 +2153,7 @@ co-op has no server of its own. The relay is a program on a machine of yours, an
 | **A checkout's own state** ([in full](#what-co-op-keeps-in-a-checkout)): prompts, plan, a log with the names of teammates who were given code | `.git/coop/` in each clone | the log is emptied when co-op's background process starts and it is over 1 MB; the rest stays | see below |
 | **[Copies](#backup) of the database** | where you put them | until you delete them | yours to delete |
 
-- **To take out a checkout's own state**, once the clone's branches are merged: delete the folder `.git/coop/`. Then delete each ref that `git for-each-ref refs/coop/` lists, with `git update-ref -d <ref>`. git keeps what those held until its own `git gc` clears it.
+- **To take out a checkout's own state**, once the clone's branches are merged: delete the folder `.git/coop/`, or for a git worktree `.git/worktrees/<name>/coop/` in the main clone. Then delete each ref that `git for-each-ref refs/coop/` lists, with `git update-ref -d <ref>`. git keeps what those held until its own `git gc` clears it.
 - **Text on the board enters teammates' agents.** So it goes to the provider of the model each of them uses, and into the history that agent keeps. That means names, branches, file paths, prompts, plans, notes, decisions, and lines of code where sharing is on. co-op cannot take it back from there.
 - **What the relay deletes** can stay in unused parts of the database file until SQLite writes over them. A copy made [with the command for it](#backup) does not have it.
 - **To end all of it**, stop the relay (`coop-server uninstall` when it is a service), then delete its database, the copies and the log. A plugin without a relay sends nothing.
@@ -2114,7 +2187,7 @@ bench/               the benchmark: app, tasks, runner, results
 docs/                this guide, and the images of the README
 ```
 
-`npm test` builds everything and runs the suite. `plugin/dist/` is committed on purpose: Claude Code installs a plugin by copying its folder, with no build step. It holds two bundles, the small one that runs at every tool call and the parser (with its WebAssembly grammars, about 11 MB, more than half of it C#'s, each loaded only in a repository that has the language) that only the background daemon loads, plus the page of the live view and `LICENSES.txt`, the licences of what is in the folder (`coop-server.cjs` has its own at its top).
+`npm test` builds everything and runs the suite. `plugin/dist/` is committed on purpose: Claude Code installs a plugin by copying its folder, with no build step. It holds two bundles, the small one that runs at every tool call and the parser (with its WebAssembly grammars, packed to about 0.6 MB, each loaded only in a repository that has the language) that only the background daemon loads, plus the page of the live view and `LICENSES.txt`, the licences of what is in the folder (`coop-server.cjs` has its own at its top).
 
 ## License
 
