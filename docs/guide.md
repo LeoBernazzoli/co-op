@@ -1374,7 +1374,7 @@ A file you took can import one that your branch deleted or moved. In TypeScript,
 
 An agent is offered this only where it applies, and then as the thing to do. The reason can be that it uses [a name that is gone](#a-merge-that-is-clean-and-does-not-build) or changes [a file that is gone](#a-teammate-deleted-or-moved-the-file-you-are-changing). Or one of its edits is stopped, because it would conflict with a teammate's version. For a stopped edit, co-op looks at how the two changes collide:
 
-- **Both rewrite the same lines.** No placement of the edit merges. The stop says so and gives the command. The agent is told to run it now, before it writes more of the file. Then it writes its edit again inside the teammate's lines. An edit of import lines only is not this case.
+- **Both rewrite the same lines.** No placement of the edit merges. The stop says so and gives the command. The agent is told to run it now, before it writes more of the file. Then it writes its edit again inside the teammate's lines. While the file conflicts with that version already, nothing of it can be taken: the stop then says to undo that change first, and to make it again after. Of several teammates it names the one with the fewest such conflicts. An edit of import lines only is not this case.
 - **Both add something at the same place**, such as a field at the end of the same type. The stop asks for another placement, one unchanged line away, and says nothing else.
 - **The edit adds into lines the teammate rewrote.** The stop asks for the same, and adds the command in one line in case no placement works. A second stop there says what the first case says.
 - **No placement merges, and the teammate's version cannot be taken.** The stop says that too. It asks the agent to go on with the edit if its task needs it, and to name the place in its final answer. This is also so when you have not changed that file yet and the teammate's version of it conflicts with `main`.
@@ -1694,9 +1694,9 @@ co-op looks at the content of `main`, not at its history, so a squash or a rebas
 
 This last check, which `coop adopt` makes too, has limits:
 
-- **A function of two lines** whose second copy is not right beside the first is not seen: it is there twice.
+- **A line alone** whose second copy is not right beside the first is not seen: it is there twice. The same goes for two lines when one of them was in the file before, or when `main` or your branch had one of them more than once.
 - **A function in a place where most of the lines that git adds are new** is not seen either, and is there twice. This happens when the function was rewritten since, or when another new one stands right beside it.
-- **Two new blocks with half of their lines equal**, such as two tests or two entries of a data file, look like one block. Then `coop restack` stops without need until his work is on `main`, and `coop adopt` until he has merged `main`.
+- **Two new blocks with half of their lines equal**, such as two tests or two entries of a data file, look like one block. So do two equal new lines that each of you wrote. Then `coop restack` stops without need until his work is on `main`, and `coop adopt` until he has merged `main`.
 
 #### Changes that only touch
 

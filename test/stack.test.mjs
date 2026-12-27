@@ -204,9 +204,18 @@ test('#3: an edit that rewrites the lines a teammate rewrote is told to build on
   assert.doesNotMatch(first, /Rewrite the edit so that it leaves their lines alone|If this edit is still needed as it is/);
 
   // The second time it is one line, and their task is not quoted again.
-  const second = gateEdit(session, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine', 1), editKey: 'k2', adoptable }).deny;
+  const second = gateEdit(session, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine'), editKey: 'k2', adoptable }).deny;
   assert.match(second, /\nSame lines again, and the same way out: coop adopt --all --from bob, then write this edit inside their lines\.\nOnly if you cannot/);
   assert.doesNotMatch(second, /their task|Both of you rewrite/);
+
+  // That command takes nothing while the file conflicts already, so it is said what to undo, or whose version can be taken as it is (#408).
+  const undo = / Before `coop adopt`, undo your change that conflicts here already, and make it again after it: else nothing is taken\.\nOnly if you cannot/;
+  for (const told of [session, newSessionState()]) assert.match(gateEdit(told, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine', 1), editKey: 'k3', adoptable }).deny, undo);
+  const both = [bob, { ...bob, clientId: 'client-carol', user: 'carol' }];
+  const forecasts = new Map([...forecast('mine', 1), ['client-carol', forecast('mine').get('client-bob')]]);
+  const free = gateEdit(newSessionState(), 'a.ts', hitsOn('a.ts', both, NOW), NOW, ['Toolbar'], { forecasts, editKey: 'k', adoptable: new Set(forecasts.keys()) }).deny;
+  assert.match(free, /\n {4}coop adopt --all --from carol\n/);
+  assert.doesNotMatch(free, undo);
 
   // Two additions at the same place: moving one is all it takes. Nothing about building on anyone.
   const apart = gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Settings'], { forecasts: forecast('apart'), editKey: 'k', adoptable }).deny;
@@ -229,6 +238,9 @@ test('#3: an edit that rewrites the lines a teammate rewrote is told to build on
   assert.match(gateEdit(into, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs'), editKey: 'k1', adoptable }).deny, /Rewrite the edit[\s\S]*If no placement can merge/);
   assert.match(gateEdit(into, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs'), editKey: 'k2', adoptable }).deny, /Both of you rewrite the same lines here/);
   assert.match(gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs', 1), editKey: 'k', adoptable }).deny, /Both of you rewrite the same lines here/);
+  // Beside one that is open, the edit was tried alone: the same as with none.
+  const beside = new Map([['client-bob', { ...forecast('theirs', 1).get('client-bob'), count: 1 }]]);
+  assert.match(gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: beside, editKey: 'k', adoptable }).deny, /Rewrite the edit[\s\S]*If no placement can merge[^\n]* Before `coop adopt`, undo your change/);
 
   // Where their version cannot be taken, the command is not named.
   assert.doesNotMatch(gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('mine'), editKey: 'k' }).deny, /coop adopt|coop diff/);
@@ -282,6 +294,12 @@ test('what a merge puts in twice: half of a block is here already, and the line 
   assert.equal(twice(first, first), true);
   assert.equal(twice(first.replace('read()', 'readAll()'), first), true, 'a line rewritten since');
   assert.equal(twice(first + text('check()', ''), text('check()', '')), false, 'a line alone');
+  // Two lines whose copy is somewhere else (#417).
+  const pair = text('const WIDTH = 80', 'const HEIGHT = 24');
+  assert.equal(twice(text('other()') + pair, pair), true);
+  assert.equal(twice(text('other()') + pair + text('other()') + pair, pair), false, 'one side had it more than once: a common pair');
+  assert.equal(twice(text('other()', 'const WIDTH = 80', 'const DEPTH = 2'), pair), false, 'one of the two only');
+  assert.equal(twice(text('other()', 'check()', 'main()'), text('check()', 'main()')), false, 'one of the two was there before');
   // Two people add different code that opens alike.
   assert.equal(twice(text('beforeEach(() => {', '  seed()', '  login()', '  open()', '})', ''), text('beforeEach(() => {', '  freeze()', '  empty()', '  stop()', '})', '')), false);
   assert.equal(twice(text('@Test', '@Tag("slow")', 'void opens() {', '  open();', '  check();', '}', ''), text('@Test', '@Tag("slow")', 'void closes() {', '  close();', '  count();', '}', '')), false);

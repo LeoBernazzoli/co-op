@@ -622,16 +622,17 @@ export function cameBack(base: string | null, version: string, text: string, mai
   return [...more(lineCounts(text), lineCounts(result))].some(([line, count]) => out.has(line) && count > (added.get(line) ?? 0));
 }
 
-/** Whether a merge added a block of `main` that this side had too: of half or more of the lines in it that `fork` lacks and that are not only brackets, `result` has more than `main`. One of a line or two can be anybody's, and counts right beside the same only. `diff`: git's from this side to `result`, without context. */
+/** Whether a merge added a block of `main` that this side had too: of half or more of the lines in it that `fork` lacks and that are not only brackets, `result` has more than `main`. One of a line or two can be anybody's, and counts right beside the same only, or when both lines are new and each side had them once. `diff`: git's from this side to `result`, without context. */
 export function putTwice(fork: string | null, main: string, result: string, diff: string): boolean {
-  const [before, again] = [lineCounts(fork), more(lineCounts(main), lineCounts(result))];
+  const [before, now] = [lineCounts(fork), lineCounts(result)];
+  const again = more(lineCounts(main), now);
   return diff.split(/^@@[^\n]*\n/m).slice(1).some((hunk) => {
     const block = hunk.replace(/^-.*\n?|^\+/gm, '');
     const fresh = [...lineCounts(block).keys()].filter((line) => /[\p{L}\d]/u.test(line) && !before.has(line));
     if (!fresh.length || fresh.filter((line) => again.has(line)).length * 2 < fresh.length) return false;
     // A line that is also taken out there is one that somebody put a check around.
     if ([...hunk.matchAll(/^-\s*(\S.+)/gm)].some(([, line = '']) => block.includes(line.trim()))) return false;
-    return lineCounts(block).size > 2 || result.includes(block + block);
+    return lineCounts(block).size > 2 || (fresh.length > 1 && fresh.every((line) => again.has(line) && now.get(line) === 2)) || result.includes(block + block);
   });
 }
 

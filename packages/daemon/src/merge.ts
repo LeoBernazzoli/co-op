@@ -29,6 +29,11 @@ export interface Trial {
    * conflicts, they are gone (#385). In a file where some then stay, only those that are apart from these for sure.
    */
   notMine?: (before: string) => Promise<TrialConflict[]>;
+  /**
+   * What this text, once edited to `next`, would conflict with beside these, and the other side without what is in these: git makes one conflict
+   * of two that are within three lines, so their number does not tell (#408).
+   */
+  beside?: (next: string) => Promise<{ conflicts: TrialConflict[]; rest: string }>;
   /** A conflict that is not about lines: one side deleted the file the other changed. */
   whole?: 'deleted-here' | 'deleted-there';
   /** The result, when both sides changed the file and it merges. */
@@ -244,7 +249,13 @@ export async function trialMerge(mine: string | null, base: string | null, their
     // One stays, and is none of these: git lined the texts up in another way, and which it was is not known.
     return hers.length && apart.length === conflicts.length ? [] : apart;
   };
-  return { conflicts, notMine };
+  const beside = async (next: string): Promise<{ conflicts: TrialConflict[]; rest: string }> => {
+    const { merged: kept } = await mergeTexts(mine, base ?? '', theirs, ['--ours']);
+    // On the base, not on this side's text: a line that `next` takes out again is no change to theirs. Where git cannot tell the two apart, the base stays.
+    const { merged: rest } = await mergeTexts(base ?? '', mine, kept, ['--ours']);
+    return { conflicts: (await trialMerge(next, base, rest)).conflicts, rest };
+  };
+  return { conflicts, notMine, beside };
 }
 
 /**
