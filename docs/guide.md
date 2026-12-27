@@ -1345,7 +1345,7 @@ Of a file she deleted or moved, it names the file of the same name on her branch
 
 The text is printed as her code, as data. The notes that tell an agent someone is on a file carry the command, except for a file [whose name says it holds secrets](#files-whose-name-says-they-hold-secrets).
 
-**When alice works in two checkouts at once**, the messages and the commands in them name the one they mean: `alice:feat/export`. `coop show`, `coop adopt`, `coop merge-check` and `coop msg send` take that form. If both changed what is asked for, `coop show` and `coop adopt` refuse `--from alice` alone, with the forms to choose from. `coop merge-check` tries both.
+**When alice works in two checkouts at once**, the notices and their `--from` commands name the one they mean: `alice:feat/export`. `coop show`, `coop adopt`, `coop merge-check` and `coop msg send` take that form. If both changed what is asked for, `coop show` and `coop adopt` refuse `--from alice` alone, with the forms to choose from. `coop merge-check` tries both.
 
 #### Trial merges
 

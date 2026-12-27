@@ -3930,7 +3930,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (left || (item.branch && item.branch !== peer.branch)) {
         return say(
           `away|${item.hash}`,
-          `coop: ${user} is on another branch now than the one your ${safeName(path)} is built on. If that branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. If not, nothing changes for you: keep what you took.`,
+          `coop: ${peer.user} is on another branch now than the one your ${safeName(path)} is built on. If that branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. If not, nothing changes for you: keep what you took.`,
         );
       }
       return say(
@@ -5221,7 +5221,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           // That checkout may be on another branch by now: the note is for the person all the same.
           if (!peer && colon > 0 && (peer = called(whose(name.slice(0, colon)))[0])) branch = name.slice(colon + 1);
           // The relay knows people, not their checkouts: all of theirs get it, so it says which one it is for.
-          const sent = await sendNote(peer?.user ?? name, text && branch ? `(for ${branch}) ${text}` : text, String(body.about ?? ''));
+          const sent = await sendNote(peer?.user ?? name, text.trim() && branch ? `(for ${branch}) ${text}` : text, String(body.about ?? ''));
           reply(res, peer && branch ? { ...sent, of: peer.user } : sent);
         } else if (route === 'POST /stop') {
           reply(res, { ok: true });
