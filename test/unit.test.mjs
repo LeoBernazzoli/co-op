@@ -366,17 +366,17 @@ test('what does not fit a version that cannot be taken is told once, with whom t
 
 test('several files that moved after they were taken: one command, of those that still merge (#218)', () => {
   const file = (path, merges = true) => ({ path, merges });
-  assert.equal(noteMoved('bob', 'bob:x', [file('b.ts'), file('a (1).ts')]), `coop: bob changed 2 files after you built on them. They still merge with yours. To build on their latest version, merged with what you changed since: coop adopt ${shellPath('a (1).ts')} b.ts --from bob:x`);
+  assert.equal(noteMoved('bob:x', [file('b.ts'), file('a (1).ts')]), `coop: bob:x changed 2 files after you built on them. They still merge with yours. To build on their latest version, merged with what you changed since: coop adopt ${shellPath('a (1).ts')} b.ts --from bob:x`);
   assert.equal(
-    noteMoved('bob', 'bob', [file('b.ts'), file('a.ts', false), file('c.ts')]),
+    noteMoved('bob', [file('b.ts'), file('a.ts', false), file('c.ts')]),
     'coop: bob changed 3 files after you built on them. 2 still merge with yours. To build on their latest version, merged with what you changed since: coop adopt b.ts c.ts --from bob. ' +
       'No longer merging with yours: a.ts. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from bob',
   );
   assert.equal(
-    noteMoved('bob', 'bob', [file('b.ts', false), file('a.ts', false)]),
+    noteMoved('bob', [file('b.ts', false), file('a.ts', false)]),
     'coop: bob changed 2 files after you built on them. No longer merging with yours: a.ts, b.ts. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from bob',
   );
-  assert.match(noteMoved('bob', 'bob', Array.from({ length: 25 }, (_, i) => file(`f${10 + i}.ts`))), /changed 25 files.* f29\.ts --from bob \(and 5 more: coop stack\)$/);
+  assert.match(noteMoved('bob', Array.from({ length: 25 }, (_, i) => file(`f${10 + i}.ts`))), /changed 25 files.* f29\.ts --from bob \(and 5 more: coop stack\)$/);
 });
 
 test('the files a plan names are found in prose, in code spans and in Markdown links', () => {
@@ -503,5 +503,5 @@ test('a path that no quotes make the same word in every shell is not written int
   assert.equal(shellPath('docs/My File.md'), '"docs/My File.md"');
   assert.equal(shellPath('routes/$id.tsx'), "'routes/$id.tsx'");
   assert.equal(shellPath("docs/Don't.md"), `"docs/Don't.md"`);
-  assert.match(noteMoved('bob', 'bob', ['Q&A.md', 'b.ts'].map((path) => ({ path, merges: true }))), /They still merge with yours \(Q&A\.md, b\.ts\)\. .* coop adopt <file> b\.ts --from bob$/);
+  assert.match(noteMoved('bob', ['Q&A.md', 'b.ts'].map((path) => ({ path, merges: true }))), /They still merge with yours \(Q&A\.md, b\.ts\)\. .* coop adopt <file> b\.ts --from bob$/);
 });

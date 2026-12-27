@@ -478,7 +478,7 @@ async function msg(args: string[]): Promise<void> {
     if (!result.ok) throw new Error(`note not sent: ${result.error ?? 'unknown error'}`);
     console.log(
       result.online > 0
-        ? `coop: delivered to ${result.online} online checkout(s). Their agent sees it at its next step, or when their next session starts if this one is over; do not wait for an answer.`
+        ? `coop: delivered to ${result.online} online checkout(s)${result.of ? ` of ${result.of}` : ''}. Their agent sees it at its next step, or when their next session starts if this one is over; do not wait for an answer.`
         : `coop: nobody matching "${to}" is online. The note is kept and delivered when they connect; do not wait for an answer.`,
     );
     return;

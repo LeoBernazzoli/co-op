@@ -87,6 +87,7 @@ The same edit sent again passes, and the other side is told: by its own trial me
 - **Others are changing the same code.** The stop names them too. Where they share code, it says whether the edit fails to merge with theirs.
 - **A plan** is stopped once, when it is presented, if its overlaps could not be told as it was written.
 - **A file stops merging later.** A session that starts after that hears of the conflict too, for as long as it stands. When you go back and forth between two of your branches that both conflict, a session hears of it once on each, until your file or the teammate's version changes. While the teammate is offline nothing can be tried again, so it counts until the file changes here.
+- **The teammate's checkout no longer has the changes that conflicted.** The agent is told once, with the name of their branch. The conflict is gone, unless the changes went to `main` or are still committed on that branch, as after a `git worktree remove`. The board does not tell these apart.
 - **That conflict is not with your change.** The file is built on one teammate's version, and that version conflicts with another teammate's, or with what the first one does on another branch. The message says so, and tells the agent to leave those lines alone. The same goes for lines that this branch has from a newer `main` and that a teammate on an older one changed too. That conflict is theirs to solve, when they merge `main`, and the agent is not kept from finishing for it. If the file has a conflict of the agent's own too, the message marks the place that is `main`'s or of the version it took. co-op asks git: a conflict that would be gone once the teammate had merged `main` and kept their own lines is not the agent's. Where the place of one is not sure, beside one of the agent's own, it counts as the agent's: for example where `main` only took lines out.
 - **Her branch starts from a commit of `main` that your clone does not have**, and yours has committed something in the file or gave it to a teammate. That change may be on `main` already, and conflict only for this. The conflict is told in full all the same, and the message first says to run `git fetch`. After it the file is tried again by itself.
 
@@ -1178,6 +1179,8 @@ Use it while a session is open in that checkout. A terminal does not have the pl
 
 Send a note with `coop msg send`; nobody waits for the answer. The note arrives at the other agent's next tool call, or when its next session starts if this one is over. Until that agent connects, the note waits.
 
+A note goes to a person: every checkout of theirs gets it. One sent to `alice:feat/export` starts with `(for feat/export)`.
+
 A checkout may send 12 notes per hour: the board is meant to be read before anyone is asked. A note or a [decision](#decisions) has at most 600 characters. A longer one is refused, not cut.
 
 ## Settings
@@ -1342,7 +1345,7 @@ Of a file she deleted or moved, it names the file of the same name on her branch
 
 The text is printed as her code, as data. The notes that tell an agent someone is on a file carry the command, except for a file [whose name says it holds secrets](#files-whose-name-says-they-hold-secrets).
 
-**When alice works in two checkouts at once**, the notes name the one they mean: `--from alice:feat/export`. `coop adopt` and `coop merge-check` take that form too. If both changed what is asked for, `coop show` and `coop adopt` refuse `--from alice` alone, with the forms to choose from. `coop merge-check` tries both.
+**When alice works in two checkouts at once**, the messages and the commands in them name the one they mean: `alice:feat/export`. `coop show`, `coop adopt`, `coop merge-check` and `coop msg send` take that form. If both changed what is asked for, `coop show` and `coop adopt` refuse `--from alice` alone, with the forms to choose from. `coop merge-check` tries both.
 
 #### Trial merges
 
