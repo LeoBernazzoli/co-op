@@ -575,6 +575,26 @@ test('a conflict between the version a file is built on and a third one is not t
   await alice.heard(/src\/cart\.ts as you have it now would not merge with carol's unmerged version: 2 conflicts/);
 });
 
+test('coop merge-check labels a conflict between a version that was taken and a third one by whose it is, as the note does (#400)', async (t) => {
+  const { alice, bob, carol, sees } = await team(t, { 'src/cart.ts': CART }, ['alice', 'bob', 'carol']);
+  const [his, hers] = [CART.replace('sum = 0', 'sum = 44'), CART.replace('sum = 0', 'sum = 444')];
+  await bob.put({ 'src/cart.ts': his });
+  await carol.put({ 'src/cart.ts': hers });
+  await sees(alice, 'src/cart.ts', true, bob);
+  await sees(alice, 'src/cart.ts', true, carol);
+  await alice.adopt('src/cart.ts', '--from', 'bob');
+  await alice.put({ 'src/cart.ts': his.replace('return 2', 'return 3') });
+  await alice.heard(/you took from bob does not merge with carol's/);
+  const check = async () => (await alice.coop('merge-check', '--from', 'carol')).stdout;
+  const alone = await check();
+  assert.match(alone, /1 conflict\n[^]*bob's, as you took it:\n[^]*sum = 44\n[^]*between the version you took and theirs/);
+  assert.doesNotMatch(alone, /yours|Move your change/);
+  // One of her own beside it: each by whose it is, and what to do with hers.
+  await carol.put({ 'src/cart.ts': hers.replace('return 2', 'return 5') });
+  assert.match(await alice.heard(/would not merge with carol's/), /2 conflicts, in `b` \(your line 8\); `total` \(your line 2; you took it from bob: leave it as it is\)\./);
+  assert.match(await check(), /bob's, as you took it:\n[^]*sum = 44\n[^]*yours:\n[^]*return 3\n[^]*Move your change[^]*between the version you took and theirs/);
+});
+
 test('a conflict of her own that git joins with one between two others is told as her own', async (t) => {
   const { alice, bob, carol, sees } = await team(t, { 'src/cart.ts': CART }, ['alice', 'bob', 'carol']);
   const his = CART.replace('sum = 0', 'sum = 44');

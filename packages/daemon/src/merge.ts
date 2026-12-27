@@ -18,6 +18,8 @@ export interface TrialConflict {
   theirs: string[];
   /** Set when it is there without the change made here: between main, as this branch has it, and their version (#385). */
   main?: true;
+  /** The same of a version that was taken, whose it is (#400). */
+  taken?: string;
 }
 
 export interface Trial {

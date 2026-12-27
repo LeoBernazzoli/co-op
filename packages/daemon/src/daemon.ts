@@ -2870,6 +2870,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return { conflicts: [], merged: placed.text, moved: { to: placed.at, sides: each }, at: placed.at };
   };
 
+  /** Marks those of a trial that are between the version `path` is built on, another teammate's or from another branch of theirs, and this one. */
+  const markTaken = async (path: string, peer: Presence, trial: Trial): Promise<void> => {
+    const item = takenAt(path).find((entry) => entry.from !== peer.clientId || hasLeft(peer, path));
+    const below = item && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
+    if (item && below !== null) for (const one of (await trial.notMine?.(below)) ?? []) one.taken = item.user;
+  };
+
   /** Asks what the trial at an edit of `path` will ask, before there is one: their version, and of a file they deleted all of theirs, for what git makes of them (#327). */
   const prepareTrial = async (path: string, peer: Presence, light: Light): Promise<void> => {
     const [theirs] = await Promise.all([theirVersion(peer, light), lookForGiven(path)]);
@@ -2926,6 +2933,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Built on their deletion, and as it was when that was told: the change in it is still to be moved, and that it merges is no news (#327).
       if (shared === null && theirs.status === 'deleted' && toldTrial.get(key)?.text === text) return;
       const trial = await tryMerge(path, mine.text, theirs, peer, start);
+      await markTaken(path, peer, trial);
       // Another branch was checked out meanwhile: this is about the one that was left (#338).
       if (branchOnDisk(repo.gitDir) !== on) return queueTrial(path);
       // As this branch started from it: undone, or another branch was checked out since the last scan. That does not end the conflict (#322).
@@ -2938,7 +2946,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         path,
         user: peer.user,
         ...(peer.as ? { as: peer.as } : {}),
-        conflicts: located(path, trial.conflicts).map(({ lines, symbols, main }) => ({ lines, symbols, main })),
+        conflicts: located(path, trial.conflicts).map(({ lines, symbols, main, taken }) => ({ lines, symbols, main, taken })),
         ...(trial.whole ? { whole: trial.whole, unsure: trial.at === null } : {}),
       };
       const count = trialCount(report);
@@ -2947,13 +2955,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const told = last && (last.on === on || !last.on || !on || last.text === text || (await cameFrom(repo.root, on)).includes(last.on)) ? last : undefined;
       // What they do on another branch is other work.
       const same = told !== undefined && (told.branch === peer.branch || isDetached(told.branch) || isDetached(peer.branch));
-      // Built on another teammate's version, which has these conflicts with this one without what was changed here.
-      const item = takenAt(path).find((entry) => entry.from !== peer.clientId || hasLeft(peer, path));
-      const below = item && item.baseHash !== GONE_HASH ? stack.snapshot(item.baseHash) : null;
       const mains = mainsIn(trial);
       const main = mains > 0 && mains === count;
-      const between = main ? 'main' : below !== null && (await trial.notMine?.(below))?.length === count ? item?.user : undefined;
-      const ours = between === undefined ? count - mains : 0;
+      const ours = count - trial.conflicts.filter((one) => one.main || one.taken).length;
+      const between = main ? 'main' : count > 0 && ours === 0 ? trial.conflicts[0]?.taken : undefined;
       // More of them are of what was changed here than was told, or none any more: news, though no conflict was added. A stop does not stand for it: that says how many, not whose.
       const turned = same && count > 0 && (ours ? ours > (told.ours ?? count) : told.ours !== 0);
       const before = same ? (turned ? 0 : told.count) : undefined;
@@ -3550,6 +3555,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }
         const trial = await tryMerge(path, mine.text, theirs, peer, start, sleep(Math.max(CODE_TIMEOUT_MS, until - Date.now())));
         if (trial.at === null && trial.whole) return { path, user: fromName(peer), error: 'it is not known yet whether git carries the change over to where that code is now', conflicts: [] };
+        await markTaken(path, peer, trial);
         return { path, user: fromName(peer), ...(trial.whole ? { whole: trial.whole } : {}), conflicts: located(path, trial.conflicts) };
       };
       files.push(...(await Promise.all(sharingOn(path, Infinity).filter(({ peer }) => !from || ids.has(peer.clientId)).map(check))));
