@@ -30,10 +30,10 @@ export interface Trial {
    */
   notMine?: (before: string) => Promise<TrialConflict[]>;
   /**
-   * What this text, once edited to `next`, would conflict with beside these, and the other side without what is in these: git makes one conflict
-   * of two that are within three lines, so their number does not tell (#408).
+   * What this text, once edited to `next`, would conflict with beside these, and a base and another side that do not have these: git makes one
+   * conflict of two that are within three lines, so their number does not tell (#408).
    */
-  beside?: (next: string) => Promise<{ conflicts: TrialConflict[]; rest: string }>;
+  beside?: (next: string) => Promise<{ conflicts: TrialConflict[]; base: string | null; theirs: string }>;
   /** A conflict that is not about lines: one side deleted the file the other changed. */
   whole?: 'deleted-here' | 'deleted-there';
   /** The result, when both sides changed the file and it merges. */
@@ -249,11 +249,19 @@ export async function trialMerge(mine: string | null, base: string | null, their
     // One stays, and is none of these: git lined the texts up in another way, and which it was is not known.
     return hers.length && apart.length === conflicts.length ? [] : apart;
   };
-  const beside = async (next: string): Promise<{ conflicts: TrialConflict[]; rest: string }> => {
+  const beside = async (next: string): Promise<{ conflicts: TrialConflict[]; base: string | null; theirs: string }> => {
     const { merged: kept } = await mergeTexts(mine, base ?? '', theirs, ['--ours']);
     // On the base, not on this side's text: a line that `next` takes out again is no change to theirs. Where git cannot tell the two apart, the base stays.
     const { merged: rest } = await mergeTexts(base ?? '', mine, kept, ['--ours']);
-    return { conflicts: (await trialMerge(next, base, rest)).conflicts, rest };
+    const { conflicts } = await trialMerge(next, base, rest);
+    if (conflicts.length) return { conflicts, base, theirs: rest };
+    // What both changed in the same way is not in that: it is in their whole text, on a base that has their lines in the place of these (#425).
+    // shortcut: such a line right against one of these counts as part of it, as for git; look at the lines alone if agents run into it.
+    const { merged: other } = await mergeTexts(mine, base ?? '', theirs, ['--theirs']);
+    const { merged: below } = await mergeTexts(base ?? '', kept, other, ['--theirs']);
+    // This text itself merges on that base, unless git lined the texts up in another way: then nothing is known.
+    const [now, then] = await Promise.all([mine, next].map((text) => trialMerge(text, below, theirs)));
+    return { conflicts: now?.conflicts.length ? [] : (then?.conflicts ?? []), base: below, theirs };
   };
   return { conflicts, notMine, beside };
 }
@@ -261,7 +269,7 @@ export async function trialMerge(mine: string | null, base: string | null, their
 /**
  * How the two sides collide, which decides what can be done about it:
  * - `apart`: both only added lines, at the same place. Moving one addition a line away merges.
- * - `theirs`: this side only adds, to the lines as they were or as the other side has them; the other side rewrote the lines it adds next to.
+ * - `theirs`: this side only adds, to the lines as they were or as the other side has them, or in the place of lines the other side took out; the other side rewrote the lines it adds next to.
  * - `mine`: this side changes or removes lines the other side changed too, or added next to.
  *   No placement of such a change merges: one has to be made on top of the other.
  */
@@ -297,7 +305,8 @@ export function parseCollision(merged: string): Collision {
     else if (side === 'theirs' && line.startsWith(THEIRS)) {
       side = 'none';
       // Their lines in one piece, and this side's around them: these can move (#424). Among theirs they are where they have to be.
-      const around = theirs.some((line) => line.trim()) && ['', ...ours, ''].join('\n').includes(['', ...theirs, ''].join('\n'));
+      // Where they only took lines out, this side's can when it has none of those: taken out here too, or rewritten, is the same text (#425).
+      const around = theirs.some((line) => line.trim()) ? ['', ...ours, ''].join('\n').includes(['', ...theirs, ''].join('\n')) : !base.some((line) => line.trim() && ours.includes(line));
       if (!around && !keeps(ours, base)) return 'mine';
       if (!keeps(theirs, base)) found = 'theirs';
     } else if (side === 'ours') ours.push(line);

@@ -73,10 +73,12 @@ test('#3: how two versions collide: two additions side by side, an addition into
   assert.equal(await collision(text('a', 'b', 'mine', 'c', 'd', 'e'), BASE, text('a', 'b', 'theirs', 'c', 'd', 'e')), 'apart');
   // They re-indent `b` and `c`; this side only adds between them.
   assert.equal(await collision(text('a', 'b', 'mine', 'c', 'd', 'e'), BASE, text('a', '  b', '  c', 'd', 'e')), 'theirs');
-  // Their `c` as they have it, and a line of this side's against it: that one can move (#424). Not one among theirs, nor one in the place of a line they took out.
+  // Their `c` as they have it, and a line of this side's against it: that one can move (#424). Not one among theirs.
   assert.equal(await collision(text('a', 'b', 'mine', 'C', 'd', 'e'), BASE, text('a', 'b', 'C', 'd', 'e')), 'theirs');
   assert.equal(await collision(text('a', 'B', 'mine', 'C', 'd', 'e'), BASE, text('a', 'B', 'C', 'd', 'e')), 'mine');
-  assert.equal(await collision(text('a', 'b', 'mine', 'd', 'e'), BASE, text('a', 'b', 'd', 'e')), 'mine');
+  // They took `c` out, and so does this side, with a line of its own in that place: that one can move too (#425). Not a change to what they took out.
+  assert.equal(await collision(text('a', 'b', 'mine', 'd', 'e'), BASE, text('a', 'b', 'd', 'e')), 'theirs');
+  assert.equal(await collision(text('a', 'b', 'mine', 'd', 'e'), BASE, text('a', 'e')), 'mine');
   // Both rewrite `c`, as two parameters added to a one-line signature do: no placement merges.
   assert.equal(await collision(text('a', 'b', 'c, mine', 'd', 'e'), BASE, text('a', 'b', 'c, theirs', 'd', 'e')), 'mine');
   // This side rewrites `c`, they add right after it: this side's change cannot move either.
@@ -183,7 +185,7 @@ test('with a measured forecast, an edit is stopped only when it would add a conf
   // An edit that leaves an existing conflict as it is adds nothing: it is not stopped for it.
   assert.equal(gateEdit(newSessionState(), 'a.ts', hits(), NOW, ['Toolbar'], measured(2, 2)).deny, undefined);
   // Their side can be empty: their change is next to the lines, not on them.
-  assert.match(gateEdit(newSessionState(), 'a.ts', hits(), NOW, null, measured(0, 1, [])).deny, /Their side has no lines of its own in that place: their change sits right next to yours\./);
+  assert.match(gateEdit(newSessionState(), 'a.ts', hits(), NOW, null, measured(0, 1, [])).deny, /Their side has no lines of its own in that place: they took lines out there, or their change sits right next to yours\./);
 });
 
 test('"merges" is said only for a measured zero, and a file taken with coop adopt is not said to lack their work', () => {

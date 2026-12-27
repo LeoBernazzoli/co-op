@@ -221,6 +221,26 @@ test('the stop beside an open conflict is for his lines alone, and names a way o
   assert.match(await told(alice, MAINS, 'row8', 'hers8'), /1 conflict added[^]*their version is not one to build on here/, "main's conflict: his to solve");
 });
 
+test('with a conflict open, an edit is judged alone: a line both changed in the same way is his too, and one that can move is told to (#425)', async (t) => {
+  const rows = Array.from({ length: 24 }, (_, i) => `row${i}\n`).join('');
+  const { alice, bob } = await start(t, { files: { 'rows.txt': rows } });
+  const both = rows.replace('row6\n', 'both6\n').replace('row8\n', '');
+  writeFileSync(join(bob.clone, 'rows.txt'), both.replace('row4\n', 'his4\n').replace('row14\n', 'row14\nhis\n').replace('row18\n', 'his18\n').replace('row21\n', ''));
+  writeFileSync(join(alice.clone, 'rows.txt'), both.replace('row4\n', 'hers4\n'));
+  await settled(alice, bob);
+  const tell = (from, to) => told(alice, 'rows.txt', from, to);
+  // Within three lines of the open one, where git makes one conflict of the two.
+  assert.match(await tell('both6', 'hers6'), /: 1 conflict added\.\n[^]*:\n {4}both6\nBoth of you rewrite the same lines here/);
+  assert.match(await tell('row7\nrow9', 'row7\nhers8\nrow9'), /: 1 conflict added\.\n[^]*they took lines out there[^]*leaves their lines alone/, 'a line where both took one out');
+  assert.equal(await tell('hers4', 'hers4 again'), '', 'the lines of the open one');
+  // Further away.
+  const added = await tell('row14', 'row14\nhers');
+  assert.match(added, /1 conflict added, on top of 1 already there[^]*leaves their lines alone/, 'two additions');
+  assert.doesNotMatch(added, /coop adopt/);
+  for (const [from, to] of [['row17', 'row17\nhers'], ['row21', 'hers21']]) assert.match(await tell(from, to), /leaves their lines alone[^]*If no placement can merge/, to);
+  assert.match(await tell('row18', 'hers18'), /no placement of this edit merges/, 'a rewrite of his line');
+});
+
 test('main rewritten with the same content: what it holds is not her change', async (t) => {
   const { world, alice } = await start(t);
   await onMain(world, { [B]: FILES[B].replace('return 1', 'return 9') });

@@ -3530,18 +3530,21 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         // Their side of the conflicts that were not there before the edit.
         const known = new Set(before.conflicts.map((conflict) => conflict.theirs.join('\n')));
         const added = after.conflicts.filter((conflict) => !known.has(conflict.theirs.join('\n')));
+        const grew = after.conflicts.length > before.conflicts.length;
         // Past half the wait, or when git fails, there is no answer to this one alone.
-        const more = added.length && next !== null && after.conflicts.length <= before.conflicts.length ? await Promise.race([before.beside?.(next).catch(() => undefined), half]) : undefined;
-        const beside = more?.conflicts ?? [];
+        const more = (grew || added.length) && next !== null ? await Promise.race([before.beside?.(next).catch(() => undefined), half]) : undefined;
+        const beside = grew ? [] : (more?.conflicts ?? []);
         // A block that reaches over an open conflict is not as they have it.
         const text = `\n${toLf(theirs.text)}\n`;
         const shown = beside.length && beside.every((conflict) => text.includes(['', ...conflict.theirs, ''].join('\n'))) ? beside : added;
         // Two additions side by side can be moved apart; a rewrite of the same lines cannot.
         let rewrite: EditForecast['rewrite'];
-        if (!after.whole && (beside.length || after.conflicts.length > before.conflicts.length) && theirs.status !== 'deleted') {
+        if (!after.whole && (beside.length || grew) && theirs.status !== 'deleted') {
           // A file both sides created never merges, wherever its lines are put.
           const sides = await sidesOf(path, theirs, peer, start);
-          rewrite = sides.base === null || next === null ? 'mine' : await collision(next, sides.base, (beside.length ? more?.rest : sides.theirs) ?? '').catch(() => undefined);
+          // The edit alone, where another conflict is open (#425).
+          const alone = more?.conflicts.length ? more : sides;
+          rewrite = sides.base === null || next === null ? 'mine' : await collision(next, alone.base ?? '', alone.theirs ?? '').catch(() => undefined);
         }
         forecasts.set(peer.clientId, {
           from: digest(mine.text ?? '\0'),
