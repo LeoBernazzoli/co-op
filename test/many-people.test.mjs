@@ -103,6 +103,35 @@ test('at the end of a turn, a teammate who seems done is heard whoever else has 
   assert.match((await alice.hook('Stop')).json?.reason ?? '', /zoe's unmerged src\/page\.ts uses `getUser`, which your src\/api\.ts no longer has/);
 });
 
+test('at the end of a turn, of many versions of one file only the latest is to be built on, and every command that is given works (#454)', async (t) => {
+  const util = 'export const pad = String\n// one\n// two\nexport const trim = String\n';
+  const { alice, teammate } = await setup(t, { 'src/api.ts': 'export function getUser(id: string) {\n  return id\n}\n', 'src/util.ts': util });
+  const page = (user) => `import { getUser } from './api'\nexport const user = getUser('${user}')\n`;
+  const has = (user, minutes, texts, delay = 0) => teammate(user, texts, { touchedAt: Date.now() - minutes * 60_000, answer: { stack: true }, delay });
+  // More of them than files are read, and the latest comes last and answers last.
+  for (let i = 0; i < 12; i++) await has(`dev${i}`, 60 - i, { 'src/page.ts': page(`dev${i}`) });
+  await has('zoe', 10, { 'src/page.ts': page('zoe') }, 300);
+  // Her page fits, and is taken with her other file: she comes after zoe, whose page does not.
+  await has('yan', 5, { 'src/page.ts': 'export const user = 1\n', 'src/other.ts': page('yan') });
+  await has('bob', 20, { 'src/util.ts': util.replace('pad', 'leftPad').replace('trim', 'cut') });
+  await has('carol', 15, { 'src/util.ts': util.replace('pad', 'padLeft') });
+  await waitFor(async () => (await alice.who()).graph.indexed >= 2, { what: 'the code graph' });
+  writeFileSync(join(alice.clone, 'src/api.ts'), 'export function loadUser(id: string) {\n  return id\n}\n');
+  writeFileSync(join(alice.clone, 'src/mine.ts'), "import { pad, trim } from './util'\nexport const mine = pad(trim('1'))\n");
+
+  const reason = (await alice.hook('Stop')).json?.reason ?? '';
+  const orders = [...reason.matchAll(/`coop (adopt --all --from \w+)`/g)].map(([, order]) => order);
+  assert.deepEqual(orders, ['carol', 'zoe', 'yan'].map((user) => `adopt --all --from ${user}`), reason);
+  // What only the version left out removed is told, without a command.
+  assert.match(reason, /src\/mine\.ts uses `trim`, which bob's unmerged src\/util\.ts no longer has\..*settle it with bob/);
+  assert.doesNotMatch(reason, /dev\d/);
+  for (const order of orders) {
+    const { code, stderr } = await alice.coop(...order.split(' '));
+    assert.equal(code, 0, `${order}: ${stderr}`);
+  }
+  assert.equal(readFileSync(join(alice.clone, 'src/page.ts'), 'utf8'), page('zoe'));
+});
+
 test('five people on one file: the edit is tried against all four others, and merge-check against everyone', async (t) => {
   const { alice, teammate } = await setup(t, { [FILE]: START });
   const rewrites = (user, row) => ({ [FILE]: START.replace(`  row${row},`, `  ${user},`) });

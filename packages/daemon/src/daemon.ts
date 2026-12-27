@@ -102,6 +102,8 @@ import {
   describeNotes,
   gateEdit,
   gatePlan,
+  followable,
+  followableImports,
   hitsOn,
   newSessionState,
   noteDecisions,
@@ -2118,7 +2120,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       notes: [
         decision.note,
         noteClashes(s, [...sharingOn(path).flatMap(({ peer }) => clashIn(path, path, peer, forecasts.get(peer.clientId)?.twice ?? [])), ...clashes]),
-        noteImports(s, broken),
+        noteImports(s, followableImports(broken)),
         noteNear(s, path, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
         noteDecisions(s, await decisionHits(s, path, targets, true), now),
       ],
@@ -2169,7 +2171,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const deadline = sleep(STOP_WAIT_MS);
         await Promise.race([rescan(), deadline]);
         const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
-        const [, broken, above, clashes] = await Promise.all([
+        const [, imports, above, clashes] = await Promise.all([
           Promise.race([Promise.all(shared.map((light) => trialsFor(light.path, false, true))), deadline]),
           checkImports(deadline),
           checkAbove(deadline).catch((error) => {
@@ -2183,17 +2185,22 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         ]);
         // One not changed here conflicts with main, and so does one with no conflict of this branch's own: theirs to solve, when they merge it.
         const unfit = above.unfit.filter(({ path, count }) => count > 0 && own.lights.some((light) => light.kind === 'edit' && light.path === path));
-        const onTop = holdAbove(s, above.hits, unfit);
+        // In the order in which they are told below. A deletion made here can be built on all of them, so no version of that file is left out.
+        const taken = new Map<string, string>();
+        const broken = followableImports(imports, taken);
+        const hits = followable(above.hits, ({ consumer }) => consumer, taken);
+        const held = followable(unfit, ({ path, whole }) => (whole === 'deleted-here' ? '' : path), taken);
+        const onTop = holdAbove(s, hits, held);
         const isTrialOf = (n: Notice, files: Unfit[]): boolean => files.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`));
-        const first = onTop ? [...new Set(notices.flatMap((n) => (isTrialOf(n, unfit) && n.first) || []))] : [];
+        const first = onTop ? [...new Set(notices.flatMap((n) => (isTrialOf(n, held) && n.first) || []))] : [];
         // What the hold says in full is not said again as "tell your user".
         if (onTop) notices = notices.filter((n) => !isTrialOf(n, unfit));
         // The way out that it gave is the same for what they delete next: the `again` of runTrials.
-        if (onTop) for (const { peer, whole } of unfit) if (whole === 'deleted-there') (s.toldLast ??= new Map()).set(`way|true|${peer.clientId}`, '');
+        if (onTop) for (const { peer, whole } of held) if (whole === 'deleted-there') (s.toldLast ??= new Map()).set(`way|true|${peer.clientId}`, '');
         const mains = above.unfit.filter(({ count }) => count === 0);
         // Names a teammate removed and this checkout can build on: held for, new or not (#69), once per teammate. The rest, and what they removed since: only when new.
         const told = [...first, holdImports(s, broken), onTop].filter(Boolean).join('\n');
-        const stale = [told, holdAdded(s, above.added, told)].filter(Boolean).join('\n');
+        const stale = [told, holdAdded(s, followable(above.added, ({ path }) => path, taken), told)].filter(Boolean).join('\n');
         // Of a branch built on this one, nothing: its agent is held for it.
         const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join('\n');
         const news = inbox.length > 0 || notices.some((n) => n.hold && !n.main && !isTrialOf(n, mains) && isCurrent(n) && isNews(s, n));
@@ -3344,7 +3351,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     });
     // Only so many files are read: those of the branch this one is built on first, and of each side those that matter, then those that may.
     const files: { peer: Presence; light: Light; apart: boolean; rank: number }[] = [];
-    for (const peer of peers.values()) {
+    // The latest first: of many with the same file, the one that `followable` names has to be among those read.
+    const changedAt = (peer: Presence): number => Math.max(0, ...peer.lights.map((light) => light.touchedAt));
+    for (const peer of [...peers.values()].sort((a, b) => changedAt(b) - changedAt(a))) {
       if (!peer.online || !peer.code) continue;
       const apart = isApart(peer);
       if (apart && (!mine.size || peer.lights.some((light) => light.kind === 'edit' && light.touchedAt > serverNow() - DONE_AFTER_MS))) continue;

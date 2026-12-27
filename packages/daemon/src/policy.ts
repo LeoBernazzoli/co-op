@@ -605,6 +605,40 @@ export interface BrokenImport {
   follows?: true;
 }
 
+/**
+ * Of what does not fit several teammates' versions, what can be put right by building on one after the other, in that order: `coop adopt --all`
+ * takes every file a teammate changed, and a file is built on one of them. So of those with the same file, only who changed it last is left (#454).
+ * `pathOf`: the file of theirs to take. `taken`: whose each file is by then.
+ */
+export function followable<T extends { peer: Presence; adoptable?: boolean; apart?: true }>(items: T[], pathOf: (item: T) => string, taken: Map<string, string>): T[] {
+  const changedAt = (peer: Presence | undefined, path: string): number => peer?.lights.find((light) => light.kind === 'edit' && light.path === path)?.touchedAt ?? -1;
+  const latest = new Map<string, Presence>();
+  for (const item of items) {
+    const path = pathOf(item);
+    if (item.adoptable !== false && changedAt(item.peer, path) > changedAt(latest.get(path), path)) latest.set(path, item.peer);
+  }
+  // Whoever also has a file that is to come from another goes after that one.
+  const after = new Map(items.map(({ peer }) => [peer.clientId, [...latest].filter(([path, { clientId }]) => clientId !== peer.clientId && changedAt(peer, path) >= 0).length]));
+  const rank = ({ peer }: T): number => after.get(peer.clientId) as number;
+  return [...items]
+    .sort((a, b) => Number(!!a.apart) - Number(!!b.apart) || rank(a) - rank(b))
+    .filter((item) => {
+      const { clientId, lights } = item.peer;
+      if (item.adoptable === false) return true;
+      if ((taken.get(pathOf(item)) ?? clientId) !== clientId) return false;
+      for (const light of lights) if (light.kind === 'edit' && !taken.has(light.path)) taken.set(light.path, clientId);
+      return true;
+    });
+}
+
+/** The same of names that code here uses. One that only a version left out removed is told all the same, without the command, which would be refused. */
+export function followableImports(hits: BrokenImport[], taken = new Map<string, string>()): BrokenImport[] {
+  const kept = followable(hits, ({ at, source }) => at ?? source, taken);
+  const told = (hit: BrokenImport, name: string): boolean => kept.some((one) => one.adoptable && one.source === hit.source && one.of === hit.of && one.missing.includes(name));
+  const left = hits.filter((hit) => !kept.includes(hit)).map((hit) => ({ ...hit, adoptable: false, missing: hit.missing.filter((name) => !told(hit, name)) }));
+  return [...kept, ...left.filter((hit) => hit.missing.length)];
+}
+
 /** What files on one side use of a source on the other that is not there or not as it was: the files are listed once for each set of names. `whose` and `where`: the owner of the files and of the source. */
 const misfits = (hits: BrokenImport[], whose: string, where: string): string[] => {
   const files = new Map<string, Set<string>>();

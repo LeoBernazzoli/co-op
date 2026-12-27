@@ -102,6 +102,7 @@ As it writes or edits such code, the agent is told which names, and in which fil
 - **Their change came after the code was written.** The agent is told at its next edit.
 - **It ends its turn with such code still there**, and their version can be built on. The agent is kept from finishing, once per teammate, with the names and the same way out. It is told to finish the task in a way that merges and say so, without leaving it to its user.
 - **They remove more names after that.** Those are told at the end of the turn too, once each.
+- **Several teammates changed that file.** It can be [built on one of them](#building-on-several-teammates) only, so the way out is given for one: as a rule, who changed it last. Other names that only another one removed are told without it.
 - **Their branch is built on this one.** The agent is told once to keep its names: their agent has to adapt to them. Only their agent is kept from finishing.
 
 #### When the agent is about to finish
@@ -120,6 +121,7 @@ It is told the files, what is wrong with each, and the way out. That is to run `
 - **Neither branch is built on the other.** Cases 3 and 4 count too, once the teammate has changed no file for a minute. Their agent may be done, and then only this one can still fix it. Until then, their agent is told.
 - **The teammate [deleted or moved a file](#a-teammate-deleted-or-moved-the-file-you-are-changing) that this agent changed.** This counts also when neither branch is built on the other, and then once per file. It counts as long as their work can be taken, finished or not, also if the agent was told before.
 - **It deleted a file they are changing.** The note that says so gives the same way out, whether its branch is built on theirs yet or not.
+- **Several teammates have a version of the same file that does not fit.** Only one of them is named, as a rule who changed it last, since the file can be [built on one of them](#building-on-several-teammates). If the agent deleted the file, all are named: it can take what each of them changed.
 - **The teammate it is built on added a test** that is not here and uses a declaration changed here. git merges the two, but the test can still fail. The agent is kept once per teammate, and told at most three of those files and three of the files each uses. The way out: run `coop adopt --all`, then run the tests and make both fit.
 
 #### When a note or a decision arrives

@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+491dd39a56" : "dev";
+var BUILD = true ? "2.0.2+d9d225bd15" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3497,6 +3497,29 @@ function noteClashes(session, clashes) {
   return lines.join("\n") || void 0;
 }
 var seeName = (source, name, user) => `coop show ${shellPath(/^[\w$.]+$/.test(name) ? `${source}#${name}` : source)} --from ${shellName(user)}`;
+function followable(items, pathOf, taken2) {
+  const changedAt = (peer, path) => peer?.lights.find((light) => light.kind === "edit" && light.path === path)?.touchedAt ?? -1;
+  const latest = /* @__PURE__ */ new Map();
+  for (const item of items) {
+    const path = pathOf(item);
+    if (item.adoptable !== false && changedAt(item.peer, path) > changedAt(latest.get(path), path)) latest.set(path, item.peer);
+  }
+  const after = new Map(items.map(({ peer }) => [peer.clientId, [...latest].filter(([path, { clientId }]) => clientId !== peer.clientId && changedAt(peer, path) >= 0).length]));
+  const rank = ({ peer }) => after.get(peer.clientId);
+  return [...items].sort((a, b) => Number(!!a.apart) - Number(!!b.apart) || rank(a) - rank(b)).filter((item) => {
+    const { clientId, lights } = item.peer;
+    if (item.adoptable === false) return true;
+    if ((taken2.get(pathOf(item)) ?? clientId) !== clientId) return false;
+    for (const light of lights) if (light.kind === "edit" && !taken2.has(light.path)) taken2.set(light.path, clientId);
+    return true;
+  });
+}
+function followableImports(hits, taken2 = /* @__PURE__ */ new Map()) {
+  const kept = followable(hits, ({ at, source }) => at ?? source, taken2);
+  const told = (hit, name) => kept.some((one) => one.adoptable && one.source === hit.source && one.of === hit.of && one.missing.includes(name));
+  const left = hits.filter((hit) => !kept.includes(hit)).map((hit) => ({ ...hit, adoptable: false, missing: hit.missing.filter((name) => !told(hit, name)) }));
+  return [...kept, ...left.filter((hit) => hit.missing.length)];
+}
 var misfits = (hits, whose, where) => {
   const files = /* @__PURE__ */ new Map();
   for (const { consumer, of, source, missing, movedTo, at } of hits) {
@@ -5985,7 +6008,7 @@ ${state2}`;
       notes: [
         decision.note,
         noteClashes(s, [...sharingOn(path).flatMap(({ peer }) => clashIn(path, path, peer, forecasts.get(peer.clientId)?.twice ?? [])), ...clashes]),
-        noteImports(s, broken),
+        noteImports(s, followableImports(broken)),
         noteNear(s, path, near.filter((hit) => !landed.has(`${hit.peer.clientId}|${hit.light.path}`)), now),
         noteDecisions(s, await decisionHits(s, path, targets, true), now)
       ],
@@ -6024,7 +6047,7 @@ ${state2}`;
         const deadline2 = sleep2(STOP_WAIT_MS);
         await Promise.race([rescan(), deadline2]);
         const shared2 = own.lights.filter((light) => light.kind === "edit" && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
-        const [, broken, above, clashes] = await Promise.all([
+        const [, imports, above, clashes] = await Promise.all([
           Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path, false, true))), deadline2]),
           checkImports(deadline2),
           checkAbove(deadline2).catch((error) => {
@@ -6037,16 +6060,20 @@ ${state2}`;
           })
         ]);
         const unfit2 = above.unfit.filter(({ path: path2, count: count2 }) => count2 > 0 && own.lights.some((light) => light.kind === "edit" && light.path === path2));
-        const onTop = holdAbove(s, above.hits, unfit2);
+        const taken2 = /* @__PURE__ */ new Map();
+        const broken = followableImports(imports, taken2);
+        const hits = followable(above.hits, ({ consumer }) => consumer, taken2);
+        const held = followable(unfit2, ({ path: path2, whole }) => whole === "deleted-here" ? "" : path2, taken2);
+        const onTop = holdAbove(s, hits, held);
         const isTrialOf = (n, files) => files.some((item) => n.id.startsWith(`trial|${item.peer.clientId}|${item.path}|`));
-        const first = onTop ? [...new Set(notices.flatMap((n) => isTrialOf(n, unfit2) && n.first || []))] : [];
+        const first = onTop ? [...new Set(notices.flatMap((n) => isTrialOf(n, held) && n.first || []))] : [];
         if (onTop) notices = notices.filter((n) => !isTrialOf(n, unfit2));
         if (onTop) {
-          for (const { peer, whole } of unfit2) if (whole === "deleted-there") (s.toldLast ??= /* @__PURE__ */ new Map()).set(`way|true|${peer.clientId}`, "");
+          for (const { peer, whole } of held) if (whole === "deleted-there") (s.toldLast ??= /* @__PURE__ */ new Map()).set(`way|true|${peer.clientId}`, "");
         }
         const mains = above.unfit.filter(({ count: count2 }) => count2 === 0);
         const told = [...first, holdImports(s, broken), onTop].filter(Boolean).join("\n");
-        const stale = [told, holdAdded(s, above.added, told)].filter(Boolean).join("\n");
+        const stale = [told, holdAdded(s, followable(above.added, ({ path: path2 }) => path2, taken2), told)].filter(Boolean).join("\n");
         const warning = [noteImports(s, broken.filter((hit) => !hit.follows)), noteClashes(s, clashes)].filter(Boolean).join("\n");
         const news = inbox.length > 0 || notices.some((n) => n.hold && !n.main && !isTrialOf(n, mains) && isCurrent(n) && isNews(s, n));
         if (!news && !warning && !stale) return null;
@@ -6930,7 +6957,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
       for (const [path, to] of all?.moved ?? []) if (all?.conflicts.has(to) && all.ours.get(path) != null && !all.theirs.has(path) && canAdoptFrom(peer, path)) found.unfit.push({ peer, path, to, whole: "deleted-there", count: 1, apart: true });
     });
     const files = [];
-    for (const peer of peers.values()) {
+    const changedAt = (peer) => Math.max(0, ...peer.lights.map((light) => light.touchedAt));
+    for (const peer of [...peers.values()].sort((a, b) => changedAt(b) - changedAt(a))) {
       if (!peer.online || !peer.code) continue;
       const apart = isApart(peer);
       if (apart && (!mine.size || peer.lights.some((light) => light.kind === "edit" && light.touchedAt > serverNow() - DONE_AFTER_MS))) continue;
