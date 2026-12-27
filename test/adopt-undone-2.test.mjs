@@ -211,7 +211,7 @@ test('a file taken from another branch of the same teammate stays, and is named 
   await w.write(alice, HELP, 'export const help = 2\n');
   const { code, stdout, stderr } = await all();
   assert.equal(code, 0, stderr);
-  assert.match(stdout, /not taken: src\/list\.ts \(is here from another branch of theirs, .*once that branch is on main and you ran coop restack, take it again\. If they gave that branch up, or it was merged without that work, run coop adopt --drop <file> first\)/);
+  assert.match(stdout, /not taken: src\/list\.ts \(is here from another branch of theirs, .*once that work is on main and you ran coop restack, take it again\. If they gave it up, or that branch was merged without it, run coop adopt --drop <file> first\)/);
   assert.equal(w.read(bob, LIST), TWO.replace('fifthOfAll', 'lastOfAll'));
   assert.equal(w.read(bob, HELP), 'export const help = 2\n');
   const stack = (await bob.coop('stack')).stdout;
