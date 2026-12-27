@@ -318,10 +318,6 @@ const ONLY_IF_NOT = `\nOnly if you cannot build on their version, retry this edi
 /** Said after "if the build fails inside their files". */
 const MID_CHANGE = `they are still mid-change: run it once more after your own last edit. Do not sleep or wait for them: if only their files still fail then, finish, and name those failures in your final answer.`;
 
-/** Why a conflict with `user`'s version may be none (#409). co-op never runs `fetch` by itself. */
-export const newerMain = (user: string, fetch: string): string =>
-  `${user}'s branch is on a newer main than this clone has, and your work on this file may be on it already. Run \`${fetch}\``;
-
 /** What git needs for two changes to merge: said wherever an agent is about to write next to someone. */
 export const MERGE_RULE = 'Two changes to a file merge only when they are identical or at least one unchanged line apart.';
 
@@ -349,23 +345,19 @@ export function gateEdit(
    * `adoptable`: the teammates whose version of a file this checkout could build
    * on right now, which is the way out when both changes need the same lines.
    * `builtOn`: the teammates whose version of this file the copy here was built on.
-   * `unfetched`: the teammates whose version may conflict or not, by what to run to know it (`newerMain`).
    */
   {
     forecasts,
     editKey,
     adoptable = new Set(),
     builtOn = new Set(),
-    unfetched = new Map(),
-  }: { forecasts: ReadonlyMap<string, EditForecast>; editKey: string; adoptable?: ReadonlySet<string>; builtOn?: ReadonlySet<string>; unfetched?: ReadonlyMap<string, string> } = { forecasts: new Map(), editKey: '' },
+  }: { forecasts: ReadonlyMap<string, EditForecast>; editKey: string; adoptable?: ReadonlySet<string>; builtOn?: ReadonlySet<string> } = { forecasts: new Map(), editKey: '' },
 ): Verdict {
   const forecast = (hit: Hit): EditForecast | undefined => (hit.light.kind === 'edit' ? forecasts.get(hit.peer.clientId) : undefined);
   const pair = (hit: Hit) => `${path}|${hit.peer.clientId}`;
   /** The same edit sent again goes through, as the stop said, also when it could be tried only one of the two times (#353). */
   const retryKey = (hit: Hit) => `gate|${pair(hit)}|${editKey}`;
-  /** The same before a fetch: after it the edit is tried afresh. */
-  const fetchKey = (hit: Hit) => `${retryKey(hit)}|fetch`;
-  const gateKey = (hit: Hit) => (unfetched.has(hit.peer.clientId) ? fetchKey(hit) : forecast(hit) ? retryKey(hit) : key('gate', path, hit));
+  const gateKey = (hit: Hit) => (forecast(hit) ? retryKey(hit) : key('gate', path, hit));
   // Measured when it can be: the edit is stopped if it would add a conflict, and only then.
   // Otherwise guessed: someone is on the same code right now.
   const stops = (hit: Hit): boolean => {
@@ -384,14 +376,14 @@ export function gateEdit(
     return measured?.rewrite === 'theirs' && ((measured.before > 0 && measured.count === undefined) || session.seen.has(`tight|${pair(hit)}`));
   };
   const fresh = hits.filter(
-    (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && !session.seen.has(retryKey(hit)) && !(!forecast(hit) && session.seen.has(fetchKey(hit))) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS),
+    (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && !session.seen.has(retryKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS),
   );
   const tested = fresh.filter((hit) => forecast(hit));
-  const measured = tested.filter((hit) => !forecast(hit)?.unsure && !unfetched.has(hit.peer.clientId));
+  const measured = tested.filter((hit) => !forecast(hit)?.unsure);
   // Those who are told that this agent goes on anyway are those it was told about.
   const { shown, more } = closest(fresh, forecasts);
   for (const hit of shown) session.pendingAck.add(pair(hit));
-  for (const hit of fresh) session.seen.add(unfetched.has(hit.peer.clientId) ? fetchKey(hit) : retryKey(hit));
+  for (const hit of fresh) session.seen.add(retryKey(hit));
   if (tested.length > 0) {
     for (const hit of fresh) {
       session.seen.add(gateKey(hit));
@@ -404,7 +396,7 @@ export function gateEdit(
         .filter((hit) => !named.includes(hit))
         .map((hit) => {
           const see = seeTheirs(path, targets, hit);
-          const clash = forecast(hit)?.unsure ? ' They deleted this file too, and it is not known yet whether git carries this edit over.' : measured.includes(hit) ? ` This edit does not merge with their version either${see ? `: ${see} --diff` : ''}.` : tested.includes(hit) ? ` Whether this edit merges with their version is not known: ${newerMain(hit.peer.user, unfetched.get(hit.peer.clientId) as string)}.` : '';
+          const clash = forecast(hit)?.unsure ? ' They deleted this file too, and it is not known yet whether git carries this edit over.' : measured.includes(hit) ? ` This edit does not merge with their version either${see ? `: ${see} --diff` : ''}.` : '';
           return `\nAlso changing this file: ${describe(hit, now, session, true)}.${clash}`;
         })
         .join('') + (more ? `\nAlso changing this file: ${more} more teammates.` : '');
@@ -440,9 +432,7 @@ export function gateEdit(
         overlapWith: [],
       };
     }
-    // All that is known of any of them is what this clone can tell: what to do about it waits for the fetch.
-    const known = measured.length ? measured : tested;
-    const who = known
+    const who = measured
       .map((hit) => {
         const { before, after, count, theirs } = forecast(hit) as EditForecast;
         const added = after - before;
@@ -453,17 +443,6 @@ export function gateEdit(
         return `- ${describe(hit, now, session, true)}: ${added} conflict${added === 1 ? '' : 's'} added${already}.${code}`;
       })
       .join('\n');
-    if (!measured.length) {
-      const { user, clientId } = (tested[0] as Hit).peer;
-      return {
-        deny:
-          `coop: stop before editing ${path}. As far as this clone can tell, this edit would not merge with a teammate's unmerged version of the file${targets?.length ? ` (in ${nameList(targets)})` : ''}:\n${who}\n` +
-          `But ${newerMain(user, unfetched.get(clientId) as string)}, then make this edit again: it is stopped only if it conflicts with what is there. ` +
-          `Without that, retry it: it will go through and they will be notified.` +
-          also(tested),
-        overlapWith: [],
-      };
-    }
     // Their lines are all above: a command that shows them again would cost a turn for nothing.
     const allShown = (hit: Hit): boolean => {
       const { theirs } = forecast(hit) as EditForecast;
@@ -548,9 +527,8 @@ export function gateEdit(
   // "Merges" is a measured zero. An edit that adds no conflict to a file that already has some is let through, not called clean.
   // Nor is it said of a teammate whose version was not tried.
   const merges = tried.length && quiet.every((hit) => hit.light.kind === 'intent' || (forecast(hit)?.after === 0 && !forecast(hit)?.twice?.length)) ? ' A trial merge says this edit, as written, merges with their version.' : '';
-  const unknown = quiet.map((hit) => (forecast(hit)?.after ? unfetched.get(hit.peer.clientId) : undefined)).find(Boolean);
-  const still = quiet.filter((hit) => !unfetched.has(hit.peer.clientId)).map(forecast).filter((f): f is EditForecast => f !== undefined && f.after > 0 && !f.unsure);
-  const left = still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? '. That is between main and them, and theirs to solve when they merge main: leave those lines as main has them.' : ''}` : unknown ? ` Whether the file merges with their version is not known: run \`${unknown}\`, then coop merge-check ${shellPath(path)}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
+  const still = tried.filter((f) => f.after > 0 && !f.unsure);
+  const left = still.length ? ` A trial merge says this edit adds no conflict, but the file still does not merge with their version: coop merge-check ${shellPath(path)}${still.every((f) => f.mains === f.after) ? '. That is between main and them, and theirs to solve when they merge main: leave those lines as main has them.' : ''}` : tried.some((f) => f.unsure) ? ` They deleted or moved this file: coop merge-check ${shellPath(path)} tells whether git carries your changes over.` : '';
   const apart = quiet.some((hit) => !builtOn.has(hit.peer.clientId)) ? ' Your copy may not include their work; keep this edit narrow to ease the merge.' : '';
   const told = closest(quiet, forecasts);
   const see = [...new Set(told.shown.map((hit) => seeTheirs(path, targets, hit)).filter((command): command is string => command !== null))];
@@ -1076,8 +1054,6 @@ export interface TrialReport {
   whole?: 'deleted-here' | 'deleted-there';
   /** With `whole`: see UNLESS_CARRIED. */
   unsure?: boolean;
-  /** What to run first: until then it is not known whether it conflicts (#409). */
-  fetch?: string;
 }
 
 /** How many conflicts a report stands for. */
@@ -1205,7 +1181,6 @@ export function noteTrial(
   const { path, user } = report;
   if (count === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version.` : undefined;
   if (before !== undefined && count <= before) return undefined;
-  if (report.fetch) return `coop: whether ${path} merges with ${user}'s unmerged version is not known: ${newerMain(user, report.fetch)}: coop then tells you if it conflicts. Until then leave your change as it is.`;
   const atMerge = `that is a conflict at merge time${report.unsure ? UNLESS_CARRIED : ''}.`;
   if (report.whole === 'deleted-here') {
     const said = `coop: you deleted ${path}, which ${user} is changing`;

@@ -34,7 +34,7 @@ import {
 } from './daemon.ts';
 import { fetchMain, forkNote } from './git.ts';
 import { isPlanFile } from './plan.ts';
-import { MERGE_RULE, ago, buildsOn, codeLines, nameList, newerMain, personName, quoted, safeName, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
+import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, safeName, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import { findRepo, logPath, realPath, repoRelative, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDevin, fromDroid, fromJunie, fromKiro, fromOpenCode, toAntigravity, toCopilot, toCursor, toDevin, toDroid, toJunie, toKiro, translate } from './translate.ts';
@@ -671,16 +671,15 @@ async function mergeCheck(args: string[]): Promise<void> {
   let conflicting = false;
   let mains = false;
   let taken = false;
-  const unknown = r.files.find((file) => file.fetch);
   for (const file of r.files) {
-    const head = `${file.path} with ${file.user}'s unmerged version${file.fetch ? ', as far as this clone can tell' : ''}`;
+    const head = `${file.path} with ${file.user}'s unmerged version`;
     if (file.error) lines.push(`${head}: not tried (${file.error})`);
     else if (file.whole) {
-      conflicting ||= !file.fetch;
+      conflicting = true;
       lines.push(`${head}: conflict, ${file.whole === 'deleted-here' ? `you deleted the file and ${file.user} changed it` : `${file.user} deleted the file and you changed it`}`);
     } else if (file.conflicts.length === 0) lines.push(`${head}: merges cleanly`);
     else {
-      conflicting ||= !file.fetch && file.conflicts.some((one) => !one.main && !one.taken);
+      conflicting ||= file.conflicts.some((one) => !one.main && !one.taken);
       mains ||= file.conflicts.some(({ main }) => main);
       taken ||= file.conflicts.some((one) => one.taken);
       lines.push(`${head}: ${file.conflicts.length} conflict${file.conflicts.length === 1 ? '' : 's'}`);
@@ -695,7 +694,7 @@ async function mergeCheck(args: string[]): Promise<void> {
     }
   }
   if (r.clean) lines.push(`and ${r.clean} more merge cleanly`);
-  if (unknown?.fetch) lines.push('', `Where it says "as far as this clone can tell", it may be no conflict: ${newerMain(unknown.user, unknown.fetch)}, then run this again. Until then leave your change as it is.`);
+  lines.push(...new Set(r.files.flatMap(({ first }) => (first ? ['', first] : []))));
   if (conflicting) lines.push('', `${MERGE_RULE} Move your change off their lines, or copy theirs exactly where you need the same thing; then run this again.`);
   if (mains) lines.push('', "Where it says main's, the conflict is not with your change: it is between main and their version, and theirs to solve when they merge main. Leave main's lines as they are, since copying theirs would undo that work.");
   if (taken) lines.push('', 'Where it says "as you took it", the conflict is not with your change: it is between the version you took and theirs. Leave those lines as they are, since copying theirs would undo that work, and say in your final answer that the two conflict there.');
