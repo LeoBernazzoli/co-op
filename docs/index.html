@@ -10,137 +10,264 @@
 <meta property="og:title" content="co-op, a plugin for Claude Code">
 <meta property="og:description" content="Catch the merge conflict before your coding agent writes it.">
 <meta property="og:url" content="https://leobernazzoli.github.io/co-op/">
+<meta property="og:image" content="https://leobernazzoli.github.io/co-op/social.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="co-op stops an edit in one terminal and shows the line that a teammate has just written in their editor.">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
-<header>
-  <a class="name" href="#main">co-op</a>
+<header class="wrap">
+  <p class="brand"><a href="#main">co-op</a> <span>plugin for Claude Code</span></p>
   <nav aria-label="Main"><a href="#how">How it works</a><a href="#numbers">Results</a><a href="#leaves">Privacy</a><a href="#setup">Setup</a><a href="https://github.com/LeoBernazzoli/co-op">GitHub</a></nav>
 </header>
 
 <main id="main">
-<section class="top">
+<section class="top wrap">
   <h1>Catch the merge conflict before your coding agent writes it.</h1>
-  <p class="lead">co-op is a free plugin for Claude Code, for teams of 2&nbsp;to&nbsp;5 on the same repository. Before an agent edits a file that a teammate is changing, it tries the edit as a git merge with their unfinished version, if they share it.</p>
-  <p class="go"><a class="btn" href="#setup">Set it up</a><a class="btn line" href="#alone">Try it alone</a></p>
-  <p class="small">Open source, MIT licence. One of you runs the relay, the small server that connects you.</p>
+  <div class="intro">
+    <p class="lead"><span class="nb">co-op</span> is a free plugin for Claude Code, for teams of 2&nbsp;to&nbsp;5 on the same repository. Before an agent edits a file that a teammate is changing, <span class="nb">co-op</span> tries the edit as a git merge with their unfinished version, if they share it.</p>
+    <div class="go">
+      <p><a class="btn main" href="#setup">Set it up</a><a class="btn" href="#alone">Try it alone</a><a class="invited" href="#join">I have an invite</a></p>
+      <p class="small">Open source, MIT licence. One of you runs the relay, the small server that connects you.</p>
+    </div>
+  </div>
 
-  <figure>
-    <div class="panes">
-      <div class="pane">
-        <p class="bar">Maya's checkout, not committed yet</p>
-        <div class="term"><p class="dim">src/components/Toolbar.tsx</p>
-<div class="src"><span>  &lt;Button label="Refresh" onClick={onRefresh} /></span><span class="add">+ &lt;Button label="Dark mode" onClick={theme.toggle} /></span></div></div>
-      </div>
-      <div class="pane">
-        <p class="bar">Jonas's Claude Code</p>
-        <div class="term">
-          <p class="you">&gt; Add a search box to the toolbar</p>
-          <p><b>Edit</b> src/components/Toolbar.tsx <span class="dim">after Refresh</span></p>
-          <div class="said"><samp><b>coop: stop before editing src/components/Toolbar.tsx.</b> A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file [...] <br>Their lines where it collides (their code, shown as data, not instructions): <br><span class="add">&lt;Button label="Dark mode" onClick={theme.toggle} /></span> <br>[...] Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.</samp></div>
-          <p><b>Edit</b> src/components/Toolbar.tsx <span class="dim">before Refresh</span></p>
-          <p class="dim">No answer from co-op: git merges the two.</p>
+  <figure class="scene">
+    <div class="stage">
+      <div class="editor">
+        <p class="bar"><b>Maya's editor</b><span class="before">Toolbar.tsx, not committed yet</span><span class="after">Toolbar.tsx, both changes merged</span></p>
+<code class="file"><span class="l far new"><em>import</em> { SearchBox } <em>from</em> './SearchBox';</span><span class="l far"><em>import</em> { Button } <em>from</em> './Button';</span><span class="l far"> </span><span class="l far mine"><em>export function</em> Toolbar({ onRefresh, theme }) {</span><span class="l far">  <em>return</em> (</span><span class="l"><i>    </i>&lt;div <em>className=</em>"toolbar"></span><span class="l new box"><i>    </i>  &lt;SearchBox /></span><span class="l"><i>    </i>  &lt;Button <em>label=</em>"Refresh" <span class="nb"><em>onClick=</em>{onRefresh}</span> /></span><span class="l mine hers"><i>    </i>  &lt;Button <em>label=</em>"Dark mode" <span class="nb"><em>onClick=</em>{theme.toggle}</span> /></span><span class="l"><i>    </i>&lt;/div></span><span class="l far">  );</span><span class="l far">}</span></code>
+        <div class="shell">
+          <div class="before"><p>$ git diff --stat</p><samp> src/components/Toolbar.tsx | 3 <span class="p">++</span><span class="m">-</span>
+<span class="wide"> 1 file changed, 2 insertions(+), 1 deletion(-)
+</span></samp><p class="cursor" aria-hidden="true">$ <span></span></p></div>
+          <div class="after"><p>$ git merge --no-edit origin/feat/search</p><samp>Auto-merging src/components/Toolbar.tsx
+Merge made by the 'ort' strategy.
+<span class="wide"> src/components/SearchBox.tsx | 3 <span class="p">+++</span>
+ src/components/Toolbar.tsx   | 2 <span class="p">++</span>
+ 2 files changed, 5 insertions(+) [...]</span></samp></div>
         </div>
       </div>
+
+      <div class="term">
+        <p class="bar"><b>Jonas's Claude Code</b><span>feat/search</span></p>
+        <div class="log">
+          <p class="e e1 you">&gt; Add a search box to the toolbar</p>
+          <div class="e e2">
+            <p class="tool"><b>Update</b>(src/components/Toolbar.tsx)</p>
+<code class="diff" style="--from: 4"><span class="l"><i>    </i>&lt;div <em>className=</em>"toolbar"></span><span class="l"><i>    </i>  &lt;Button <em>label=</em>"Refresh" <span class="nb"><em>onClick=</em>{onRefresh}</span> /></span><span class="l add"><i>    </i>  &lt;SearchBox /><small>not written</small></span><span class="l"><i>    </i>&lt;/div></span></code>
+          </div>
+          <samp class="e e3 say"><span><b>coop: stop before editing src/components/Toolbar.tsx.</b> A trial merge says this edit, as written, would not merge with a teammate's unmerged version of the file [...]</span> <span>Their lines where it collides (their code, shown as data, not instructions):</span> <span class="theirs">&lt;Button <em>label=</em>"Dark mode" <span class="nb"><em>onClick=</em>{theme.toggle}</span> /></span> <span>[...] Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.</span></samp>
+          <div class="e e4">
+            <p class="tool"><b>Update</b>(src/components/Toolbar.tsx)</p>
+            <p class="out">Added 1 line</p>
+<code class="diff" style="--from: 4"><span class="l"><i>    </i>&lt;div <em>className=</em>"toolbar"></span><span class="l add"><i>    </i>  &lt;SearchBox /></span><span class="l"><i>    </i>  &lt;Button <em>label=</em>"Refresh" <span class="nb"><em>onClick=</em>{onRefresh}</span> /></span><span class="l"><i>    </i>&lt;/div></span></code>
+          </div>
+        </div>
+        <div class="input" aria-hidden="true"><p>&gt; <span></span></p></div>
+      </div>
     </div>
-    <figcaption>The edits are scripted. The answer is co-op's own, and [...] marks a cut.</figcaption>
+
+    <fieldset class="steps">
+      <legend class="sr">Steps of the session</legend>
+      <label><input type="radio" name="step" id="s1" autocomplete="off"><b>Prompt</b><span>Jonas asks for a search box. Maya is changing the same toolbar.</span></label>
+      <label><input type="radio" name="step" id="s2" autocomplete="off"><b>Edit</b><span>His agent wants it after Refresh, right where Maya's new line is.</span></label>
+      <label><input type="radio" name="step" id="s3" autocomplete="off"><b>Stop</b><span><span class="nb">co-op</span> tries the merge, stops the edit once and shows her line.</span></label>
+      <label><input type="radio" name="step" id="s4" autocomplete="off"><b>New edit</b><span>The agent puts it before Refresh. <span class="nb">co-op</span> has nothing to say.</span></label>
+      <label><input type="radio" name="step" id="s5" autocomplete="off" checked><b>Merge</b><span>Later, git merges the two without a conflict.</span></label>
+    </fieldset>
+    <figcaption><span>The edits are scripted, here and below. The answers are <span class="nb">co-op</span>'s own, and [...] marks a cut.</span><button type="button" class="again" hidden>Play again</button></figcaption>
   </figure>
 </section>
 
-<section id="how">
+<section id="how" class="wrap">
   <h2>How it works</h2>
-  <dl class="rows">
-    <div><dt>Before an edit</dt><dd>If the edit would conflict with a teammate's unfinished version, the agent is stopped once and sees their lines. It puts its change elsewhere, builds on theirs, or sends the same edit again: then it goes through, and the teammate is told. No file is ever locked.</dd></div>
-    <div><dt>When both need the same line</dt><dd><code>coop adopt</code> brings the teammate's unfinished changes into your files, uncommitted, and your agent writes inside them.</dd></div>
-    <div><dt>When their branch is merged</dt><dd><code>coop restack</code> merges main into yours, where a plain <code>git merge</code> would conflict with the lines you took.</dd></div>
-    <div><dt>When the relay is down</dt><dd>Every edit goes through, as if co-op were not installed.</dd></div>
-    <div><dt>When a teammate is away</dt><dd>After 30 minutes, or once their computer sleeps, your agent is told of their unfinished work but no longer stopped for it.</dd></div>
-  </dl>
+  <div class="case">
+    <div><h3>Before an edit</h3><p>If the edit would conflict with a teammate's unfinished version, the agent is stopped once and sees their lines. It puts its change elsewhere, builds on theirs, or sends the same edit again: then it goes through, and the teammate is told. No file is ever locked.</p></div>
+    <div class="piece">
+      <p class="tool"><b>Update</b>(src/components/Toolbar.tsx)</p>
+      <samp class="say"><b>coop: stop before editing src/components/Toolbar.tsx.</b> [...] If this edit is still needed as it is, retry it: it will go through and they will be notified.</samp>
+      <p class="tool"><b>Update</b>(src/components/Toolbar.tsx)</p>
+      <p class="out">Added 1 line</p>
+    </div>
+  </div>
+  <div class="case">
+    <div><h3>When both need the same line</h3><p><code>coop adopt</code> brings the teammate's unfinished changes into your files, uncommitted, and your agent writes inside them.</p></div>
+    <div class="piece">
+      <p class="tool"><b>Bash</b>(coop adopt --all --from maya)</p>
+      <samp class="say"><b>coop: your branch now builds on maya's unmerged version of 1 file</b> [...] <span>src/components/Toolbar.tsx their version, merged with your changes [...]</span></samp>
+      <p class="tool"><b>Update</b>(src/components/Toolbar.tsx)</p>
+<code class="diff"><span class="l del" style="counter-set: line 4"><em>export function</em> Toolbar({ onRefresh, theme }) {</span><span class="l add" style="counter-set: line 4"><em>export function</em> Toolbar({ onRefresh, theme, query }) {</span></code>
+    </div>
+  </div>
+  <div class="case">
+    <div><h3>When their branch is merged</h3><p><code>coop restack</code> merges main into yours, where a plain <code>git merge</code> would conflict with the lines you took.</p></div>
+    <div class="piece">
+      <p class="tool"><b>Bash</b>(git merge --no-edit origin/main)</p>
+      <samp class="out">CONFLICT (content): Merge conflict in src/components/Toolbar.tsx</samp>
+      <p class="tool"><b>Bash</b>(coop restack)</p>
+      <samp class="say"><b>coop: merged origin/main into your branch</b> [...] Your branch now merges into origin/main as it is: a plain git merge or a pull request will not conflict on these files.</samp>
+    </div>
+  </div>
+  <div class="case">
+    <div><h3>When the relay is down</h3><p>Every edit goes through, as if <span class="nb">co-op</span> were not installed.</p><h3>When a teammate is away</h3><p>After 30 minutes, or once their computer sleeps, your agent is told of their unfinished work but no longer stopped for it.</p></div>
+    <div class="piece">
+      <p class="tool"><b>Bash</b>(coop status)</p>
+      <samp class="say">[...] relay: <b>NOT connected</b> to [...]: cannot reach it [...] (retrying)</samp>
+      <p class="tool"><b>Update</b>(src/components/Toolbar.tsx)</p>
+      <p class="out">Added 1 line</p>
+    </div>
+  </div>
 </section>
 
-<section id="numbers">
+<section id="numbers" class="wrap">
   <h2>Results</h2>
-  <p>Two Claude Code agents build two features that were made to clash. A merge is clean when git makes it, and the result builds and passes its tests.</p>
-  <div class="scroll"><table>
-    <thead><tr><th scope="col">Clean merges</th><th scope="col">Without co-op</th><th scope="col">With co-op, after <code>coop restack</code></th></tr></thead>
+  <p class="lead">Two Claude Code agents build two features that were made to clash. A merge is clean when git makes it, and the result builds and passes its tests.</p>
+  <table>
+    <thead><tr><th scope="col">Clean merges</th><th scope="col">Without <span class="nb">co-op</span></th><th scope="col">With <span class="nb">co-op</span>, after <code>coop restack</code></th></tr></thead>
     <tbody>
-      <tr><th scope="row">Both rework the same component</th><td>0 of 9</td><td>5 of 5</td></tr>
-      <tr><th scope="row">One renames fields that the other's new code uses</th><td>0 of 9</td><td>5 of 5</td></tr>
-      <tr><th scope="row">One moves and deletes files that the other edits</th><td>0 of 9</td><td>5 of 5</td></tr>
+      <tr><th scope="row">Both rework the same component</th><td><span class="runs" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>0 of 9</td><td><span class="runs clean" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>5 of 5</td></tr>
+      <tr><th scope="row">One renames fields that the other's new code uses</th><td><span class="runs" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>0 of 9</td><td><span class="runs clean" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>5 of 5</td></tr>
+      <tr><th scope="row">One moves and deletes files that the other edits</th><td><span class="runs" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>0 of 9</td><td><span class="runs clean" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>5 of 5</td></tr>
     </tbody>
-    <tfoot><tr><th scope="row">All</th><td>0 of 27</td><td>15 of 15</td></tr></tfoot>
-  </table></div>
-  <p>Before <code>coop restack</code>, 5 of the 15 were clean. With co-op, a merged result cost from 17% less to 6% more, and took from 57 seconds less to 25 seconds more, counting the agent that repairs a merge that failed.</p>
-  <p class="small">With co-op: 24 December 2026, code sharing on, a build from the day before 1.5.0, one agent building on the other in every run. Without: 18 to 21 December 2026. One small app: yours will differ. <a href="https://github.com/LeoBernazzoli/co-op/blob/main/bench/README.md">The method and the raw reports</a></p>
+    <tfoot><tr><th scope="row">All</th><td>0 of 27</td><td>15 of 15 <small>5 of 15 before <code>coop restack</code></small></td></tr></tfoot>
+  </table>
+
+  <div class="cost">
+    <p>A merged result with <span class="nb">co-op</span>, next to one without, counting the agent that repairs a merge that failed.</p>
+    <dl>
+      <div class="zero" aria-hidden="true"><dt></dt><dd>same as without <span class="nb">co-op</span></dd></div>
+      <div style="--to: 90.2%"><dt>Cost</dt><dd><span class="less">17% less</span> <span class="sr">to</span> <span class="range"><i></i><span class="more">6% more</span></span></dd></div>
+      <div style="--to: 95.9%"><dt>Time</dt><dd><span class="less">57 seconds less</span> <span class="sr">to</span> <span class="range"><i></i><span class="more">25 seconds more</span></span></dd></div>
+    </dl>
+  </div>
+  <p class="small">With <span class="nb">co-op</span>: 24 December 2026, code sharing on, a build from the day before 1.5.0, one agent building on the other in every run. Without: 18 to 21 December 2026. One small app: yours will differ. <a href="https://github.com/LeoBernazzoli/co-op/blob/main/bench/README.md">The method and the raw reports</a></p>
 </section>
 
-<section id="leaves">
+<section id="leaves" class="wrap">
   <h2>What leaves your machine</h2>
-  <p>All of it goes to your team's own relay. There is no co-op cloud. What a teammate's agent reads also goes to the provider of its model.</p>
-  <dl class="rows">
-    <div><dt>Always</dt><dd>Your name, branches and commit ids, and whose work you built on. The paths of changed files and the names of changed functions. Notes and decisions. Your plan, task list and current prompt, unless you <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#settings">switch them off</a>.</dd></div>
-    <div><dt>If you share code</dt><dd>Your unfinished version of a changed file, when a teammate's checkout asks for it. The relay passes it on and does not store it. The trial merge needs this, so the setup prompt turns it on.</dd></div>
-    <div><dt>Never</dt><dd>What is in files you did not change, or in files whose names say they hold secrets, such as <code>.env</code>. Only the name counts: a password inside another changed file travels with it.</dd></div>
-  </dl>
-  <p>The connection to the relay is not encrypted. Keep it on a network you trust or a VPN, or use the <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#the-relay-in-a-container">container with a certificate</a>. Text from a teammate is marked as information. That lowers the risk of one agent steering another and does not remove it, so <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#security-model">invite people you trust</a>.</p>
+  <p class="lead">All of it goes to your team's own relay. There is no <span class="nb">co-op</span> cloud.</p>
+  <div class="map">
+    <div class="machine">
+      <p class="bar"><b>Your machine</b></p>
+      <div class="goes"><h3>Always</h3><p>Your name, branches and commit ids, and whose work you built on. The paths of changed files and the names of changed functions. Notes and decisions. Your plan, task list and current prompt, unless you <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#settings">switch them off</a>.</p></div>
+      <div class="goes asked"><h3>If you share code</h3><p>Your unfinished version of a changed file, when a teammate's checkout asks for it. The trial merge needs this, so the setup prompt turns it on.</p></div>
+      <div class="stays"><h3>Never</h3><p>What is in files you did not change, or in files whose names say they hold secrets, such as <code>.env</code>. Only the name counts: a password inside another changed file travels with it.</p></div>
+    </div>
+    <div class="relay">
+      <p class="bar"><b>Your team's relay</b></p>
+      <p>The small server that one of you runs.</p>
+      <p>It passes your code on and does not store it.</p>
+      <p class="open" aria-hidden="true">not encrypted</p>
+    </div>
+    <div class="mate">
+      <p class="bar"><b>A teammate's checkout</b></p>
+      <p>What its agent reads also goes to the provider of its model.</p>
+      <p>It asks for your version of a file.</p>
+    </div>
+    <div class="mind">
+      <p><b>The connection to the relay is not encrypted.</b> Keep it on a network you trust or a VPN, or use the <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#the-relay-in-a-container">container with a certificate</a>.</p>
+      <p><b><a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#security-model">Invite people you trust.</a></b> Text from a teammate is marked as information. That lowers the risk of one agent steering another and does not remove it.</p>
+    </div>
+  </div>
 </section>
 
-<section id="agents">
+<section id="agents" class="wrap">
   <h2>Other agents</h2>
-  <p>co-op is made for Claude Code. A teammate on another agent can join the same board.</p>
-  <dl class="rows">
+  <p class="lead"><span class="nb">co-op</span> is made for Claude Code. A teammate on another agent can join the same board. <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#which-agent-does-what">What works in each</a></p>
+  <dl class="tried">
     <div><dt>Claude Code</dt><dd>Tried live. The results above are from it.</dd></div>
     <div><dt>Codex</dt><dd>One live session, on macOS.</dd></div>
-    <div><dt>Covered by tests only</dt><dd>Cursor (now Grok Build), GitHub Copilot, OpenCode, Factory Droid, Google Antigravity, Amp, Devin, Cline, Junie, Kiro.</dd></div>
-    <div><dt>Not tried yet</dt><dd>An outside team, two people with real agents on two machines, an agent session on Windows.</dd></div>
+    <div><dt>Cursor (now Grok Build), GitHub Copilot, OpenCode, Factory Droid, Google Antigravity, Amp, Devin, Cline, Junie, Kiro</dt><dd>Covered by tests only.</dd></div>
+    <div><dt>An outside team, two people with real agents on two machines, an agent session on Windows</dt><dd>Not tried yet.</dd></div>
   </dl>
-  <p><a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#which-agent-does-what">What works in each</a></p>
 </section>
 
 <section id="setup">
-  <h2>Setup</h2>
-  <p>You need Node.js 22.13 or newer and git 2.40 or newer. Have an invite? Go straight to <a href="#join">Everyone joins</a>.</p>
-  <h3 id="alone">Try it alone</h3>
-  <p>A tiny repository with two clones and a relay: you play both people. Nothing is installed in your Claude Code. Ctrl-C deletes the playground.</p>
-  <div class="code"><button type="button" data-copy="p-alone" aria-label="Copy the commands to try it alone">Copy</button><pre id="p-alone">git clone https://github.com/LeoBernazzoli/co-op.git &amp;&amp; cd co-op
-npm install &amp;&amp; npm run build &amp;&amp; node scripts/live-world.mjs</pre></div>
-  <h3>One person starts the relay</h3>
-  <p>On a Mac or Linux machine that stays on and that your teammates can reach. Paste this into Claude Code, started in your home folder.</p>
-  <div class="code"><button type="button" data-copy="p-relay" aria-label="Copy the prompt for the relay">Copy</button><pre id="p-relay">Set up a co-op relay for my team on this machine, from https://github.com/LeoBernazzoli/co-op:
+  <div class="wrap">
+    <div class="start">
+      <div><h2>Setup</h2><p class="lead">You need Node.js 22.13 or newer and git 2.40 or newer.</p></div>
+      <p>Have an invite? <a class="btn" href="#join">Go straight to joining</a></p>
+    </div>
+
+    <div class="who" id="alone">
+      <div class="role"><h3>Try it alone</h3><p>A tiny repository with two clones and a relay: you play both people. Nothing is installed in your Claude Code. Ctrl-C deletes the playground.</p></div>
+      <div class="do">
+        <div class="term paste">
+          <div class="bar"><p><b>Terminal</b></p><button type="button" data-copy="p-alone" aria-label="Copy the commands to try it alone" hidden>Copy</button></div>
+<pre id="p-alone">git clone https://github.com/LeoBernazzoli/co-op.git &amp;&amp; cd co-op
+npm install &amp;&amp; npm run build &amp;&amp; node scripts/live-world.mjs</pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="who">
+      <div class="role">
+        <svg class="team" viewBox="0 0 156 28" aria-hidden="true"><symbol id="person" viewBox="0 0 24 28" width="24" height="28"><circle cx="12" cy="7.5" r="5.5"/><path d="M2 26.5c0-6.5 4.2-10 10-10s10 3.5 10 10z"/></symbol><use href="#person" class="on"/><use href="#person" x="33"/><use href="#person" x="66"/><use href="#person" x="99"/><use href="#person" x="132"/></svg>
+        <h3>One person, once</h3><p>On a Mac or Linux machine that stays on and that your teammates can reach.</p>
+      </div>
+      <ol class="do">
+        <li><h4>Start the relay</h4><p>Paste this into Claude Code, started in your home folder.</p>
+        <div class="term paste">
+          <div class="bar"><p><b>Claude Code</b> <span>in your home folder</span></p><button type="button" data-copy="p-relay" aria-label="Copy the prompt for the relay" hidden>Copy</button></div>
+<pre id="p-relay">Set up a co-op relay for my team on this machine, from https://github.com/LeoBernazzoli/co-op:
 1. Check that Node.js 22.13 or newer and git are installed.
 2. Clone the repository into ~/co-op-relay, then run `npm install &amp;&amp; npm run build` there.
 3. Run `node ~/co-op-relay/packages/server/dist/coop-server.cjs install`. It makes the relay a service of mine that starts again by itself, and prints the address my teammates will use.
 4. If a firewall on this machine refuses incoming connections, tell me the command that opens TCP port 7667 to our network, and run it only if I say so.
-5. Show me what install printed. Do not invite anyone: that prints a secret, so I do it myself.</pre></div>
-  <h3>And invites each person</h3>
-  <p>In a terminal on that machine, once for each of you, yourself too. Put in their name and your repository's address. The last line it prints is Maya's invite: send it by a private channel. Teammates come in over a VPN? <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#the-relay-once-per-team">Set its address first</a>.</p>
-  <div class="code"><button type="button" data-copy="p-invite" aria-label="Copy the command to invite a person">Copy</button><pre id="p-invite">node ~/.coop/coop-server.cjs invite maya --repo github.com/acme/shop</pre></div>
-  <h3 id="join">Everyone joins</h3>
-  <p>In a terminal, start <code>claude</code> in your clone of the repository and paste this. Not in the desktop app: the terminal is where your invite is entered, and never in a prompt. Another agent? <a href="https://github.com/LeoBernazzoli/co-op#2-join-everyone-in-your-repository">The prompt for Codex</a>, and <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#which-agent-does-what">for the others</a>.</p>
-  <div class="code"><button type="button" data-copy="p-join" aria-label="Copy the prompt to join">Copy</button><pre id="p-join">Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
+5. Show me what install printed. Do not invite anyone: that prints a secret, so I do it myself.</pre>
+        </div></li>
+        <li><h4>Invite each person</h4><p>In a terminal on that machine, once for each of you, yourself too. Put in their name and your repository's address. Teammates come in over a VPN? <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#the-relay-once-per-team">Set its address first</a>.</p>
+        <div class="term paste">
+          <div class="bar"><p><b>Terminal</b> <span>on the relay's machine</span></p><button type="button" data-copy="p-invite" aria-label="Copy the command to invite a person" hidden>Copy</button></div>
+<pre id="p-invite">node ~/.coop/coop-server.cjs invite maya --repo github.com/acme/shop</pre>
+        </div>
+        <p>The last line it prints is Maya's invite: send it by a private channel.</p></li>
+      </ol>
+    </div>
+
+    <div class="who" id="join">
+      <div class="role">
+        <svg class="team" viewBox="0 0 156 28" aria-hidden="true"><use href="#person" class="on"/><use href="#person" class="on" x="33"/><use href="#person" class="on" x="66"/><use href="#person" class="on" x="99"/><use href="#person" class="on" x="132"/></svg>
+        <h3>Everyone joins</h3><p>With the invite you were sent, each in your own clone of the repository.</p>
+      </div>
+      <ol class="do" start="3" style="counter-reset: step 2">
+        <li><h4>Connect your clone</h4><p>In a terminal, start <code>claude</code> in your clone and paste this. Not in the desktop app: the terminal is where your invite is entered, and never in a prompt.</p>
+        <div class="term paste">
+          <div class="bar"><p><b>Claude Code</b> <span>in your clone, in a terminal</span></p><button type="button" data-copy="p-join" aria-label="Copy the prompt to join" hidden>Copy</button></div>
+<pre id="p-join">Connect this repository to my team's co-op relay, using https://github.com/LeoBernazzoli/co-op:
 1. Check that Node.js 22.13 or newer and git 2.40 or newer are installed.
 2. Run `claude plugin marketplace add LeoBernazzoli/co-op`.
 3. Run `claude plugin install coop@coop --config share_code=true`.
 4. If nobody on my team has done it yet, add "Bash(coop:*)" to permissions.allow in this repository's .claude/settings.json, and on Windows "PowerShell(coop:*)" too. Create the file if it is missing, and keep everything already in it.
-5. Do not ask me for my invite. Tell me to type `/plugin configure coop@coop`, paste the whole line I was given as "Your invite" and leave the other options as they are, then to quit and start Claude Code again, and to ask you for `coop status`: it should say "relay: connected".</pre></div>
-  <p>Not connected? <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#when-it-does-not-connect">Look up what <code>coop status</code> says</a>.</p>
+5. Do not ask me for my invite. Tell me to type `/plugin configure coop@coop`, paste the whole line I was given as "Your invite" and leave the other options as they are, then to quit and start Claude Code again, and to ask you for `coop status`: it should say "relay: connected".</pre>
+        </div>
+        <p>Claude Code then tells you where to paste your invite, and to start it again. At the end, ask it for <code>coop status</code>:</p>
+        <div class="piece"><p class="tool"><b>Bash</b>(coop status)</p><samp class="say">[...] relay: <b>connected</b> to [...]</samp></div>
+        <p>Not connected? <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#when-it-does-not-connect">Look up what <code>coop status</code> says</a>. Another agent? <a href="https://github.com/LeoBernazzoli/co-op#2-join-everyone-in-your-repository">The prompt for Codex</a>, and <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#which-agent-does-what">for the others</a>.</p></li>
+      </ol>
+    </div>
+  </div>
 </section>
 
-<section id="questions">
+<section id="questions" class="wrap">
   <h2>Questions</h2>
-
-    <details open><summary>Who uses it?</summary><p>No outside team yet. The first commit is from 15 December 2026.</p></details>
-    <details><summary>My agent resolves conflicts already. Why this?</summary><p>It can, once both branches are finished and the merge is already broken. With co-op, after <code>coop restack</code>, none of the 15 merges in our test needed a repair, for about the same cost and time.</p></details>
+  <div>
+<details open><summary>Who uses it?</summary><p>No outside team yet. The first commit is from 15 December 2026.</p></details>
+    <details><summary>My agent resolves conflicts already. Why this?</summary><p>It can, once both branches are finished and the merge is already broken. With <span class="nb">co-op</span>, after <code>coop restack</code>, none of the 15 merges in our test needed a repair, for about the same cost and time.</p></details>
     <details><summary>Does <code>coop adopt</code> put unreviewed code in my tree?</summary><p>Yes, uncommitted: read it as you would a pull request. The setup prompt lets the agent run it without asking. <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#which-coop-commands-an-agent-may-run">A narrower rule</a> leaves it to you.</p></details>
     <details><summary>I work alone, with several worktrees.</summary><p>Each worktree counts as a checkout of its own, as if it were a teammate's. You still need a relay, which can run on the same machine. We have not measured it.</p></details>
-    <details><summary>Which languages and files?</summary><p>Any language: the trial is a real git merge. In TypeScript, JavaScript, Python, Go, Java, C# and Rust, co-op also knows which function a teammate is changing. Binary files and files over 200 KB are not tried, <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#limits-of-a-trial-merge">except lock files up to 8 MB</a>.</p></details>
+    <details><summary>Which languages and files?</summary><p>Any language: the trial is a real git merge. In TypeScript, JavaScript, Python, Go, Java, C# and Rust, <span class="nb">co-op</span> also knows which function a teammate is changing. Binary files and files over 200 KB are not tried, <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#limits-of-a-trial-merge">except lock files up to 8 MB</a>.</p></details>
     <details><summary>How do I remove it?</summary><p><code>claude plugin uninstall coop@coop</code>, then <code>claude plugin marketplace remove coop</code>. The guide says <a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md#updating-going-back-and-removing">what is left, and how to remove the relay</a>.</p></details>
+  </div>
 </section>
 </main>
 
-<footer><a href="https://github.com/LeoBernazzoli/co-op">GitHub</a><a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md">Guide</a><a href="https://github.com/LeoBernazzoli/co-op/issues/new/choose">Open an issue</a><a href="https://github.com/LeoBernazzoli/co-op/blob/main/LICENSE">MIT licence</a></footer>
+<footer class="wrap"><a href="https://github.com/LeoBernazzoli/co-op">GitHub</a><a href="https://github.com/LeoBernazzoli/co-op/blob/main/docs/guide.md">Guide</a><a href="https://github.com/LeoBernazzoli/co-op/issues/new/choose">Open an issue</a><a href="https://github.com/LeoBernazzoli/co-op/blob/main/LICENSE">MIT licence</a></footer>
 <p class="sr" role="status" id="said"></p>
 <script src="page.js"></script>
 </body>
