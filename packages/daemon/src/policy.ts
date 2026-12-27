@@ -67,7 +67,7 @@ export interface Verdict {
   overlapWith: string[];
 }
 
-/** Other checkouts' lights on `path`. `now` and `touchedAt` are both on the server clock. */
+/** Other checkouts' lights on `path`, the latest first (#451). `now` and `touchedAt` are both on the server clock. */
 export function hitsOn(path: string, peers: Iterable<Presence>, now: number): Hit[] {
   const hits: Hit[] = [];
   for (const peer of peers) {
@@ -77,7 +77,7 @@ export function hitsOn(path: string, peers: Iterable<Presence>, now: number): Hi
       hits.push({ peer, light, active });
     }
   }
-  return hits;
+  return hits.sort((a, b) => b.light.touchedAt - a.light.touchedAt);
 }
 
 const key = (kind: 'gate' | 'note' | 'read' | 'plan', path: string, hit: Hit) => `${kind}|${path}|${hit.peer.clientId}`;
@@ -93,7 +93,7 @@ function closest(hits: Hit[], tried: ReadonlyMap<string, EditForecast> = new Map
   if (hits.length <= MAX_HITS_SHOWN) return { shown: hits, more: 0 };
   const isTried = (hit: Hit) => Number(hit.light.kind === 'edit' && tried.has(hit.peer.clientId));
   const shown = [...hits]
-    .sort((a, b) => isTried(b) - isTried(a) || Number(b.active) - Number(a.active) || Number(b.peer.online) - Number(a.peer.online) || b.light.touchedAt - a.light.touchedAt)
+    .sort((a, b) => isTried(b) - isTried(a) || Number(b.active) - Number(a.active) || Number(b.peer.online) - Number(a.peer.online))
     .slice(0, MAX_HITS_SHOWN);
   return { shown, more: hits.length - shown.length };
 }
@@ -959,12 +959,13 @@ const MAX_TEAM_FILES = 4;
  * repeated by the later heads-ups; the files are, since those carry what to do there.
  * `isBoth`: whether this branch changed that file too. Where no trial merge can be made with
  * them now, nothing else would tell this session that the two may conflict (#6): they come first,
- * then the others who share a file with it, then who is online. `clashes`: those that the same message tells of, as `clientId|path`.
+ * then the others who share a file with it, then who is online, and of equals who changed a file last. `clashes`: those that the same message tells of, as `clientId|path`.
  */
 export function noteTeam(session: SessionState, peers: Iterable<Presence>, isBoth: (light: Light) => boolean = () => false, clashes: ReadonlySet<string | null> = new Set()): string | undefined {
   const isTried = (peer: Presence) => peer.online && peer.code;
   const rank = (peer: Presence) => (peer.lights.some((light) => light.kind === 'edit' && isBoth(light)) ? (isTried(peer) ? 1 : 0) : peer.online ? 2 : 3);
-  const there = [...peers].filter((peer) => peer.online || peer.lights.some((light) => light.kind === 'edit')).sort((a, b) => rank(a) - rank(b));
+  const last = (peer: Presence) => Math.max(0, ...peer.lights.map((light) => (light.kind === 'edit' ? light.touchedAt : 0)));
+  const there = [...peers].filter((peer) => peer.online || peer.lights.some((light) => light.kind === 'edit')).sort((a, b) => rank(a) - rank(b) || last(b) - last(a));
   if (there.length === 0) return undefined;
   const lines = there.slice(0, MAX_TEAM_SHOWN).map((peer) => {
     const pathsOf = (lights: Light[]) => [...new Set(lights.filter((light) => light.kind === 'edit').map((light) => light.path))];

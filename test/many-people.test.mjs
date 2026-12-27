@@ -916,15 +916,26 @@ test('on a file more than four others change, everyone has a turn, and is asked 
   const asked = [];
   for (let i = 0; i < 10; i++) {
     const user = `dev${i}`;
-    await teammate(user, { [FILE]: START.replace(`  row${i === 9 ? 45 : i * 3},`, `  ${user},`) }, { answer: () => void asked.push(user) });
+    await teammate(user, { [FILE]: START.replace(`  row${i === 9 ? 45 : i * 3},`, `  ${user},`) }, { answer: () => void asked.push(user), touchedAt: Date.now() - (60 + i) * 60_000 });
   }
   writeFileSync(join(alice.clone, FILE), START.replace('  row45,', '  mine,'));
   await alice.hook('PostToolUse', { tool: 'Edit', file: FILE });
   assert.equal(new Set(asked).size, 4, 'four at a time');
-  // The last on the board, with nobody changing anything any more.
+  // Who changed it longest ago, with nobody changing anything any more.
   await waitFor(async () => /dev9.*would not merge|would not merge.*dev9/.test(JSON.stringify((await alice.hook('PostToolUse', { tool: 'Bash' })).json)), { timeoutMs: 20_000, what: 'alice to hear of the tenth' });
   await waitFor(() => new Set(asked).size === 10, { what: 'everyone to be asked' });
   assert.equal(asked.length, 10, asked.join());
+});
+
+test('on a file more than four others change, whoever changed it last is tried at every turn (#451)', async (t) => {
+  // Every look at the file is a new turn.
+  const { alice, teammate } = await setup(t, { [FILE]: START }, { COOP_TURN_MS: '1' });
+  for (let i = 0; i < 12; i++) await teammate(`dev${i}`, { [FILE]: START.replace(`  row${i * 3},`, `  dev${i},`) });
+  await teammate('zoe', { [FILE]: START.replace('  row45,', '  zoe,') }, { touchedAt: Date.now() - 30 * 60_000 });
+  for (const mine of ['one', 'two', 'three']) {
+    const said = (await alice.hook('PreToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: '  row45,', new_string: `  ${mine},` } })).json?.hookSpecificOutput;
+    assert.match(said?.permissionDecisionReason ?? '', /would not merge[^]*\n- zoe \(.*1 conflict added/, `${mine}: ${said?.additionalContext}`);
+  }
 });
 
 test('of many teammates who plan to change the same file four are named, and a plan is told once as it is carried out', async (t) => {

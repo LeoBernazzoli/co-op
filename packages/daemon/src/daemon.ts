@@ -212,7 +212,7 @@ const DONE_AFTER_MS = 60_000;
 const MAX_MERGED_READ = 300;
 /** A session is kept from finishing at most this many times for each prompt: an agent can always end its turn. */
 const MAX_STOP_HOLDS = 3;
-/** Everyone else in a team of five. On a file more people share, they take turns of TURN_MS. */
+/** Everyone else in a team of five. On a file more people share, whoever changed it last has every turn of TURN_MS, and the others take turns. */
 const MAX_TRIAL_PEERS = 4;
 const TURN_MS = Number(process.env.COOP_TURN_MS) || 60_000;
 /** Bound the extra work per edit, even for one that imports hundreds of files. The end of a turn has time for MAX_STOP_TRIALS. */
@@ -2618,7 +2618,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return asking;
   };
 
-  /** Teammates who are changing `path` and whose checkout can be asked for its version. */
+  /** Teammates who are changing `path` and whose checkout can be asked for its version, the latest first. */
   const sharingOn = (path: string, max = MAX_TRIAL_PEERS): { peer: Presence; light: Light }[] => {
     const found: { peer: Presence; light: Light }[] = [];
     for (const peer of peers.values()) {
@@ -2626,17 +2626,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
       if (light) found.push({ peer, light });
     }
+    found.sort((a, b) => b.light.touchedAt - a.light.touchedAt);
     return found.length <= max ? found : onTurn(path, found);
   };
 
-  /** Of more teammates on a file than are tried at once, those whose turn it is: the ones who have waited longest. */
+  /** Of more teammates on a file than are tried at once, those whose turn it is: who changed it last (#451), and the ones who have waited longest. */
   const onTurn = (path: string, found: { peer: Presence; light: Light }[]): { peer: Presence; light: Light }[] => {
     let turn = turns.get(path);
     if (!turn) turns.set(path, (turn = { at: 0, ids: [], had: new Map() }));
     const { had } = turn;
     if (Date.now() - turn.at >= TURN_MS || found.filter(({ peer }) => turn.ids.includes(peer.clientId)).length < MAX_TRIAL_PEERS) {
       turn.at = Date.now();
-      turn.ids = found.map(({ peer }) => peer.clientId).sort((a, b) => (had.get(a) ?? 0) - (had.get(b) ?? 0)).slice(0, MAX_TRIAL_PEERS);
+      const [latest = '', ...others] = found.map(({ peer }) => peer.clientId);
+      turn.ids = [latest, ...others.sort((a, b) => (had.get(a) ?? 0) - (had.get(b) ?? 0))].slice(0, MAX_TRIAL_PEERS);
       for (const id of turn.ids) had.set(id, turn.at);
     }
     return found.filter(({ peer }) => turn.ids.includes(peer.clientId));

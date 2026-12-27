@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+c932925c60" : "dev";
+var BUILD = true ? "2.0.2+a45993d9bf" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3226,7 +3226,7 @@ function hitsOn(path, peers, now) {
       hits.push({ peer, light, active });
     }
   }
-  return hits;
+  return hits.sort((a, b) => b.light.touchedAt - a.light.touchedAt);
 }
 var key = (kind, path, hit) => `${kind}|${path}|${hit.peer.clientId}`;
 var named = (path, hit) => `named|${path}|${hit.peer.clientId}|${hit.light.symbols}`;
@@ -3235,7 +3235,7 @@ var MAX_HITS_SHOWN = 4;
 function closest(hits, tried = /* @__PURE__ */ new Map()) {
   if (hits.length <= MAX_HITS_SHOWN) return { shown: hits, more: 0 };
   const isTried = (hit) => Number(hit.light.kind === "edit" && tried.has(hit.peer.clientId));
-  const shown = [...hits].sort((a, b) => isTried(b) - isTried(a) || Number(b.active) - Number(a.active) || Number(b.peer.online) - Number(a.peer.online) || b.light.touchedAt - a.light.touchedAt).slice(0, MAX_HITS_SHOWN);
+  const shown = [...hits].sort((a, b) => isTried(b) - isTried(a) || Number(b.active) - Number(a.active) || Number(b.peer.online) - Number(a.peer.online)).slice(0, MAX_HITS_SHOWN);
   return { shown, more: hits.length - shown.length };
 }
 function nameList(symbols) {
@@ -3713,7 +3713,8 @@ var MAX_TEAM_FILES = 4;
 function noteTeam(session, peers, isBoth = () => false, clashes = /* @__PURE__ */ new Set()) {
   const isTried = (peer) => peer.online && peer.code;
   const rank = (peer) => peer.lights.some((light) => light.kind === "edit" && isBoth(light)) ? isTried(peer) ? 1 : 0 : peer.online ? 2 : 3;
-  const there = [...peers].filter((peer) => peer.online || peer.lights.some((light) => light.kind === "edit")).sort((a, b) => rank(a) - rank(b));
+  const last = (peer) => Math.max(0, ...peer.lights.map((light) => light.kind === "edit" ? light.touchedAt : 0));
+  const there = [...peers].filter((peer) => peer.online || peer.lights.some((light) => light.kind === "edit")).sort((a, b) => rank(a) - rank(b) || last(b) - last(a));
   if (there.length === 0) return void 0;
   const lines = there.slice(0, MAX_TEAM_SHOWN).map((peer) => {
     const pathsOf = (lights) => [...new Set(lights.filter((light) => light.kind === "edit").map((light) => light.path))];
@@ -6393,6 +6394,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const light = peer.lights.find((l) => l.kind === "edit" && l.path === path);
       if (light) found.push({ peer, light });
     }
+    found.sort((a, b) => b.light.touchedAt - a.light.touchedAt);
     return found.length <= max ? found : onTurn(path, found);
   };
   const onTurn = (path, found) => {
@@ -6401,7 +6403,8 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const { had } = turn;
     if (Date.now() - turn.at >= TURN_MS || found.filter(({ peer }) => turn.ids.includes(peer.clientId)).length < MAX_TRIAL_PEERS) {
       turn.at = Date.now();
-      turn.ids = found.map(({ peer }) => peer.clientId).sort((a, b) => (had.get(a) ?? 0) - (had.get(b) ?? 0)).slice(0, MAX_TRIAL_PEERS);
+      const [latest = "", ...others] = found.map(({ peer }) => peer.clientId);
+      turn.ids = [latest, ...others.sort((a, b) => (had.get(a) ?? 0) - (had.get(b) ?? 0))].slice(0, MAX_TRIAL_PEERS);
       for (const id of turn.ids) had.set(id, turn.at);
     }
     return found.filter(({ peer }) => turn.ids.includes(peer.clientId));

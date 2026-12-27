@@ -433,6 +433,11 @@ test('the team note names who is there once, capped and attributed, and its task
   assert.deepEqual(lines.slice(1, 5).map((line) => /^- (and 3 more|\w+)/.exec(line)[1]), ['eve', 'zoe', 'dora', 'and 3 more']);
   assert.match(lines[2], /your branch changes mine\.ts too, and coop cannot try now whether the two merge/);
 
+  // Of equals, who changed a file last, and who is not known to have changed any last (#451).
+  const ages = Object.entries({ ada: 3, ben: 2, cleo: 1 }).map(([user, age]) => on(user, 'x.ts', { lights: [{ ...files[0], touchedAt: NOW - age }] }));
+  const latest = noteTeam(newSessionState(), [on('dora', 'x.ts', { lights: [{ ...files[0], touchedAt: 0 }] }), ...ages]).split('\n');
+  assert.deepEqual(latest.slice(1, 5).map((line) => /^- (and 1 more|\w+)/.exec(line)[1]), ['cleo', 'ben', 'ada', 'and 1 more']);
+
   // The task it named is not said again by the heads-up at a read of their file.
   const read = noteRead(session, 'a.ts', hitsOn('a.ts', [team[1]], NOW), NOW).note;
   assert.match(read, /heads-up about a\.ts: alice/);

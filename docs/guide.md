@@ -152,7 +152,7 @@ When in doubt co-op says nothing. So these conflicts are not told:
 #### Many teammates at once
 
 - **More than four are changing one file.** A message names four of them, those an agent can act on first, and says how many more there are.
-- **Edits in such a file** are tried against four teammates' versions at a time. Every minute it is the turn of the four who waited longest, for as long as someone's changes are untried. `coop merge-check` tries them all at once.
+- **Edits in such a file** are tried against four teammates' versions at a time. Every minute it is the turn of whoever changed it last and of the three others who waited longest, for as long as someone's changes are untried. `coop merge-check` tries them all at once.
 - **More than four plan to change files the agent has unmerged changes in.** It is told of the latest four and how many more there are.
 - **The hourly limit.** A checkout may ask for teammates' versions 3,000 times an hour, more than a team of five needs. If it reaches that, the agent is told that its edits are not all being tried.
 - **Subagents.** In Claude Code a subagent counts as part of the session that started it, one line on the board. Each has a context of its own, so it is stopped and told for itself. Teammates' notes go to the session.

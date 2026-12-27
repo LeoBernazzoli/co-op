@@ -216,6 +216,11 @@ test('#3: an edit that rewrites the lines a teammate rewrote is told to build on
   const free = gateEdit(newSessionState(), 'a.ts', hitsOn('a.ts', both, NOW), NOW, ['Toolbar'], { forecasts, editKey: 'k', adoptable: new Set(forecasts.keys()) }).deny;
   assert.match(free, /\n {4}coop adopt --all --from carol\n/);
   assert.doesNotMatch(free, undo);
+  // Of versions that can both be taken, the later one, wherever it is on the board (#451).
+  const later = [bob, { ...both[1], lights: bob.lights.map((light) => ({ ...light, touchedAt: light.touchedAt + 1 })) }];
+  const equal = new Map(later.map(({ clientId }) => [clientId, forecast('mine').get('client-bob')]));
+  const latest = gateEdit(newSessionState(), 'a.ts', hitsOn('a.ts', later, NOW), NOW, ['Toolbar'], { forecasts: equal, editKey: 'k', adoptable: new Set(equal.keys()) }).deny;
+  assert.match(latest, /\n- carol \([^]*\n- bob \([^]*\n {4}coop adopt --all --from carol\n/);
 
   // Two additions at the same place: moving one is all it takes. Nothing about building on anyone.
   const apart = gateEdit(newSessionState(), 'a.ts', hits, NOW, ['Settings'], { forecasts: forecast('apart'), editKey: 'k', adoptable }).deny;
