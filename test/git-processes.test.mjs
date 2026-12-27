@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { baseCommit, cameFrom, changedFiles, commitWithFiles, commonBase, fileAt, fileSteps, findGit, gitResult, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, readTogether, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
+import { baseCommit, cameFrom, changedFiles, commitWithFiles, commonBase, fileAt, fileSteps, findGit, gitResult, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, readTogether, treeDiff, treeStatus, untrackedFiles } from '../packages/daemon/src/git.ts';
 import { CLONE, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
@@ -181,6 +181,16 @@ test('an edit of a file that a teammate moved starts eight git processes after i
   assert.ok(Math.min(...counts) <= 8, `${counts} git processes for an edit`);
   const ignored = started(bob).filter((line) => line.includes('check-ignore'));
   assert.ok(ignored.length <= 4, `${ignored.length} for four new files and four deleted`);
+});
+
+test('neither a link to a folder nor a checkout in a folder is a new file of this one (#465)', async (t) => {
+  const world = await makeWorld({ [FILE]: START, '.gitignore': 'node_modules/\n' }, ['alice']);
+  t.after(() => world.cleanup());
+  const { alice } = world.clones;
+  await git(alice, 'worktree', 'add', '-q', '-b', 'other', join(alice, '.claude/worktrees/other'));
+  symlinkSync(world.dir, join(alice, 'node_modules'), 'junction');
+  writeFileSync(join(alice, 'new.ts'), 'x\n');
+  assert.deepEqual([(await treeStatus(alice)).untracked, await untrackedFiles(alice)], [['new.ts'], ['new.ts']]);
 });
 
 test('git is asked once which files it ignores for all who ask at once, and says of each what it says of it alone (#353)', async (t) => {

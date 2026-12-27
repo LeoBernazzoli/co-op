@@ -477,6 +477,8 @@ export interface MergeCheckReport {
 export interface SendResult {
   ok: boolean;
   online: number;
+  /** Of a note to `user:branch`: the user, whose checkouts all get it. */
+  of?: string;
   error?: string;
 }
 
@@ -1388,6 +1390,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return of(from.slice(0, colon)).filter((peer) => peer.branch === branch);
   };
 
+  /** Whose work a branch is built on. The branch is the one it was taken from: that checkout may have gone on to another. */
+  const builtOnName = (on: BuiltOn): string => {
+    const peer = peers.get(on.clientId);
+    return peer?.as && on.branch ? `${peer.user}:${on.branch}` : fromName(peer ?? on);
+  };
+
   /** The checkout to take code from: the one that is online and changed `path` (any file, without one). Or why there is none, or no telling which. */
   const checkoutFrom = (from: string, path?: string): Presence | string => {
     const changed = (peer: Presence) => peer.lights.some((light) => light.kind === 'edit' && (!path || light.path === path));
@@ -1447,9 +1455,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (id === peer.clientId && (told.branch === peer.branch || isDetached(told.branch)) && !theirs.has(path)) {
         toldTrial.delete(key);
         triedAt.delete(key);
-        // Taken back or landed: their board looks the same, and only the first is all good news.
+        // Taken back, landed, or committed and the worktree removed: their board looks the same, and only the first is all good news.
         if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
-          addNotice(`trial|${key}|${++trialSeq}`, `coop: ${peer.user} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main: then your branch meets it when it merges main.`, false, { tried: { of: `${told.on}|${key}`, state: '' } });
+          addNotice(`trial|${key}|${++trialSeq}`, `coop: ${peer.user}'s checkout on ${peer.branch} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main or are still committed on that branch: then your branch meets it at the merge.`, false, { tried: { of: `${told.on}|${key}`, state: '' } });
         }
       }
     }
@@ -1462,7 +1470,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const shown = planned.slice(0, 6).map(safeName).join(', ') + (planned.length > 6 ? ` and ${planned.length - 6} more` : '');
       addNotice(
         `intent|${peer.clientId}|${planned.length}|${planned.join(',')}`,
-        `coop: ${peer.user} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
+        `coop: ${fromName(peer)} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
       );
     }
 
@@ -1532,16 +1540,17 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!noticeIds.has(told)) news = stack.builders(own.branch).filter((item) => item.to === peer.clientId && mine.files.some((file) => file.path === item.path)).map((item) => item.path);
     if (news.length === 0) return;
     noticeIds.add(told);
+    const user = fromName(peer);
     const shown = news.slice(0, 4).map(safeName).join(', ') + (news.length > 4 ? ` and ${news.length - 4} more` : '');
-    const order = stack.adopted(own.branch).length ? `merged before ${peer.user}'s, and after the one it is built on` : `merged before ${peer.user}'s`;
+    const order = stack.adopted(own.branch).length ? `merged before ${user}'s, and after the one it is built on` : `merged before ${user}'s`;
     addNotice(
       `builder|${peer.clientId}|${news.join(',')}`,
-      `coop: ${peer.user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. ` +
+      `coop: ${user} now builds on your unmerged version of ${shown}: their branch contains that code of yours, with their changes on top. ` +
         `Keep working as you were; edits you make there are tried against their version, and their agent is told when yours moves. ` +
         `Your branch is ${order} (then they run coop restack); say so in your final answer. ` +
-        `That is about ${peer.user} only: a stop about another teammate's work still counts, and you can still build on another teammate.`,
+        `That is about ${user} only: a stop about another teammate's work still counts, and you can still build on another teammate.`,
       false,
-      { again: { topic: `builder|${peer.clientId}`, state: order, text: `coop: ${peer.user} now builds on your unmerged version of ${shown} too.` } },
+      { again: { topic: `builder|${peer.clientId}`, state: order, text: `coop: ${user} now builds on your unmerged version of ${shown} too.` } },
     );
   };
 
@@ -1659,7 +1668,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         awaitingSent.get(message.id)?.({ ok: !message.error, online: message.online, error: cleanText(message.error, 300) });
         break;
       case 'overlap': {
-        const user = person(message.user) || 'another developer';
+        const user = fromName(peers.get(message.clientId) ?? { user: person(message.user) || 'another developer' });
         const path = cleanText(message.path, LIMITS.maxPathLength);
         // Several edits of one file are one piece of news, until it was dropped with the change it was about.
         const about = `overlap|${path}|${message.clientId}|`;
@@ -1916,8 +1925,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const all = unheard.flatMap(({ moved }) => (moved && moved.peerId === n.moved?.peerId ? moved : []));
       if (all.length < 2) return [n];
       if (n.moved !== all[0]) return [];
-      const peer = peers.get(n.moved?.peerId ?? '') ?? { user: 'a teammate' };
-      return [{ ...n, id: `taken|${n.moved?.peerId}`, text: noteMoved(peer.user, fromName(peer), all), files: all.length }];
+      return [{ ...n, id: `taken|${n.moved?.peerId}`, text: noteMoved(fromName(peers.get(n.moved?.peerId ?? '') ?? { user: 'a teammate' }), all), files: all.length }];
     });
     const planners = [...new Set(fresh.filter((n) => n.id.startsWith('intent|')).map((n) => n.id.split('|')[1]))];
     const untold = new Set(planners.slice(0, -MAX_PLANNERS_TOLD));
@@ -3013,9 +3021,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const key = `${peer.clientId}|${path}`;
       if (isLockFile(path) && isBinary(why)) {
         // As sure as a trial that fails: news to a later session too, for as long as it holds.
-        if (!toldTrial.has(key)) addNotice(`trial|${key}|${++trialSeq}`, noteUntried(path, peer.user, why), true);
+        if (!toldTrial.has(key)) addNotice(`trial|${key}|${++trialSeq}`, noteUntried(path, fromName(peer), why), true);
         toldTrial.set(key, { count: 1, branch: peer.branch, on });
-      } else if (isBinary(why) || why.includes('too large')) addNotice(`untried|${key}`, noteUntried(path, peer.user, why), isLockFile(path));
+      } else if (isBinary(why) || why.includes('too large')) addNotice(`untried|${key}`, noteUntried(path, fromName(peer), why), isLockFile(path));
     };
     const tryOne = async ({ peer, light }: { peer: Presence; light: Light }): Promise<void> => {
       const key = `${peer.clientId}|${path}`;
@@ -3929,6 +3937,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const taken = () => stack.adopted(own.branch).find((entry) => entry.path === path && entry.from === peerId);
     const item = taken();
     if (!peer?.online || !item) return;
+    const user = fromName(peer);
     const light = peer.lights.find((l) => l.kind === 'edit' && l.path === path);
     const prefix = `taken|${peerId}|${path}|`;
     const say = (id: string, text: string, moved?: Notice['moved']) => {
@@ -3949,7 +3958,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       return say(
         `gone|${item.hash}`,
-        `coop: ${peer.user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. ` +
+        `coop: ${user} no longer has unmerged changes to ${path}, which your branch is built on. If their branch was merged: commit your work, ${await fetchMain(repo.root)}, then coop restack. ` +
           `If they dropped that work or renamed the file, it is yours to keep or remove: coop adopt --drop ${shellPath(path)}`,
       );
     }
@@ -3959,7 +3968,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (item.hash === GONE_HASH) return;
       return say(
         'deleted',
-        `coop: ${peer.user} deleted ${path}, which your branch is built on${movedNote(peer, path)}. To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))} ` +
+        `coop: ${user} deleted ${path}, which your branch is built on${movedNote(peer, path)}. To take the deletion too: coop adopt ${shellPath(path)} --from ${shellName(user)} ` +
           `(your copy is removed if you have not changed it since, and stays if you have). Or ask them what replaces it: coop msg send ${shellName(peer.user)} "..."`,
       );
     }
@@ -3971,7 +3980,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const fits = trial === null ? '' : conflictCount(trial) === 0 ? ' It still merges with yours.' : ` It no longer merges with yours (coop merge-check ${shellPath(path)}).`;
     say(
       hash,
-      `coop: ${peer.user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(fromName(peer))}`,
+      `coop: ${user} changed ${path} after you built on it.${fits} To build on their latest version, merged with what you changed since: coop adopt ${shellPath(path)} --from ${shellName(user)}`,
       trial ? { peerId, path, merges: conflictCount(trial) === 0 } : undefined,
     );
   };
@@ -4339,7 +4348,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         newer,
         conflicts: [],
         related,
-        below: below.map((on) => ({ user: fromName(peers.get(on.clientId) ?? on), missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
+        below: below.map((on) => ({ user: builtOnName(on), missing: on.files.filter((file) => !taken.has(file.path) && !unsafeToWrite(file.path)).length })),
       };
     } finally {
       adopting = null;
@@ -4494,8 +4503,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const builders = new Map<string, StackReport['builders'][number]>();
     for (const item of stack.builders(own.branch)) {
       const over = !buildsHere(item);
+      const peer = peers.get(item.to);
       let entry = builders.get(`${item.to}|${over}`);
-      if (!entry) builders.set(`${item.to}|${over}`, (entry = { clientId: item.to, user: item.user, over, files: [] }));
+      if (!entry) builders.set(`${item.to}|${over}`, (entry = { clientId: item.to, user: fromName(peer?.branch === item.branch ? peer : item), over, files: [] }));
       entry.files.push({ path: item.path, hash: item.hash });
     }
     const [builtOn = null, ...also] = [...new Set(taken.map((item) => item.from))].map((from) => {
@@ -4507,7 +4517,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         branch: peer?.branch ?? '',
         online: peer?.online ?? false,
         files: files.map((item) => ({ path: item.path, hash: item.hash, at: item.at, branch: item.branch, added: item.added, changed: changed.has(item.path) })),
-        on: peer ? buildsOn(peer).map((item) => item.user) : [],
+        on: peer ? buildsOn(peer).map(builtOnName) : [],
       };
     });
     return {
@@ -5227,7 +5237,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           reply(res, board());
         } else if (route === 'POST /note') {
           const body = JSON.parse(await readBody(req)) as { to?: unknown; text?: unknown; about?: unknown };
-          reply(res, await sendNote(String(body.to ?? ''), String(body.text ?? ''), String(body.about ?? '')));
+          const [name, text] = [String(body.to ?? ''), String(body.text ?? '')];
+          const colon = name.lastIndexOf(':');
+          let peer = called(whose(name))[0];
+          let branch = peer && name.endsWith(`:${peer.branch}`) ? peer.branch : '';
+          // That checkout may be on another branch by now: the note is for the person all the same.
+          if (!peer && colon > 0 && (peer = called(whose(name.slice(0, colon)))[0])) branch = name.slice(colon + 1);
+          // The relay knows people, not their checkouts: all of theirs get it, so it says which one it is for.
+          const sent = await sendNote(peer?.user ?? name, text.trim() && branch ? `(for ${branch}) ${text}` : text, String(body.about ?? ''));
+          reply(res, peer && branch ? { ...sent, of: peer.user } : sent);
         } else if (route === 'POST /stop') {
           reply(res, { ok: true });
           shutdown();

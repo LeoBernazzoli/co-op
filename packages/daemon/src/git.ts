@@ -223,6 +223,9 @@ export async function headMoves(root: string, path: string, mark: string | null,
 /** The branch HEAD is on, without a look at the files; '' when it is on none. Not with `--short`: beside a tag of the same name that says `heads/<branch>`. */
 export const branchNow = async (root: string): Promise<string> => (await tryGit(root, ['symbolic-ref', '--quiet', 'HEAD']))?.trim().replace(/^refs\/heads\//, '') ?? '';
 
+/** Not a link to a folder, such as `node_modules` in a worktree, nor another checkout inside this one: git lists each as one new name. */
+const isFile = (root: string) => (path: string): boolean => !statSync(join(root, path), { throwIfNoEntry: false })?.isDirectory();
+
 export async function treeStatus(root: string): Promise<TreeStatus> {
   const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
   const untracked: string[] = [];
@@ -247,7 +250,7 @@ export async function treeStatus(root: string): Promise<TreeStatus> {
     const stat = statSync(join(root, path), { throwIfNoEntry: false });
     return stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : '';
   });
-  return { branch, rebasing, head, untracked, state: [out, ...stamps].join('\n') };
+  return { branch, rebasing, head, untracked: untracked.filter(isFile(root)), state: [out, ...stamps].join('\n') };
 }
 
 export async function gitUserName(root: string): Promise<string | null> {
@@ -608,7 +611,7 @@ export async function outsideSparse(root: string, path: string): Promise<boolean
 
 /** Files in the working tree that git does not track yet (ignored files excluded). */
 export async function untrackedFiles(root: string): Promise<string[]> {
-  return splitNul(await tryGit(root, ['ls-files', '--others', '--exclude-standard', '-z']));
+  return splitNul(await tryGit(root, ['ls-files', '--others', '--exclude-standard', '-z'])).filter(isFile(root));
 }
 
 /** Every file git knows in the working tree, tracked or new (ignored files excluded). */

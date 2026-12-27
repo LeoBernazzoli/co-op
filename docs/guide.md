@@ -87,6 +87,7 @@ The same edit sent again passes, and the other side is told: by its own trial me
 - **Others are changing the same code.** The stop names them too. Where they share code, it says whether the edit fails to merge with theirs.
 - **A plan** is stopped once, when it is presented, if its overlaps could not be told as it was written.
 - **A file stops merging later.** A session that starts after that hears of the conflict too, for as long as it stands. When you go back and forth between two of your branches that both conflict, a session hears of it once on each, until your file or the teammate's version changes. While the teammate is offline nothing can be tried again, so it counts until the file changes here.
+- **The teammate's checkout no longer has the changes that conflicted.** The agent is told once, with the name of their branch. The conflict is gone, unless the changes went to `main` or are still committed on that branch, as after a `git worktree remove`. The board does not tell these apart.
 - **That conflict is not with your change.** The file is built on one teammate's version, and that version conflicts with another teammate's, or with what the first one does on another branch. The message says so, and tells the agent to leave those lines alone. The same goes for lines that this branch has from a newer `main` and that a teammate on an older one changed too. That conflict is theirs to solve, when they merge `main`, and the agent is not kept from finishing for it. If the file has a conflict of the agent's own too, the message marks the place that is `main`'s or of the version it took. co-op asks git: a conflict that would be gone once the teammate had merged `main` and kept their own lines is not the agent's. Where the place of one is not sure, beside one of the agent's own, it counts as the agent's: for example where `main` only took lines out.
 - **Her branch starts from a commit of `main` that your clone does not have**, and yours has committed something in the file or gave it to a teammate. That change may be on `main` already, and conflict only for this. The conflict is told in full all the same, and the message first says to run `git fetch`. After it the file is tried again by itself.
 
@@ -1178,6 +1179,8 @@ Use it while a session is open in that checkout. A terminal does not have the pl
 
 Send a note with `coop msg send`; nobody waits for the answer. The note arrives at the other agent's next tool call, or when its next session starts if this one is over. Until that agent connects, the note waits.
 
+A note goes to a person: every checkout of theirs gets it. One sent to `alice:feat/export` starts with `(for feat/export)`, and arrives also when none of them is on that branch any more.
+
 A checkout may send 12 notes per hour: the board is meant to be read before anyone is asked. A note or a [decision](#decisions) has at most 600 characters. A longer one is refused, not cut.
 
 ## Settings
@@ -1342,7 +1345,7 @@ Of a file she deleted or moved, it names the file of the same name on her branch
 
 The text is printed as her code, as data. The notes that tell an agent someone is on a file carry the command, except for a file [whose name says it holds secrets](#files-whose-name-says-they-hold-secrets).
 
-**When alice works in two checkouts at once**, the notes name the one they mean: `--from alice:feat/export`. `coop adopt` and `coop merge-check` take that form too. If both changed what is asked for, `coop show` and `coop adopt` refuse `--from alice` alone, with the forms to choose from. `coop merge-check` tries both.
+**When alice works in two checkouts at once**, the notices and their `--from` commands name the one they mean: `alice:feat/export`. `coop show`, `coop adopt`, `coop merge-check` and `coop msg send` take that form. If both changed what is asked for, `coop show` and `coop adopt` refuse `--from alice` alone, with the forms to choose from. `coop merge-check` tries both.
 
 #### Trial merges
 
@@ -1451,7 +1454,7 @@ co-op remembers the exact text it took. From then on:
 
 - **What counts as your change is the difference from his version**, not from `main`. The board, `coop show --diff`, the [trial merges](#unmerged-code-on-request) and the check at the end of a turn all compare with what was taken.
 - **An edit inside his lines is no longer stopped**, unless it collides with what he wrote since.
-- **Your own change can still be reviewed alone.** `git diff` shows his work and yours together. `coop diff` shows what your branch changes without his (`--stat` for the summary). It also lists your new files that git does not track yet.
+- **Your own change can still be reviewed alone.** `git diff` shows his work and yours together. `coop diff` shows what your branch changes without his (`--stat` for the summary). It also lists your new files that git does not track yet. A link to a folder, such as a `node_modules` linked into a worktree, is not counted as one.
 - **Both sides know.** `coop who` and `coop stack` show who builds on whom. Your agent is told to say in its final answer that the branch now depends on his.
 - **His agent is told, once,** that his branch is merged before yours, and once more if co-op's background process started again since. It is told too that this says nothing about other teammates. A stop about somebody else still counts, and he can still build on another branch.
 - **When his version moves**, your agent is told whether it still merges, several files in one line. `coop adopt` again takes the new version, merged with what you changed since. Nothing is said of a version you have taken by then, or of his work once it is on `main` and in your branch.
@@ -1737,6 +1740,7 @@ A plain `git merge` would still conflict. Git compares both branches with `main`
 #### When it changes nothing
 
 - **Bob's branch is not on `main` yet.** Run the commands again once it is. If it is merged already, see [below](#when-co-op-does-not-see-that-bobs-branch-is-merged).
+- **His work comes by another branch than `main`.** Name that branch: `coop restack --onto <branch>`. That is so when somebody merges the branches of several worktrees or subagents into one before `main`, and when bob and you work on the same branch in two clones: `coop restack --onto origin/<branch>`, once he has pushed.
 - **Your work is not committed**, a rebase or a merge is under way, or you are not on a branch.
 - **Your change collides with one that came to `main` after you took the file**, and the two do more than [touch](#changes-that-only-touch). These real conflicts are reported one by one. If one is left in any file, nothing is written at all.
 - **Such a collision is in a file that one side deleted.** It says how to keep both. The change that was made to the file has to go where that code lives now. Until the restack is made, the file has to be as it is on `main`: put it back if you deleted it, delete it if `main` did.
@@ -1975,7 +1979,7 @@ The products linked here were read about on their own pages in December 2026, no
 | **Announced plans**, such as [Foremerge](https://github.com/naw103/foremerge), **or file reservations** | Agents say what they will change, and the others plan around it. | Shares plans too, but goes by the changes themselves. Reserves nothing. |
 | **A board inside one product**, such as [Projects in Grok Build](https://cursor.com/blog/projects-multiplayer), formerly Cursor | One team's people and agents share tasks and context. Their agents can spot an overlap and agree who goes first. | A board for different agents (Claude Code and Codex tried live), on your own relay, with the trial merge. |
 
-**If you work alone** with several agents, each in a git worktree of its own, co-op treats each worktree like a teammate, under your own name. You still run a relay, and this use has not been measured. A checker for local worktrees needs no server.
+**If you work alone** with several agents, each in a git worktree of its own, co-op treats each worktree like a teammate, under your own name. You still run a relay, and this use has not been measured. A checker for local worktrees needs no server. Open each agent in its own worktree: the checks after a command and at the end of a turn look at the checkout in which the session was opened, not at another one that it edits by path.
 
 ## What was checked live
 
