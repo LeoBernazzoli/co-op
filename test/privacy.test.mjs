@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
+import { WebSocketServer } from 'ws';
 import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const TOKEN = 'privacy-token';
@@ -116,6 +117,33 @@ test('a plan shared before is taken back once a session starts with sharing plan
   const rows = JSON.stringify(db.prepare('SELECT * FROM plan').all());
   db.close();
   assert.doesNotMatch(rows, /Quiet plan|Second plan|db\.py|help\.ts/);
+});
+
+test('of the session that wrote a plan a short digest is sent, and its id is in nothing that is (#463)', async (t) => {
+  const session = '6d0a3f52-93c1-4c7e-8f0b-2a1e5d7c9b84';
+  const own = await makeWorld({ 'src/a.ts': 'export const a = 1;\n' }, ['carol']);
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise((resolve) => wss.once('listening', resolve));
+  const sent = [];
+  wss.on('connection', (ws) => ws.on('message', (data) => {
+    if (sent.push(String(data)) === 1) ws.send(JSON.stringify({ t: 'welcome', now: Date.now(), peers: [], plans: [], notes: [], decisions: [] }));
+  }));
+  const carol = developer('carol', own.clones.carol, { url: `ws://127.0.0.1:${wss.address().port}` }, TOKEN);
+  t.after(async () => {
+    await carol.stop();
+    for (const ws of wss.clients) ws.terminate();
+    wss.close();
+    own.cleanup();
+  });
+  await carol.hook('SessionStart', { session });
+  await carol.hook('UserPromptSubmit', { session, prompt: 'Rework a' });
+  await carol.hook('PreToolUse', { session, tool: 'ExitPlanMode', toolInput: { plan: '# Rework a\n\nChange src/a.ts.\n' } });
+  await carol.hook('PostToolUse', { session, tool: 'TaskCreate', toolInput: { subject: 'first' }, toolResponse: { task: { id: '1', subject: 'first' } } });
+  const planned = () => sent.flatMap((text) => JSON.parse(text).lights ?? []).find((light) => light.kind === 'intent');
+  await waitFor(() => planned() && sent.some((text) => text.includes('"first"')), { what: 'the plan and its task to be sent' });
+  assert.deepEqual(Object.keys(planned()).sort(), ['areas', 'by', 'kind', 'nodeId', 'path', 'touchedAt']);
+  assert.match(planned().by, /^[\w-]{12}$/);
+  for (const text of sent) assert.ok(!text.includes(session) && !text.includes(session.slice(0, 8)), text);
 });
 
 test('a prompt goes to nobody once sharing prompts is off, in the environment or in the own file', async () => {

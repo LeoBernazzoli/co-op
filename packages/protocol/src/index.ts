@@ -72,6 +72,8 @@ export interface Light {
   touchedAt: number;
   /** The commit that made the file what it is there, one of the branch's `commits`. Absent with a change not committed, and from an older checkout or relay. */
   commit?: string;
+  /** Of an `intent`: a short digest of the id of the session whose plan it is, which can carry it out in another checkout. Absent from an older checkout or relay. */
+  by?: string;
 }
 
 /** What one checkout (one daemon) publishes about itself. */
@@ -317,6 +319,7 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
       .slice(0, LIMITS.maxSymbols)
       .map((s) => text(s, LIMITS.maxSymbolLength))
       .filter(Boolean);
+    const by = validId(l.by);
     lights.push({
       nodeId: text(l.nodeId, LIMITS.maxPathLength) || path,
       path,
@@ -328,6 +331,7 @@ export function sanitizePresenceUpdate(raw: unknown): PresenceUpdate | null {
       ...(symbols.length ? { symbols } : {}),
       touchedAt: typeof l.touchedAt === 'number' && Number.isFinite(l.touchedAt) ? Math.max(0, l.touchedAt) : 0,
       ...(isCommit(l.commit) ? { commit: l.commit } : {}),
+      ...(by ? { by } : {}),
     });
   }
   const builtOn = sanitizeBuiltOn(r.builtOn);

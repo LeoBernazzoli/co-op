@@ -579,6 +579,7 @@ export interface RestackResult {
 }
 
 interface LocalSession extends SessionState {
+  id: string;
   prompt: string;
   promptAt: number;
   lastSeen: number;
@@ -615,6 +616,8 @@ interface Notice {
   /** Of a conflict that is only between main and their version: told, and for as long as it holds, but no turn waits for it (#385). */
   main?: boolean;
   first?: string | undefined;
+  /** Of a plan: `Light.by`. */
+  by?: string | undefined;
 }
 
 /**
@@ -908,7 +911,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if (saved.root !== place || !saved.shared) return;
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== 'string' || typeof item.prompt !== 'string') continue;
-        sessions.set(item.id, { ...newSessionState(), prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0 });
+        sessions.set(item.id, { ...newSessionState(), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0 });
         // Where 2.0.0 had them.
         if (Array.isArray(item.tasks) && item.tasks.length) lists.set(item.id, new Map(item.tasks as [string, PlanTask][]));
       }
@@ -930,7 +933,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   const session = (id: string): LocalSession => {
     let s = sessions.get(id);
-    if (!s) sessions.set(id, (s = { ...newSessionState(), prompt: '', promptAt: 0, lastSeen: 0, holds: 0, began: Date.now() }));
+    if (!s) sessions.set(id, (s = { ...newSessionState(), id, prompt: '', promptAt: 0, lastSeen: 0, holds: 0, began: Date.now() }));
     s.lastSeen = Date.now();
     return s;
   };
@@ -1043,9 +1046,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const author = sessions.get(ownPlan.sessionId);
     if (!author || Date.now() - author.lastSeen > INTENT_TTL_MS) return [];
     const named = ownPlan.symbols;
+    const by = planner(ownPlan.sessionId);
     return nodes
       .filter((node) => !edited.has(node) && !begun.has(node))
-      .map((node) => ({ nodeId: node, path: node, kind: 'intent', areas: [], ...(named.has(node) ? { symbols: named.get(node) } : {}), touchedAt: at }));
+      .map((node) => ({ nodeId: node, path: node, kind: 'intent', areas: [], ...(named.has(node) ? { symbols: named.get(node) } : {}), touchedAt: at, by }));
   };
 
   /**
@@ -1334,7 +1338,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- relay ---------------------------------------------------------------------------------
 
-  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved' | 'again' | 'tried' | 'main'> = {}) => {
+  const addNotice = (id: string, text: string, hold = false, more: Pick<Notice, 'moved' | 'again' | 'tried' | 'main' | 'by'> = {}) => {
     if (noticeIds.has(id)) return;
     noticeIds.add(id);
     notices.push({ id, text, at: Date.now(), hold, ...more });
@@ -1458,6 +1462,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       addNotice(
         `intent|${peer.clientId}|${planned.length}|${planned.join(',')}`,
         `coop: ${peer.user} plans to change ${shown}, where you have unmerged changes. Their plan: coop plan ${shellName(peer.user)}`,
+        false,
+        { by: peer.lights.find((l) => l.kind === 'intent')?.by },
       );
     }
 
@@ -1867,7 +1873,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       ? stack.builders(own.branch).some((item) => n.id.startsWith(`builder|${item.to}|`) && buildsHere(item))
       : !n.id.startsWith('taken|') || stack.adopted(own.branch).some((item) => n.id.startsWith(`taken|${item.from}|${item.path}|`));
 
-  const isNews = (s: LocalSession, n: Notice): boolean => !s.seen.has(`notice|${n.id}`) && !(n.tried?.state && s.heard?.get(n.tried.of) === n.tried.state);
+  const isNews = (s: LocalSession, n: Notice): boolean => !s.seen.has(`notice|${n.id}`) && !(n.tried?.state && s.heard?.get(n.tried.of) === n.tried.state) && n.by !== planner(s.id);
 
   const markHeard = (s: LocalSession, some: Notice[]): void => {
     for (const n of some) {
@@ -2027,15 +2033,16 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const isHere = (light: Light): boolean => light.commit !== undefined && (ownCommits.commits.includes(light.commit) || mainCommits.commits.has(light.commit));
   /** The board without what is on main by now, until its author fetches: a commit both branches have is unmerged all the same. */
   const unmerged = (): Presence[] => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
-  const hitsOf = (path: string, now: number): Hit[] => {
+  /** What others are doing to a file. The session's own plan, made in another checkout, is not others'. */
+  const hitsOf = (path: string, now: number, s: LocalSession): Hit[] => {
     // Of a file this large `coop show` gives nothing: no message sends the agent there (#448).
     const large = (statSync(join(repo.root, path), { throwIfNoEntry: false })?.size ?? 0) > LIMITS.maxCodeBytes;
-    return hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light)).map((hit) => (large ? { ...hit, peer: { ...hit.peer, code: false } } : hit));
+    return hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && hit.light.by !== planner(s.id)).map((hit) => (large ? { ...hit, peer: { ...hit.peer, code: false } } : hit));
   };
 
   /** Files this checkout's plan names that other checkouts are changing or plan to change. */
-  const planOverlaps = (now: number): PlanOverlap[] =>
-    (ownPlan?.nodes ?? []).map((node) => ({ path: node, hits: hitsOf(node, now) })).filter((o) => o.hits.length > 0);
+  const planOverlaps = (now: number, s: LocalSession): PlanOverlap[] =>
+    (ownPlan?.nodes ?? []).map((node) => ({ path: node, hits: hitsOf(node, now, s) })).filter((o) => o.hits.length > 0);
 
   /**
    * Other checkouts' changes one step away, in this checkout's graph, from what
@@ -2096,7 +2103,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     ]);
     // What git answers after this is in nothing that is said.
     const forecasts = new Map(known);
-    const hits = hitsOf(path, now);
+    const hits = hitsOf(path, now, s);
     await noteLanded([path], deadline, (id) => builtOn.add(id));
     const editKey = digest(JSON.stringify([tool, call.old_string, call.new_string, call.replace_all, call.content, call.edits]));
     // In conflict already with main, or not changed here, so that main did that: `coop adopt` leaves such a file out.
@@ -2230,7 +2237,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           if (typeof input.tool_input?.plan === 'string' && input.tool_input.plan.trim()) await setPlanText(sessionId, input.tool_input.plan);
           if (!ownPlan || !relay?.connected) return null;
           const now = serverNow();
-          const decision = gatePlan(s, planOverlaps(now), now);
+          const decision = gatePlan(s, planOverlaps(now, s), now);
           return decision.deny ? deny(decision.deny) : null;
         }
         // The hook allows for two waits of this length in one call: the other is for the trial merges.
@@ -2242,7 +2249,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           // An edit follows a read: their version is asked for now, so that the trial at the edit does not wait for the link (#43).
           for (const { peer, light } of sharingOn(path)) prepareTrial(path, peer, light).catch((error) => log(`could not prepare a trial of ${path}: ${String(error)}`));
           await noteLanded([path], sleep(TRIAL_WAIT_MS), (id) => builtOn.add(id));
-          return context('PreToolUse', [...takeMail(s, [], input.visiting), noteRead(s, path, hitsOf(path, now), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
+          return context('PreToolUse', [...takeMail(s, [], input.visiting), noteRead(s, path, hitsOf(path, now, s), now, builtOn).note, noteDecisions(s, await decisionHits(s, path, null, false), now)]);
         }
         if (!edits.length) return null;
         const verdicts = await Promise.all(edits.map((edit) => checkEdit(s, edit, now)));
@@ -2271,7 +2278,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           // Said here, while the plan is still being written, so it is not needed again when the plan is presented.
           if (ownPlan && relay?.connected) {
             const now = serverNow();
-            planNote = notePlan(s, planOverlaps(now), now).note;
+            planNote = notePlan(s, planOverlaps(now, s), now).note;
           }
         } else if (tool === 'TodoWrite') {
           const tasks = tasksFromTodos(input.tool_input?.todos);
@@ -2345,6 +2352,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   const digest = (text: string): string => createHash('sha1').update(text).digest('base64url');
+  /** A session as its plan names it to the other checkouts (`Light.by`): its id stays on this machine. */
+  const planner = (sessionId: string): string => digest(sessionId).slice(0, 12);
 
   /** Whether `path` is where it says, and not somewhere else through a linked file or folder. */
   const isInside = (path: string): boolean => repoRelative(repo, join(repo.root, path)) === path;
