@@ -242,6 +242,9 @@ test('#3: an edit that rewrites the lines a teammate rewrote is told to build on
   // The same where their version cannot be taken: the second stop says that no placement merges, and to go on (#425).
   const alone = newSessionState();
   assert.match(gateEdit(alone, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs', 1), editKey: 'k1' }).deny, /Rewrite the edit/);
+  // Of that place alone: the first stop at other lines of theirs in the same file asks for another placement again.
+  const elsewhere = new Map([['client-bob', { ...forecast('theirs', 1).get('client-bob'), theirs: ['  sorting,'] }]]);
+  assert.match(gateEdit(alone, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: elsewhere, editKey: 'k3' }).deny, /Rewrite the edit/);
   assert.match(gateEdit(alone, 'a.ts', hits, NOW, ['Toolbar'], { forecasts: forecast('theirs', 1), editKey: 'k2' }).deny, /no placement of this edit merges, and their version is not one to build on here/);
 
   // Where their version cannot be taken, the command is not named.

@@ -355,6 +355,8 @@ export function gateEdit(
 ): Verdict {
   const forecast = (hit: Hit): EditForecast | undefined => (hit.light.kind === 'edit' ? forecasts.get(hit.peer.clientId) : undefined);
   const pair = (hit: Hit) => `${path}|${hit.peer.clientId}`;
+  /** Their lines are the place: a stop elsewhere in the file says nothing of this one (#425). */
+  const tight = (hit: Hit) => `tight|${pair(hit)}|${forecast(hit)?.theirs.join('\n')}`;
   /** The same edit sent again goes through, as the stop said, also when it could be tried only one of the two times (#353). */
   const retryKey = (hit: Hit) => `gate|${pair(hit)}|${editKey}`;
   const gateKey = (hit: Hit) => (forecast(hit) ? retryKey(hit) : key('gate', path, hit));
@@ -368,12 +370,12 @@ export function gateEdit(
   /**
    * Whether no placement of the edit merges with `hit`'s version: it rewrites lines they rewrote too
    * (an import line aside: an import of one's own, on its own line, merges), or it adds into lines
-   * they rewrote and was already stopped there once.
+   * they rewrote and was already stopped at those lines once.
    */
   const sameLines = (hit: Hit): boolean => {
     const measured = forecast(hit);
     if (measured?.rewrite === 'mine') return !importsOnly;
-    return measured?.rewrite === 'theirs' && session.seen.has(`tight|${pair(hit)}`);
+    return measured?.rewrite === 'theirs' && session.seen.has(tight(hit));
   };
   const fresh = hits.filter(
     (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && !session.seen.has(retryKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS),
@@ -473,7 +475,7 @@ export function gateEdit(
     const stuck = measured.some(sameLines);
     // Two additions at the same place: moving one is all it takes, and nothing else needs saying.
     const hint = onTop && forecast(onTop)?.rewrite !== 'apart' ? onTop : undefined;
-    for (const hit of measured) if (hit === hint || forecast(hit)?.rewrite === 'theirs') session.seen.add(`tight|${pair(hit)}`);
+    for (const hit of measured) if (hit === hint || forecast(hit)?.rewrite === 'theirs') session.seen.add(tight(hit));
     return {
       deny:
         head +

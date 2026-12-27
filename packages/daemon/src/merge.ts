@@ -290,7 +290,7 @@ function keeps(side: string[], base: string[]): boolean {
   return true;
 }
 
-/** The strongest kind of collision among the conflicts of a merge with `git merge-file --diff3` markers. `gone`: the lines that the edit takes out. */
+/** The strongest kind of collision among the conflicts of a merge with `git merge-file --diff3` markers. `gone`: the lines that the edit takes out and the base does not have. */
 export function parseCollision(merged: string, gone: ReadonlySet<string> = new Set()): Collision {
   const BASE = `${'|'.repeat(MARKER)} `;
   let found: Collision = 'apart';
@@ -312,7 +312,8 @@ export function parseCollision(merged: string, gone: ReadonlySet<string> = new S
       // Where they only took lines out, this side's can when it has none of those: taken out here too, or rewritten, is the same text (#425).
       const around = theirs.some((line) => line.trim()) ? ['', ...ours, ''].join('\n').includes(['', ...theirs, ''].join('\n')) : !base.some((line) => line.trim() && ours.includes(line));
       if ((!around && !keeps(ours, base)) || theirs.some((line) => gone.has(line))) return 'mine';
-      if (!keeps(theirs, base)) found = 'theirs';
+      // A line among those that both added alike is in lines of theirs too (#425).
+      if (!keeps(theirs, base) || (!around && keeps(ours, theirs))) found = 'theirs';
     } else if (side === 'ours') ours.push(line);
     else if (side === 'base') base.push(line);
     else if (side === 'theirs') theirs.push(line);
@@ -398,7 +399,8 @@ export async function collision(mine: string, base: string, theirs: string, befo
   const [a, b, c] = [mine, base, theirs].map((text) => text.replace(/\r\n/g, '\n')) as [string, string, string];
   const { conflicts, merged } = await mergeTexts(a, b, c, ['--diff3']);
   // Lines that merge, in a file that does not: .gitattributes keeps git from merging it, wherever they are put.
-  const now = new Set(a.split('\n'));
+  // One of the base may be on their side because they only moved it.
+  const now = new Set(`${a}\n${b}`.split('\n'));
   return conflicts ? parseCollision(merged, new Set(before.split(/\r?\n/).filter((line) => line.trim() && !now.has(line)))) : 'mine';
 }
 

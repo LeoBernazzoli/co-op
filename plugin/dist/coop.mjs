@@ -1269,7 +1269,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.1+ff9bd7f478" : "dev";
+var BUILD = true ? "2.0.1+9089559053" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1860,7 +1860,7 @@ function parseCollision(merged, gone = /* @__PURE__ */ new Set()) {
       side = "none";
       const around = theirs.some((line2) => line2.trim()) ? ["", ...ours, ""].join("\n").includes(["", ...theirs, ""].join("\n")) : !base.some((line2) => line2.trim() && ours.includes(line2));
       if (!around && !keeps(ours, base) || theirs.some((line2) => gone.has(line2))) return "mine";
-      if (!keeps(theirs, base)) found = "theirs";
+      if (!keeps(theirs, base) || !around && keeps(ours, theirs)) found = "theirs";
     } else if (side === "ours") ours.push(line);
     else if (side === "base") base.push(line);
     else if (side === "theirs") theirs.push(line);
@@ -1920,7 +1920,8 @@ async function joinTouching(mine, base, theirs) {
 async function collision(mine, base, theirs, before = mine) {
   const [a, b, c] = [mine, base, theirs].map((text2) => text2.replace(/\r\n/g, "\n"));
   const { conflicts, merged } = await mergeTexts(a, b, c, ["--diff3"]);
-  const now = new Set(a.split("\n"));
+  const now = new Set(`${a}
+${b}`.split("\n"));
   return conflicts ? parseCollision(merged, new Set(before.split(/\r?\n/).filter((line) => line.trim() && !now.has(line)))) : "mine";
 }
 function inMerge({ files, moved, conflicts, ours, theirs }, path) {
@@ -3332,6 +3333,7 @@ function gateEdit(session, path, hits, now, targets = null, {
 } = { forecasts: /* @__PURE__ */ new Map(), editKey: "" }) {
   const forecast = (hit) => hit.light.kind === "edit" ? forecasts.get(hit.peer.clientId) : void 0;
   const pair = (hit) => `${path}|${hit.peer.clientId}`;
+  const tight = (hit) => `tight|${pair(hit)}|${forecast(hit)?.theirs.join("\n")}`;
   const retryKey = (hit) => `gate|${pair(hit)}|${editKey}`;
   const gateKey = (hit) => forecast(hit) ? retryKey(hit) : key("gate", path, hit);
   const stops = (hit) => {
@@ -3342,7 +3344,7 @@ function gateEdit(session, path, hits, now, targets = null, {
   const sameLines = (hit) => {
     const measured2 = forecast(hit);
     if (measured2?.rewrite === "mine") return !importsOnly;
-    return measured2?.rewrite === "theirs" && session.seen.has(`tight|${pair(hit)}`);
+    return measured2?.rewrite === "theirs" && session.seen.has(tight(hit));
   };
   const fresh = hits.filter(
     (hit) => stops(hit) && !session.seen.has(gateKey(hit)) && !session.seen.has(retryKey(hit)) && (!forecast(hit) || (session.stops.get(pair(hit)) ?? 0) < MAX_MEASURED_STOPS)
@@ -3422,7 +3424,7 @@ ${who3}
     }
     const stuck = measured.some(sameLines);
     const hint = onTop && forecast(onTop)?.rewrite !== "apart" ? onTop : void 0;
-    for (const hit of measured) if (hit === hint || forecast(hit)?.rewrite === "theirs") session.seen.add(`tight|${pair(hit)}`);
+    for (const hit of measured) if (hit === hint || forecast(hit)?.rewrite === "theirs") session.seen.add(tight(hit));
     return {
       deny: head + (stuck ? `It changes lines that they changed, or added next to: no placement of this edit merges, and their version is not one to build on here. If your task needs it, go on with it, and name this place in your final answer.` : `${MERGE_RULE} Rewrite the edit so that it leaves their lines alone, or copy their lines exactly where you need the same thing.`) + (see2.length ? ` Their version: ${see2.join(" ; ")}` : "") + (hint ? `
 ${buildOnTopHint(fromName(hint.peer))}${undoFirst(hint)}` : "") + `
