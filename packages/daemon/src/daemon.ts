@@ -1955,6 +1955,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         (s.toldLast ??= new Map()).set(again.topic, again.state);
         return text;
       }))];
+    // Several that say in full how to build one file on a teammate: one of them can be followed (#469). What is deleted here can be built on all.
+    const ways = fresh.flatMap((n) => {
+      const id = n.id.split('|')[1] ?? '';
+      const [path, peer] = [trialKey(n)?.slice(id.length + 1), peers.get(id)];
+      return path && peer && lines.includes(n.text) && n.text.includes('coop adopt') && existsSync(join(repo.root, path)) ? [{ path, peer, adoptable: canAdoptFrom(peer, path) }] : [];
+    });
+    for (const { path, peer, adoptable } of followable(ways, (way) => way.path, new Map())) {
+      if (adoptable && ways.some((way) => way.path === path && way.peer !== peer)) lines.push(`coop: ${safeName(path)} can be built on one teammate only: of the \`coop adopt\` commands for it, run at most the one for ${fromName(peer)}.`);
+    }
     lines.unshift(...new Set(fresh.flatMap(({ first }) => first ?? [])));
     for (const id of new Set([...counted].map((n) => n.id.split('|')[1] ?? ''))) {
       const theirs = [...counted].filter((n) => n.id.split('|')[1] === id);

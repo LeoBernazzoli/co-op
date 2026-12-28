@@ -1280,7 +1280,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+1d198e8584" : "dev";
+var BUILD = true ? "2.0.2+5298c4fdbc" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5911,6 +5911,14 @@ ${state2}`;
       (s.toldLast ??= /* @__PURE__ */ new Map()).set(again.topic, again.state);
       return text2;
     }))];
+    const ways = fresh.flatMap((n) => {
+      const id = n.id.split("|")[1] ?? "";
+      const [path, peer] = [trialKey(n)?.slice(id.length + 1), peers.get(id)];
+      return path && peer && lines.includes(n.text) && n.text.includes("coop adopt") && existsSync4(join9(repo.root, path)) ? [{ path, peer, adoptable: canAdoptFrom(peer, path) }] : [];
+    });
+    for (const { path, peer, adoptable } of followable(ways, (way) => way.path, /* @__PURE__ */ new Map())) {
+      if (adoptable && ways.some((way) => way.path === path && way.peer !== peer)) lines.push(`coop: ${safeName(path)} can be built on one teammate only: of the \`coop adopt\` commands for it, run at most the one for ${fromName(peer)}.`);
+    }
     lines.unshift(...new Set(fresh.flatMap(({ first }) => first ?? [])));
     for (const id of new Set([...counted].map((n) => n.id.split("|")[1] ?? ""))) {
       const theirs = [...counted].filter((n) => n.id.split("|")[1] === id);

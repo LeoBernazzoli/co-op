@@ -509,6 +509,38 @@ const told = async (alice, options) => JSON.stringify((await alice.hook('PostToo
 const mineAt = (row) => ({ old_string: `  row${row},`, new_string: `  mine${row},` });
 const stopped = async (alice, toolInput) => (await alice.hook('PreToolUse', { tool: 'Edit', file: FILE, toolInput })).json?.hookSpecificOutput?.permissionDecision === 'deny';
 
+test('of several notes that say how to build one file on a teammate, one line says which command to run, and none does where each of them works (#469)', async (t) => {
+  const [other, lock] = ['src/other.ts', 'package-lock.json'];
+  const at10 = (text) => START.replace('  row10,', `  ${text},`);
+  const deleted = { status: 'deleted', text: '' };
+  /** `theirs`: who changed which file, how many minutes ago. What a session is told that comes when all of it is known: whose commands, and which one is to be run. */
+  const scene = async (theirs, answer, change = (path) => writeFileSync(path, at10('mine'))) => {
+    const { alice, teammate } = await setup(t, { [FILE]: START, [other]: START, [lock]: START });
+    const links = {};
+    for (const [user, file, minutes] of theirs) links[user] = await teammate(user, { [file]: at10(user) }, { touchedAt: Date.now() - minutes * 60_000, answer });
+    for (const file of new Set(theirs.map(([, file]) => file))) change(join(alice.clone, file));
+    const names = (said) => [...new Set([...said.matchAll(/coop adopt [^`]*?--from (\w+)/g)].map(([, user]) => user))].sort();
+    let first = '';
+    await waitFor(async () => names((first += await told(alice, { tool: 'Bash' }))).length === theirs.length, { what: 'every note' });
+    const hear = async (session) => {
+      const said = await told(alice, { tool: 'Bash', session });
+      assert.deepEqual(names(said), theirs.map(([user]) => user).sort(), said);
+      return [...said.matchAll(/coop: (\S+) can be built on one teammate only: of the `coop adopt` commands for it, run at most the one for (\w+)\./g)].map(([, file, user]) => [file, user]);
+    };
+    return { alice, links, hear };
+  };
+  for (const [file, answer] of [[FILE], [FILE, deleted], [lock]]) {
+    const { alice, links, hear } = await scene([['dave', file, 60], ['bob', file, 50], ['carol', file, 55]], answer);
+    assert.deepEqual(await hear('later'), [[file, 'bob']], 'who changed it last');
+    links.bob.stop();
+    await waitFor(async () => (await alice.who()).peers.some((peer) => !peer.online), { what: 'bob to be offline' });
+    assert.deepEqual(await hear('evening'), [[file, 'carol']], 'nothing can be taken from bob now');
+  }
+  assert.deepEqual(await (await scene([['bob', FILE, 50]])).hear('later'), []);
+  assert.deepEqual(await (await scene([['bob', FILE, 50], ['carol', other, 55]])).hear('later'), []);
+  assert.deepEqual(await (await scene([['bob', FILE, 50], ['carol', FILE, 55]], undefined, (path) => rmSync(path))).hear('later'), [], 'deleted here, it can be built on both');
+});
+
 test('what a stop said is not said again by a trial that runs between the write and its hook', async (t) => {
   const other = 'src/other.ts';
   const { alice, teammate } = await setup(t, { [FILE]: START, [other]: START });
