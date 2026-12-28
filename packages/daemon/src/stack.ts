@@ -760,8 +760,9 @@ export const lacks = (fork: string | null, side: string, result: string): boolea
  * What one side of a merge loses without a trace of a decision: lines that `side` added to `fork`, that `result` lacks, though
  * `other`, which dropped them, has nothing of what `version`, the base of the merge, made of the one before it (`previous`).
  * `other` may never have been made from it. `diff`, asked for when it is needed, is git's from `version` to `result`: a line with another in its place was rewritten.
+ * `steps`, for this branch's lines: the file as each commit of main left it. A line that was never in it counts though it was rewritten: a reviewer may have done it.
  */
-export async function lostInMerge(fork: string | null, previous: string | null, version: string, side: string, other: string, result: string, diff: () => Promise<string>): Promise<string[]> {
+export async function lostInMerge(fork: string | null, previous: string | null, version: string, side: string, other: string, result: string, diff: () => Promise<string>, steps?: () => Promise<(string | null)[]>): Promise<string[]> {
   const lost = lostLines(fork, side, result);
   // What main brought to both versions is no sign of either.
   const fresh = [...more(lineCounts(previous), lineCounts(version))].filter(([line]) => more(lineCounts(fork), lineCounts(version)).has(line));
@@ -770,12 +771,13 @@ export async function lostInMerge(fork: string | null, previous: string | null, 
   if (!size(lost) || (fresh.length ? fresh.filter(([line]) => kept.has(line)).length * 2 >= fresh.length : holds(previous, version, other))) return [];
   // A line that comes back as it was before is no rewriting.
   const before = new Map([...lineCounts(previous), ...lineCounts(fork)]);
+  const had = (await steps?.())?.map((text) => more(lineCounts(fork), lineCounts(text)));
   return (await diff()).split(/^@@.*$/m).slice(1).flatMap((hunk) => {
     const of = (sign: string): string[] => hunk.split('\n').flatMap((line) => (line[0] === sign && line.slice(1).trim().length > 1 ? [line.slice(1).trim()] : []));
     const removed = of('-');
     const dropped = removed.filter((line) => lost.has(line));
     const rewritten = of('+').filter((line) => !before.has(line)).length - (removed.length - dropped.length);
-    return rewritten > 0 ? [] : dropped;
+    return rewritten > 0 ? dropped.filter((line) => had?.every((lines) => !lines.has(line))) : dropped;
   });
 }
 

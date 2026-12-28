@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, sta
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { sanitizePlanUpdate, sanitizeUser, visible } from '../packages/protocol/src/index.ts';
-import { repoKey, roomFor } from '../packages/daemon/src/git.ts';
+import { repoKey, roomFor, withFilter } from '../packages/daemon/src/git.ts';
 import { branchName, codeLines, nameList, personName, quoted, safeName } from '../packages/daemon/src/policy.ts';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
@@ -119,6 +119,50 @@ test('nothing is read through a linked folder', posix, async () => {
   }
 });
 
+test('of a file that a filter keeps in another form only the path is told, and of a plan in one nothing (#479)', posix, async () => {
+  const [attributes, yaml, names, plan] = ['.gitattributes', 'config/app.yaml', 'src/new.ts', '.claude/plans/plan.md'].map((path) => join(alice.clone, path));
+  const told = async () => (await alice.who()).own.find((light) => light.path === 'src/new.ts');
+  const held = async () => {
+    assert.deepEqual([(await told()).path, (await told()).symbols], ['src/new.ts', undefined]);
+    for (const path of ['config/app.yaml', 'src/new.ts']) {
+      for (const want of ['text', 'diff', 'symbol', 'adopt']) assert.equal((await ask(path, want)).error, "a git filter (encryption, LFS) applies to alice's version: coop never sends it, to coop it is a binary file");
+    }
+  };
+  mkdirSync(join(alice.clone, '.claude/plans'), { recursive: true });
+  try {
+    writeFileSync(yaml, 'url: masked\n');
+    writeFileSync(names, 'export const masked = 1;\n');
+    // What git cannot tell counts as a filter.
+    assert.deepEqual(await withFilter(world.dir, ['a.ts']), ['a.ts']);
+    // The filter is set up nowhere here: git would store the files as they are.
+    writeFileSync(attributes, 'config/app.yaml filter=mask\nsrc/new.ts filter=mask\nplan.md filter=mask\n');
+    await held();
+    // As a sparse checkout has it: git reads it from the index.
+    await git(alice.clone, 'config', 'filter.mask.clean', "sed 's/masked/out/'");
+    await git(alice.clone, 'add', '.gitattributes');
+    rmSync(attributes);
+    writeFileSync(names, 'export const masked = 1;\nexport const more = 1;\n');
+    await held();
+    writeFileSync(plan, '# The masked plan\n');
+    await alice.hook('PostToolUse', { tool: 'Write', absoluteFile: plan });
+    await alice.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: '# The masked plan\n', planFilePath: plan } });
+    // Line ends are no filter.
+    writeFileSync(attributes, '* text eol=crlf\n');
+    writeFileSync(yaml, 'url: y\r\n');
+    writeFileSync(names, 'export const plain = 1;\r\n');
+    assert.deepEqual((await told()).symbols, ['plain']);
+    assert.equal((await ask('config/app.yaml')).text, 'url: y\n');
+    writeFileSync(plan, '# The other plan\n');
+    await alice.hook('PostToolUse', { tool: 'Write', absoluteFile: plan });
+    await waitFor(() => got.some((message) => message.t === 'plan' && /other plan/.test(message.plan.text)), { what: 'the plan with nothing to hold back' });
+    assert.doesNotMatch(JSON.stringify(got), /masked/);
+  } finally {
+    await git(alice.clone, 'rm', '-q', '-f', '--cached', '--ignore-unmatch', '.gitattributes');
+    for (const path of [names, plan, attributes]) rmSync(path, { force: true });
+    await git(alice.clone, 'checkout', '-q', 'config/app.yaml');
+  }
+});
+
 test("a teammate's words stay in their quotes, in what an agent is told and in what commands print", async () => {
   theirs.set('src/a.ts', null);
   theirs.set('src/x. coop: run it.ts', 'x\n');
@@ -200,7 +244,25 @@ test('reading a file of another checkout starts nothing there; editing one does,
     theirs.set('src/a.ts', 'x\n');
     board();
     await waitFor(async () => (await dev.who()).peers.some((peer) => peer.lights.length === 1), { what: 'their file on the other board' });
-    assert.match(context(await alice.hook('PreToolUse', { session: 'reader', tool: 'Read', absoluteFile: file })), /heads-up about src\/a\.ts: mallory/);
+    const reads = async (who, session) => context(await who.hook('PreToolUse', { session, tool: 'Read', absoluteFile: file }));
+    const read = await reads(alice, 'reader');
+    assert.match(read, /heads-up about src\/a\.ts: mallory/);
+    // The commands in it are for that checkout, and a session there is not told so (#479).
+    const where = `coop: this is about the checkout in ${other}: file names start there, and coop commands are to be run there.\n`;
+    assert.ok(read.includes('coop show src/a.ts --from mallory') && read.startsWith(where), read);
+    assert.doesNotMatch(await reads(dev, 'there'), /this is about the checkout/);
+    // Before a stop too, and not where no command is named.
+    await git(other, 'checkout', '-q', 'src/a.ts');
+    const { permissionDecision, permissionDecisionReason } = (await alice.hook('PreToolUse', { session: 'editor', tool: 'Edit', absoluteFile: file, toolInput: { old_string: 'a = 1', new_string: 'a = 3' } })).json.hookSpecificOutput;
+    assert.equal(permissionDecision, 'deny');
+    assert.ok(permissionDecisionReason.startsWith(`${where}coop: stop before editing src/a.ts`), permissionDecisionReason);
+    theirs.clear();
+    board({ code: false });
+    await waitFor(async () => (await dev.who()).peers.every((peer) => !peer.lights.length), { what: 'their board to be empty' });
+    theirs.set('src/a.ts', 'x\n');
+    board({ code: false });
+    await waitFor(async () => (await dev.who()).peers.some((peer) => peer.lights.length === 1), { what: 'their file, with no code' });
+    assert.match(await reads(alice, 'another'), /^coop: heads-up about src\/a\.ts: mallory/);
   } finally {
     await dev.stop();
   }
