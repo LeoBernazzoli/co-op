@@ -1341,10 +1341,10 @@ Source code (`.ts`, `.py`, `.go`, `.html`, `.css`, `.tf` and so on) is held back
 
 #### Files that a git filter keeps in another form
 
-A `filter` in `.gitattributes` can make git store something else than what is on disk: encrypted (git-crypt), a pointer (Git LFS), or without the values it takes out. co-op never sends the text of such a file, nor the names of the declarations in it. A plan file kept so in a repository is not shared either. A teammate sees the path, and gets the change with `main`.
+A `filter` in `.gitattributes` makes git store something else than what is on disk: encrypted (git-crypt), a pointer (Git LFS), or without the values it takes out. co-op never sends the text of a file that has one, nor the names of the declarations in it. A plan file that has one is not shared either. A teammate sees the path, and gets the change with `main`.
 
-- **It is judged by what the filter gives for the file at that moment.** One that changes nothing in the file does not count, and neither do line ends (`autocrlf`, `eol`) or an encoding.
-- **When the filter fails, takes over 3 seconds or is not set up in the clone,** the file is not sent.
+- **The attribute decides.** co-op does not run the filter to see what it does, so a file that it would leave as it is (a notebook without output, under nbstripout) is not sent either. Line ends (`autocrlf`, `eol`) and encodings are no filter.
+- **When you set a filter for a file that is already on the board,** co-op stops sending its text from that moment. The names go when other declarations in it change, or when co-op's background process starts again.
 - **What an agent or a person types** is not such a file: a prompt, a task list, a note or a decision goes out as written, also when it quotes one.
 - **The checkout that has the file decides**, so each teammate needs a co-op that does this.
 

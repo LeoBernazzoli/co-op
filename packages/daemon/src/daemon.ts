@@ -76,7 +76,6 @@ import {
   knownAt,
   knownFiles,
   isUnmerged,
-  keptOtherwise,
   mainRef,
   MAX_GIT_AT_ONCE,
   mergeAttribute,
@@ -91,6 +90,7 @@ import {
   treeStatus,
   trunkOf,
   untrackedFiles,
+  withFilter,
   writtenSince,
   type FileHunks,
 } from './git.ts';
@@ -247,8 +247,8 @@ const restackInstead = (doing: 'merge' | 'rebase'): string =>
 const MAX_TOGETHER = 100;
 /** Why a file is not sent, as long as it stays as it is. Their checkout's own words come in quotes. */
 const NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
-/** Of a file that `keptOtherwise` names. */
-const KEPT = 'a git filter (encryption, LFS) keeps ';
+/** Why a file that `withFilter` names is not sent. */
+const FILTERED = 'a git filter (encryption, LFS) applies to ';
 /** How much text of teammates' versions is kept in all. */
 const MAX_THEIR_BYTES = 40 * 1024 * 1024;
 const MAX_FILE_STEPS = 40;
@@ -1041,6 +1041,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Files an agent here wrote: they keep their place on the board beside a big untracked folder. */
   const written = new Set<string>();
   let wasCut = false;
+  /** The names last held back from the board, each file's with its path: see `withFilter`. */
+  let heldBack = new Set<string>();
   /** The scan that is running, and the one that will start when it ends. */
   let scan: Promise<void> | null = null;
   let scanNext: Promise<void> | null = null;
@@ -1304,13 +1306,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
       lights.push(...intentLights(new Set(files)));
-      // Of a file that git keeps in another form only the path is told. Asked only when a name is not on the board yet: a scan is to cost little.
-      const told = new Map(own.lights.map((light) => [light.path, String(light.symbols)]));
-      const kept = await keptOtherwise(repo.root, lights.filter(({ path, symbols }) => symbols && told.get(path) !== String(symbols)).map(({ path }) => path), (path) => {
-        const disk = readOwn(path);
-        return 'text' in disk ? disk.text : null;
-      });
-      for (const light of lights) if (kept.includes(light.path)) delete light.symbols;
+      // Of a file with a git filter only the path is told. Asked only of names neither on the board nor held back already: a scan is to cost little.
+      const named = ({ path, symbols }: Light): string => `${path}\0${symbols}`;
+      const told = new Set([...own.lights.map(named), ...heldBack]);
+      const filtered = await withFilter(repo.root, lights.filter((light) => light.symbols && !told.has(named(light))).map(({ path }) => path));
+      heldBack = new Set(lights.filter((light) => filtered.includes(light.path) || heldBack.has(named(light))).map(named));
+      for (const light of lights) if (heldBack.has(named(light))) delete light.symbols;
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       scannedAt = started;
@@ -1339,11 +1340,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- this checkout's plan ------------------------------------------------------------------
 
-  /** `file`: where the agent wrote it. Of one that git keeps in another form, nothing is told. */
+  /** `file`: where the agent wrote it. Of one with a git filter, nothing is told. */
   const setPlanText = async ({ id: sessionId, isSubagent }: LocalSession, text: string, file: unknown): Promise<void> => {
     const at = typeof file === 'string' ? findRepo(file) : null;
     const name = at && repoRelative(at, file as string);
-    if (name && (await keptOtherwise(at.root, [name], () => text)).length) return;
+    if (name && (await withFilter(at.root, [name])).length) return;
     const clean = text.slice(0, LIMITS.maxPlanText);
     // Files the plan names, plus the files of the declarations it names in code spans.
     const symbols = code?.namedIn(clean) ?? new Map<string, string[]>();
@@ -2455,12 +2456,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
     const emptied = justEmptied(request.path, onDisk);
     // What is built on needs the base of this very moment. Of a file that is not on disk git has nothing to say but whether it is in conflict (#327).
-    const [ignored, unmerged, fork, kept] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits(), onDisk.text === null ? [] : keptOtherwise(repo.root, [request.path], () => onDisk.text)]);
+    const [ignored, unmerged, fork, filtered] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits(), onDisk.text === null ? [] : withFilter(repo.root, [request.path])]);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored` });
     // Taken out of git and still on disk: to the branch it is deleted, and what is on disk stays here.
     const disk = ignored ? { text: null } : onDisk;
     // An older checkout knows by the last words that asking again is of no use: without the path, no limit cuts them off.
-    if (disk.text !== null && kept.length) return send({ error: `${KEPT}${me}'s version in another form: coop never sends it, to coop it is a binary file` });
+    if (disk.text !== null && filtered.length) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
     // On disk it holds conflict markers, or half of each side: nobody's version.
     if (unmerged) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
     const base = fork ?? '';
@@ -3080,7 +3081,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if ('error' in mine) return untried(peer, `your ${path} is ${mine.error}`);
       const theirs = await theirVersion(peer, light);
       // Not in their words: this reaches an agent that asked for nothing.
-      if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? (theirs.error.includes(KEPT) ? `${KEPT}theirs in another form, to coop it is a binary file` : 'theirs is a binary file') : theirs.error.includes('too large') ? 'theirs is too large' : '');
+      if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? (theirs.error.includes(FILTERED) ? `${FILTERED}theirs, to coop it is a binary file` : 'theirs is a binary file') : theirs.error.includes('too large') ? 'theirs is too large' : '');
       const shared = sharedSnapshot(path, peer);
       const text = textOf(mine);
       // Of one that git carries over, only a change to it where it is now is news.

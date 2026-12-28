@@ -14,7 +14,7 @@ const FILE = 'src/a.ts';
 const START = 'export function one() {\n  return 1\n}\nexport function two() {\n  return 2\n}\n';
 
 test('a scan starts two git processes when nothing changed, four when something did, and never misses a change', async (t) => {
-  const world = await makeWorld({ [FILE]: START, 'src/b c.ts': START }, ['alice']);
+  const world = await makeWorld({ [FILE]: START, 'src/b c.ts': START, 'src/held.ts': START, '.gitattributes': 'src/held.ts filter=mask\n' }, ['alice']);
   const relay = await startRelay(world.dir, 'git-token');
   const trace = join(world.dir, 'trace');
   const alice = developer('alice', world.clones.alice, relay, 'git-token', { GIT_TRACE2: trace });
@@ -33,7 +33,9 @@ test('a scan starts two git processes when nothing changed, four when something 
   const names = ({ own }, path = FILE) => own.find((light) => light.path === path)?.symbols;
 
   await alice.hook('SessionStart');
-  await waitFor(async () => (await alice.who()).graph.indexed === 2, { what: 'the code graph' });
+  await waitFor(async () => (await alice.who()).graph.indexed === 3, { what: 'the code graph' });
+  // Its names are held back, and that is asked once (#479).
+  writeFileSync(join(alice.clone, 'src/held.ts'), START.replace('return 1', 'return 5'));
   // The daemon also scans by itself, now and then in the same moment: the fewest of three is what one scan takes.
   const after = [];
   const quiet = [];
@@ -47,6 +49,8 @@ test('a scan starts two git processes when nothing changed, four when something 
   }
   assert.ok(Math.min(...after) <= 4, `${after} git processes after a change`);
   assert.ok(Math.min(...quiet) <= 2, `${quiet} git processes with nothing changed`);
+  assert.equal(names(await scan(), 'src/held.ts'), undefined);
+  await git(alice.clone, 'checkout', '-q', 'src/held.ts');
 
   // The same size, and git status prints the same line for it.
   writeFileSync(join(alice.clone, FILE), START.replace('return 2', 'return 5'));

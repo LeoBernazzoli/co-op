@@ -863,7 +863,7 @@ const filtered = new Map<string, Promise<boolean>>();
 export async function checkedOutAt(root: string, commit: string, path: string): Promise<string | null> {
   const key = `${root}|${path}`;
   let filter = filtered.get(key);
-  if (!filter) filtered.set(key, (filter = tryGit(root, ['check-attr', '-z', 'filter', '--', path]).then((out) => !/^(un(set|specified))?$/.test(out?.split('\0')[2] ?? ''))));
+  if (!filter) filtered.set(key, (filter = withFilter(root, [path]).then((found) => found.length > 0)));
   const [stored, hasFilter] = await Promise.all([fileAt(root, commit, path), filter]);
   if (stored === null || !hasFilter) return stored;
   const written = await tryGit(root, ['cat-file', '--filters', `${commit}:${path}`]);
@@ -871,22 +871,14 @@ export async function checkedOutAt(root: string, commit: string, path: string): 
 }
 
 /**
- * Of these files, those that git keeps in another form than `textOf` gives: encrypted, in LFS, without something a filter takes out.
- * Those whose filter fails, is slow or is not set up here count too. Line ends make no other form.
+ * Of these files, those with a git filter: it keeps them in another form than on disk (encrypted, in LFS, without something it takes out).
+ * The filter is not run to see whether it changes this one. git reads the attributes from the index too, where a sparse checkout has none on disk.
  */
-export async function keptOtherwise(root: string, paths: string[], textOf: (path: string) => string | null): Promise<string[]> {
+export async function withFilter(root: string, paths: string[]): Promise<string[]> {
   if (!paths.length) return [];
   const said = (await gitResult(root, ['check-attr', '-z', '--stdin', 'filter'], { input: paths.map((path) => `${path}\0`).join('') })).stdout.split('\0');
-  const filtered = paths.map((path, i) => ({ path, filter: said[3 * i + 2] ?? '' })).filter(({ filter }) => !/^(set|unset|unspecified)$/.test(filter)).map((file) => ({ ...file, text: textOf(file.path) }));
-  // With a `=` in its name a filter cannot be made `required`.
-  const asked = filtered.filter(({ filter, text }) => text !== null && filter && !filter.includes('='));
-  if (!asked.length) return filtered.map(({ path }) => path);
-  // One that is not `required` gives the file as it is when it fails, or when nothing here says what it runs.
-  const required = [...new Set(asked.map(({ filter }) => filter))].flatMap((filter) => ['-c', `filter.${filter}.required=true`]);
-  const stored = (await gitResult(root, [...required, 'hash-object', '--stdin-paths'], { input: asked.map(({ path }) => `${path}\n`).join(''), timeoutMs: 3_000 })).stdout.split('\n');
-  const isStored = (text: string, hash = ''): boolean => createHash(hash.length === 64 ? 'sha256' : 'sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex') === hash;
-  const asItIs = new Set(asked.filter(({ text }, i) => isStored(text as string, stored[i]) || isStored((text as string).replace(/\r\n/g, '\n'), stored[i])));
-  return filtered.filter((file) => !asItIs.has(file)).map(({ path }) => path);
+  // Not told, it counts as one.
+  return paths.filter((_, i) => !/^un(set|specified)$/.test(said[3 * i + 2] ?? ''));
 }
 
 /** What .gitattributes says of merging a file, by `root|path`, for as long as those that count for it are as they were (`state`). */

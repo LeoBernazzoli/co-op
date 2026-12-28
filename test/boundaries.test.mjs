@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, sta
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { sanitizePlanUpdate, sanitizeUser, visible } from '../packages/protocol/src/index.ts';
-import { repoKey, roomFor } from '../packages/daemon/src/git.ts';
+import { repoKey, roomFor, withFilter } from '../packages/daemon/src/git.ts';
 import { branchName, codeLines, nameList, personName, quoted, safeName } from '../packages/daemon/src/policy.ts';
 import { developer, git, makeWorld, startRelay, waitFor } from './helpers.mjs';
 
@@ -120,42 +120,46 @@ test('nothing is read through a linked folder', posix, async () => {
 });
 
 test('of a file that a filter keeps in another form only the path is told, and of a plan in one nothing (#479)', posix, async () => {
-  const [yaml, names, plan] = ['config/app.yaml', 'src/new.ts', '.claude/plans/plan.md'].map((path) => join(alice.clone, path));
-  const filter = (clean) => git(alice.clone, 'config', 'filter.mask.clean', clean);
-  const told = async () => (await alice.who()).own.find((light) => light.path === 'src/new.ts')?.symbols;
-  const given = async () => Promise.all(['text', 'diff', 'symbol', 'adopt'].map(async (want) => (await ask('config/app.yaml', want)).error));
-  const no = "a git filter (encryption, LFS) keeps alice's version in another form: coop never sends it, to coop it is a binary file";
+  const [attributes, yaml, names, plan] = ['.gitattributes', 'config/app.yaml', 'src/new.ts', '.claude/plans/plan.md'].map((path) => join(alice.clone, path));
+  const told = async () => (await alice.who()).own.find((light) => light.path === 'src/new.ts');
+  const held = async () => {
+    assert.deepEqual([(await told()).path, (await told()).symbols], ['src/new.ts', undefined]);
+    for (const path of ['config/app.yaml', 'src/new.ts']) {
+      for (const want of ['text', 'diff', 'symbol', 'adopt']) assert.equal((await ask(path, want)).error, "a git filter (encryption, LFS) applies to alice's version: coop never sends it, to coop it is a binary file");
+    }
+  };
   mkdirSync(join(alice.clone, '.claude/plans'), { recursive: true });
-  writeFileSync(join(alice.clone, '.gitattributes'), 'config/app.yaml filter=mask\nsrc/new.ts filter=mask\nplan.md filter=mask\n');
   try {
-    writeFileSync(yaml, 'url: y\r\n');
-    writeFileSync(names, 'export const plain = 1;\n');
-    // What it says to run is nowhere: git would then store the file as it is.
-    assert.equal(await told(), undefined);
-    assert.deepEqual(await given(), [no, no, no, no]);
-    await filter('exit 1');
-    assert.deepEqual(await given(), [no, no, no, no]);
-    await filter("sed 's/masked/out/'");
-    assert.deepEqual(await told(), ['plain']);
-    // With nothing in it that the filter changes; line ends go as they always did.
-    assert.equal((await ask('config/app.yaml')).text, 'url: y\n');
-    await git(alice.clone, 'config', 'core.autocrlf', 'true');
-    assert.equal((await ask('config/app.yaml')).text, 'url: y\n');
-    await git(alice.clone, 'config', '--unset', 'core.autocrlf');
-    writeFileSync(yaml, 'url: masked\r\n');
-    writeFileSync(names, 'export const plain = 1;\nexport const masked = 1;\n');
-    assert.equal(await told(), undefined);
-    assert.deepEqual(await given(), [no, no, no, no]);
+    writeFileSync(yaml, 'url: masked\n');
+    writeFileSync(names, 'export const masked = 1;\n');
+    // What git cannot tell counts as a filter.
+    assert.deepEqual(await withFilter(world.dir, ['a.ts']), ['a.ts']);
+    // The filter is set up nowhere here: git would store the files as they are.
+    writeFileSync(attributes, 'config/app.yaml filter=mask\nsrc/new.ts filter=mask\nplan.md filter=mask\n');
+    await held();
+    // As a sparse checkout has it: git reads it from the index.
+    await git(alice.clone, 'config', 'filter.mask.clean', "sed 's/masked/out/'");
+    await git(alice.clone, 'add', '.gitattributes');
+    rmSync(attributes);
+    writeFileSync(names, 'export const masked = 1;\nexport const more = 1;\n');
+    await held();
     writeFileSync(plan, '# The masked plan\n');
     await alice.hook('PostToolUse', { tool: 'Write', absoluteFile: plan });
     await alice.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: '# The masked plan\n', planFilePath: plan } });
+    // Line ends are no filter.
+    writeFileSync(attributes, '* text eol=crlf\n');
+    writeFileSync(yaml, 'url: y\r\n');
+    writeFileSync(names, 'export const plain = 1;\r\n');
+    assert.deepEqual((await told()).symbols, ['plain']);
+    assert.equal((await ask('config/app.yaml')).text, 'url: y\n');
     writeFileSync(plan, '# The other plan\n');
     await alice.hook('PostToolUse', { tool: 'Write', absoluteFile: plan });
     await waitFor(() => got.some((message) => message.t === 'plan' && /other plan/.test(message.plan.text)), { what: 'the plan with nothing to hold back' });
     assert.doesNotMatch(JSON.stringify(got), /masked/);
   } finally {
+    await git(alice.clone, 'rm', '-q', '-f', '--cached', '--ignore-unmatch', '.gitattributes');
+    for (const path of [names, plan, attributes]) rmSync(path, { force: true });
     await git(alice.clone, 'checkout', '-q', 'config/app.yaml');
-    for (const path of [names, plan, join(alice.clone, '.gitattributes')]) rmSync(path, { force: true });
   }
 });
 

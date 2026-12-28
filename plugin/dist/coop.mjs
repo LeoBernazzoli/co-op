@@ -828,24 +828,16 @@ var filtered = /* @__PURE__ */ new Map();
 async function checkedOutAt(root, commit, path) {
   const key2 = `${root}|${path}`;
   let filter = filtered.get(key2);
-  if (!filter) filtered.set(key2, filter = tryGit(root, ["check-attr", "-z", "filter", "--", path]).then((out) => !/^(un(set|specified))?$/.test(out?.split("\0")[2] ?? "")));
+  if (!filter) filtered.set(key2, filter = withFilter(root, [path]).then((found) => found.length > 0));
   const [stored, hasFilter] = await Promise.all([fileAt(root, commit, path), filter]);
   if (stored === null || !hasFilter) return stored;
   const written = await tryGit(root, ["cat-file", "--filters", `${commit}:${path}`]);
   return written?.split("\n").length === stored.split("\n").length ? written.replace(/\r\n/g, "\n") : stored;
 }
-async function keptOtherwise(root, paths, textOf) {
+async function withFilter(root, paths) {
   if (!paths.length) return [];
   const said = (await gitResult(root, ["check-attr", "-z", "--stdin", "filter"], { input: paths.map((path) => `${path}\0`).join("") })).stdout.split("\0");
-  const filtered2 = paths.map((path, i) => ({ path, filter: said[3 * i + 2] ?? "" })).filter(({ filter }) => !/^(set|unset|unspecified)$/.test(filter)).map((file) => ({ ...file, text: textOf(file.path) }));
-  const asked2 = filtered2.filter(({ filter, text: text2 }) => text2 !== null && filter && !filter.includes("="));
-  if (!asked2.length) return filtered2.map(({ path }) => path);
-  const required = [...new Set(asked2.map(({ filter }) => filter))].flatMap((filter) => ["-c", `filter.${filter}.required=true`]);
-  const stored = (await gitResult(root, [...required, "hash-object", "--stdin-paths"], { input: asked2.map(({ path }) => `${path}
-`).join(""), timeoutMs: 3e3 })).stdout.split("\n");
-  const isStored = (text2, hash = "") => createHash(hash.length === 64 ? "sha256" : "sha1").update(`blob ${Buffer.byteLength(text2)}\0${text2}`).digest("hex") === hash;
-  const asItIs = new Set(asked2.filter(({ text: text2 }, i) => isStored(text2, stored[i]) || isStored(text2.replace(/\r\n/g, "\n"), stored[i])));
-  return filtered2.filter((file) => !asItIs.has(file)).map(({ path }) => path);
+  return paths.filter((_, i) => !/^un(set|specified)$/.test(said[3 * i + 2] ?? ""));
 }
 var mergeAttributes = /* @__PURE__ */ new Map();
 async function mergeAttribute(root, path) {
@@ -1293,7 +1285,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+0624590c30" : "dev";
+var BUILD = true ? "2.0.2+8c31f5a289" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4902,7 +4894,7 @@ var duringMerge = (branch) => `a merge into ${branch} is under way. Finish it fi
 var restackInstead = (doing) => `. If you began it yourself because a teammate's work you share is now on main, and nobody else has uncommitted changes in this folder, give it up instead (git ${doing} --abort) and run this again: coop restack brings main in without the conflicts over that work`;
 var MAX_TOGETHER = 100;
 var NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
-var KEPT = "a git filter (encryption, LFS) keeps ";
+var FILTERED = "a git filter (encryption, LFS) applies to ";
 var MAX_THEIR_BYTES = 40 * 1024 * 1024;
 var MAX_FILE_STEPS = 40;
 var MAX_TIMED = 1e4;
@@ -5207,6 +5199,7 @@ async function runDaemon(repo, origin) {
   };
   const written = /* @__PURE__ */ new Set();
   let wasCut = false;
+  let heldBack = /* @__PURE__ */ new Set();
   let scan = null;
   let scanNext = null;
   let scanTimer = null;
@@ -5385,8 +5378,8 @@ ${state2}`;
         }
         const secret2 = secretFile(path);
         const all = secret2 ? [] : symbols.get(path) ?? [];
-        const named3 = all.filter((name) => !credentialShaped(name));
-        const names = named3.length && (named3.length === all.length || all.length < LIMITS.maxSymbols) ? named3 : void 0;
+        const named4 = all.filter((name) => !credentialShaped(name));
+        const names = named4.length && (named4.length === all.length || all.length < LIMITS.maxSymbols) ? named4 : void 0;
         const areas = [];
         const commit = state2.includes(` ${path}\0`) ? void 0 : ownCommits.last.get(path)?.commit;
         return { nodeId: path, path, kind: "edit", areas, ...names ? { symbols: names } : {}, touchedAt: Math.round(modified + clockOffset), ...commit ? { commit } : {} };
@@ -5404,12 +5397,11 @@ ${state2}`;
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
       lights.push(...intentLights(new Set(files)));
-      const told = new Map(own.lights.map((light) => [light.path, String(light.symbols)]));
-      const kept = await keptOtherwise(repo.root, lights.filter(({ path, symbols: symbols2 }) => symbols2 && told.get(path) !== String(symbols2)).map(({ path }) => path), (path) => {
-        const disk = readOwn(path);
-        return "text" in disk ? disk.text : null;
-      });
-      for (const light of lights) if (kept.includes(light.path)) delete light.symbols;
+      const named3 = ({ path, symbols: symbols2 }) => `${path}\0${symbols2}`;
+      const told = /* @__PURE__ */ new Set([...own.lights.map(named3), ...heldBack]);
+      const filtered2 = await withFilter(repo.root, lights.filter((light) => light.symbols && !told.has(named3(light))).map(({ path }) => path));
+      heldBack = new Set(lights.filter((light) => filtered2.includes(light.path) || heldBack.has(named3(light))).map(named3));
+      for (const light of lights) if (heldBack.has(named3(light))) delete light.symbols;
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       scannedAt = started;
@@ -5435,7 +5427,7 @@ ${state2}`;
   const setPlanText = async ({ id: sessionId, isSubagent }, text2, file) => {
     const at = typeof file === "string" ? findRepo(file) : null;
     const name = at && repoRelative(at, file);
-    if (name && (await keptOtherwise(at.root, [name], () => text2)).length) return;
+    if (name && (await withFilter(at.root, [name])).length) return;
     const clean = text2.slice(0, LIMITS.maxPlanText);
     const symbols = code?.namedIn(clean) ?? /* @__PURE__ */ new Map();
     const nodes = [.../* @__PURE__ */ new Set([...mentionedFiles(clean, await knownFiles(repo.root)), ...symbols.keys()])].sort().slice(0, LIMITS.maxPlanNodes);
@@ -6302,10 +6294,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const onDisk = readOwn(request2.path);
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
     const emptied = justEmptied(request2.path, onDisk);
-    const [ignored, unmerged3, fork, kept] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits(), onDisk.text === null ? [] : keptOtherwise(repo.root, [request2.path], () => onDisk.text)]);
+    const [ignored, unmerged3, fork, filtered2] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits(), onDisk.text === null ? [] : withFilter(repo.root, [request2.path])]);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored` });
     const disk = ignored ? { text: null } : onDisk;
-    if (disk.text !== null && kept.length) return send({ error: `${KEPT}${me}'s version in another form: coop never sends it, to coop it is a binary file` });
+    if (disk.text !== null && filtered2.length) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
     if (unmerged3) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = fork ?? "";
     const before = base && disk.text !== null ? await fileAt(repo.root, base, request2.path) : null;
@@ -6776,7 +6768,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const key3 = `${peer.clientId}|${path}`;
       if ("error" in mine) return untried(peer, `your ${path} is ${mine.error}`);
       const theirs = await theirVersion(peer, light);
-      if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? theirs.error.includes(KEPT) ? `${KEPT}theirs in another form, to coop it is a binary file` : "theirs is a binary file" : theirs.error.includes("too large") ? "theirs is too large" : "");
+      if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? theirs.error.includes(FILTERED) ? `${FILTERED}theirs, to coop it is a binary file` : "theirs is a binary file" : theirs.error.includes("too large") ? "theirs is too large" : "");
       const shared2 = sharedSnapshot(path, peer);
       const text2 = textOf(mine);
       const to = moving.get(key3);

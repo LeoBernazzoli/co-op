@@ -478,7 +478,7 @@ test('a file that a filter keeps in another form is not compared nor taken, and 
     assert.equal(await told(alice, path, 'five', 'fife', path), '');
     put(alice, path, 'five', 'fife');
     const { json } = await alice.hook('PostToolUse', { session: path, tool: 'Edit', file: path });
-    assert.match(json.hookSpecificOutput.additionalContext, new RegExp(`both changed ${path}, and the two versions were not compared: a git filter \\(encryption, LFS\\) keeps theirs in another form`));
+    assert.match(json.hookSpecificOutput.additionalContext, new RegExp(`both changed ${path}, and the two versions were not compared: a git filter \\(encryption, LFS\\) applies to theirs, to coop it is a binary file\\.`));
   }
   const png = await alice.hook('PreToolUse', { session: 'png', tool: 'Write', file: 'logo.png', toolInput: { content: 'x' } });
   assert.equal(png.json.hookSpecificOutput.permissionDecision, 'deny');
