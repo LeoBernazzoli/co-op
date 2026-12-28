@@ -168,14 +168,18 @@ export async function mergeFile(mine: string, base: string, theirs: string, flag
 /** Folders of merges under way: they hold teammates' unmerged code, so none outlives the daemon (#177). */
 const underWay = new Map<string, AbortController>();
 process.on('exit', () => {
-  for (const [dir, git] of underWay) {
-    try {
-      // One that goes on writing there would make the folder again.
-      git.abort();
-      // On Windows it cannot go before git has ended, a moment later.
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    } catch {
-      // git still has it open.
+  // Twice: the write that git was in when it was killed can still end, and leave the folder there (#483).
+  for (const wait of underWay.size ? [0, 50] : []) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    for (const [dir, git] of underWay) {
+      try {
+        // One that goes on writing there would make the folder again.
+        git.abort();
+        // On Windows it cannot go before git has ended, a moment later.
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {
+        // git still has it open.
+      }
     }
   }
 });
