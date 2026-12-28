@@ -1280,7 +1280,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+4eb7f64c11" : "dev";
+var BUILD = true ? "2.0.2+27aa6e4fca" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -8035,7 +8035,7 @@ ${toLf(theirs.text)}
     const passedOn = (item) => taken2.some((entry) => entry.path === item.path);
     const known = [...given.filter(passedOn), ...taken2, ...given.filter((item) => !passedOn(item))];
     if (known.length === 0) {
-      return refuse("this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge is all it needs", { status: "nothing" });
+      return refuse("as far as this checkout knows, this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge is all it needs. If coop adopt ran on it in another worktree, check it out there again and run coop restack there", { status: "nothing" });
     }
     if (own.rebasing) return refuse(duringRebase(branch) + restackInstead("rebase"));
     if (merging(repo.root).length) return refuse(duringMerge(branch) + restackInstead("merge"));

@@ -4644,7 +4644,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const passedOn = (item: { path: string }): boolean => taken.some((entry) => entry.path === item.path);
     const known = [...given.filter(passedOn), ...taken, ...given.filter((item) => !passedOn(item))];
     if (known.length === 0) {
-      return refuse('this branch is not built on a teammate\'s unmerged work, and no teammate\'s branch is built on it: a plain git merge is all it needs', { status: 'nothing' });
+      // What was taken is known to that worktree alone (#460).
+      return refuse('as far as this checkout knows, this branch is not built on a teammate\'s unmerged work, and no teammate\'s branch is built on it: a plain git merge is all it needs. If coop adopt ran on it in another worktree, check it out there again and run coop restack there', { status: 'nothing' });
     }
     if (own.rebasing) return refuse(duringRebase(branch) + restackInstead('rebase'));
     if (merging(repo.root).length) return refuse(duringMerge(branch) + restackInstead('merge'));

@@ -3,9 +3,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { lostInMerge, tookOut } from '../packages/daemon/src/stack.ts';
-import { git } from './helpers.mjs';
+import { join } from 'node:path';
+import { developer, git, waitFor } from './helpers.mjs';
 import { A, ADDS, all, BOB, LATER, MAIN, N, R, REWRITES, squash, swap, text, V1, world } from './restack-keeps.mjs';
-import { FLOW } from './three.mjs';
+import { FLOW, TOKEN } from './three.mjs';
 
 test('an earlier pull request of the same branch is on main: the commits after it stay on that branch, and who built on it is told what left', async (t) => {
   const w = await world(t);
@@ -94,6 +95,30 @@ test('work that another branch than main took in first: coop restack says to nam
   assert.equal((await bob.coop('restack', '--onto', 'parent')).code, 0);
   await git(bob.clone, 'switch', '-q', 'parent');
   await git(bob.clone, 'merge', '-q', '--no-edit', mine);
+  assert.match(w.read(bob, A), /limit\(max\(1000\)\)/);
+});
+
+test('in another worktree coop restack does not know what was taken, says where to run it, and there it merges (#460)', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  const mine = (await git(bob.clone, 'branch', '--show-current')).trim();
+  await w.change(alice, A, swap('m10()', 'limit(1000)'));
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.change(bob, A, swap('limit(1000)', 'limit(max(1000))'));
+  await w.lands(alice, bob);
+  const tree = developer('bob', join(w.world.dir, 'tree'), w.relay, TOKEN);
+  await git(bob.clone, 'switch', '-q', '--detach');
+  await git(bob.clone, 'worktree', 'add', '-q', tree.clone, mine);
+  // In a worktree `stop()` finds no daemon.
+  w.devs.tree = { ...tree, stop: () => waitFor(async () => /no daemon running/.test((await tree.coop('stop')).stdout), { what: 'the daemon to stop' }) };
+  const told = await tree.coop('restack');
+  assert.equal(told.code, 1, told.stdout);
+  assert.match(told.stderr, /a plain git merge is all it needs\. If coop adopt ran on it in another worktree, check it out there again and run coop restack there\.\n/);
+  await assert.rejects(git(tree.clone, 'merge', 'origin/main'), 'git alone conflicts');
+  await git(tree.clone, 'merge', '--abort');
+  await git(tree.clone, 'switch', '-q', '--detach');
+  await git(bob.clone, 'switch', '-q', mine);
+  assert.equal((await w.restack(bob)).status, 'done');
   assert.match(w.read(bob, A), /limit\(max\(1000\)\)/);
 });
 
