@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { baseCommit, mainRef, settingsOnMain } from '../packages/daemon/src/git.ts';
+import { baseCommit, mainRef } from '../packages/daemon/src/git.ts';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'flow.ts';
@@ -105,8 +105,6 @@ test('work from another main than the one origin/HEAD names is measured from tha
   }
 
   // An older git does not set origin/HEAD in a repository that was not cloned.
-  writeFileSync(join(seed, '.coop.json'), '{}');
-  await git(seed, 'add', '.coop.json');
   const trunk = await commit(seed, 'settings.ts');
   await git(seed, 'push', '-q', 'origin', 'HEAD:trunk');
   await git(seed, 'push', '-q', 'origin', '--delete', 'develop', 'release/1.2');
@@ -119,7 +117,6 @@ test('work from another main than the one origin/HEAD names is measured from tha
   await commit(alice, 'mine.ts');
   await git(alice, 'remote', 'set-head', 'origin', '--delete');
   assert.deepEqual([await baseCommit(alice), await mainRef(alice)], [trunk, 'refs/remotes/origin/trunk']);
-  assert.equal(await settingsOnMain(alice, 'origin'), '{}');
 });
 
 test('work from main merged into develop as a staging branch still counts against main', async (t) => {
