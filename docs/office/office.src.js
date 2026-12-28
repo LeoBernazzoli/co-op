@@ -179,20 +179,24 @@ async function start() {
   /* the page: which beat is on screen */
   const root = document.documentElement, steps = [...document.querySelectorAll('.steps input')], track = document.querySelector('.scene'), cases = [...document.querySelectorAll('.case')], after = document.getElementById('numbers');
   const tags = [['Jonas', jonas, '#2465a0', .62], ['Maya', maya, '#a93359', .78], ["Jonas's agent", agent, '#2465a0', .62]].map(([name, who, color, up]) => { const e = Object.assign(document.createElement('span'), { className: 'tag', textContent: name }); e.style.setProperty('--who', color); document.getElementById('tags').append(e); return { e, who, up }; });
-  let stops = [], W = 1, H = 1, words = 0;
+  /* the rhythm of the session, in screens of scrolling: [where, which beat]. Quick from one beat to the next, slow while the agent is about to put its block down, long at the stop */
+  const rhythm = [[0, 1], [.2, 1], [.65, 2], [.95, 2], [1.2, 2.5], [1.75, 3], [2.65, 3], [3.05, 4], [3.35, 4], [3.75, 5], [4.45, 5]];
+  let stops = [], path = [], waits = [], W = 1, H = 1, words = 0;
   const measure = () => {
     W = innerWidth; H = canvas.clientHeight || innerHeight; renderer.setSize(W, H, false); camera.aspect = W / H;
     for (const { e } of tags) e.size = e.offsetWidth + 14;
     words = max(...[...document.querySelectorAll('.opening *')].map((e) => e.getBoundingClientRect().bottom)) + scrollY; // where the opening's text ends
     const top = (e) => e.getBoundingClientRect().top + scrollY, t = top(track), room = track.offsetHeight - H;
-    stops = [0, ...[.04, .27, .5, .73, .96].map((f) => t + room * f), ...cases.map((c) => top(c) + c.offsetHeight / 2 - H / 2)];
+    path = [[0, 0], ...rhythm.map(([y, b]) => [t + y / 4.45 * room, b])]; cases.forEach((c, i) => { const mid = top(c) + c.offsetHeight / 2 - H / 2; path.push([mid - H * .16, i + 6], [mid + H * .16, i + 6]); });
+    waits = Array.from({ length: cases.length + 6 }, (_, i) => { const at = path.filter((p) => p[1] === i); return [at[0][0], at.at(-1)[0]]; }); stops = waits.map(([from, to], i) => (i ? (from + to) / 2 : 0));
   };
-  const beatNow = () => { const y = scrollY; let i = 0; while (i < stops.length - 1 && y >= stops[i + 1]) i++; return i === stops.length - 1 ? i : i + clamp(((y - stops[i]) / (stops[i + 1] - stops[i]) - .16) / .68); };
+  /** The value at x on a line through points: from their first number to their second, or back. */
+  const along = (x, from = 0, to = 1) => { let i = 1; while (i < path.length - 1 && x > path[i][from]) i++; const p = path[i - 1], q = path[i]; return mix(p[to], q[to], clamp((x - p[from]) / (q[from] - p[from] || 1))); };
   for (const [i, s] of steps.entries()) s.addEventListener('change', () => scrollTo({ top: stops[i + 1], behavior: calm ? 'auto' : 'smooth' }));
   addEventListener('resize', measure); new ResizeObserver(measure).observe(document.body); measure();
 
   const v = V(), rest = V(), target = V(), col = new THREE.Color(), amberOn = new THREE.Color('#ffb224'), amberOff = new THREE.Color('#b9822b');
-  let b = beatNow(), shown = -1, last = 0;
+  let b = 0, y = 0, speed = 0, shown = -1, last = 0;
   const wave = (t, speed, phase = 0) => calm ? 0 : sin(t * speed + phase);
   /** Walks to where the beat wants them: steps under the feet, a sway in the body, and eyes that blink. */
   const place = (who, K, b, t, seed) => {
@@ -211,8 +215,9 @@ async function start() {
     const t = now / 1000, dt = clamp(t - last, 0, .05); last = t;
     if (after.getBoundingClientRect().top < -40 && !document.hidden && shown > 0) return; // the office is out of sight
     pace = mix(pace, dt, .04); if (pace > .04 && ratio > .8) { renderer.setPixelRatio(ratio -= .3); pace = 0; } // under 25 pictures a second: fewer pixels
-    const goal = beatNow(); b = calm || shown < 0 ? goal : b + (goal - b) * (1 - exp(-dt * 7)); shown = 1;
-    if (steps.length) { const s = clamp(Math.round(b), 1, 5) - 1; if (!steps[s].checked) steps[s].checked = true; }
+    if (calm || shown < 0) y = scrollY; else { const far = y - scrollY, pull = (speed + 11 * far) * dt, fade = exp(-11 * dt); y = scrollY + (far + pull) * fade; speed = (speed - 11 * pull) * fade; } // a soft spring that never swings past the page
+    b = along(y); shown = 1;
+    if (steps.length) { const s = clamp(Math.round(b), 1, 5) - 1; if (!steps[s].checked) steps[s].checked = true; steps.forEach((e, i) => { const from = i ? along(i + .5, 1, 0) : waits[1][0], to = i < 4 ? along(i + 1.5, 1, 0) : waits[5][1]; e.parentNode.style.setProperty('--gone', clamp((y - from) / (to - from)).toFixed(4)); }); }
     root.dataset.beat = Math.round(b);
 
     /* the day */
@@ -267,8 +272,9 @@ async function start() {
 
     /* the camera */
     const i = floor(b), j = min(i + 1, view.length - 1), f = smooth(b - i), P = view[i], Q = view[j], tall = W / H < 1;
-    camera.position.set(...P.p.map((q, k) => mix(q, Q.p[k], f))); target.set(...P.l.map((q, k) => mix(q, Q.l[k], f))); camera.position.x += wave(t, .23) * .07; camera.position.y += wave(t, .31) * .04;
-    const wide = mix(P.w, Q.w, f) * (tall ? at([.96, .66, .7, .7, .66, .66, .66, .66, .84, .66], b) : 1 + clamp((860 - H) / 400, 0, .5)), dist = camera.position.distanceTo(target); // as much room as the beat needs, on any screen
+    const near = (k) => (calm || !k ? 0 : smooth(clamp((y - waits[k][0] + H * .25) / (waits[k][1] - waits[k][0] + H * .5)))), push = mix(near(i) * (i === 3 ? 1 : .55), near(j) * (j === 3 ? 1 : .55), f); // while a beat holds, the camera still moves in, slowly
+    camera.position.set(...P.p.map((q, k) => mix(q, Q.p[k], f))); target.set(...P.l.map((q, k) => mix(q, Q.l[k], f))); camera.position.x += wave(t, .23) * .07 + (push - .4) * .7; camera.position.y += wave(t, .31) * .04;
+    const wide = mix(P.w, Q.w, f) * (1 - push * .07) * (tall ? at([.96, .66, .7, .7, .66, .66, .66, .66, .84, .66], b) : 1 + clamp((860 - H) / 400, 0, .5)), dist = camera.position.distanceTo(target); // as much room as the beat needs, on any screen
     camera.fov = max(24, 2 * Math.atan(wide / 2 / dist / camera.aspect) * 180 / PI); if (!tall) camera.fov = clamp(camera.fov, 20, 34);
     const sX = tall ? 0 : mix(P.s[0], Q.s[0], f), sY = tall ? at([.33, .14, .14, .14, .14, .14, -.2, -.2, -.2, -.2], b) : mix(P.s[1], Q.s[1], f); camera.lookAt(target); camera.updateMatrixWorld();
     const frameAt = (y) => { camera.setViewOffset(W, H, -sX * W, -y * H, W, H); camera.updateProjectionMatrix(); }; frameAt(sY);

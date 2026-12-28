@@ -14,12 +14,17 @@ header { position: relative; z-index: 2; } nav a { color: var(--ink); }
 .has-office .top { padding-top: 0; }
 .has-office .opening { min-height: calc(100svh - 80px); padding-top: 14px; }
 h1 { font-size: clamp(38px, 5.1vw, 72px); font-weight: 680; }
-.has-office .scene { margin: 0; height: 520vh; height: 520svh; --log: 286px; }
+.has-office .scene { margin: 0; height: 545vh; height: 545svh; --log: 286px; }
 .has-office .hold { position: sticky; top: 0; height: 100vh; height: 100svh; display: flex; flex-direction: column; padding: 22px 0 14px; }
 /* the five steps are one bar: all their names, and what happens in the one you are at */
 .steps { margin-top: auto; padding: 0 20px 34px; position: relative; } .steps, .has-office figcaption { background: oklch(.985 .004 200 / .95); }
 .steps { border-radius: 12px 12px 0 0; } .has-office figcaption { margin: 0; border-radius: 0 0 12px 12px; min-height: 40px; padding: 0 20px 8px; font-size: 14px; }
-.steps label { border-top-width: 3px; border-color: transparent; padding: 9px 0 0; } .steps label:has(:checked) { border-color: var(--ink); } .steps label:has(#s3:checked) { border-color: var(--coop); }
+.steps label { border-top-width: 3px; border-color: transparent; padding: 9px 0 0; } .steps label:has(:checked) { border-color: var(--ink); } html:not(.has-office) .steps label:has(#s3:checked) { border-color: var(--coop); }
+/* with the office, each step's line fills as you scroll through it, also while the scene waits */
+.has-office .steps { --fill: var(--ink); } .has-office .steps label:has(#s3) { --fill: var(--coop); }
+.has-office .steps label, .has-office .steps label b { border-color: transparent; background: linear-gradient(var(--fill), var(--fill)) 0 0 / calc(var(--gone, 0) * 100%) 3px no-repeat border-box, linear-gradient(oklch(.25 .03 220 / .13), oklch(.25 .03 220 / .13)) 0 0 / 100% 3px no-repeat border-box; }
+.has-office .steps label > span { transition: opacity .35s ease; }
+@media (min-width: 960px) { .has-office .steps label b { background: none; } } /* on narrow screens the names carry the lines */
 .steps b { font-size: 16px; color: var(--soft); font-weight: 500; } .steps label:has(:checked) b { color: var(--ink); font-weight: 650; }
 .steps label > span { position: absolute; left: 20px; right: 20px; bottom: 2px; font-size: 17px; opacity: 0; } .steps label:has(:checked) > span { opacity: 1; }
 .stage { grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr); gap: 0 20px; align-items: start; }
@@ -47,10 +52,10 @@ section:not(.top, #how), footer { position: relative; z-index: 2; }
 
 @media (max-width: 959px) {
   .has-office .opening { min-height: 128svh; }
-  .has-office .scene { height: 460svh; --log: 268px; } .has-office .hold { padding: 12px 0 10px; }
+  .has-office .scene { height: 500svh; --log: 268px; } .has-office .hold { padding: 12px 0 10px; }
   .stage { grid-template-columns: minmax(0, 1fr); } .has-office .stage > .editor { grid-area: 1 / 1; } .has-office .editor .file { height: auto; }
   .has-office .scene:has(#s5:checked) .term, .has-office .scene:not(:has(#s5:checked)) .editor { display: none; }
-  .steps { grid-template-columns: repeat(5, auto); justify-content: space-between; gap: 0 6px; padding: 0 14px 56px; } .steps b { font-size: 15px; } .steps label > span { left: 14px; right: 14px; bottom: 6px; font-size: 16px; line-height: 1.35; min-height: 44px; }
+  .steps { grid-template-columns: repeat(5, auto); justify-content: space-between; gap: 0 6px; padding: 0 14px 56px; } .steps b { font-size: 15px; } .steps label > span { left: 0; right: 0; bottom: 6px; font-size: 16px; line-height: 1.35; min-height: 44px; }
   .has-office figcaption { padding: 0 14px 8px; font-size: 13px; line-height: 1.4; }
   .has-office #how { padding-top: 40px; }
   .has-office .case { display: block; margin: 0; padding: 68svh 0 0; min-height: 125svh; } .has-office .case > div { padding: 18px 18px 16px; background: var(--sheet); border-radius: 12px 12px 0 0; box-shadow: 0 0 0 1px oklch(.25 .03 220 / .12); }
