@@ -863,11 +863,22 @@ const filtered = new Map<string, Promise<boolean>>();
 export async function checkedOutAt(root: string, commit: string, path: string): Promise<string | null> {
   const key = `${root}|${path}`;
   let filter = filtered.get(key);
-  if (!filter) filtered.set(key, (filter = tryGit(root, ['check-attr', '-z', 'filter', '--', path]).then((out) => !/^(un(set|specified))?$/.test(out?.split('\0')[2] ?? ''))));
+  if (!filter) filtered.set(key, (filter = withFilter(root, [path]).then((found) => found.length > 0)));
   const [stored, hasFilter] = await Promise.all([fileAt(root, commit, path), filter]);
   if (stored === null || !hasFilter) return stored;
   const written = await tryGit(root, ['cat-file', '--filters', `${commit}:${path}`]);
   return written?.split('\n').length === stored.split('\n').length ? written.replace(/\r\n/g, '\n') : stored;
+}
+
+/**
+ * Of these files, those with a git filter: it keeps them in another form than on disk (encrypted, in LFS, without something it takes out).
+ * The filter is not run to see whether it changes this one. git reads the attributes from the index too, where a sparse checkout has none on disk.
+ */
+export async function withFilter(root: string, paths: string[]): Promise<string[]> {
+  if (!paths.length) return [];
+  const said = (await gitResult(root, ['check-attr', '-z', '--stdin', 'filter'], { input: paths.map((path) => `${path}\0`).join('') })).stdout.split('\0');
+  // Not told, it counts as one.
+  return paths.filter((_, i) => !/^un(set|specified)$/.test(said[3 * i + 2] ?? ''));
 }
 
 /** What .gitattributes says of merging a file, by `root|path`, for as long as those that count for it are as they were (`state`). */
