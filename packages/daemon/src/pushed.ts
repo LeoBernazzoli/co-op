@@ -23,8 +23,8 @@ let version: Awaited<ReturnType<typeof gitVersion>> = null;
 export async function pushedBranches(root: string, mainRef: string, main: string, refs: string): Promise<PushedBranch[]> {
   const remote = /^refs\/remotes\/[^/]+\//.exec(mainRef)?.[0] ?? '';
   const names = new Set(refs.split('\n').map((line) => line.split(' ')[0] ?? ''));
-  /** Not the main branch, nor one that is here under the same name. */
-  const counts = (ref: string): boolean => ref.startsWith(remote) && ref !== mainRef && !/^(HEAD|main|master|develop|dev)$/.test(ref.slice(remote.length)) && !names.has(`refs/heads/${ref.slice(remote.length)}`);
+  /** Not the main branch, nor one that a merge queue made for a try, nor one that is here under the same name. */
+  const counts = (ref: string): boolean => ref.startsWith(remote) && ref !== mainRef && !/^(HEAD|main|master|trunk|develop|dev)$|^gh-readonly-queue\//.test(ref.slice(remote.length)) && !names.has(`refs/heads/${ref.slice(remote.length)}`);
   // Where there is none, git is not asked anything: after each commit here that would fall into the next scans. It would download what a partial clone left out.
   if (!remote || ![...names].some(counts) || (await gitResult(root, ['config', '--get-regexp', '^remote\\..*\\.promisor$'])).stdout) return [];
   const me = /<.+>/.exec((await gitResult(root, ['var', 'GIT_AUTHOR_IDENT'])).stdout.toLowerCase())?.[0];

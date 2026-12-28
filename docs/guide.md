@@ -141,6 +141,7 @@ co-op looks at the remote branches your clone has (`refs/remotes/origin/`, or `u
 
 - its last commit is at most 14 days old, and it is among the 50 newest;
 - it is not yours: your clone has no branch of that name, your branch does not have its commits, and nothing on it that `main` does not have was committed under your `user.email`;
+- it is not one that GitHub's merge queue made to test a pull request (`gh-readonly-queue/`);
 - no teammate on the board is on it, and your branch has no files taken from it: then the board tells more;
 - if both it and `main` have changed a file since it left `main`, it merges with `main` without a conflict and no part of it is on `main` already.
 
@@ -392,7 +393,7 @@ The next session of that checkout is on the project's board. `coop status` then 
 
 - **Invites are for the project's address**: `coop-server invite maya --repo github.com/acme/widgets`. The fork needs none of its own.
 - **The project's main is what counts.** Changes, trial merges, `coop adopt` and `coop restack` compare with `upstream/main`. They do not use the fork's own `main`, which is as old as its last sync. co-op never fetches: run `git fetch upstream` where this guide says `git fetch`.
-- **The project's main branch is not called `main` or `master`.** Run `git remote set-head upstream -a` too.
+- **The project's main branch is not called `main`, `master` or `trunk`.** Run `git remote set-head upstream -a` too.
 - **The checkout could be on the project's board and is not.** Its `fork:` line says what is missing.
 - **To take a fork off the board**, remove it from the list. Its checkouts move at their first session after they fetch that. To shut a person out, use `coop-server remove`.
 
@@ -1260,7 +1261,9 @@ Any repository works, because co-op tries real git merges on whole files. How mu
 `main` is the one of `origin`, or of the project in a [fork that is on its board](#working-from-forks).
 
 - **Your branch started from `develop` or `dev`.** That branch takes the place of `main` here and in the rest of this guide, `coop restack` included. Work that started from `main` still counts against `main` after it is merged into `develop` with a merge commit or a squash.
-- **It started from a branch with another name** (`next`, `release/x`), or from `develop` while `develop` and `main` were at the same commit. Name the branch in each clone: `git remote set-head origin <branch>`.
+- **It started from `main`, `master` or `trunk`, and the default branch is another one**, as in a hotfix where `develop` is the default, or after a rename. It counts against the one it started from.
+- **It started from a branch with another name** (`next`, `release/x`), or from `develop` while `develop` and `main` were at the same commit. Name the branch in each clone: `git remote set-head origin <branch>`. What you start from `main` there still counts against `main`.
+- **A fix on a release branch, without that command.** What only the release has counts as your change. A teammate on `main` who builds on you takes it along, and it reaches `main` with their pull request: check that pull request's own list of files, since `coop diff` leaves out what was taken.
 
 #### Where an import leads
 
@@ -1389,7 +1392,7 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 - **Only while her checkout is online**, because the relay keeps no code. It goes offline when her computer sleeps, and 30 minutes after the last tool call, prompt or `coop` command in it. An edit that would clash with her unfinished work is then not stopped. For 12 more hours your agent gets one line that names her when it edits a file she changed.
 - **Only the branch a checkout is on counts.** Your teammate opens a pull request and starts the next branch: the first one is no longer on the board. A conflict with it is told [from what your clone has fetched](#when-a-pushed-branch-waits-for-its-review), after the edit, and it cannot be taken with `coop adopt`.
 - **Your branches share commits that are not on `main` yet.** Both checkouts and the relay need 1.4.1 or later. With an older one the trial starts from `main`, and may report a conflict that git does not have.
-- **You amend or rebase commits that she has checked out.** What she still has of the ones you made on that branch in this clone does not count as her change. It does once you moved the commit to another branch, or folded it into another one. Her agent can still be told of a conflict with yours, though she changed nothing, until she takes the new commits.
+- **You amend or rebase commits that she has checked out.** What she still has of the ones you made in this clone does not count as her change, also when they are of a lower branch of the stack you are on. It does once you moved the commit to another branch, or folded it into another one, and when you copied it from a branch of yours that still has it. Her agent can still be told of a conflict with yours, though she changed nothing, until she takes the new commits.
 - **With git older than 2.44** a trial cannot line up two versions exactly as `git merge` does. Where both sides moved or rewrote whole functions, it may miss a conflict.
 - **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. For a file she moved, the new path counts, and with git older than 2.41 such a file is tried as text. A merge driver of your own is not run: the file is tried as text.
 
@@ -1450,6 +1453,8 @@ The agent whose edit is stopped is the one that builds on the other: its lines a
 The same edit can be sent again, and goes through. That leaves the conflict for the merge, and the teammate's agent is told.
 
 The stop names the command only when the teammate's version can be taken. It is a shell command like the others: your permission settings decide whether the agent may run it. [`COOP_ADOPT=off`](#settings) takes the option away altogether.
+
+**With GitButler or jj**, stops, warnings and `coop show` work as usual. `coop adopt` is not offered, and refuses: these tools keep HEAD off your branch, so co-op could not restack it later. To build on a teammate, use a git worktree on a plain branch.
 
 #### Once your branch is built on his
 
@@ -1870,6 +1875,7 @@ Carol builds on alice's branch, and alice on bob's:
 - **Files alice took from bob and left alone** are his to give. `coop adopt` says how many are missing, and `coop adopt --all --from bob` takes them from him.
 - **Bob's branch is on `main` and alice's is not.** Carol's restack takes in what is there and leaves alice's part waiting. If carol has nothing directly from bob, it changes nothing and says so.
 - **A branch higher up is merged first.** It brings what it holds of those below, and they restack.
+- **Alice has a stack of her own branches.** `coop adopt` takes what is on her disk: all of the stack, up to the branch she is on. Restack once that one is on `main`. After one below it, the restack can stop at a conflict with [the part that is still to come](#when-only-part-of-bobs-work-is-on-main): wait for that.
 - **A branch in the middle is abandoned.** What is above it still holds its lines. Make them your own with `coop adopt --drop <file>` (or `--drop --all`), or take them out by hand.
 
 #### Building on several teammates
@@ -1939,7 +1945,7 @@ There is one card per file, one row per declaration, and an arrow for "uses". Ea
 "The same code" is what [a stop](#when-an-edit-is-stopped) goes by. It is the same declaration, a class and one of its members, or a whole file and anything in it. At least one of the two has to be changing it, not only planning to.
 
 - **Many changes in one file.** The board names at most 24 declarations of a file. Past that a stop goes by the whole file.
-- **A change that is a commit both branches have**, such as one your branch was started from, is not an overlap. Nor is a commit you made on your branch in this clone and have since amended or rebased, when a teammate still has the old one.
+- **A change that is a commit both branches have**, such as one your branch was started from, is not an overlap. Nor is a commit you made in this clone and have since amended or rebased, when a teammate still has the old one.
 - **All overlaps count**, also when the picture has no room for everything. Past 100 the list says how many more there are.
 
 ## Decisions

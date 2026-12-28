@@ -3789,9 +3789,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on main and you ran coop restack, take it again`;
   };
 
+  /** The tool that keeps HEAD off the user's own branches here, if any: what is taken is remembered by the branch HEAD is on, and coop restack merges there. */
+  const headOf = (): string => (own.branch.startsWith('gitbutler/') ? 'GitButler' : existsSync(join(repo.root, '.jj')) ? 'jj' : '');
+
   /** Whether this checkout could build on that teammate's version of a file right now. */
   const canAdoptFrom = (peer: Presence, path: string): boolean =>
     config?.adopt === true &&
+    !headOf() &&
     peer.online &&
     peer.code === true &&
     !pathTo(peer.clientId, clientId) &&
@@ -4046,6 +4050,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (own.rebasing) return fail(duringRebase(branch));
     // What is taken is put on the main this branch is on, and that merge can still be aborted.
     if (merging(repo.root).length) return fail(duringMerge(branch));
+    if (headOf()) return fail(`${headOf()} keeps HEAD off your branch in this checkout, so co-op could not restack it later: go on with your change and say in your final answer where it conflicts, or run this in a git worktree on a plain branch`);
     if (!branch || branch === 'no-commits' || isDetached(branch)) return fail('check out a branch first (git switch -c <name> keeps your changes), then run this again: what a branch is built on is remembered per branch');
 
     const peer = checkoutFrom(from, first);

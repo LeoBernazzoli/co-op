@@ -350,7 +350,7 @@ function boardFor(origin: string, json: string | null): string | null {
 /** The `.coop.json` on a remote's main, which only who can merge there writes; null when it has none. */
 export async function settingsOnMain(root: string, remote: string): Promise<string | null> {
   let json: string | null = null;
-  for (const branch of ['HEAD', 'main', 'master']) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, '.coop.json');
+  for (const branch of ['HEAD', 'main', 'master', 'trunk']) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, '.coop.json');
   return json;
 }
 
@@ -443,7 +443,7 @@ export function merging(root: string): string[] {
 }
 
 /**
- * The main branch, or `develop` when this checkout forked from that. Which one is told by their first-parent
+ * The main branch, or `develop` or another with a main's name when this checkout forked from that. Which one is told by their first-parent
  * histories, where each one's own commits are: a branch forked from the one it has the later commit of. Work forked
  * from main and merged into develop to be tried there is not on that history, so it still counts against main.
  * Null when there is no commit at all. `knownHead`: HEAD, `knownRefs`: `branchRefs`, when these are being asked for already.
@@ -452,7 +452,7 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
   // A fork's own main is as old as its last sync: what counts is the project's.
   const remote = (await projectOf(root))?.remote ?? 'origin';
   const remoteHead = `refs/remotes/${remote}/HEAD`;
-  const [mainRefs, developRefs] = [refsOf(remote, ['main', 'master']), refsOf(remote, ['develop', 'dev'])];
+  const [mainRefs, developRefs] = [refsOf(remote, ['main', 'master', 'trunk']), refsOf(remote, ['develop', 'dev'])];
   const wanted = [remoteHead, ...mainRefs, ...developRefs];
   const [head, refs] = await Promise.all([
     knownHead ?? headCommit(root),
@@ -488,7 +488,7 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
     break;
   }
   const main = trunk.base ? (tips.get(trunk.ref as string) as string) : null;
-  for (const ref of developRefs) {
+  for (const ref of [...developRefs, ...mainRefs]) {
     const tip = tips.get(ref);
     // A local develop beside a remote main was never pushed: what is on it is this developer's unmerged work.
     if (!tip || tip === main || (main && ref.startsWith('refs/heads/') && trunk.ref?.startsWith('refs/remotes/'))) continue;
@@ -961,18 +961,19 @@ export async function commitsUpTo(root: string, fork: string): Promise<Set<strin
 }
 
 /**
- * The newest commits made on `branch` here, by its reflog, that it still has or that an amend or a rebase replaced: full names, by those `branchCommits` gives.
+ * The newest commits made here, by the reflogs of the branches, that `branch` still has or that an amend or a rebase replaced: full names, by those `branchCommits` gives.
  * The one that replaces another keeps its author's time. One moved to another branch leaves none here: it is a change there.
+ * In a stack it can be one of a branch below that was replaced. A commit that another branch still has was only copied here: a change there too.
  * Not those that were only fetched: they are a teammate's work.
  * shortcut: of two made in the same second, one that was moved passes for replaced, compare what each changed if that is met.
  */
 export async function commitsMade(root: string, branch: string): Promise<Map<string, string>> {
-  const log = async (...args: string[]) => (await tryGit(root, ['log', ...args, `refs/heads/${branch}`, '--'])) ?? '';
-  const [times, made] = await Promise.all([log('-n', '500', '--format=%at'), log('-g', '-n', '100', '--format=%H %at %gs')]);
-  const now = new Set(times.split('\n'));
+  const log = async (...args: string[]) => (await tryGit(root, ['log', '-n', '500', ...args, '--'])) ?? '';
+  const [times, made, kept] = await Promise.all([log('--format=%at', `refs/heads/${branch}`), log('-g', '--format=%H %at %gD %gs', '--branches'), log('--format=%H', '--branches')]);
+  const [now, still] = [new Set(times.split('\n')), new Set(kept.split('\n'))];
   // A rebase that ends on the very commit it went onto had none to move.
-  const entries = made.matchAll(/^(\w+) (\d+) (?:commit|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm);
-  return new Map([...entries].filter((entry) => now.has(entry[2] as string)).map(([, commit = '']) => [commit.slice(0, 12), commit]));
+  const entries = made.matchAll(/^(\w+) (\d+) (?:refs\/heads\/)?([^ ]+)@\{\d+\} (?:commit|rewritten during rebase$|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm);
+  return new Map([...entries].filter(([, commit = '', at = '', on]) => now.has(at) && (on === branch || !still.has(commit))).map(([, commit = '']) => [commit.slice(0, 12), commit]));
 }
 
 export async function headCommit(root: string): Promise<string | null> {

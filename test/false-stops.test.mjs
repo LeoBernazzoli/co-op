@@ -168,6 +168,49 @@ for (const share of [true, false]) {
   });
 }
 
+test('a stack: who still has a lower commit from before its review has nothing of his own in it, and who has one that was copied does (#481)', async (t) => {
+  const { world, alice, bob } = await start(t);
+  const his = async () => {
+    await git(alice.clone, 'push', '-qf', 'origin', 'feat/alice');
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+  };
+  /** The lower branch is amended, and the one she stands on moved onto it. */
+  const review = async (from, to) => {
+    const old = (await git(alice.clone, 'rev-parse', 'feat/alice')).trim();
+    await git(alice.clone, 'switch', '-q', 'feat/alice');
+    put(alice, A, from, to);
+    await git(alice.clone, 'commit', '-qa', '--amend', '--no-edit');
+    await git(alice.clone, 'switch', '-q', 'feat/upper');
+    await git(alice.clone, 'rebase', '-q', '--onto', 'feat/alice', old);
+    await settled(alice, bob);
+    assert.match((await alice.coop('merge-check', A)).stdout, /merges cleanly/, to);
+  };
+  put(alice, A, LINE, HERS);
+  await commit(alice);
+  await git(alice.clone, 'switch', '-qc', 'feat/upper');
+  put(alice, B, 'return 1', 'return 2');
+  await commit(alice);
+  await his();
+  await review('a = 111', 'a = 112');
+  // The lower one is moved along with the upper.
+  await onMain(world, {}, '--allow-empty');
+  await git(alice.clone, 'fetch', '-q');
+  await git(alice.clone, 'rebase', '-q', '--update-refs', 'origin/main');
+  await his();
+  await review('a = 112', 'a = 113');
+
+  await his();
+  await git(alice.clone, 'switch', '-q', '--no-track', '-c', 'feat/copy', 'origin/main');
+  put(alice, B, 'return 1', 'return 3');
+  await commit(alice);
+  await git(alice.clone, 'cherry-pick', 'feat/alice');
+  put(alice, A, 'a = 113', 'a = 114');
+  await git(alice.clone, 'commit', '-qa', '--amend', '--no-edit');
+  await settled(alice, bob);
+  assert.match((await alice.coop('merge-check', A)).stdout, /1 conflict/);
+});
+
 test('a rebase that waits for a conflict with main to be settled: who still has her old commit is not in the way (#461)', async (t) => {
   const { world, alice, bob } = await start(t);
   put(alice, A, LINE, HERS);
