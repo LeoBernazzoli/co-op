@@ -829,7 +829,7 @@ var filtered = /* @__PURE__ */ new Map();
 async function checkedOutAt(root, commit, path) {
   const key2 = `${root}|${path}`;
   let filter = filtered.get(key2);
-  if (!filter) filtered.set(key2, filter = withFilter(root, [path]).then((found) => found.length > 0));
+  if (!filter) filtered.set(key2, filter = withFilter(root, [path]).then((found) => found?.length !== 0));
   const [stored, hasFilter] = await Promise.all([fileAt(root, commit, path), filter]);
   if (stored === null || !hasFilter) return stored;
   const written = await tryGit(root, ["cat-file", "--filters", `${commit}:${path}`]);
@@ -837,8 +837,15 @@ async function checkedOutAt(root, commit, path) {
 }
 async function withFilter(root, paths) {
   if (!paths.length) return [];
-  const said = (await gitResult(root, ["check-attr", "-z", "--stdin", "filter"], { input: paths.map((path) => `${path}\0`).join("") })).stdout.split("\0");
-  return paths.filter((_, i) => !/^un(set|specified)$/.test(said[3 * i + 2] ?? ""));
+  const ask = async (...where) => {
+    const { code, stdout } = await gitResult(root, ["check-attr", "-z", "--stdin", ...where, "filter"], { input: paths.map((path) => `${path}\0`).join("") });
+    const said = stdout.split("\0");
+    return code ? null : paths.filter((_, i) => !/^un(set|specified)$/.test(said[3 * i + 2] ?? ""));
+  };
+  const found = await ask();
+  if (!existsSync2(join2(findRepo(root)?.gitDir ?? root, "index.lock"))) return found;
+  const before = await ask("--cached");
+  return found && before && [...found, ...before];
 }
 var mergeAttributes = /* @__PURE__ */ new Map();
 async function mergeAttribute(root, path) {
@@ -1288,7 +1295,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+50236d4954" : "dev";
+var BUILD = true ? "2.0.2+1fa6b6eb4f" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5256,7 +5263,12 @@ async function runDaemon(repo, origin) {
   let diffed = null;
   const readCommits = async (fork, at) => {
     const range = `${fork}..${at}`;
-    if (range !== ownCommits.range) ownCommits = { range, ...fork && at && fork !== at ? await branchCommits(repo.root, fork, at) : { commits: [], last: /* @__PURE__ */ new Map() } };
+    const branch = branchOnDisk(repo.gitDir);
+    const tip = `${rebasedBranch(repo.gitDir)}|${branch}@${at}`;
+    [ownCommits, made] = await Promise.all([
+      range === ownCommits.range ? ownCommits : fork && at && fork !== at ? branchCommits(repo.root, fork, at).then((read) => ({ range, ...read })) : { range, commits: [], last: /* @__PURE__ */ new Map() },
+      tip === made.at ? made : commitsMade(repo.root, branch, fork).then((commits) => ({ at: tip, commits }))
+    ]);
     if (fork !== mainCommits.fork) mainCommits = { fork, commits: fork ? await commitsUpTo(repo.root, fork) : /* @__PURE__ */ new Set() };
   };
   let readingCommits = null;
@@ -5312,8 +5324,6 @@ async function runDaemon(repo, origin) {
       ownFork = fork;
       ownMain = trunk?.ref ?? null;
       await readCommits(fork, at);
-      const tip = `${rebasing ?? branch}@${at}`;
-      if (made.at !== tip) made = { at: tip, commits: await commitsMade(repo.root, branch, fork) };
       const key3 = `${base}
 ${trunk?.tip}
 ${state2}`;
@@ -5404,9 +5414,11 @@ ${state2}`;
       lights.push(...intentLights(new Set(files)));
       const named3 = ({ path, symbols: symbols2 }) => `${path}\0${symbols2}`;
       const told = /* @__PURE__ */ new Set([...own.lights.map(named3), ...heldBack]);
-      const filtered2 = await withFilter(repo.root, lights.filter((light) => light.symbols && !told.has(named3(light))).map(({ path }) => path));
-      heldBack = new Set(lights.filter((light) => filtered2.includes(light.path) || heldBack.has(named3(light))).map(named3));
+      const fresh = lights.filter((light) => light.symbols && !told.has(named3(light)));
+      const filtered2 = await withFilter(repo.root, fresh.map(({ path }) => path));
+      heldBack = new Set(lights.filter((light) => filtered2?.includes(light.path) || heldBack.has(named3(light))).map(named3));
       for (const light of lights) if (heldBack.has(named3(light))) delete light.symbols;
+      if (!filtered2 || indexStamp() !== index) for (const light of fresh) delete light.symbols;
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       scannedAt = started;
@@ -5434,7 +5446,7 @@ ${state2}`;
   const setPlanText = async ({ id: sessionId, isSubagent }, text2, file) => {
     const at = typeof file === "string" ? findRepo(file) : null;
     const name = at && repoRelative(at, file);
-    if (name && (await withFilter(at.root, [name])).length) return;
+    if (name && (await withFilter(at.root, [name]))?.length !== 0) return;
     const clean = text2.slice(0, LIMITS.maxPlanText);
     const symbols = code?.namedIn(clean) ?? /* @__PURE__ */ new Map();
     const nodes = [.../* @__PURE__ */ new Set([...mentionedFiles(clean, await knownFiles(repo.root)), ...symbols.keys()])].sort().slice(0, LIMITS.maxPlanNodes);
@@ -6169,7 +6181,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       case "PreToolUse": {
         if (tool === "ExitPlanMode") {
           if (typeof input.tool_input?.plan === "string" && input.tool_input.plan.trim()) await setPlanText(s, input.tool_input.plan, input.tool_input.planFilePath);
-          if (!ownPlan || !relay?.connected) return null;
+          if (ownPlan?.sessionId !== sessionId || !relay?.connected) return null;
           const now2 = serverNow();
           const decision = gatePlan(s, planOverlaps(now2, s), now2);
           return decision.deny ? deny(decision.deny) : null;
@@ -6206,7 +6218,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
           } catch (error) {
             log(`could not read plan file: ${String(error)}`);
           }
-          if (ownPlan && relay?.connected) {
+          if (ownPlan?.sessionId === sessionId && relay?.connected) {
             const now = serverNow();
             planNote = notePlan(s, planOverlaps(now, s), now).note;
           }
@@ -6302,9 +6314,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
     const emptied = justEmptied(request2.path, onDisk);
     const [ignored, unmerged3, fork, filtered2] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits(), withFilter(repo.root, [request2.path])]);
-    if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored` });
+    if (ignored === null || !filtered2) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored, or has a filter` });
     const disk = ignored ? { text: null } : onDisk;
     if (disk.text !== null && filtered2.length) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
+    if (textOf(readOwn(request2.path)) !== textOf(onDisk)) return send({ error: `${me}'s ${request2.path} was being written: try again in a moment` });
     if (unmerged3) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = fork ?? "";
     const before = base && disk.text !== null ? await fileAt(repo.root, base, request2.path) : null;
@@ -6450,7 +6463,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const key3 = `${peer.clientId}|${light.path}`;
     const kept = theirVersions.get(key3);
     const on = `${peer.branch}|${light.commit}|${peer.commits?.[0]}`;
-    const same = kept?.touchedAt === light.touchedAt && (kept.reply.apart || toldTrial.has(key3) ? kept.on === on : !isDetached(kept.on) || isDetached(peer.branch));
+    const same = kept?.touchedAt === light.touchedAt && (kept.reply.apart || toldTrial.has(key3) || kept.reply.error.includes(FILTERED) ? kept.on === on : !isDetached(kept.on) || isDetached(peer.branch));
     if (same && (kept.reply.ok || NEVER_SENT.test(kept.reply.error) || Date.now() - kept.at < REFUSAL_MS)) return kept.reply;
     const flight = `${key3}|${light.touchedAt}|${on}`;
     const asked2 = fetching.get(flight);

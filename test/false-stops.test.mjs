@@ -170,6 +170,23 @@ for (const share of [true, false]) {
   });
 }
 
+test('the first edit after a switch of branch or a reset, before co-op looked again: what she committed before it is not on this branch (#461)', async (t) => {
+  const { alice, bob } = await start(t);
+  put(alice, A, LINE, HERS);
+  // Of another second than the other commits.
+  await git(alice.clone, 'commit', '-qam', 'work', '--date=2001-01-01T00:00:00Z');
+  await push(alice);
+  await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+  for (const command of [['switch', '-c', 'feat/next', 'origin/main'], ['reset', '--hard', 'origin/main']]) {
+    await settled(alice, bob);
+    assert.equal(await stopped(alice, A, 'a = 111', 'a = 112'), false, 'she has it');
+    await git(alice.clone, command[0], '-q', ...command.slice(1));
+    assert.equal(await stopped(alice, A, LINE, LINE.replace('1;', '7;')), true, command[0]);
+    await git(alice.clone, 'switch', '-q', 'feat/alice');
+  }
+});
+
 test('a stack: who still has a lower commit from before its review has nothing of his own in it, and who has one that was copied does (#481)', async (t) => {
   const { world, alice, bob } = await start(t);
   const his = async () => {
@@ -546,4 +563,23 @@ test('a file that a filter keeps in another form is not compared nor taken, and 
   assert.equal(taken.code, 0, taken.stderr);
   assert.match(taken.stdout, /not taken: x\.packed, x\.up \(/);
   assert.deepEqual([read(alice, A), read(alice, 'x.up')], [read(bob, A), five.replace('five', 'fife')]);
+});
+
+test('a file whose filter is gone with his next commit is compared, though it stayed as it was', async (t) => {
+  const { alice, bob } = await start(t);
+  put(bob, A, LINE, HERS);
+  writeFileSync(join(bob.clone, '.gitattributes'), `${A} filter=mask\n`);
+  await git(bob.clone, 'add', '-A');
+  await commit(bob);
+  put(alice, A, LINE, LINE.replace('1;', '7;'));
+  const hears = async (what) => {
+    let heard = '';
+    await waitFor(async () => what.test((heard += (await alice.hook('PostToolUse', { tool: 'Edit', file: A })).stdout)), { what: `alice to hear ${what}` });
+  };
+  await settled(alice, bob);
+  await hears(/a git filter .* applies to theirs/);
+  await git(bob.clone, 'rm', '-q', '.gitattributes');
+  await commit(bob);
+  await settled(alice, bob);
+  await hears(/would not merge with bob's/);
 });

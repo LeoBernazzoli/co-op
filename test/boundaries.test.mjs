@@ -132,8 +132,8 @@ test('of a file that a filter keeps in another form only the path is told, and o
   try {
     writeFileSync(yaml, 'url: masked\n');
     writeFileSync(names, 'export const masked = 1;\n');
-    // What git cannot tell counts as a filter.
-    assert.deepEqual(await withFilter(world.dir, ['a.ts']), ['a.ts']);
+    // Not a repository: git does not say.
+    assert.equal(await withFilter(world.dir, ['a.ts']), null);
     // The filter is set up nowhere here: git would store the files as they are.
     writeFileSync(attributes, 'config/app.yaml filter=mask\nsrc/new.ts filter=mask\nplan.md filter=mask\n');
     await held();
@@ -143,9 +143,14 @@ test('of a file that a filter keeps in another form only the path is told, and o
     rmSync(attributes);
     writeFileSync(names, 'export const masked = 1;\nexport const more = 1;\n');
     await held();
+    theirs.set('src/a.ts', 'x\n');
+    board();
+    const present = async (session, toolInput) => (await alice.hook('PreToolUse', { session, tool: 'ExitPlanMode', toolInput })).stdout;
+    await waitFor(async () => (await alice.who()).peers[0]?.lights.length === 1, { what: 'their file' });
+    assert.match(await present('another', { plan: 'Change src/a.ts' }), /mallory has unmerged changes/);
     writeFileSync(plan, '# The masked plan\n');
     await alice.hook('PostToolUse', { tool: 'Write', absoluteFile: plan });
-    await alice.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: '# The masked plan\n', planFilePath: plan } });
+    assert.equal(await present('masked', { plan: '# The masked plan\n', planFilePath: plan }), '', "nothing is said of another session's plan");
     // Line ends are no filter.
     writeFileSync(attributes, '* text eol=crlf\n');
     writeFileSync(yaml, 'url: y\r\n');
@@ -157,6 +162,8 @@ test('of a file that a filter keeps in another form only the path is told, and o
     await waitFor(() => got.some((message) => message.t === 'plan' && /other plan/.test(message.plan.text)), { what: 'the plan with nothing to hold back' });
     assert.doesNotMatch(JSON.stringify(got), /masked/);
   } finally {
+    theirs.clear();
+    board();
     await git(alice.clone, 'rm', '-q', '-f', '--cached', '--ignore-unmatch', '.gitattributes');
     for (const path of [names, plan, attributes]) rmSync(path, { force: true });
     await git(alice.clone, 'checkout', '-q', 'config/app.yaml');

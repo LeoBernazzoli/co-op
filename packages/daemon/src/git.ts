@@ -160,7 +160,7 @@ export interface TreeStatus {
 }
 
 /** The branch that a rebase under way will move when it ends; null when there is none. */
-function rebasedBranch(gitDir: string): string | null {
+export function rebasedBranch(gitDir: string): string | null {
   for (const dir of ['rebase-merge', 'rebase-apply']) {
     try {
       const name = /^refs\/heads\/(.+)$/m.exec(readFileSync(join(gitDir, dir, 'head-name'), 'utf8'))?.[1];
@@ -865,7 +865,7 @@ const filtered = new Map<string, Promise<boolean>>();
 export async function checkedOutAt(root: string, commit: string, path: string): Promise<string | null> {
   const key = `${root}|${path}`;
   let filter = filtered.get(key);
-  if (!filter) filtered.set(key, (filter = withFilter(root, [path]).then((found) => found.length > 0)));
+  if (!filter) filtered.set(key, (filter = withFilter(root, [path]).then((found) => found?.length !== 0)));
   const [stored, hasFilter] = await Promise.all([fileAt(root, commit, path), filter]);
   if (stored === null || !hasFilter) return stored;
   const written = await tryGit(root, ['cat-file', '--filters', `${commit}:${path}`]);
@@ -875,12 +875,19 @@ export async function checkedOutAt(root: string, commit: string, path: string): 
 /**
  * Of these files, those with a git filter: it keeps them in another form than on disk (encrypted, in LFS, without something it takes out).
  * The filter is not run to see whether it changes this one. git reads the attributes from the index too, where a sparse checkout has none on disk.
+ * Null when git does not say. While it writes the files, as at a switch of branch, those on disk are of two branches: the index, still as it was, is asked as well.
  */
-export async function withFilter(root: string, paths: string[]): Promise<string[]> {
+export async function withFilter(root: string, paths: string[]): Promise<string[] | null> {
   if (!paths.length) return [];
-  const said = (await gitResult(root, ['check-attr', '-z', '--stdin', 'filter'], { input: paths.map((path) => `${path}\0`).join('') })).stdout.split('\0');
-  // Not told, it counts as one.
-  return paths.filter((_, i) => !/^un(set|specified)$/.test(said[3 * i + 2] ?? ''));
+  const ask = async (...where: string[]): Promise<string[] | null> => {
+    const { code, stdout } = await gitResult(root, ['check-attr', '-z', '--stdin', ...where, 'filter'], { input: paths.map((path) => `${path}\0`).join('') });
+    const said = stdout.split('\0');
+    return code ? null : paths.filter((_, i) => !/^un(set|specified)$/.test(said[3 * i + 2] ?? ''));
+  };
+  const found = await ask();
+  if (!existsSync(join(findRepo(root)?.gitDir ?? root, 'index.lock'))) return found;
+  const before = await ask('--cached');
+  return found && before && [...found, ...before];
 }
 
 /** What .gitattributes says of merging a file, by `root|path`, for as long as those that count for it are as they were (`state`). */
