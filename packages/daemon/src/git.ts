@@ -350,7 +350,7 @@ function boardFor(origin: string, json: string | null): string | null {
 /** The `.coop.json` on a remote's main, which only who can merge there writes; null when it has none. */
 export async function settingsOnMain(root: string, remote: string): Promise<string | null> {
   let json: string | null = null;
-  for (const branch of ['HEAD', 'main', 'master', 'trunk']) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, '.coop.json');
+  for (const branch of ['HEAD', 'main', 'master']) json ??= await fileAt(root, `refs/remotes/${remote}/${branch}`, '.coop.json');
   return json;
 }
 
