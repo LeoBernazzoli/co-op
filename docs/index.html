@@ -13,13 +13,16 @@
 <meta property="og:image" content="https://leobernazzoli.github.io/co-op/social.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
-<meta property="og:image:alt" content="co-op stops an edit in one terminal and shows the line that a teammate has just written in their editor.">
+<meta property="og:image:alt" content="A cartoon office: the relay holds up a stop sign before Jonas's agent puts its block on the spot that Maya is changing.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="look.css">
+<script defer src="office.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
+<canvas id="office" aria-hidden="true"></canvas><div id="tags" aria-hidden="true"></div>
 <header class="wrap">
   <p class="brand"><a href="#main">co-op</a> <span>plugin for Claude Code</span></p>
   <nav aria-label="Main"><a href="#how">How it works</a><a href="#numbers">Results</a><a href="#leaves">Privacy</a><a href="#setup">Setup</a><a href="https://github.com/LeoBernazzoli/co-op">GitHub</a></nav>
@@ -27,6 +30,7 @@
 
 <main id="main">
 <section class="top wrap">
+  <div class="opening">
   <h1>Catch the merge conflict before your coding agent writes it.</h1>
   <div class="intro">
     <p class="lead"><span class="nb">co-op</span> is a free plugin for Claude Code, for teams of 2&nbsp;to&nbsp;5 on the same repository. Before an agent edits a file that a teammate is changing, <span class="nb">co-op</span> tries the edit as a git merge with their unfinished version, if they share it.</p>
@@ -36,7 +40,9 @@
     </div>
   </div>
 
-  <figure class="scene">
+  </div>
+
+  <figure class="scene"><div class="hold">
     <div class="stage">
       <div class="editor">
         <p class="bar"><b>Maya's editor</b><span class="before">Toolbar.tsx, not committed yet</span><span class="after">Toolbar.tsx, both changes merged</span></p>
@@ -80,8 +86,8 @@ Merge made by the 'ort' strategy.
       <label><input type="radio" name="step" id="s4" autocomplete="off"><b>New edit</b><span>The agent puts it before Refresh. <span class="nb">co-op</span> has nothing to say.</span></label>
       <label><input type="radio" name="step" id="s5" autocomplete="off" checked><b>Merge</b><span>Later, git merges the two without a conflict.</span></label>
     </fieldset>
-    <figcaption><span>The edits are scripted, here and below. The answers are <span class="nb">co-op</span>'s own, and [...] marks a cut.</span><button type="button" class="again" hidden>Play again</button></figcaption>
-  </figure>
+    <figcaption><span>The edits are scripted, here and below. The answers are <span class="nb">co-op</span>'s own, and [...] marks a cut.</span></figcaption>
+  </div></figure>
 </section>
 
 <section id="how" class="wrap">

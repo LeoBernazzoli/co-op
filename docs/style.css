@@ -117,7 +117,6 @@ h1 { font-size: clamp(38px, 5.9vw, 76px); line-height: 1; letter-spacing: -.034e
 .steps label:has(:focus-visible) { outline: 2px solid var(--ink); outline-offset: 4px; border-radius: 4px; }
 @media (hover: hover) { .steps label:hover { border-color: var(--soft); } .steps label:has(:checked):hover { border-color: var(--ink); } }
 figcaption { display: flex; align-items: center; justify-content: space-between; gap: 0 24px; margin-top: 8px; font-size: 15px; color: var(--soft); }
-.again { flex: none; min-width: 5.4em; min-height: 44px; text-align: right; border: 0; background: none; color: var(--ink); font: 600 15px var(--sans); text-decoration: underline 1px var(--mark); text-underline-offset: 3px; cursor: pointer; } .again:hover { text-decoration-color: currentColor; }
 
 /* sections */
 section:not(.top) { padding-top: 136px; }
