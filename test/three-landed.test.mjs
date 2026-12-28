@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { carries } from '../packages/daemon/src/stack.ts';
 import { developer, git, run, waitFor } from './helpers.mjs';
-import { ALICE, BOB, FILES, FLOW, HELP, LIST, NOTE, TOKEN, chain, said, setup } from './three.mjs';
+import { ALICE, BOB, CAROL, FILES, FLOW, HELP, LIST, NOTE, TOKEN, chain, said, setup } from './three.mjs';
 
 test('a deletion in the middle of a chain is not undone by the branch on top', async (t) => {
   const w = await setup(t);
@@ -133,6 +133,31 @@ for (const [how, land] of [
     assert.match(await check(), /merges cleanly/);
   });
 }
+
+test('a branch merged into the main one by git and not pushed yet: what is built on it is not in the way there, and is on any other branch (#461)', async (t) => {
+  const w = await setup(t, ['alice', 'bob', 'carol', 'dave']);
+  const { alice, bob, carol, dave } = w;
+  await w.write(bob, FLOW, BOB);
+  await w.commit(bob);
+  await w.adopt(alice, FLOW, '--from', 'bob');
+  await w.write(alice, FLOW, ALICE);
+  await w.commit(alice);
+  await w.adopt(carol, FLOW, '--from', 'alice');
+  await w.write(carol, FLOW, CAROL);
+  const check = async () => (await dave.coop('merge-check', FLOW)).stdout.match(/^src.*/gm).sort();
+  const all = (alice, carol) => [`src/flow.ts with alice's unmerged version: ${alice}`, "src/flow.ts with bob's unmerged version: merges cleanly", `src/flow.ts with carol's unmerged version: ${carol}`];
+  await git(dave.clone, 'fetch', '-q', bob.clone, 'feat/bob');
+  await git(dave.clone, 'switch', '-q', 'main');
+  await git(dave.clone, 'merge', '-q', '--no-ff', '--no-edit', 'FETCH_HEAD');
+  assert.deepEqual(await check(), all('merges cleanly', 'merges cleanly'), '--no-ff');
+  await git(dave.clone, 'reset', '-q', '--hard', 'origin/main');
+  await git(dave.clone, 'merge', '-q', '--squash', 'FETCH_HEAD');
+  await git(dave.clone, 'commit', '-qm', 'his work (#1)');
+  assert.deepEqual(await check(), all('merges cleanly', 'merges cleanly'), '--squash');
+  // Once both are squashed into main, this branch does not merge with it.
+  await git(dave.clone, 'switch', '-q', '-c', 'feat/on-his');
+  assert.deepEqual(await check(), all('1 conflict', '1 conflict'));
+});
 
 test('a conflict is told in full before the fetch and after it, and a commit of theirs asks for their version again only once one was told (#409)', async (t) => {
   const flow = `${FILES[FLOW]}\nexport const limits = {\n  wait: 10,\n  retries: 1,\n  size: 100,\n}\n`;

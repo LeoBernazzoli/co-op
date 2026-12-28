@@ -1159,10 +1159,10 @@ export const manifestsOf = (path: string, theirs: string[]): string[] => {
  * Said when a lock file does not merge: with their manifest and lock file as what this branch is
  * built on, a new install adds only this branch's part, and `coop restack` merges it.
  */
-function noteLock(path: string, user: string, from: string, manifests: string[], adopt: boolean): string {
+function noteLock(path: string, user: string, manifests: string[], adopt: boolean): string {
   const said = `coop: ${path} would not merge with ${user}'s unmerged version. Do not edit it by hand.`;
   if (!adopt) return `${said} Say in your final answer that whoever merges second installs again to write it.`;
-  const take = `run \`coop adopt ${[...manifests, path].map(shellPath).join(' ')} --from ${shellName(from)}\``;
+  const take = `run \`coop adopt ${[...manifests, path].map(shellPath).join(' ')} --from ${shellName(user)}\``;
   const first = manifests.length ? ` If ${manifests.map(safeName).join(' or ')} does not merge either, undo your change to it first and make it again after.` : '';
   return baseName(path) === 'go.sum'
     ? `${said} Now ${take}: it keeps the lines of both. Then build, without \`go mod tidy\`: it drops what only their code uses.${first}`
@@ -1194,17 +1194,17 @@ export function noteMoreFiles(user: string, { conflicts, unsure, merged, untried
 const MAX_MOVED_NAMED = 20;
 
 /** Said of several files a teammate changed after they were taken: one command for those that still merge, as `coop adopt` takes nothing when one does not. */
-export function noteMoved(user: string, from: string, files: { path: string; merges: boolean }[]): string {
+export function noteMoved(user: string, files: { path: string; merges: boolean }[]): string {
   const [fit, clash] = [files.filter((file) => file.merges), files.filter((file) => !file.merges)].map((some) => some.map((file) => file.path).sort());
   const names = (paths: string[], as: (path: string) => string, between: string) => paths.slice(0, MAX_MOVED_NAMED).map(as).join(between);
   const more = (paths: string[]) => (paths.length > MAX_MOVED_NAMED ? ` (and ${paths.length - MAX_MOVED_NAMED} more: coop stack)` : '');
   return (
     `coop: ${user} changed ${files.length} files after you built on them.` +
     (fit?.length
-      ? ` ${clash?.length ? `${fit.length} still merge${fit.length === 1 ? 's' : ''}` : 'They still merge'} with yours${fit.some((path) => shellPath(path) === '<file>') ? ` (${names(fit, safeName, ', ')})` : ''}. To build on their latest version, merged with what you changed since: coop adopt ${names(fit, shellPath, ' ')} --from ${shellName(from)}${more(fit)}`
+      ? ` ${clash?.length ? `${fit.length} still merge${fit.length === 1 ? 's' : ''}` : 'They still merge'} with yours${fit.some((path) => shellPath(path) === '<file>') ? ` (${names(fit, safeName, ', ')})` : ''}. To build on their latest version, merged with what you changed since: coop adopt ${names(fit, shellPath, ' ')} --from ${shellName(user)}${more(fit)}`
       : '') +
     (clash?.length
-      ? `${fit?.length ? '. ' : ' '}No longer merging with yours: ${names(clash, safeName, ', ')}${more(clash)}. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from ${shellName(from)}`
+      ? `${fit?.length ? '. ' : ' '}No longer merging with yours: ${names(clash, safeName, ', ')}${more(clash)}. Make yours fit first (coop merge-check <file> shows both sides), then: coop adopt <file> --from ${shellName(user)}`
       : '')
   );
 }
@@ -1241,29 +1241,31 @@ export function noteTrial(
   { movedTo = null, adopt = 'no', after = false, manifests = [], between, main = false }: { between?: string; main?: boolean; movedTo?: string | null; adopt?: 'no' | 'first' | 'again'; after?: boolean; manifests?: string[] } = {},
 ): string | undefined {
   const count = trialCount(report);
-  const { path, user } = report;
+  const { path } = report;
+  // Not in `coop msg send`: a note goes to a person, and finds them on another branch too.
+  const user = fromName(report);
   if (count === 0) return before ? `coop: ${path} now merges cleanly with ${user}'s unmerged version.` : undefined;
   if (before !== undefined && count <= before) return undefined;
   const atMerge = `that is a conflict at merge time${report.unsure ? UNLESS_CARRIED : ''}.`;
   if (report.whole === 'deleted-here') {
     const said = `coop: you deleted ${path}, which ${user} is changing`;
-    const from = `--from ${shellName(fromName(report))}`;
+    const from = `--from ${shellName(user)}`;
     if (adopt !== 'no') {
       return (
         `${said}: ${atMerge} To keep both, run \`coop adopt --all ${from}\` (the file stays deleted), then make what they changed (coop show ${shellPath(path)} ${from} --diff) ` +
         `where that code lives now in your files. Your branch is then merged after theirs: say so in your final answer.`
       );
     }
-    if (after) return `${said}. Their branch is built on yours, so yours is merged first and their change is theirs to move: tell them where that code lives now (coop msg send ${shellName(user)} "...").`;
-    return `${said}: ${atMerge} Tell your user, or settle it with: coop msg send ${shellName(user)} "..."`;
+    if (after) return `${said}. Their branch is built on yours, so yours is merged first and their change is theirs to move: tell them where that code lives now (coop msg send ${shellName(report.user)} "...").`;
+    return `${said}: ${atMerge} Tell your user, or settle it with: coop msg send ${shellName(report.user)} "..."`;
   }
   if (report.whole === 'deleted-there') {
     const said = `coop: ${user} deleted ${path}, which you are changing${movedTo ? ` (${sameName(movedTo)})` : ''}: ${atMerge}`;
-    if (after) return `coop: ${user} deleted ${path}, which you are changing. Their branch is built on yours, so yours is merged first: keep your change, it is theirs to carry over (coop msg send ${shellName(user)} "..." tells them what it is).`;
-    if (adopt === 'again') return `${said} Same way out: ${adoptAll(fromName(report))}.`;
-    return `${said} ${adopt === 'first' ? `${buildOnRestructure(fromName(report))} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(user)} "..."`;
+    if (after) return `coop: ${user} deleted ${path}, which you are changing. Their branch is built on yours, so yours is merged first: keep your change, it is theirs to carry over (coop msg send ${shellName(report.user)} "..." tells them what it is).`;
+    if (adopt === 'again') return `${said} Same way out: ${adoptAll(user)}.`;
+    return `${said} ${adopt === 'first' ? `${buildOnRestructure(user)} Otherwise tell` : 'Tell'} your user, or settle it with: coop msg send ${shellName(report.user)} "..."`;
   }
-  if (isLockFile(path) && !main) return noteLock(path, user, fromName(report), manifests, adopt !== 'no');
+  if (isLockFile(path) && !main) return noteLock(path, user, manifests, adopt !== 'no');
   const where = [...report.conflicts].sort((a, b) => Number(Boolean(a.main || a.taken)) - Number(Boolean(b.main || b.taken))).slice(0, 4).map((conflict) => {
     const lines = conflict.lines ? linesOf(conflict.lines) : '';
     const names = conflict.symbols.length ? nameList(conflict.symbols.slice(0, 3)) : '';
@@ -1285,7 +1287,7 @@ export function noteTrial(
     `Both sides of each conflict: coop merge-check ${shellPath(path)}` +
     // Unlike at a stop, the change is on disk: `coop adopt` refuses while it conflicts.
     (adopt === 'first'
-      ? `\nIf no placement can merge (they rewrote or re-indented the lines yours goes into), build on their version: undo your change to those lines, run \`${adoptAll(fromName(report))}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.`
+      ? `\nIf no placement can merge (they rewrote or re-indented the lines yours goes into), build on their version: undo your change to those lines, run \`${adoptAll(user)}\`, then make it again inside theirs; \`coop diff\` still shows your change alone.`
       : '')
   );
 }

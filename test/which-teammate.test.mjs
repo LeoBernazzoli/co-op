@@ -8,7 +8,9 @@ import { COOP, developer, git, makeWorld, run, startRelay, waitFor } from './hel
 
 const CART = 'src/cart.ts';
 const CI = '.github/workflows/ci.yml';
-const FILES = { [CART]: 'one()\ntwo()\nthree()\nfour()\nfive()\n', 'src/other.ts': 'export const x = 1\n', [CI]: 'on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n' };
+const LOGO = 'logo.png';
+const KEYS = 'src/.env';
+const FILES = { [CART]: 'one()\ntwo()\nthree()\nfour()\nfive()\n', 'src/other.ts': 'export const x = 1\n', 'src/more.ts': 'export const y = 1\n', [LOGO]: '\0a\n', [KEYS]: 'a\n', [CI]: 'on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n' };
 
 /** `people`: by folder, the name each works under. */
 async function setup(t, people) {
@@ -93,6 +95,68 @@ test('of one person with two checkouts, commands and messages name the branch, a
   await board(bob, 1);
   assert.equal((await bob.who()).peers.find((peer) => peer.online).as, undefined);
   assert.match((await bob.coop('show', CART, '--from', 'maya')).stdout, /five\(1\)/);
+});
+
+test("what is told of one person's checkouts names the one it is about, and a note to that one arrives (#462)", async (t) => {
+  const { maya1, maya2, bob, carol } = await setup(t, { maya1: 'maya', maya2: 'maya', bob: 'bob', carol: 'carol' });
+  for (const dev of [maya1, maya2, bob, carol]) {
+    const { hook } = dev;
+    dev.told = '';
+    dev.hook = async (...input) => {
+      const answer = await hook(...input);
+      dev.told += `${answer.json?.hookSpecificOutput?.additionalContext ?? ''}\n`;
+      return answer;
+    };
+    await dev.hook('SessionStart');
+  }
+  const heard = (dev, what) => waitFor(async () => what.test(dev.told) || (await dev.hook('PostToolUse', { tool: 'Bash' }), what.test(dev.told)), { timeoutMs: 20_000, what: `${dev.clone} to hear ${what}` }).catch((error) => assert.fail(`${error.message}\n${dev.told}`));
+  await board(bob, 3);
+
+  for (const [file, from, his, hers] of [[CART, 'one()', 'one(7)', 'one(1)'], [LOGO, 'a', 'b', 'c'], [KEYS, 'a', 'b', 'c']]) {
+    await change(bob, file, from, his);
+    await sees(maya1, 'feat/bob', file);
+    // The first is stopped, and goes through when it is sent again.
+    for (let i = 0; i < 2; i++) await stopped(maya1, file, from, hers);
+    await change(maya1, file, from, hers);
+  }
+  await heard(bob, /cart\.ts as you have it now would not merge with maya:feat\/maya1's unmerged version/);
+  await heard(bob, /you and maya:feat\/maya1 both changed logo\.png/);
+  await heard(bob, /maya:feat\/maya1's agent was told you are changing src\/\.env and is editing it anyway/);
+  await maya2.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: `# Cart\n\nChange \`${CART}\`.\n` } });
+  await heard(bob, /maya:feat\/maya2 plans to change src\/cart\.ts/);
+
+  // The relay sends a note to a person: every checkout of hers gets it, and it says for which one it is.
+  assert.match((await bob.coop('msg', 'send', 'maya:feat/maya1', 'keep one()')).stdout, /^coop: delivered to 2 online checkout\(s\) of maya\. /);
+  for (const dev of [maya1, maya2]) await heard(dev, /note from bob, .* ago: "\(for feat\/maya1\) keep one\(\)"/);
+  assert.match((await bob.coop('msg', 'send', 'maya', 'keep two()')).stdout, /^coop: delivered to 2 online checkout\(s\)\. /);
+  await heard(maya2, /note from bob, .* ago: "keep two\(\)"/);
+
+  await change(bob, 'src/other.ts', '1', '2');
+  await sees(maya2, 'feat/bob', 'src/other.ts');
+  assert.equal((await maya2.coop('adopt', 'src/other.ts', '--from', 'bob')).code, 0);
+  await heard(bob, /maya:feat\/maya2 now builds on your .* merged before maya:feat\/maya2's .* about maya:feat\/maya2 only/);
+  assert.match((await bob.coop('stack')).stdout, /^coop: maya:feat\/maya2's branch is built on your unmerged version of 1 file/);
+
+  // And of what he took from her, to who takes it from him too.
+  await change(maya1, 'src/more.ts', '1', '2');
+  await sees(bob, 'feat/maya1', 'src/more.ts');
+  assert.equal((await bob.coop('adopt', 'src/more.ts', '--from', 'maya:feat/maya1')).code, 0);
+  await change(bob, 'src/more.ts', '1\n', '2\nexport const z = 1\n');
+  await sees(carol, 'feat/bob', 'src/more.ts');
+  assert.equal((await carol.coop('adopt', 'src/more.ts', '--from', 'bob')).code, 0);
+  assert.match((await carol.coop('stack')).stdout, /Their branch is merged first, after maya:feat\/maya1's\. /);
+  await change(maya1, 'src/more.ts', '1', '3');
+  await heard(bob, /maya:feat\/maya1 changed src\/more\.ts after you built on it/);
+
+  // She goes on to another branch there: what he took is still of the first, and a note for that one still finds her.
+  await git(maya1.clone, 'commit', '-qam', 'done');
+  await git(maya1.clone, 'checkout', '-q', '-b', 'feat/next', 'origin/main');
+  await waitFor(async () => (await carol.who()).peers.some((peer) => peer.branch === 'feat/next'), { timeoutMs: 20_000, what: "maya's new branch" });
+  assert.match((await carol.coop('stack')).stdout, /Their branch is merged first, after maya:feat\/maya1's\. /);
+  assert.match((await carol.coop('adopt', 'src/more.ts', '--from', 'bob')).stdout, /bob's branch is itself built on maya:feat\/maya1's unmerged work/);
+  assert.match((await carol.coop('msg', 'send', 'maya:feat/maya1', 'keep three()')).stdout, /^coop: delivered to 2 online checkout\(s\) of maya\. /);
+  await heard(maya2, /note from carol, .* ago: "\(for feat\/maya1\) keep three\(\)"/);
+  assert.match((await carol.coop('msg', 'send', 'nobody:feat/x', 'hello')).stdout, /^coop: nobody matching "nobody:feat\/x" is online\. /);
 });
 
 test('the command in a stop works for a name with an apostrophe, and is not given for a file co-op never writes', posix, async (t) => {

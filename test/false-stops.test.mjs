@@ -1,7 +1,7 @@
 // Ordinary git situations where git merges without a conflict, so nobody is stopped (#188). Beside each, the same
 // situation with a real clash, which still is.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
@@ -111,6 +111,151 @@ for (const share of [true, false]) {
     assert.equal(await stopped(alice, A, 'a = 111', 'a = 1112'), true, 'he changed that line after the merge');
   });
 }
+
+for (const share of [true, false]) {
+  test(`an amend and a rebase: a teammate still on the old commit has nothing of his own in it, ${share ? 'with' : 'without'} code sharing (#461)`, async (t) => {
+    const { world, alice, bob } = await start(t, { share });
+    put(alice, A, LINE, HERS);
+    await commit(alice);
+    await push(alice);
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+    put(alice, A, 'a = 111', 'a = 112');
+    await git(alice.clone, 'commit', '-qa', '--amend', '--no-edit');
+    await settled(alice, bob);
+    assert.equal(await stopped(alice, A, 'a = 112', 'a = 113'), false, 'after the amend');
+    await settled(bob, alice);
+    assert.deepEqual((await bob.who()).peers[0].commits, [(await git(alice.clone, 'rev-parse', '--short=12', 'HEAD')).trim()], 'the old one is not on the board');
+    await onMain(world, { [B]: FILES[B].replace('return 1', 'return 9') });
+    await git(alice.clone, 'fetch', '-q');
+    await git(alice.clone, 'rebase', '-q', 'origin/main');
+    await settled(alice, bob);
+    assert.equal(await stopped(alice, A, 'a = 112', 'a = 113'), false, 'after the rebase');
+    // Without her code there is only the name of what he changed to go by.
+    const last = 'three() {\n  const a = 1;';
+    put(bob, A, last, last.replace('1;', '3;'));
+    await commit(bob);
+    await settled(alice, bob);
+    if (share) {
+      assert.equal(await stopped(alice, A, 'a = 112', 'a = 113'), false, 'he changed another line');
+      assert.match((await alice.coop('merge-check', A)).stdout, /merges cleanly/);
+    }
+    put(bob, A, 'a = 111', 'a = 5');
+    await commit(bob);
+    await settled(alice, bob);
+    // He changed that line. With her code it is a conflict already, and no edit adds one.
+    if (share) for (const dev of [alice, bob]) assert.match((await dev.coop('merge-check', A)).stdout, /1 conflict/, dev.name);
+    else assert.equal(await stopped(alice, A, 'a = 112', 'a = 113'), true);
+  });
+}
+
+for (const share of [true, false]) {
+  test(`a commit she moves to another branch is a change there, ${share ? 'with' : 'without'} code sharing (#461)`, async (t) => {
+    const { alice, bob } = await start(t, { share });
+    put(alice, A, LINE, HERS);
+    // Of another second than the other commits.
+    await git(alice.clone, 'commit', '-qam', 'on the wrong branch', '--date=2001-01-01T00:00:00Z');
+    await git(alice.clone, 'push', '-q', 'origin', 'HEAD:refs/heads/feat/moved');
+    put(alice, B, 'return 1', 'return 2');
+    await commit(alice);
+    await git(bob.clone, 'fetch', '-q');
+    await git(bob.clone, 'switch', '-q', 'feat/moved');
+    for (const command of [['rebase', '--onto', 'origin/main', 'HEAD~1'], ['reset', '--hard', 'origin/main']]) {
+      await git(alice.clone, command[0], '-q', ...command.slice(1));
+      await settled(alice, bob);
+      assert.equal(await stopped(alice, A, LINE, LINE.replace('1;', '7;')), true, command[0]);
+    }
+  });
+}
+
+test('a rebase that waits for a conflict with main to be settled: who still has her old commit is not in the way (#461)', async (t) => {
+  const { world, alice, bob } = await start(t);
+  put(alice, A, LINE, HERS);
+  await commit(alice);
+  await push(alice);
+  await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+  await onMain(world, { [A]: FILES[A].replace('a = 1', 'a = 50') });
+  await git(alice.clone, 'fetch', '-q');
+  await assert.rejects(git(alice.clone, 'rebase', '-q', 'origin/main'));
+  writeFileSync(join(alice.clone, A), FILES[A].replace('a = 1', 'a = 161'));
+  await settled(alice, bob);
+  assert.match((await alice.coop('merge-check', A)).stdout, /merges cleanly/);
+});
+
+test('his commits that she took are his: after a merge or a rebase given up, or a rebase of them, a clash with them is one (#461)', async (t) => {
+  const { world, alice, bob } = await start(t);
+  put(bob, A, LINE, HERS);
+  await commit(bob);
+  await push(bob);
+  await git(alice.clone, 'fetch', '-q');
+  for (const command of [['merge', '--ff-only'], ['rebase']]) {
+    await git(alice.clone, ...command, '-q', 'origin/feat/bob');
+    await settled(alice, bob);
+    assert.equal(await stopped(alice, A, 'a = 111', 'a = 112'), false, `${command[0]}: she has it`);
+    await git(alice.clone, 'reset', '-q', '--hard', 'origin/main');
+    await settled(alice, bob);
+    assert.equal(await stopped(alice, A, LINE, LINE.replace('1;', '7;')), true, `${command[0]} given up`);
+  }
+  await git(alice.clone, 'merge', '--ff-only', '-q', 'origin/feat/bob');
+  await onMain(world, { [B]: FILES[B].replace('return 1', 'return 9') });
+  await git(alice.clone, 'fetch', '-q');
+  await git(alice.clone, 'rebase', '-q', 'origin/main');
+  await settled(alice, bob);
+  assert.equal(await stopped(alice, A, 'a = 111', 'a = 112'), true, 'rebased with her branch');
+});
+
+test('a commit of his that she has too and he takes back is a change of his, though his file is then as hers was before (#461)', async (t) => {
+  const { alice, bob } = await start(t);
+  put(alice, A, LINE, HERS);
+  await commit(alice);
+  await push(alice);
+  await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+  put(bob, A, 'a = 111', 'a = 5');
+  await commit(bob);
+  await push(bob);
+  await git(alice.clone, 'fetch', '-q');
+  await git(alice.clone, 'merge', '-q', '--ff-only', 'origin/feat/bob');
+  await git(bob.clone, 'revert', '--no-edit', 'HEAD');
+  await settled(alice, bob);
+  assert.equal(await stopped(alice, A, 'a = 5', 'a = 6'), true);
+});
+
+test('a change she took back is in nobody\'s way, though he goes on in it (#461)', async (t) => {
+  const { alice, bob } = await start(t);
+  put(alice, A, LINE, HERS);
+  await commit(alice);
+  await push(alice);
+  await alice.who();
+  await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+  put(bob, A, 'a = 111', 'a = 5');
+  await commit(bob);
+  await git(alice.clone, 'reset', '-q', '--hard', 'HEAD~1');
+  const last = 'three() {\n  const a = 1;';
+  put(alice, A, last, last.replace('1;', '3;'));
+  await settled(alice, bob);
+  assert.match((await alice.coop('merge-check', A)).stdout, /merges cleanly/);
+});
+
+test('an amend that renames: who still has the commit before it does not use the old name of their own (#461)', async (t) => {
+  const { alice, bob } = await start(t, { files: { ...FILES, 'src/use.ts': `import { b1 } from './b';\n\nexport const used = b1();\n` } });
+  put(alice, 'src/use.ts', '= b1();', '= b1() + 1;');
+  await commit(alice);
+  await push(alice);
+  await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+  // Long enough ago that he seems done.
+  const then = Date.now() / 1000 - 600;
+  utimesSync(join(bob.clone, 'src/use.ts'), then, then);
+  put(alice, B, 'b1()', 'renamed()');
+  put(alice, 'src/use.ts', 'import { b1 }', 'import { renamed }');
+  put(alice, 'src/use.ts', '= b1()', '= renamed()');
+  await git(alice.clone, 'commit', '-qa', '--amend', '--no-edit');
+  await settled(alice, bob);
+  assert.equal((await alice.hook('Stop')).json, null);
+});
 
 test('the same change made twice, without a common commit, is still compared from main', async (t) => {
   const { alice, bob } = await start(t);

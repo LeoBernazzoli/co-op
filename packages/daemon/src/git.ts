@@ -223,6 +223,9 @@ export async function headMoves(root: string, path: string, mark: string | null,
 /** The branch HEAD is on, without a look at the files; '' when it is on none. Not with `--short`: beside a tag of the same name that says `heads/<branch>`. */
 export const branchNow = async (root: string): Promise<string> => (await tryGit(root, ['symbolic-ref', '--quiet', 'HEAD']))?.trim().replace(/^refs\/heads\//, '') ?? '';
 
+/** Not a link to a folder, such as `node_modules` in a worktree, nor another checkout inside this one: git lists each as one new name. */
+const isFile = (root: string) => (path: string): boolean => !statSync(join(root, path), { throwIfNoEntry: false })?.isDirectory();
+
 export async function treeStatus(root: string): Promise<TreeStatus> {
   const out = await git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z']);
   const untracked: string[] = [];
@@ -247,7 +250,7 @@ export async function treeStatus(root: string): Promise<TreeStatus> {
     const stat = statSync(join(root, path), { throwIfNoEntry: false });
     return stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : '';
   });
-  return { branch, rebasing, head, untracked, state: [out, ...stamps].join('\n') };
+  return { branch, rebasing, head, untracked: untracked.filter(isFile(root)), state: [out, ...stamps].join('\n') };
 }
 
 export async function gitUserName(root: string): Promise<string | null> {
@@ -608,7 +611,7 @@ export async function outsideSparse(root: string, path: string): Promise<boolean
 
 /** Files in the working tree that git does not track yet (ignored files excluded). */
 export async function untrackedFiles(root: string): Promise<string[]> {
-  return splitNul(await tryGit(root, ['ls-files', '--others', '--exclude-standard', '-z']));
+  return splitNul(await tryGit(root, ['ls-files', '--others', '--exclude-standard', '-z'])).filter(isFile(root));
 }
 
 /** Every file git knows in the working tree, tracked or new (ignored files excluded). */
@@ -955,6 +958,21 @@ export async function branchCommits(root: string, base: string, head: string): P
 /** The newest commits of main up to `fork`, named as in `branchCommits`. shortcut: a teammate who has not fetched for that long still has their merged work called unmerged, raise it if that is met. */
 export async function commitsUpTo(root: string, fork: string): Promise<Set<string>> {
   return new Set((await tryGit(root, ['rev-list', '-n', '500', fork]))?.split('\n').map((commit) => commit.slice(0, 12)));
+}
+
+/**
+ * The newest commits made on `branch` here, by its reflog, that it still has or that an amend or a rebase replaced: full names, by those `branchCommits` gives.
+ * The one that replaces another keeps its author's time. One moved to another branch leaves none here: it is a change there.
+ * Not those that were only fetched: they are a teammate's work.
+ * shortcut: of two made in the same second, one that was moved passes for replaced, compare what each changed if that is met.
+ */
+export async function commitsMade(root: string, branch: string): Promise<Map<string, string>> {
+  const log = async (...args: string[]) => (await tryGit(root, ['log', ...args, `refs/heads/${branch}`, '--'])) ?? '';
+  const [times, made] = await Promise.all([log('-n', '500', '--format=%at'), log('-g', '-n', '100', '--format=%H %at %gs')]);
+  const now = new Set(times.split('\n'));
+  // A rebase that ends on the very commit it went onto had none to move.
+  const entries = made.matchAll(/^(\w+) (\d+) (?:commit|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm);
+  return new Map([...entries].filter((entry) => now.has(entry[2] as string)).map(([, commit = '']) => [commit.slice(0, 12), commit]));
 }
 
 export async function headCommit(root: string): Promise<string | null> {

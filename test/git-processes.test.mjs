@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { baseCommit, cameFrom, changedFiles, commitWithFiles, commonBase, fileAt, fileSteps, findGit, gitResult, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, readTogether, treeDiff, treeStatus } from '../packages/daemon/src/git.ts';
+import { baseCommit, cameFrom, changedFiles, commitWithFiles, commonBase, fileAt, fileSteps, findGit, gitResult, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, readTogether, treeDiff, treeStatus, untrackedFiles } from '../packages/daemon/src/git.ts';
 import { CLONE, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
@@ -183,6 +183,16 @@ test('an edit of a file that a teammate moved starts eight git processes after i
   assert.ok(ignored.length <= 4, `${ignored.length} for four new files and four deleted`);
 });
 
+test('neither a link to a folder nor a checkout in a folder is a new file of this one (#465)', async (t) => {
+  const world = await makeWorld({ [FILE]: START, '.gitignore': 'node_modules/\n' }, ['alice']);
+  t.after(() => world.cleanup());
+  const { alice } = world.clones;
+  await git(alice, 'worktree', 'add', '-q', '-b', 'other', join(alice, '.claude/worktrees/other'));
+  symlinkSync(world.dir, join(alice, 'node_modules'), 'junction');
+  writeFileSync(join(alice, 'new.ts'), 'x\n');
+  assert.deepEqual([(await treeStatus(alice)).untracked, await untrackedFiles(alice)], [['new.ts'], ['new.ts']]);
+});
+
 test('git is asked once which files it ignores for all who ask at once, and says of each what it says of it alone (#353)', async (t) => {
   const world = await makeWorld({ [FILE]: START, '.gitignore': '*.log\n!kept.log\n/build/\n' }, ['alice']);
   const { alice } = world.clones;
@@ -270,6 +280,35 @@ test('git is asked once which files are in conflict for all who ask before it is
   assert.equal(readFileSync(trace, 'utf8').split('\n').filter((line) => / start .*ls-files/.test(line)).length, 1);
   await git(alice, 'add', names[0]);
   assert.deepEqual(await ask(), [false, true, true, false]);
+});
+
+test('the commit that an amend replaced is read once for all edits of a file that a teammate still has from it (#461)', async (t) => {
+  const world = await makeWorld({ [FILE]: START }, ['alice', 'bob']);
+  const relay = await startRelay(world.dir, 'git-token');
+  const trace = join(world.dir, 'trace');
+  const [alice, bob] = ['alice', 'bob'].map((name) => developer(name, world.clones[name], relay, 'git-token', { COOP_SHARE_CODE: 'true', COOP_TRIAL_WAIT_MS: '20000', ...(name === 'alice' ? { GIT_TRACE2: trace } : {}) }));
+  t.after(async () => {
+    await Promise.allSettled([alice.stop(), bob.stop()]);
+    await relay.stop();
+    world.cleanup();
+  });
+  const change = (dev, from, to) => writeFileSync(join(dev.clone, FILE), readFileSync(join(dev.clone, FILE), 'utf8').replace(from, to));
+  change(alice, 'return 1', 'return 5');
+  await git(alice.clone, 'commit', '-qam', 'work');
+  await git(alice.clone, 'push', '-q', 'origin', 'HEAD');
+  const old = (await git(alice.clone, 'rev-parse', 'HEAD')).trim();
+  await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+  change(bob, 'return 2', 'return 3');
+  await git(bob.clone, 'commit', '-qam', 'work');
+  change(alice, 'return 5', 'return 6');
+  await git(alice.clone, 'commit', '-qa', '--amend', '--no-edit');
+  await bob.hook('SessionStart');
+  await alice.hook('SessionStart');
+  await waitFor(async () => (await alice.who()).peers.some((peer) => peer.lights.length), { what: 'what he changed' });
+  for (const to of [7, 8]) assert.doesNotMatch((await alice.hook('PreToolUse', { tool: 'Edit', file: FILE, toolInput: { old_string: 'return 6', new_string: `return ${to}` } })).stdout, /"deny"/);
+  const read = readFileSync(trace, 'utf8').split('\n').filter((line) => / start /.test(line) && line.includes(`show ${old.slice(0, 12)}`));
+  assert.equal(read.length, 1, read.join('\n'));
 });
 
 test('a file is read once at a commit, and again at a name that moves or a commit that was not here yet (#325)', async (t) => {
