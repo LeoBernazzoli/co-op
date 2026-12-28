@@ -9,7 +9,7 @@
  */
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -47,6 +47,7 @@ import {
   headMark,
   headMoves,
   branchNow,
+  attributesOf,
   branchOnDisk,
   cameFrom,
   changedFiles,
@@ -1100,10 +1101,18 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     return [index?.ino, index?.mtimeMs, index?.size].join();
   };
   /**
-   * Whether git may be writing the files: those on disk can be of two branches then.
-   * shortcut: a lock older than a minute counts as left behind by a git that ended, raise it if a checkout that takes longer is met.
+   * Whether git may be writing the files: those on disk can be of two branches then. Its lock is empty until they are written:
+   * one with the index in it is of a commit that waits for its message or its hooks. A git that a hook runs has a lock of its own, `index.lock.lock`.
+   * shortcut: an empty lock older than a minute counts as left behind by a git that ended, raise it if a checkout that takes longer is met.
    */
-  const gitWrites = (): boolean => Date.now() - (statSync(join(repo.gitDir, 'index.lock'), { throwIfNoEntry: false })?.mtimeMs ?? 0) < 60_000;
+  const gitWrites = (): boolean =>
+    readdirSync(repo.gitDir).some((name) => {
+      const lock = /index.*\.lock$/.test(name) && statSync(join(repo.gitDir, name), { throwIfNoEntry: false });
+      return lock && lock.size === 0 && Date.now() - lock.mtimeMs < 60_000;
+    });
+  /** While this stays, so does what git says of a filter on these files; null while git may be writing them. A sparse checkout can have the rules in the index alone. */
+  const rulesOf = (paths: string[]): string | null =>
+    gitWrites() ? null : `${attributesOf(repo.root, paths)}|${existsSync(join(repo.gitDir, 'info', 'sparse-checkout')) ? indexStamp() : ''}`;
   let lookAgain: NodeJS.Timeout | null = null;
   /** Asked at every scan: git's other signs that nothing changed are the same after `git sparse-checkout set`, which writes the index. */
   const findHidden = async (paths: string[]): Promise<void> => {
@@ -1255,6 +1264,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
           }
         }
       }
+      const watched = [...files, ...(ownPlan?.nodes ?? [])];
+      const rules = rulesOf(watched);
       const symbols = new Map<string, string[]>();
       if (code) {
         // A commit, a pull or a branch switch changes files that are not in the diff: look at everything again.
@@ -1324,10 +1335,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const filtered = await withFilter(repo.root, fresh.map(({ path }) => path));
       heldBack = new Set(lights.filter((light) => filtered?.includes(light.path) || heldBack.has(named(light))).map(named));
       for (const light of lights) if (heldBack.has(named(light))) delete light.symbols;
-      const unsettled = gitWrites() || indexStamp() !== index;
-      // Not known, or git wrote since this look began and may have answered for another branch: asked again at the next look.
-      if (!filtered || unsettled) for (const light of fresh) delete light.symbols;
-      if (fresh.length && unsettled) {
+      // The names may be of another branch than the one git answered for, or of a new file that is being taken away.
+      const changing = rules === null || rulesOf(watched) !== rules;
+      const unsettled = fresh.filter(({ path }) => changing || (!existsSync(join(repo.root, path)) && untracked.includes(path)));
+      // Not known either when git failed: asked again at the next look.
+      for (const light of filtered ? unsettled : fresh) delete light.symbols;
+      if (unsettled.length) {
         lookAgain ??= setTimeout(() => {
           lookAgain = null;
           void rescan();
@@ -2476,7 +2489,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
     if (!own.lights.some((light) => light.kind === 'edit' && light.path === request.path)) return send({ error: `${me} has no unmerged change to ${request.path}` });
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
-    const [onDisk, index] = [readOwn(request.path), indexStamp()];
+    const [rules, onDisk] = [rulesOf([request.path]), readOwn(request.path)];
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
     const emptied = justEmptied(request.path, onDisk);
     // What is built on needs the base of this very moment. Of a file that is not on disk git has nothing to say but whether it is in conflict (#327).
@@ -2487,7 +2500,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     // An older checkout knows by the last words that asking again is of no use: without the path, no limit cuts them off.
     if (disk.text !== null && filtered.length) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
     // It was saved since it was read, or another branch checked out, and git may have answered for that one: read once more, as it is now.
-    if (gitWrites() || indexStamp() !== index || textOf(readOwn(request.path)) !== textOf(onDisk)) {
+    if (rules === null || rulesOf([request.path]) !== rules || textOf(readOwn(request.path)) !== textOf(onDisk)) {
       return again ? send({ error: `${me}'s ${request.path} was being written: try again in a moment` }) : rescan().then(() => answerCode(from, user, request, true));
     }
     // On disk it holds conflict markers, or half of each side: nobody's version.

@@ -1,6 +1,6 @@
 import { execFile, type ExecFileException, type ExecFileOptions, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { LIMITS } from '@coop/protocol';
@@ -899,15 +899,25 @@ export async function withFilter(root: string, paths: string[]): Promise<string[
   return found && before && [...found, ...before];
 }
 
+/** The state of the .gitattributes that count for these files: while it stays, so does what git says of them. */
+export function attributesOf(root: string, paths: string[]): string {
+  const folders = new Set(paths.flatMap((path) => path.split('/').map((_, i, parts) => parts.slice(0, i).join('/'))));
+  return [...folders].map((folder) => {
+    try {
+      const stat = lstatSync(join(root, folder, '.gitattributes'), { throwIfNoEntry: false });
+      return stat ? `${stat.ino}:${stat.ctimeMs}:${stat.size}` : '';
+    } catch {
+      return ''; // A folder that may not be read: git reads none there either.
+    }
+  }).join('|');
+}
+
 /** What .gitattributes says of merging a file, by `root|path`, for as long as those that count for it are as they were (`state`). */
 const mergeAttributes = new Map<string, { state: string; value: Promise<string> }>();
 
 /** The `merge` attribute of a file: `union`, `unset` (`-merge` and `binary`: git merges no line of it), `unspecified`, or a driver's name. */
 export async function mergeAttribute(root: string, path: string): Promise<string> {
-  const state = path.split('/').map((_, i, parts) => {
-    const stat = statSync(join(root, ...parts.slice(0, i), '.gitattributes'), { throwIfNoEntry: false });
-    return stat ? `${stat.mtimeMs}:${stat.size}` : '';
-  }).join('|');
+  const state = attributesOf(root, [path]);
   const key = `${root}|${path}`;
   let known = mergeAttributes.get(key);
   if (known?.state !== state) mergeAttributes.set(key, (known = { state, value: tryGit(root, ['check-attr', '-z', 'merge', '--', path]).then((out) => out?.split('\0')[2] ?? '') }));
