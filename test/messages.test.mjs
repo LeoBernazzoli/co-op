@@ -157,19 +157,27 @@ test('that a file merges again is not told when the command, or the person befor
   }
 });
 
-test('of one who takes back what conflicted and has other changes in the file, it is said that they merge (#477)', async (t) => {
+test('of one who has another change in the file by then, it is said that the one in conflict is gone, and that it may be on main (#477)', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const inBob = (...args) => git(bob.clone, ...args);
+  const takesBack = () => inBob('checkout', '-q', '--', 'src/cart.ts');
+  const lands = () => inBob('commit', '-qam', 'his').then(() => land(bob, bob));
+  // Local main is not up to date: the new branch has nothing of what landed.
+  const startsAnother = () => inBob('switch', '-qc', 'feat/next', 'main');
   await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
-  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
-  await sees(alice, 'src/cart.ts');
-  await alice.heard(/would not merge with bob's unmerged version/);
-  await git(bob.clone, 'checkout', '-q', '--', 'src/cart.ts');
-  await bob.put({});
-  await sees(alice, 'src/cart.ts', false);
-  await bob.put({ 'src/cart.ts': CART.replace('return 2', 'return 3') });
-  await sees(alice, 'src/cart.ts');
-  assert.equal(await alice.said(), "coop: src/cart.ts now merges cleanly with bob's unmerged version.");
-  assert.equal(await alice.said(), '', 'once');
+  for (const [ends, goesOn] of [[takesBack, () => {}], [lands, startsAnother]]) {
+    await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+    await sees(alice, 'src/cart.ts');
+    await alice.heard(/would not merge with bob's unmerged version/);
+    await ends();
+    await bob.put({});
+    await sees(alice, 'src/cart.ts', false);
+    await goesOn();
+    await bob.put({ 'src/cart.ts': CART.replace('return 2', 'return 3') });
+    await sees(alice, 'src/cart.ts');
+    assert.equal(await alice.said(), "coop: bob's checkout on feat/bob no longer has the changes to src/cart.ts that yours conflicted with. That conflict is gone, unless they went to main or are still committed on that branch: then your branch meets it at the merge.", ends.name);
+    assert.equal(await alice.said(), '', 'once');
+  }
 });
 
 test('after a stash or a switch of branch by hand, the edit that follows a prompt is judged by the tree as it is (#464)', async (t) => {

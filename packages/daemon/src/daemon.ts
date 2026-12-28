@@ -3123,8 +3123,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       else toldTrial.set(key, { count, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? (ours < count ? ours : undefined) : told?.ours, text });
       // Known by now: who has yet to hear of it hears it as it is.
       if (trial.at !== null) for (const n of notices) if (n.id.startsWith(`trial|${key}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, '');
-      // They have changes there again, and those merge: who has yet to hear that the ones in conflict are gone hears that.
-      if (count === 0) for (const n of notices) if (n.tried?.of === `${on}|${key}` && !n.tried.state) n.text = noteTrial(report, 1) ?? n.text;
       if (note) {
         // Only the latest word about a file and a teammate is worth an agent's attention.
         const prefix = `trial|${key}|`;

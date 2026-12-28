@@ -1280,7 +1280,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+828255f993" : "dev";
+var BUILD = true ? "2.0.2+472797faa5" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -6799,9 +6799,6 @@ If it changes what you are about to hand over, deal with it now or say so in you
       else toldTrial.set(key3, { count: count2, branch: same && isDetached(peer.branch) ? told.branch : peer.branch, on, ours: note ? ours < count2 ? ours : void 0 : told?.ours, text: text2 });
       if (trial.at !== null) {
         for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, "");
-      }
-      if (count2 === 0) {
-        for (const n of notices) if (n.tried?.of === `${on}|${key3}` && !n.tried.state) n.text = noteTrial(report, 1) ?? n.text;
       }
       if (note) {
         const prefix = `trial|${key3}|`;
