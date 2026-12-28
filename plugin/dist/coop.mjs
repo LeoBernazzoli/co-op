@@ -1288,7 +1288,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+64b038e5e6" : "dev";
+var BUILD = true ? "2.0.2+85df3e8f8c" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5099,7 +5099,7 @@ async function runDaemon(repo, origin) {
     try {
       const saved = {
         root: place,
-        shared: true,
+        shared: 2,
         plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
         tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
         sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen }))
@@ -5114,6 +5114,7 @@ async function runDaemon(repo, origin) {
       if (Date.now() - statSync4(memoryPath).mtimeMs > REMEMBER_MS) return;
       const saved = JSON.parse(readFileSync8(memoryPath, "utf8"));
       if (saved.root !== place || !saved.shared) return;
+      if (saved.plan && saved.shared !== 2) saved.plan = { tasks: saved.plan.tasks, at: saved.plan.at, sessionId: saved.plan.sessionId };
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== "string" || typeof item.prompt !== "string") continue;
         sessions.set(item.id, { ...newSessionState(), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0 });
@@ -6301,7 +6302,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const onDisk = readOwn(request2.path);
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
     const emptied = justEmptied(request2.path, onDisk);
-    const [ignored, unmerged3, fork, filtered2] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits(), onDisk.text === null ? [] : withFilter(repo.root, [request2.path])]);
+    const [ignored, unmerged3, fork, filtered2] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits(), withFilter(repo.root, [request2.path])]);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored` });
     const disk = ignored ? { text: null } : onDisk;
     if (disk.text !== null && filtered2.length) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
@@ -6343,7 +6344,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const item = all.find((entry) => entry.path === request2.path);
       const silent = within(request2.path).find((on) => peers.get(on.clientId)?.code !== true);
       if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
-      const under = item ? stack.versions(item.under, item.baseHash) : [];
+      const under = item && !filtered2.length ? stack.versions(item.under, item.baseHash) : [];
       if (!under || !isLockFile(request2.path) && under.reduce((sum, version3) => sum + Buffer.byteLength(version3), 0) > LIMITS.maxUnderBytes) return send({ error: `${me} cannot say whose lines are whose in ${request2.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
       const answer = await whole(sent ?? "", under);

@@ -1,6 +1,6 @@
 // Building on a teammate's work with three developers (#13): what landed, deletions included, is neither undone nor tried again.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { carries } from '../packages/daemon/src/stack.ts';
@@ -29,6 +29,23 @@ test('a deletion in the middle of a chain is not undone by the branch on top', a
   await w.land(carol);
   assert.equal(await git(w.seed, 'ls-tree', '--name-only', 'HEAD', 'src/extra.ts'), '');
   assert.equal(await w.onMain(NOTE), 'export const note = 2\n');
+});
+
+test('of a file with a git filter that an earlier co-op took, the branch on top gets the deletion and not the text below it (#489)', async (t) => {
+  const w = await setup(t);
+  const { alice, bob, carol } = w;
+  await w.write(bob, HELP, 'export const masked = true\n');
+  await w.adopt(alice, '--all', '--from', 'bob');
+  writeFileSync(join(alice.clone, '.git/info/attributes'), `${HELP} filter=mask\n`);
+  const before = Date.now();
+  rmSync(join(alice.clone, HELP));
+  await w.write(alice, NOTE, 'export const note = 2\n');
+  await waitFor(async () => (await carol.who()).peers.some((p) => p.user === 'alice' && p.lights.some((l) => l.path === HELP && l.touchedAt >= before)), { what: "alice's deletion" });
+  await w.adopt(carol, '--all', '--from', 'alice');
+  assert.deepEqual((await w.stack(carol)).alice.sort(), [HELP, NOTE]);
+  assert.equal(existsSync(join(carol.clone, HELP)), false);
+  const kept = join(carol.clone, '.git/coop/snapshots');
+  for (const name of readdirSync(kept)) assert.doesNotMatch(readFileSync(join(kept, name), 'utf8'), /masked/);
 });
 
 /** What an agent that finishes, reads or asks is told about FLOW: nothing of a version that is in its branch. */

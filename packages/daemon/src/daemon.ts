@@ -907,7 +907,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     try {
       const saved = {
         root: place,
-        shared: true,
+        shared: 2,
         plan: ownPlan && sharePlan ? { ...ownPlan, symbols: [...ownPlan.symbols], begun: [...ownPlan.begun] } : null,
         tasks: sharePlan ? [...lists].slice(-50).map(([id, tasks]) => [id, [...tasks]]) : [],
         sessions: [...sessions].filter(([, s]) => s.prompt && sharePrompt).map(([id, s]) => ({ id, prompt: s.prompt, promptAt: s.promptAt, lastSeen: s.lastSeen })),
@@ -923,6 +923,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const saved = JSON.parse(readFileSync(memoryPath, 'utf8')) as { root?: unknown; shared?: unknown; plan?: Record<string, unknown> | null; tasks?: [string, [string, PlanTask][]][]; sessions?: Record<string, unknown>[] };
       // Copied along with the folder: the plan and the tasks are another checkout's. Without `shared`, 1.4.1 or earlier wrote it, by other rules.
       if (saved.root !== place || !saved.shared) return;
+      // Without the 2, 2.0.2 or earlier wrote it, also from a plan file with a git filter: of the plan only the tasks are told again (#489).
+      if (saved.plan && saved.shared !== 2) saved.plan = { tasks: saved.plan.tasks, at: saved.plan.at, sessionId: saved.plan.sessionId };
       for (const item of Array.isArray(saved.sessions) ? saved.sessions.slice(0, 50) : []) {
         if (typeof item.id !== 'string' || typeof item.prompt !== 'string') continue;
         sessions.set(item.id, { ...newSessionState(), id: item.id, prompt: item.prompt.slice(0, LIMITS.maxWhatLength), promptAt: Number(item.promptAt) || 0, lastSeen: Number(item.lastSeen) || 0, holds: 0, began: 0 });
@@ -2456,7 +2458,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
     const emptied = justEmptied(request.path, onDisk);
     // What is built on needs the base of this very moment. Of a file that is not on disk git has nothing to say but whether it is in conflict (#327).
-    const [ignored, unmerged, fork, filtered] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits(), onDisk.text === null ? [] : withFilter(repo.root, [request.path])]);
+    const [ignored, unmerged, fork, filtered] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits(), withFilter(repo.root, [request.path])]);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored` });
     // Taken out of git and still on disk: to the branch it is deleted, and what is on disk stays here.
     const disk = ignored ? { text: null } : onDisk;
@@ -2511,7 +2513,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // The lines below are a third developer's. They go on only while that checkout shares its code too.
       const silent = within(request.path).find((on) => peers.get(on.clientId)?.code !== true);
       if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
-      const under = item ? stack.versions(item.under, item.baseHash) : [];
+      // Of a file with a git filter that 2.0.2 or earlier took, only the deletion goes on, not the text below it (#489).
+      const under = item && !filtered.length ? stack.versions(item.under, item.baseHash) : [];
       if (!under || (!isLockFile(request.path) && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) > LIMITS.maxUnderBytes)) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
       const answer = await whole(sent ?? '', under);

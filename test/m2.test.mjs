@@ -308,6 +308,15 @@ test('the task list of each session goes on when the session is resumed, after a
     await adds('second', '3', 'yellow');
     await shows('[x] red', '[ ] green', '[ ] yellow');
 
+    // Up to 2.0.2 a plan was saved also when its file has a git filter: of theirs only the tasks go on (#489).
+    await dana.hook('PreToolUse', { session: 'second', tool: 'ExitPlanMode', toolInput: { plan: '# The masked plan\n\nChange README.md' } });
+    await waitFor(async () => (await eli.coop('plan', 'dana')).stdout.includes('The masked plan'), { what: 'eli to see the plan' });
+    await dana.stop();
+    writeFileSync(memory, readFileSync(memory, 'utf8').replace('"shared":2', '"shared":true'));
+    await marks('second', '2');
+    await shows('[x] red', '[x] green', '[ ] yellow');
+    assert.doesNotMatch((await eli.coop('plan', 'dana', '--full')).stdout + readFileSync(memory, 'utf8'), /masked/);
+
     await dana.stop();
     await developer('dana', dana.clone, relay2, 'resume-token', { COOP_SHARE_PLAN: 'false' }).hook('PostToolUse', { session: 'second', tool: 'TaskUpdate', toolInput: { taskId: '3', status: 'completed' } });
     await shows();
