@@ -1292,23 +1292,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const commit = state.includes(` ${path}\0`) ? undefined : ownCommits.last.get(path)?.commit;
         return { nodeId: path, path, kind: 'edit', areas, ...(names ? { symbols: names } : {}), touchedAt: Math.round(modified + clockOffset), ...(commit ? { commit } : {}) };
       });
-      const planned = intentLights(new Set(files));
-      const all = [...lights, ...planned];
-      // Of a file with a git filter only the path is told. Asked only of names neither on the board nor held back already: a scan is to cost little.
-      const named = ({ path, symbols }: Light): string => `${path}\0${symbols}`;
-      const told = new Set([...own.lights.map(named), ...heldBack]);
-      const filtered = await withFilter(repo.root, all.filter((light) => light.symbols && !told.has(named(light))).map(({ path }) => path));
-      heldBack = new Set(all.filter((light) => filtered.includes(light.path) || heldBack.has(named(light))).map(named));
-      for (const light of all) if (heldBack.has(named(light))) delete light.symbols;
-      // From here to the new board nothing is waited for: a trial that is queued looks for its file there.
       for (const path of deletedAt.keys()) if (!files.includes(path)) deletedAt.delete(path);
       // A file changed here by any means (a shell command, the developer's editor) is tried against teammates' versions.
-      for (const light of lights) {
-        // Also one that is new here: they may have changed it first, and then no word of theirs is coming.
-        if (ownTouched.get(light.path) !== light.touchedAt) queueTrial(light.path);
-        ownTouched.set(light.path, light.touchedAt);
-      }
-      queueMoved();
+      // Also one that is new here: they may have changed it first, and then no word of theirs is coming.
+      const changed = lights.filter((light) => ownTouched.get(light.path) !== light.touchedAt);
+      for (const light of changed) ownTouched.set(light.path, light.touchedAt);
       for (const path of ownTouched.keys()) {
         if (files.includes(path)) continue;
         ownTouched.delete(path);
@@ -1316,10 +1304,19 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (!rebasing) notices = notices.filter((n) => !n.id.startsWith(`overlap|${path}|`));
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
-      lights.push(...planned);
+      lights.push(...intentLights(new Set(files)));
+      // Of a file with a git filter only the path is told. Asked only of names neither on the board nor held back already: a scan is to cost little.
+      const named = ({ path, symbols }: Light): string => `${path}\0${symbols}`;
+      const told = new Set([...own.lights.map(named), ...heldBack]);
+      const filtered = await withFilter(repo.root, lights.filter((light) => light.symbols && !told.has(named(light))).map(({ path }) => path));
+      heldBack = new Set(lights.filter((light) => filtered.includes(light.path) || heldBack.has(named(light))).map(named));
+      for (const light of lights) if (heldBack.has(named(light))) delete light.symbols;
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       scannedAt = started;
+      // Only now: a trial does nothing for a file that is not on the board yet, and git can take longer than it waits (#498).
+      for (const { path } of changed) queueTrial(path);
+      queueMoved();
       // What teammates' boards say about this branch could not be read before the branch was known.
       if (switched) for (const peer of peers.values()) noteBuilder(peer);
       // Nor whether what it took has moved since (#350). What was found on another branch is about the version that one took. While they are offline nothing can be looked for again.
