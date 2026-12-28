@@ -7,6 +7,8 @@ import { test } from 'node:test';
 import { git, run, waitFor } from './helpers.mjs';
 import { FILES, FRESH, HELP, LIST, NEW, NOTE, said, setup, text, TWO } from './three.mjs';
 
+const INSTEAD = (doing) => `If you began it yourself because a teammate's work you share is now on main, and nobody else has uncommitted changes in this folder, give it up instead (git ${doing} --abort) and run this again: coop restack brings main in without the conflicts over that work.`;
+
 test('nothing is taken in the middle of a merge, and what was taken on a main that the branch left again takes none of its lines out', async (t) => {
   const w = await setup(t);
   const { alice, bob, carol } = w;
@@ -29,7 +31,9 @@ test('nothing is taken in the middle of a merge, and what was taken on a main th
   await w.commit(bob);
   await main({ [NOTE]: 'export const note = 3\n', 'src/big.ts': big(mains) });
   assert.notEqual((await run('git', ['merge', 'origin/main'], { cwd: bob.clone })).code, 0);
-  for (const command of [['adopt', 'src/big.ts', '--from', 'alice'], ['restack']]) assert.match((await bob.coop(...command)).stderr, /a merge into feat\/bob is under way/);
+  const underWay = "a merge into feat/bob is under way. Finish it first (git commit), then run this command again. If another session in this folder is doing it, leave it to that one, and run this once it is done";
+  assert.equal((await bob.coop('adopt', 'src/big.ts', '--from', 'alice')).stderr.trim(), `coop: ${underWay}`);
+  assert.equal((await bob.coop('restack')).stderr.trim(), `coop: ${underWay}. ${INSTEAD('merge')}`);
   await waitFor(async () => (await carol.who()).peers.some((p) => p.user === 'bob' && p.lights.some((l) => l.path === 'src/big.ts')), { what: "carol to see bob's src/big.ts" });
   assert.match((await carol.coop('adopt', 'src/big.ts', '--from', 'bob')).stderr, /in the middle of a merge/);
   // A merge that was made and then taken back is not seen at the time: the record is put right after it.
@@ -151,7 +155,9 @@ test('a branch that is being rebased is still built on a teammate, and adopt and
     assert.notEqual((await run('git', ['rebase', backend, 'origin/main'], { cwd: bob.clone })).code, 0);
     assert.deepEqual(await w.stack(bob), { alice: [HELP] }, backend);
     assert.equal((await bob.who()).branch, 'feat/bob');
-    for (const command of [['adopt', HELP, '--from', 'alice'], ['restack']]) assert.match((await bob.coop(...command)).stderr, /a rebase of feat\/bob is under way/);
+    const underWay = 'a rebase of feat/bob is under way. Finish it first (git rebase --continue), then run this command again. If another session in this folder is doing it, leave it to that one, and run this once it is done';
+    assert.equal((await bob.coop('adopt', HELP, '--from', 'alice')).stderr.trim(), `coop: ${underWay}`);
+    assert.equal((await bob.coop('restack')).stderr.trim(), `coop: ${underWay}. ${INSTEAD('rebase')}`);
     await g('rebase', '--abort');
   }
   assert.deepEqual(await w.stack(bob), { alice: [HELP] });

@@ -394,8 +394,12 @@ test("restack: once their branch is on main, main merges into the branch built o
   assert.deepEqual(await ownPaths(alice), [TOOLBAR, TYPES]);
   assert.equal((await git(alice.clone, 'for-each-ref', '--format=%(refname)', 'refs/coop')).trim(), '');
   await waitFor(async () => (await peerOf(bob, 'alice'))?.builtOn === undefined, { what: 'the board to say alice builds on nobody' });
-  const nothing = await alice.coop('restack');
-  assert.match(nothing.stderr, /this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge is all it needs/);
+  const nothing = /this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge is all it needs/;
+  assert.match((await alice.coop('restack')).stderr, nothing);
+  // In the middle of that merge too: it is not one to give up.
+  await git(alice.clone, 'fetch', '-q');
+  await git(alice.clone, 'merge', '-q', '--no-ff', '--no-commit', 'origin/main');
+  assert.match((await alice.coop('restack')).stderr, nothing);
 });
 
 test('the other order: the branch built on top is merged first, and the one it was built on restacks', async () => {
