@@ -1347,6 +1347,7 @@ Source code (`.ts`, `.py`, `.go`, `.html`, `.css`, `.tf` and so on) is held back
 A `filter` in `.gitattributes` makes git store something else than what is on disk: encrypted (git-crypt), a pointer (Git LFS), or without the values it takes out. co-op never sends the text of a file that has one, nor the names of the declarations in it. A plan file that has one is not shared either. A teammate sees the path, and gets the change with `main`.
 
 - **The attribute decides.** co-op does not run the filter to see what it does, so a file that it would leave as it is (a notebook without output, under nbstripout) is not sent either. Line ends (`autocrlf`, `eol`) and encodings are no filter.
+- **On a branch from before the filter's line in `.gitattributes`** git sees no filter, stores the file as it is on disk, and co-op counts it as an ordinary file. Merge `main` there first.
 - **When you set a filter for a file that is already on the board,** co-op stops sending its text from that moment. The names go when other declarations in it change, or when co-op's background process starts again.
 - **What an agent or a person types** is not such a file: a prompt, a task list, a note or a decision goes out as written, also when it quotes one.
 - **The checkout that has the file decides**, so each teammate needs a co-op that does this.
