@@ -484,11 +484,18 @@ function sshHost(url) {
 }
 var bareAddress = (url) => /^[^./\\\s:@][^/\\\s:@]*\.[^/\\\s:@]+\//.test(url);
 var writtenAddress = (url) => normalizeRemote(bareAddress(url) ? `https://${url}` : url);
+var remotes = /* @__PURE__ */ new Map();
 async function remoteKey(root, remote) {
+  const known = remotes.get(`${root}|${remote}`);
+  if (known) return known;
   const written = (await tryGit(root, ["config", "--get", `remote.${remote}.url`]))?.trim();
   if (!written) return null;
-  const url = (await tryGit(root, ["ls-remote", "--get-url", remote]))?.trim() || written;
-  return normalizeRemote(url, await sshHost(url));
+  const spelled = (await tryGit(root, ["ls-remote", "--get-url", remote]))?.trim();
+  const url = spelled || written;
+  const host = await sshHost(url);
+  const key2 = normalizeRemote(url, host);
+  if (spelled && (host || !splitRemote(url)?.ssh)) remotes.set(`${root}|${remote}`, key2);
+  return key2;
 }
 function boardFor(origin, json) {
   try {
@@ -647,22 +654,28 @@ async function changedFiles(root, base, among = []) {
   const same = new Set(binary.filter((path, at) => now[at] === before(path)));
   return { files: files.filter((path) => !same.has(path)), gone: [...raw].filter(([, line]) => line.endsWith(" D")).map(([path]) => path) };
 }
-var nextIgnored = null;
-var lastIgnored = Promise.resolve();
-async function isIgnored(root, path) {
-  if (Buffer.from(path.normalize("NFC")).toString() === path) {
-    if (!nextIgnored) {
+function askTogether(ask) {
+  let next = null;
+  let last = Promise.resolve();
+  return (root, path) => {
+    if (!next) {
       const paths = [];
-      const answer = lastIgnored.then(() => {
-        nextIgnored = null;
-        return gitResult(root, ["check-ignore", "-z", "--stdin"], { input: paths.map((one) => `${one}\0`).join("") });
+      const answer = last.then(() => {
+        next = null;
+        return ask(root, paths);
       });
-      nextIgnored = { paths, answer };
-      lastIgnored = answer.catch(() => {
+      next = { paths, answer };
+      last = answer.catch(() => {
       });
     }
-    nextIgnored.paths.push(path);
-    const { code: code2, stdout } = await nextIgnored.answer;
+    next.paths.push(path);
+    return next.answer;
+  };
+}
+var checkIgnore = askTogether((root, paths) => gitResult(root, ["check-ignore", "-z", "--stdin"], { input: paths.map((one) => `${one}\0`).join("") }));
+async function isIgnored(root, path) {
+  if (Buffer.from(path.normalize("NFC")).toString() === path) {
+    const { code: code2, stdout } = await checkIgnore(root, path);
     if (code2 === 0 || code2 === 1) return splitNul(stdout).includes(path);
     if (code2 !== 128) return null;
   }
@@ -836,8 +849,8 @@ async function checkedOutAt(root, commit, path) {
   const key2 = `${root}|${path}`;
   let filter = filtered.get(key2);
   if (!filter) filtered.set(key2, filter = withFilter(root, [path]).then((found) => found?.length !== 0));
-  const [stored, hasFilter] = await Promise.all([fileAt(root, commit, path), filter]);
-  if (stored === null || !hasFilter) return stored;
+  const [stored, hasFilter2] = await Promise.all([fileAt(root, commit, path), filter]);
+  if (stored === null || !hasFilter2) return stored;
   const written = await tryGit(root, ["cat-file", "--filters", `${commit}:${path}`]);
   return written?.split("\n").length === stored.split("\n").length ? written.replace(/\r\n/g, "\n") : stored;
 }
@@ -853,6 +866,8 @@ async function withFilter(root, paths) {
   const before = await ask("--cached");
   return found && before && [...found, ...before];
 }
+var filtersOf = askTogether(withFilter);
+var hasFilter = async (root, path) => (await filtersOf(root, path))?.includes(path) ?? null;
 function attributesOf(root, paths) {
   const folders = new Set(paths.flatMap((path) => path.split("/").map((_, i, parts) => parts.slice(0, i).join("/"))));
   return [...folders].map((folder) => {
@@ -1309,7 +1324,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+995a8b5258" : "dev";
+var BUILD = true ? "2.0.2+7b8353435e" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5486,7 +5501,7 @@ ${state2}`;
     ownPlan = { title: planTitle(clean), text: clean, tasks, nodes, symbols, begun: /* @__PURE__ */ new Set(), at: Date.now(), sessionId, isSubagent };
     remember();
     publishPlan();
-    await rescan();
+    await Promise.race([rescan(), sleep2(TRIAL_WAIT_MS)]);
   };
   const setPlanTasks = (sessionId, tasks) => {
     ownPlan = ownPlan ? { ...ownPlan, tasks } : { title: "", text: "", tasks, nodes: [], symbols: /* @__PURE__ */ new Map(), begun: /* @__PURE__ */ new Set(), at: Date.now(), sessionId };
@@ -6166,7 +6181,7 @@ ${state2}`;
         const shared2 = own.lights.filter((light) => light.kind === "edit" && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const [, imports, above, clashes] = await Promise.all([
           Promise.race([Promise.all(shared2.map((light) => trialsFor(light.path, false, true))), deadline2]),
-          checkImports(deadline2),
+          Promise.race([checkImports(deadline2), deadline2.then(() => [])]),
           checkAbove(deadline2).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
             return { hits: [], unfit: [], added: [] };
@@ -6343,10 +6358,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const [rules, onDisk] = [rulesOf([request2.path]), readOwn(request2.path)];
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
     const emptied = justEmptied(request2.path, onDisk);
-    const [ignored, unmerged3, fork, filtered2] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits(), withFilter(repo.root, [request2.path])]);
-    if (ignored === null || !filtered2) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored, or has a filter` });
+    const [ignored, unmerged3, fork, filtered2] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits(), hasFilter(repo.root, request2.path)]);
+    if (ignored === null || filtered2 === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored, or has a filter` });
     const disk = ignored ? { text: null } : onDisk;
-    if (disk.text !== null && filtered2.length) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
+    if (disk.text !== null && filtered2) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
     if (rules === null || rulesOf([request2.path]) !== rules || textOf(readOwn(request2.path)) !== textOf(onDisk)) {
       return again ? send({ error: `${me}'s ${request2.path} was being written: try again in a moment` }) : rescan().then(() => answerCode(from, user, request2, true));
     }
@@ -6388,7 +6403,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const item = all.find((entry) => entry.path === request2.path);
       const silent = within(request2.path).find((on) => peers.get(on.clientId)?.code !== true);
       if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
-      const under = item && !filtered2.length ? stack.versions(item.under, item.baseHash) : [];
+      const under = item && !filtered2 ? stack.versions(item.under, item.baseHash) : [];
       if (!under || !isLockFile(request2.path) && under.reduce((sum, version3) => sum + Buffer.byteLength(version3), 0) > LIMITS.maxUnderBytes) return send({ error: `${me} cannot say whose lines are whose in ${request2.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
       const answer = await whole(sent ?? "", under);
@@ -7165,7 +7180,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         })
       );
     }
-    await Promise.all([...checks, ...gone, ...stranded]);
+    await Promise.race([Promise.all([...checks, ...gone, ...stranded]), deadline2]);
     return found;
   };
   const mostlySame = (one, other) => Math.min(landedScore(null, one, other), landedScore(null, other, one)) >= LANDED;

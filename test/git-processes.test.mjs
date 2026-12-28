@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { baseCommit, cameFrom, changedFiles, commitWithFiles, commonBase, fileAt, fileSteps, findGit, gitResult, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, readTogether, treeDiff, treeStatus, untrackedFiles } from '../packages/daemon/src/git.ts';
+import { baseCommit, cameFrom, changedFiles, commitWithFiles, commonBase, fileAt, fileSteps, findGit, gitResult, hasFilter, headMark, inTurn, isClean, isIgnored, isUnmerged, MAX_GIT_AT_ONCE, readTogether, repoKey, roomFor, treeDiff, treeStatus, untrackedFiles } from '../packages/daemon/src/git.ts';
 import { CLONE, developer, git, makeWorld, removeTree, run, startRelay, waitFor } from './helpers.mjs';
 
 const FILE = 'src/a.ts';
@@ -227,8 +227,11 @@ test('git is asked once which files it ignores for all who ask at once, and says
   for (const path of bad) assert.deepEqual(await ask([...good, path, ...good]), [...answers, null, ...answers], `beside ${JSON.stringify(path)}`);
 });
 
-test('whether a file is ignored is told by a git that started after the question, and by none that was ended (#353)', { skip: process.platform === 'win32' && 'its git stands in as a shell script' }, async (t) => {
-  const world = await makeWorld({ [FILE]: START, '.gitignore': '*.log\n' }, ['alice']);
+for (const [what, command, ask, name, rule] of [
+  ['is ignored', 'check-ignore', isIgnored, '.gitignore', (paths) => `${paths}\n`],
+  ['has a filter', 'check-attr', hasFilter, '.gitattributes', (paths) => `${paths} filter=mask\n`],
+]) test(`whether a file ${what} is told by a git that started after the question, and by none that was ended (#353)`, { skip: process.platform === 'win32' && 'its git stands in as a shell script' }, async (t) => {
+  const world = await makeWorld({ 'src/b.ts': START, [name]: rule('*.log') }, ['alice']);
   const { alice } = world.clones;
   const [bin, log, hold, end] = ['bin', 'log', 'hold', 'end'].map((name) => join(world.dir, name));
   const before = process.env.PATH;
@@ -240,24 +243,85 @@ test('whether a file is ignored is told by a git that started after the question
   // A git that has its answer and keeps it while `hold` is there, or is killed while `end` is.
   const real = (await run('sh', ['-c', 'command -v git'])).stdout.trim();
   mkdirSync(bin);
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\n'${real}' "$@"; code=$?\ncase " $* " in *check-ignore*) echo asked >> '${log}'; [ -e '${end}' ] && kill -9 $$; while [ -e '${hold}' ]; do sleep 0.05; done;; esac\nexit $code\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\n'${real}' "$@"; code=$?\ncase " $* " in *${command}*) echo asked >> '${log}'; [ -e '${end}' ] && kill -9 $$; while [ -e '${hold}' ]; do sleep 0.05; done;; esac\nexit $code\n`, { mode: 0o755 });
   const asked = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').length - 1 : 0);
   process.env.PATH = `${bin}${delimiter}${before}`;
   writeFileSync(hold, '');
-  const first = isIgnored(alice, FILE);
+  const first = ask(alice, FILE);
   await waitFor(() => asked() === 1, { what: 'git to have an answer' });
-  writeFileSync(join(alice, '.gitignore'), '*.ts\n');
-  const later = Promise.all([FILE, 'src/b.ts', 'src/a.log'].map((path) => isIgnored(alice, path)));
+  writeFileSync(join(alice, name), rule('*.ts'));
+  const later = Promise.all(['src/b.ts', FILE, 'src/a.log'].map((path) => ask(alice, path)));
   rmSync(hold);
   assert.equal(await first, false);
-  // As git says of each now: the first is in its index.
-  assert.deepEqual(await later, [false, true, false]);
+  // As git says of each now: one in its index is not ignored.
+  assert.deepEqual(await later, [ask === hasFilter, true, false]);
   assert.equal(asked(), 2);
   writeFileSync(end, '');
-  assert.deepEqual(await Promise.all([FILE, 'src/b.ts'].map((path) => isIgnored(alice, path))), [null, null]);
+  assert.deepEqual(await Promise.all([FILE, 'src/b.ts'].map((path) => ask(alice, path))), [null, null]);
   assert.equal(asked(), 3, 'none is asked for again');
   rmSync(end);
-  assert.equal(await isIgnored(alice, 'src/b.ts'), true);
+  assert.equal(await ask(alice, FILE), true);
+});
+
+test("a remote's address that git failed to spell out is asked for again", { skip: process.platform === 'win32' && 'its git stands in as a shell script' }, async (t) => {
+  const world = await makeWorld({ [FILE]: START }, ['alice']);
+  const { alice } = world.clones;
+  const [bin, end] = ['bin', 'end'].map((name) => join(world.dir, name));
+  const before = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = before;
+    world.cleanup();
+  });
+  await git(alice, 'config', 'url.https://github.com/.insteadOf', 'short/');
+  await git(alice, 'remote', 'set-url', 'origin', 'short/acme/shop');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" ls-remote "*) [ -e '${end}' ] && exit 1;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}${delimiter}${before}`;
+  writeFileSync(end, '');
+  assert.equal(await repoKey(alice), 'short/acme/shop');
+  rmSync(end);
+  assert.equal(await repoKey(alice), 'github.com/acme/shop');
+});
+
+test('a teammate who asks for many files is answered by one git more for all that wait, not by one for each', { skip: process.platform === 'win32' && 'its git stands in as a shell script' }, async (t) => {
+  const names = [...'abcdefghij'].map((name) => `src/${name}.ts`);
+  const world = await makeWorld(Object.fromEntries(names.map((name) => [name, START])), ['alice']);
+  const relay = await startRelay(world.dir, 'git-token');
+  const [bin, log, hold] = ['bin', 'log', 'hold'].map((name) => join(world.dir, name));
+  const alice = developer('alice', world.clones.alice, relay, 'git-token', { COOP_SHARE_CODE: 'true', PATH: `${bin}${delimiter}${process.env.PATH}` });
+  const socket = new WebSocket(relay.url);
+  t.after(async () => {
+    rmSync(hold, { force: true });
+    socket.close();
+    await alice.stop();
+    await relay.stop();
+    world.cleanup();
+  });
+  // A git that says nothing of the attributes while `hold` is there.
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" check-attr "*" filter "*) echo asked >> '${log}'; while [ -e '${hold}' ]; do sleep 0.05; done;; esac\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+  for (const name of names) writeFileSync(join(alice.clone, name), START.replace('return 1', 'return 5'));
+  await alice.hook('SessionStart');
+  await waitFor(async () => { const { own, connected } = await alice.who(); return connected && own.filter((light) => light.symbols).length === names.length; }, { what: 'her files on the board' });
+  const asked = () => readFileSync(log, 'utf8').split('\n').length - 1;
+  const before = asked();
+  writeFileSync(hold, '');
+
+  const got = [];
+  socket.addEventListener('message', ({ data }) => got.push(JSON.parse(data)));
+  await waitFor(() => socket.readyState === 1, { what: 'the relay' });
+  const send = (message) => socket.send(JSON.stringify(message));
+  const to = (await alice.who()).clientId;
+  send({ t: 'hello', v: 1, room: roomFor(await repoKey(alice.clone)), token: 'git-token', clientId: 'by-hand-0001', user: 'bob' });
+  // Of the last one git is asked nothing: once it is answered, all the others have been asked for.
+  for (const [i, path] of [...names, 'src/none.ts'].entries()) send({ t: 'code-request', to, id: `request-${String(i).padStart(6, '0')}`, path, symbol: '', want: 'text' });
+  const answers = () => got.filter((message) => message.t === 'code-reply');
+  await waitFor(() => answers().some(({ path }) => path === 'src/none.ts'), { what: 'the last request to come' });
+  assert.equal(answers().length, 1);
+  rmSync(hold);
+  await waitFor(() => answers().length === names.length + 1, { what: 'the files' });
+  assert.deepEqual(answers().slice(1).map(({ path, text }) => [path, /return 5/.test(text)]).sort(), names.map((name) => [name, true]));
+  assert.ok(asked() - before <= 2, `${asked() - before} git processes for ${names.length} files`);
 });
 
 test('git is asked once which files are in conflict for all who ask before it is, and again for who asks later (#327)', async (t) => {

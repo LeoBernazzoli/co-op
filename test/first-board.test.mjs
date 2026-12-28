@@ -170,6 +170,49 @@ test('a conflict is told also when git takes a second to say which files have a 
   await waitFor(async () => /would not merge with bob's/.test((await alice.hook('PostToolUse', { tool: 'Bash' })).json?.hookSpecificOutput?.additionalContext), { what: 'alice to hear of the conflict' });
 });
 
+/** A git that does not answer what has `only` in it, until it is let go. */
+function silentGit(bob, gitWith, only) {
+  const hold = join(bob.clone, '../hold');
+  writeFileSync(hold, '');
+  gitWith(`while [ -e '${hold}' ]; do sleep 0.05; done`, only);
+  return () => rmSync(hold, { force: true });
+}
+
+for (const [what, only, hers, his] of [
+  // His version is there: how git merges the file is asked next.
+  ['a merge with what he deleted', ' -z merge ', (alice) => writeFileSync(join(alice.clone, FILE), TEXT.replace('const a = 1;', 'const a = 3;')), (bob) => rmSync(join(bob.clone, FILE))],
+  // The name she imports is gone there: whether the file is here as on main is asked next.
+  ['a file that imports what he took out', ` show `, (alice) => writeFileSync(join(alice.clone, 'src/new.ts'), "import { b } from './a';\nexport const n = b;\n"), (bob) => writeFileSync(join(bob.clone, FILE), TEXT.replace('export const b = 1;\n', ''))],
+]) {
+  test(`the end of a turn says what it has when git never answers about ${what}`, { skip: process.platform === 'win32' }, async (t) => {
+    const { alice, bob, gitWith } = await start(t, undefined, 0, 0.01);
+    await alice.hook('SessionStart');
+    const board = async () => { const { peers, graph } = await alice.who(); return graph.indexed === 1 && peers[0]?.version; };
+    const before = await waitFor(board, { what: 'the board and the code graph' });
+    his(bob);
+    await bob.hook('UserPromptSubmit', { prompt: 'x' });
+    await waitFor(async () => (await board()) > before, { what: 'his change' });
+    const answer = silentGit(bob, gitWith, only);
+    t.after(answer);
+    hers(alice);
+    await waitFor(async () => (await alice.who()).own.length === 1, { what: 'her change' });
+    await bob.coop('msg', 'send', 'alice', 'the build is red');
+    assert.match((await alice.hook('Stop')).json?.reason ?? '', /the build is red/);
+    // What was not found in time is still to be told.
+    answer();
+    await waitFor(async () => /src\/a\.ts/.test((await alice.hook('Stop')).json?.reason), { what: 'the rest' });
+  });
+}
+
+test('a plan is stopped when git never answers what changed here', { skip: process.platform === 'win32' }, async (t) => {
+  const { alice, bob, gitWith } = await start(t, undefined, 0, 0.01, { COOP_TRIAL_WAIT_MS: '3000' });
+  await alice.hook('SessionStart');
+  await waitFor(async () => { const { peers, graph } = await alice.who(); return peers[0]?.lights.length === 1 && graph.indexed === 1; }, { what: "bob's change and the code graph" });
+  t.after(silentGit(bob, gitWith, ' status '));
+  const { json } = await alice.hook('PreToolUse', { tool: 'ExitPlanMode', toolInput: { plan: `Change \`a\` in ${FILE}` } });
+  assert.equal(json?.hookSpecificOutput?.permissionDecision, 'deny');
+});
+
 test('a file with a filter on one branch only is taken for what it is on each, also when the branch changes while git is asked', { skip: process.platform === 'win32' }, async (t) => {
   const { alice, bob, gitWith, slowGit } = await start(t, undefined, 0, 0.01);
   const [held, lock] = [join(alice.clone, 'src/held.ts'), join(alice.clone, '.git/index.lock')];

@@ -268,20 +268,36 @@ test('the proxy and the certificates that Node.js reads as it starts are setting
   }
 });
 
-test('#448: a session on another Node.js, or in a repository whose origin was corrected, starts a new daemon', async (t) => {
+test('#448: a session on another Node.js starts a new daemon', async (t) => {
   const version = Object.getOwnPropertyDescriptor(process, 'version');
   t.after(() => Object.defineProperty(process, 'version', version));
-  const clone = world.clones.erin;
-  const origin = (await git(clone, 'remote', 'get-url', 'origin')).trim();
-  t.after(() => git(clone, 'remote', 'set-url', 'origin', origin));
-  const digest = async () => settingsDigest(await resolved(clone));
+  const digest = async () => settingsDigest(await resolved(world.clones.erin));
   const before = await digest();
   assert.equal(await digest(), before);
-  await git(clone, 'remote', 'set-url', 'origin', 'https://github.com/acme/shop.git');
-  assert.notEqual(await digest(), before);
-  await git(clone, 'remote', 'set-url', 'origin', origin);
   Object.defineProperty(process, 'version', { ...version, value: 'v20.19.5' });
   assert.notEqual(await digest(), before);
+});
+
+test('#448: so does one in a repository whose origin was corrected, or that has one by now; the session and the daemon each ask git for that address once', async (t) => {
+  const clone = world.clones.dana;
+  const trace = join(world.dir, 'trace');
+  const dana = developer('dana', clone, relay, TOKEN, { GIT_TRACE2: trace });
+  const origin = (await git(clone, 'remote', 'get-url', 'origin')).trim();
+  t.after(() => git(clone, 'remote', 'set-url', 'origin', origin));
+  await dana.hook('SessionStart');
+  for (const change of [['set-url', 'origin', 'https://github.com/acme/shop.git'], ['remove', 'origin'], ['add', 'origin', origin]]) {
+    const before = daemonPid();
+    await dana.hook('SessionStart');
+    assert.equal(daemonPid(), before);
+    await git(clone, 'remote', ...change);
+    rmSync(trace, { force: true });
+    await dana.hook('SessionStart');
+    assert.notEqual(daemonPid(), before, change[0]);
+    // On the board: the daemon has asked by then.
+    await waitFor(async () => (await dana.who()).connected, { what: 'the new daemon to connect' });
+    const asked = readFileSync(trace, 'utf8').split('\n').filter((line) => / start .* ls-remote --get-url origin$/.test(line));
+    assert.equal(asked.length, change[0] === 'remove' ? 0 : 2, change[0]);
+  }
 });
 
 test("a repository's file takes coop adopt away however it is written, and also when it is broken, which is said", async () => {

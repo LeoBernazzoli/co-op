@@ -330,13 +330,24 @@ export const bareAddress = (url: string): boolean => /^[^./\\\s:@][^/\\\s:@]*\.[
 /** `normalizeRemote` for an address a person wrote. */
 export const writtenAddress = (url: string): string => normalizeRemote(bareAddress(url) ? `https://${url}` : url);
 
-/** The repository a remote of this checkout names; null when there is no such remote. */
+const remotes = new Map<string, string>();
+/**
+ * The repository a remote of this checkout names; null when there is no such remote. Asked once per process, but again while there is none:
+ * a daemon stays on the board it started on, and a session, a process of its own, that finds another address starts a new one (#448).
+ */
 async function remoteKey(root: string, remote: string): Promise<string | null> {
+  const known = remotes.get(`${root}|${remote}`);
+  if (known) return known;
   const written = (await tryGit(root, ['config', '--get', `remote.${remote}.url`]))?.trim();
   if (!written) return null;
   // Spelled out where the developer's git configuration shortens it (`insteadOf`); this does not use the network.
-  const url = (await tryGit(root, ['ls-remote', '--get-url', remote]))?.trim() || written;
-  return normalizeRemote(url, await sshHost(url));
+  const spelled = (await tryGit(root, ['ls-remote', '--get-url', remote]))?.trim();
+  const url = spelled || written;
+  const host = await sshHost(url);
+  const key = normalizeRemote(url, host);
+  // Not one that git or ssh failed to spell out: a second try may.
+  if (spelled && (host || !splitRemote(url)?.ssh)) remotes.set(`${root}|${remote}`, key);
+  return key;
 }
 
 /** The project whose board a fork is on, and the remote of this checkout that is that project. */
@@ -569,25 +580,32 @@ export async function changedFiles(root: string, base: string, among: string[] =
   return { files: files.filter((path) => !same.has(path)), gone: [...raw].filter(([, line]) => line.endsWith(' D')).map(([path]) => path) };
 }
 
-/** The `git check-ignore` that starts when the last one has ended, for all who ask until then: who takes a moved folder asks for each of its files (#353). */
-let nextIgnored: { paths: string[]; answer: Promise<GitResult> } | null = null;
-let lastIgnored: Promise<unknown> = Promise.resolve();
+/** `ask` about one file, together with all who ask until the last such git has ended: who takes a moved folder asks for each of its files (#353). Each is answered by a git that started after the question. */
+function askTogether<T>(ask: (root: string, paths: string[]) => Promise<T>): (root: string, path: string) => Promise<T> {
+  let next: { paths: string[]; answer: Promise<T> } | null = null;
+  let last: Promise<unknown> = Promise.resolve();
+  return (root, path) => {
+    if (!next) {
+      const paths: string[] = [];
+      const answer = last.then(() => {
+        next = null;
+        return ask(root, paths);
+      });
+      next = { paths, answer };
+      last = answer.catch(() => {});
+    }
+    next.paths.push(path);
+    return next.answer;
+  };
+}
+
+const checkIgnore = askTogether((root, paths) => gitResult(root, ['check-ignore', '-z', '--stdin'], { input: paths.map((one) => `${one}\0`).join('') }));
 
 /** Whether git ignores `path` and does not have it in its index; null when git cannot tell. */
 export async function isIgnored(root: string, path: string): Promise<boolean | null> {
   // Not with the others a name that git on macOS composes when it is an argument, or that does not come back as it was sent.
   if (Buffer.from(path.normalize('NFC')).toString() === path) {
-    if (!nextIgnored) {
-      const paths: string[] = [];
-      const answer = lastIgnored.then(() => {
-        nextIgnored = null;
-        return gitResult(root, ['check-ignore', '-z', '--stdin'], { input: paths.map((one) => `${one}\0`).join('') });
-      });
-      nextIgnored = { paths, answer };
-      lastIgnored = answer.catch(() => {});
-    }
-    nextIgnored.paths.push(path);
-    const { code, stdout } = await nextIgnored.answer;
+    const { code, stdout } = await checkIgnore(root, path);
     if (code === 0 || code === 1) return splitNul(stdout).includes(path);
     // At one path that it refuses, as behind a link or in a submodule, git ends without a word on the others: each is asked for alone then.
     if (code !== 128) return null;
@@ -898,6 +916,10 @@ export async function withFilter(root: string, paths: string[]): Promise<string[
   const before = await ask('--cached');
   return found && before && [...found, ...before];
 }
+
+const filtersOf = askTogether(withFilter);
+/** Whether git has a filter for `path`, asked for all who ask at once; null when git does not say. */
+export const hasFilter = async (root: string, path: string): Promise<boolean | null> => (await filtersOf(root, path))?.includes(path) ?? null;
 
 /** The state of the .gitattributes that count for these files: while it stays, so does what git says of them. */
 export function attributesOf(root: string, paths: string[]): string {

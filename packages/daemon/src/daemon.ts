@@ -66,6 +66,7 @@ import {
   findGit,
   gitResult,
   gitVersion,
+  hasFilter,
   credentialShaped,
   headCommit,
   hiddenFiles,
@@ -1393,7 +1394,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     ownPlan = { title: planTitle(clean), text: clean, tasks, nodes, symbols, begun: new Set(), at: Date.now(), sessionId, isSubagent };
     remember();
     publishPlan();
-    await rescan();
+    // The look puts the plan's files on the board; whether to stop the plan does not depend on it.
+    await Promise.race([rescan(), sleep(TRIAL_WAIT_MS)]);
   };
 
   const setPlanTasks = (sessionId: string, tasks: PlanTask[]): void => {
@@ -2271,7 +2273,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         const shared = own.lights.filter((light) => light.kind === 'edit' && sharingOn(light.path).length > 0).slice(0, MAX_STOP_TRIALS);
         const [, imports, above, clashes] = await Promise.all([
           Promise.race([Promise.all(shared.map((light) => trialsFor(light.path, false, true))), deadline]),
-          checkImports(deadline),
+          Promise.race([checkImports(deadline), deadline.then((): BrokenImport[] => [])]),
           checkAbove(deadline).catch((error) => {
             log(`could not check a teammate's files against this checkout's names: ${String(error)}`);
             return { hits: [], unfit: [], added: [] };
@@ -2493,12 +2495,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
     const emptied = justEmptied(request.path, onDisk);
     // What is built on needs the base of this very moment. Of a file that is not on disk git has nothing to say but whether it is in conflict (#327).
-    const [ignored, unmerged, fork, filtered] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits(), withFilter(repo.root, [request.path])]);
-    if (ignored === null || !filtered) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored, or has a filter` });
+    const [ignored, unmerged, fork, filtered] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits(), hasFilter(repo.root, request.path)]);
+    if (ignored === null || filtered === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored, or has a filter` });
     // Taken out of git and still on disk: to the branch it is deleted, and what is on disk stays here.
     const disk = ignored ? { text: null } : onDisk;
     // An older checkout knows by the last words that asking again is of no use: without the path, no limit cuts them off.
-    if (disk.text !== null && filtered.length) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
+    if (disk.text !== null && filtered) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
     // It was saved since it was read, or another branch checked out, and git may have answered for that one: read once more, as it is now.
     if (rules === null || rulesOf([request.path]) !== rules || textOf(readOwn(request.path)) !== textOf(onDisk)) {
       return again ? send({ error: `${me}'s ${request.path} was being written: try again in a moment` }) : rescan().then(() => answerCode(from, user, request, true));
@@ -2553,7 +2555,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const silent = within(request.path).find((on) => peers.get(on.clientId)?.code !== true);
       if (item && silent) return send({ error: `it has ${peers.get(silent.clientId)?.user ?? item.user}'s unmerged work in it, and ${peers.get(silent.clientId)?.user ?? item.user} does not share code now` });
       // Of a file with a git filter that 2.0.2 or earlier took, only the deletion goes on, not the text below it (#489).
-      const under = item && !filtered.length ? stack.versions(item.under, item.baseHash) : [];
+      const under = item && !filtered ? stack.versions(item.under, item.baseHash) : [];
       if (!under || (!isLockFile(request.path) && under.reduce((sum, version) => sum + Buffer.byteLength(version), 0) > LIMITS.maxUnderBytes)) return send({ error: `${me} cannot say whose lines are whose in ${request.path}: take it once the work it is built on is on main` });
       gaveAt.set(from, Date.now());
       const answer = await whole(sent ?? '', under);
@@ -3555,7 +3557,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         }),
       );
     }
-    await Promise.all([...checks, ...gone, ...stranded]);
+    // What is found later is told at the next look: past the deadline the hook may be gone, and what it was to say would count as told.
+    await Promise.race([Promise.all([...checks, ...gone, ...stranded]), deadline]);
     return found;
   };
 
