@@ -1392,7 +1392,7 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 - **Only while her checkout is online**, because the relay keeps no code. It goes offline when her computer sleeps, and 30 minutes after the last tool call, prompt or `coop` command in it. An edit that would clash with her unfinished work is then not stopped. For 12 more hours your agent gets one line that names her when it edits a file she changed.
 - **Only the branch a checkout is on counts.** Your teammate opens a pull request and starts the next branch: the first one is no longer on the board. A conflict with it is told [from what your clone has fetched](#when-a-pushed-branch-waits-for-its-review), after the edit, and it cannot be taken with `coop adopt`.
 - **Your branches share commits that are not on `main` yet.** Both checkouts and the relay need 1.4.1 or later. With an older one the trial starts from `main`, and may report a conflict that git does not have.
-- **You amend or rebase commits that she has checked out.** What she still has of the ones you made in this clone does not count as her change, also when they are of a lower branch of the stack you are on. It does once you moved the commit to another branch, or folded it into another one, and when you copied it from a branch of yours that still has it. Her agent can still be told of a conflict with yours, though she changed nothing, until she takes the new commits.
+- **You amend or rebase commits that she has checked out.** What she still has of the ones you made in this clone, on that branch or on a lower one of its stack, does not count as her change. It does once you moved or copied the commit to another branch, or folded it into another one, and while that lower branch has commits yours does not have yet. Her agent can still be told of a conflict with yours, though she changed nothing, until she takes the new commits.
 - **With git older than 2.44** a trial cannot line up two versions exactly as `git merge` does. Where both sides moved or rewrote whole functions, it may miss a conflict.
 - **`.gitattributes` counts as it does for git.** With `merge=union` the lines of both sides are kept, by the trial and by `coop adopt`. A file with `-merge` or `binary` conflicts as soon as both sides change it. For a file she moved, the new path counts, and with git older than 2.41 such a file is tried as text. A merge driver of your own is not run: the file is tried as text.
 
@@ -1454,7 +1454,7 @@ The same edit can be sent again, and goes through. That leaves the conflict for 
 
 The stop names the command only when the teammate's version can be taken. It is a shell command like the others: your permission settings decide whether the agent may run it. [`COOP_ADOPT=off`](#settings) takes the option away altogether.
 
-**With GitButler or jj**, stops, warnings and `coop show` work as usual. `coop adopt` is not offered, and refuses: these tools keep HEAD off your branch, so co-op could not restack it later. To build on a teammate, use a git worktree on a plain branch.
+**With GitButler, and with jj, which leaves HEAD detached**, stops, warnings and `coop show` work as usual. `coop adopt` is not offered, and refuses: HEAD is not on your branch, so co-op could not restack it later. To build on a teammate, use a git worktree on a plain branch.
 
 #### Once your branch is built on his
 
@@ -1945,7 +1945,7 @@ There is one card per file, one row per declaration, and an arrow for "uses". Ea
 "The same code" is what [a stop](#when-an-edit-is-stopped) goes by. It is the same declaration, a class and one of its members, or a whole file and anything in it. At least one of the two has to be changing it, not only planning to.
 
 - **Many changes in one file.** The board names at most 24 declarations of a file. Past that a stop goes by the whole file.
-- **A change that is a commit both branches have**, such as one your branch was started from, is not an overlap. Nor is a commit you made in this clone and have since amended or rebased, when a teammate still has the old one.
+- **A change that is a commit both branches have**, such as one your branch was started from, is not an overlap. Nor is a commit you made in this clone, on your branch or on a lower one of its stack, and have since amended or rebased, when a teammate still has the old one.
 - **All overlaps count**, also when the picture has no room for everything. Past 100 the list says how many more there are.
 
 ## Decisions

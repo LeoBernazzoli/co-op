@@ -209,6 +209,14 @@ test('a stack: who still has a lower commit from before its review has nothing o
   await git(alice.clone, 'commit', '-qa', '--amend', '--no-edit');
   await settled(alice, bob);
   assert.match((await alice.coop('merge-check', A)).stdout, /1 conflict/);
+  // Also once no branch here has the one that was copied.
+  await git(alice.clone, 'branch', '-qD', 'feat/upper');
+  await git(alice.clone, 'switch', '-q', 'feat/alice');
+  await git(alice.clone, 'commit', '-q', '--amend', '-m', 'said better');
+  await git(alice.clone, 'switch', '-q', 'feat/copy');
+  await git(alice.clone, 'commit', '-q', '--allow-empty', '-m', 'next');
+  await settled(alice, bob);
+  assert.match((await alice.coop('merge-check', A)).stdout, /1 conflict/, 'the first branch was amended');
 });
 
 test('a rebase that waits for a conflict with main to be settled: who still has her old commit is not in the way (#461)', async (t) => {

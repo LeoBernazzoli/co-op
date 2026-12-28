@@ -1187,7 +1187,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       ownMain = trunk?.ref ?? null;
       await readCommits(fork, at);
       const tip = `${rebasing ?? branch}@${at}`;
-      if (made.at !== tip) made = { at: tip, commits: await commitsMade(repo.root, branch) };
+      if (made.at !== tip) made = { at: tip, commits: await commitsMade(repo.root, branch, fork) };
       // Nothing changed since the last scan, by git's own signs: neither did the differences.
       const key = `${base}\n${trunk?.tip}\n${state}`;
       const known = diffed?.key === key ? diffed : null;
@@ -3790,7 +3790,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   };
 
   /** The tool that keeps HEAD off the user's own branches here, if any: what is taken is remembered by the branch HEAD is on, and coop restack merges there. */
-  const headOf = (): string => (own.branch.startsWith('gitbutler/') ? 'GitButler' : existsSync(join(repo.root, '.jj')) ? 'jj' : '');
+  const headOf = (): string => (own.branch.startsWith('gitbutler/') ? 'GitButler' : isDetached(own.branch) && existsSync(join(repo.root, '.jj')) ? 'jj' : '');
 
   /** Whether this checkout could build on that teammate's version of a file right now. */
   const canAdoptFrom = (peer: Presence, path: string): boolean =>

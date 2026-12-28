@@ -1,6 +1,6 @@
 // What counts as a checkout's own work (#119): branches from develop, big untracked folders, unresolved merges.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { baseCommit, mainRef, settingsOnMain } from '../packages/daemon/src/git.ts';
@@ -98,6 +98,11 @@ test('work from another main than the one origin/HEAD names is measured from tha
   for (const branch of ['main', 'develop', 'release/1.2']) tips[branch] = await land(branch, `${branch.replace('/', '-')}-only.ts`);
   await git(alice, 'fetch', '-q', 'origin');
   for (const named of ['release/1.2', 'develop']) for (const from of ['main', 'develop', named]) await at(named, from, tips[from]);
+  // Work from develop that takes a hotfix from main stays develop's, before that merge is committed too.
+  for (const step of [['merge', '-q', '--no-commit', 'origin/main'], ['commit', '-qm', 'the hotfix']]) {
+    await git(alice, ...step);
+    assert.deepEqual([await baseCommit(alice), await mainRef(alice)], [tips.develop, DEVELOP], step[0]);
+  }
 
   // An older git does not set origin/HEAD in a repository that was not cloned.
   writeFileSync(join(seed, '.coop.json'), '{}');
@@ -273,7 +278,7 @@ test('where GitButler or jj keeps HEAD off the branch an edit is stopped, and bu
   mkdirSync(join(alice.clone, '.jj'));
   await alice.who();
   await refused('jj');
-  rmdirSync(join(alice.clone, '.jj'));
+  // The folder alone says nothing: jj may have been tried once.
   await git(alice.clone, 'checkout', '-q', 'feat/alice');
   await alice.who();
   assert.match((await stop('git')).permissionDecisionReason, /coop adopt --all --from bob/);
