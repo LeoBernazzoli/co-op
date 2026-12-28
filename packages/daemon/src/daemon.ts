@@ -4924,15 +4924,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Of a file that waits, git can put in once more what is on the target already, and calls it no conflict (#263).
       const waiting = waits.get(path);
       if (waiting && putTwice(atFork, main, now, (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '--histogram', '-U0', ours, tree, '--', path])).stdout)) twice.push({ path, user: waiting.user });
-      const lost = async (side: string, other: string, own = false): Promise<boolean> =>
+      const lost = async (side: string, other: string, steps?: () => Promise<(string | null)[]>): Promise<boolean> =>
         from !== undefined &&
-        (await lostInMerge(atFork, from.previous, from.version, side, other, now, async () => (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '-U0', base, tree, '--', path])).stdout, own)).length > 0;
+        (await lostInMerge(atFork, from.previous, from.version, side, other, now, async () => (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '-U0', base, tree, '--', path])).stdout, steps)).length > 0;
       // Taken out here and moved on main: git puts it back, though before the merge it may have seemed to be missing (#263).
       const [his, used] = [waiting ?? from, bases.has(path) ? (bases.get(path) as string | null) : atFork];
       const back = his && cameBack(used, his.version, mine, main, now);
       if (back && !lacks(atFork, main, now)) undone.splice(0, undone.length, ...undone.filter((file) => file.path !== path));
       if (back) noteUndone(path, his.user, true);
-      if (from?.given && (await lost(mine, main, true))) noteUndone(path, from.user, false, true);
+      if (from?.given && (await lost(mine, main, async () => (await fileSteps(repo.root, fork, theirs, path)).map((step) => step.after)))) noteUndone(path, from.user, false, true);
       // What this branch had taken out by the version it gave is its own change too.
       else if (from?.given && from.previous !== null && cameBack(used, from.previous, mine, main, now)) noteUndone(path, from.user, true);
       // Main's lines count whatever the record says: it may be wrong about what this branch was built on. Of the version it gave, what its own commits took out is its own change.

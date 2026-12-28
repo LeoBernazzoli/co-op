@@ -1829,6 +1829,7 @@ After such an earlier pull request, it cannot tell or does not say:
 
 - **Which version of yours is on `main`**, unless a commit brought that version to the file and nothing else. It looks at the last 50 commits of `main` that changed the file.
 - **Code that you only moved or re-indented**, when that pull request was changed on its way.
+- **Lines of yours that a commit on `main` rewrote once they were there.** That is a later change, and the merge has it. After "Rebase and merge", a reviewer's own commit looks the same.
 - **Later lines of yours that are missing**, when alice had taken them too and `main` has half or more of them. It does not matter whether the pull request was changed. Equal lines count wherever they are in the file: a commit that only adds `defer mu.Unlock()` leaves your branch if somebody adds the same line elsewhere.
 - **Lines of yours that stay though alice took them out.** That pull request was merged by itself. She was merged after it, and took out or moved much of what you wrote later.
 

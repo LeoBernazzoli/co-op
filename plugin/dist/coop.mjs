@@ -1280,7 +1280,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+ebec9cefab" : "dev";
+var BUILD = true ? "2.0.2+e51711aded" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4452,18 +4452,19 @@ var lostLines = (fork, side, result) => {
   return new Map([...added].flatMap(([line, count2]) => missing.has(line) ? [[line, Math.min(count2, missing.get(line))]] : []));
 };
 var lacks2 = (fork, side, result) => size(lostLines(fork, side, result)) > 0;
-async function lostInMerge(fork, previous, version2, side, other, result, diff2, own = false) {
+async function lostInMerge(fork, previous, version2, side, other, result, diff2, steps) {
   const lost = lostLines(fork, side, result);
   const fresh = [...more(lineCounts(previous), lineCounts(version2))].filter(([line]) => more(lineCounts(fork), lineCounts(version2)).has(line));
   const kept = more(lineCounts(fork), lineCounts(other));
   if (!size(lost) || (fresh.length ? fresh.filter(([line]) => kept.has(line)).length * 2 >= fresh.length : holds(previous, version2, other))) return [];
   const before = new Map([...lineCounts(previous), ...lineCounts(fork)]);
+  const had = (await steps?.())?.map((text2) => more(lineCounts(fork), lineCounts(text2)));
   return (await diff2()).split(/^@@.*$/m).slice(1).flatMap((hunk) => {
     const of = (sign) => hunk.split("\n").flatMap((line) => line[0] === sign && line.slice(1).trim().length > 1 ? [line.slice(1).trim()] : []);
     const removed = of("-");
     const dropped = removed.filter((line) => lost.has(line));
     const rewritten = of("+").filter((line) => !before.has(line)).length - (removed.length - dropped.length);
-    return rewritten > 0 && !own ? [] : dropped;
+    return rewritten > 0 ? dropped.filter((line) => had?.every((lines) => !lines.has(line))) : dropped;
   });
 }
 async function droppedByBase(fork, mine, main2, result, commits) {
@@ -8271,12 +8272,12 @@ ${toLf(theirs.text)}
       if (now === null || mine === null || main2 === null) continue;
       const waiting3 = waits.get(path);
       if (waiting3 && putTwice(atFork, main2, now, (await gitResult(repo.root, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "--histogram", "-U0", ours, tree, "--", path])).stdout)) twice.push({ path, user: waiting3.user });
-      const lost = async (side, other2, own2 = false) => from !== void 0 && (await lostInMerge(atFork, from.previous, from.version, side, other2, now, async () => (await gitResult(repo.root, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "-U0", base, tree, "--", path])).stdout, own2)).length > 0;
+      const lost = async (side, other2, steps) => from !== void 0 && (await lostInMerge(atFork, from.previous, from.version, side, other2, now, async () => (await gitResult(repo.root, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", "-U0", base, tree, "--", path])).stdout, steps)).length > 0;
       const [his, used] = [waiting3 ?? from, bases.has(path) ? bases.get(path) : atFork];
       const back = his && cameBack(used, his.version, mine, main2, now);
       if (back && !lacks2(atFork, main2, now)) undone.splice(0, undone.length, ...undone.filter((file) => file.path !== path));
       if (back) noteUndone(path, his.user, true);
-      if (from?.given && await lost(mine, main2, true)) noteUndone(path, from.user, false, true);
+      if (from?.given && await lost(mine, main2, async () => (await fileSteps(repo.root, fork, theirs, path)).map((step) => step.after))) noteUndone(path, from.user, false, true);
       else if (from?.given && from.previous !== null && cameBack(used, from.previous, mine, main2, now)) noteUndone(path, from.user, true);
       const dropped = !from?.given && await lost(main2, mine) || await droppedByBase(atFork, mine, main2, now, async () => (await fileSteps(repo.root, fork, head2, path)).map((step) => step.after));
       if (dropped && last.has(path)) return refuse(`${path} does not merge`);
@@ -9707,10 +9708,9 @@ async function restack(args) {
   ] : [];
   if (r.ok) {
     const waiting2 = r.files.filter((file) => file.role === "taken" && !file.landed && !file.absent).length;
-    const commit = (r.commit ?? "").slice(0, 10);
     console.log(
       [
-        `coop: merged ${r.onto} into your branch (${commit}), on top of the versions that were shared:`,
+        `coop: merged ${r.onto} into your branch (${(r.commit ?? "").slice(0, 10)}), on top of the versions that were shared:`,
         ...shared2,
         `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` + (waiting2 ? ` ${count(waiting2, "file")} still wait${waiting2 === 1 ? "s" : ""} for the other branch.` : ""),
         ...r.joined.length ? [
@@ -9746,7 +9746,7 @@ async function restack(args) {
           }),
           "Fix them on this branch, build and test, and commit before you push it."
         ] : ["co-op compares names, not behavior: build and run the tests on this merge before you push it or go on."],
-        `If you rebase (GitHub's "Rebase and merge" too), first make your branch one commit, or the shared files can conflict again: git reset --soft ${commit}^2 && git commit -m <message>.`
+        `If you rebase (GitHub's "Rebase and merge" too), first make your branch one commit, or the shared files can conflict again: git reset --soft $(git merge-base HEAD ${r.onto}) && git commit -m <message>.`
       ].join("\n")
     );
     return;
@@ -9780,7 +9780,7 @@ async function restack(args) {
     if (there) lines.push(`${r.onto} deleted ${there}, which you changed or renamed: delete ${there}, commit, run the same command again, and then make your change again where that code lives now.`);
     if (r.conflicts.some((conflict) => conflict.count && !conflict.deleted)) {
       lines.push(
-        `${here || there ? "In the others" : "These are places where"} your own change and what is on ${r.onto} need the same lines or file: git diff HEAD...${r.onto} -- <file> shows their side. Change your side so that it leaves those lines alone (and, if the file has another name there, takes that name), commit, run the same command again, and then make your change again on the result. A plain git merge would report these and the shared lines too.`
+        `${here || there ? "In the others" : "These are places where"} your own change and what is on ${r.onto} need the same lines or file: git diff HEAD...${r.onto} -- <file, under each of its names> shows their side. Change your side so that it leaves those lines alone (and, if the file has another name there, takes that name), commit, run the same command again, and then make your change again on the result. A plain git merge would report these and the shared lines too.`
       );
     }
   }

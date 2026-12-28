@@ -902,10 +902,9 @@ async function restack(args: string[]): Promise<void> {
     : [];
   if (r.ok) {
     const waiting = r.files.filter((file) => file.role === 'taken' && !file.landed && !file.absent).length;
-    const commit = (r.commit ?? '').slice(0, 10);
     console.log(
       [
-        `coop: merged ${r.onto} into your branch (${commit}), on top of the versions that were shared:`,
+        `coop: merged ${r.onto} into your branch (${(r.commit ?? '').slice(0, 10)}), on top of the versions that were shared:`,
         ...shared,
         `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` +
           (waiting ? ` ${count(waiting, 'file')} still wait${waiting === 1 ? 's' : ''} for the other branch.` : ''),
@@ -960,7 +959,7 @@ async function restack(args: string[]): Promise<void> {
               'Fix them on this branch, build and test, and commit before you push it.',
             ]
           : ['co-op compares names, not behavior: build and run the tests on this merge before you push it or go on.']),
-        `If you rebase (GitHub's "Rebase and merge" too), first make your branch one commit, or the shared files can conflict again: git reset --soft ${commit}^2 && git commit -m <message>.`,
+        `If you rebase (GitHub's "Rebase and merge" too), first make your branch one commit, or the shared files can conflict again: git reset --soft $(git merge-base HEAD ${r.onto}) && git commit -m <message>.`,
       ].join('\n'),
     );
     return;
@@ -995,7 +994,7 @@ async function restack(args: string[]): Promise<void> {
     if (there) lines.push(`${r.onto} deleted ${there}, which you changed or renamed: delete ${there}, commit, run the same command again, and then make your change again where that code lives now.`);
     if (r.conflicts.some((conflict) => conflict.count && !conflict.deleted)) {
       lines.push(
-        `${here || there ? 'In the others' : 'These are places where'} your own change and what is on ${r.onto} need the same lines or file: git diff HEAD...${r.onto} -- <file> shows their side. ` +
+        `${here || there ? 'In the others' : 'These are places where'} your own change and what is on ${r.onto} need the same lines or file: git diff HEAD...${r.onto} -- <file, under each of its names> shows their side. ` +
           `Change your side so that it leaves those lines alone (and, if the file has another name there, takes that name), commit, run the same command again, and then make your change again on the result. A plain git merge would report these and the shared lines too.`,
       );
     }

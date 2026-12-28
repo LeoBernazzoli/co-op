@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { lostInMerge, tookOut } from '../packages/daemon/src/stack.ts';
 import { join } from 'node:path';
-import { developer, git, waitFor } from './helpers.mjs';
+import { developer, git, run, waitFor } from './helpers.mjs';
 import { A, ADDS, all, BOB, LATER, MAIN, N, R, REWRITES, squash, swap, text, V1, world } from './restack-keeps.mjs';
 import { FLOW, TOKEN } from './three.mjs';
 
@@ -32,21 +32,29 @@ test('an earlier pull request of the same branch is on main: the commits after i
   assert.deepEqual(await w.own(bob), ['+// bob']);
 });
 
-test('built on the second of two commits, one line of it rewritten, and merged first: the rewritten line stays, and is named', async (t) => {
-  const w = await world(t);
-  const { alice, bob } = w;
-  await w.change(alice, A, V1);
-  await w.commit(alice);
-  await w.change(alice, A, REWRITES);
-  await w.commit(alice);
-  await w.adopt(bob, '--all', '--from', 'alice');
-  await w.change(bob, A, swap('a10w()', 'b10()'));
-  await w.lands(bob, alice);
-  const result = await w.restack(alice);
-  assert.equal(result.status, 'done', JSON.stringify(result));
-  assert.equal(w.read(alice, A), all(V1, REWRITES, swap('a10w()', 'b10()'))(MAIN));
-  assert.deepEqual(result.undone, [{ path: A, user: 'bob', kept: false, yours: true }], 'as one that a reviewer rewrote (#480)');
-});
+for (const first of ['bob', 'alice']) {
+  test(`built on the second of two commits, one line of it rewritten, and ${first}'s merged first: the rewritten line stays, and is named only if main never had it as it was (#480)`, async (t) => {
+    const w = await world(t);
+    const { alice, bob } = w;
+    await w.change(alice, A, V1);
+    await w.commit(alice);
+    await w.change(alice, A, REWRITES);
+    await w.commit(alice);
+    await w.adopt(bob, '--all', '--from', 'alice');
+    await w.change(bob, A, swap('a10w()', 'b10()'));
+    if (first === 'alice') {
+      await w.lands(alice, bob);
+      assert.equal((await w.restack(bob)).status, 'done');
+    }
+    await w.lands(bob, alice);
+    await w.change(alice, R, REWRITES);
+    await w.commit(alice);
+    const result = await w.restack(alice);
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(w.read(alice, A), all(V1, REWRITES, swap('a10w()', 'b10()'))(MAIN));
+    assert.deepEqual(result.undone, first === 'bob' ? [{ path: A, user: 'bob', kept: false, yours: true }] : []);
+  });
+}
 
 test('a merge that drops lines says so only when nothing shows that they were rewritten or built on', async () => {
   const fork = text(['one()', 'two()', 'three()', 'four()']);
@@ -101,6 +109,8 @@ test('a renamed file is not called deleted, and what coop restack says of it, do
   const { stderr } = await bob.coop('restack');
   assert.doesNotMatch(stderr, /Your branch deleted/);
   assert.match(stderr, /\norigin\/main deleted src\/gone\.ts, src\/lost2\.ts, which you changed or renamed: delete src\/gone\.ts, src\/lost2\.ts, commit, run the same command again, and then make your change again where that code lives now\.\nIn the others /);
+  assert.match(stderr, /: git diff HEAD\.\.\.origin\/main -- <file, under each of its names> shows their side\./);
+  assert.match(await git(bob.clone, 'diff', 'HEAD...origin/main', '--', file('here2'), file('here')), /^\+here_5\(main\)/m);
   assert.match(stderr, /so that it leaves those lines alone \(and, if the file has another name there, takes that name\), commit, run the same command again, and then make your change again on the result\./);
   await git(bob.clone, 'rm', '-q', file('gone'), file('lost2'));
   for (const name of ['here2', 'there']) put(bob.clone, name, swap('_5(bob)', '_5()'));
@@ -120,18 +130,23 @@ test('a rebase after coop restack conflicts again, and not after the command tha
   const { stdout } = await bob.coop('restack');
   await w.write(bob, R, REWRITES(MAIN));
   await git(bob.clone, 'commit', '-qam', 'found by the tests');
-  writeFileSync(join(w.seed, N), 'n1()\n');
-  await git(w.seed, 'add', '-A');
-  await git(w.seed, 'commit', '-qm', 'main goes on');
-  await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
-  await git(bob.clone, 'fetch', '-q');
+  const goesOn = async (text) => {
+    writeFileSync(join(w.seed, N), text);
+    await git(w.seed, 'add', '-A');
+    await git(w.seed, 'commit', '-qm', 'main goes on');
+    await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+    await git(bob.clone, 'fetch', '-q');
+  };
+  await goesOn('n1()\n');
   await assert.rejects(git(bob.clone, 'rebase', 'origin/main'), 'the merge is dropped');
   await git(bob.clone, 'rebase', '--abort');
-  const [, commit] = /\nIf you rebase .* first make your branch one commit, .*: git reset --soft (\w+\^2) && git commit -m <message>\.\n/.exec(stdout);
-  await git(bob.clone, 'reset', '--soft', commit);
-  await git(bob.clone, 'commit', '-qm', 'one');
+  // What main brought since is not to be in that commit.
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  const [, command] = /\nIf you rebase .* first make your branch one commit, .*: (git reset --soft .* && git commit -m )<message>\.\n/.exec(stdout);
+  assert.equal((await run('sh', ['-c', `${command}one`], { cwd: bob.clone })).code, 0);
+  await goesOn('n1()\nn2()\n');
   await git(bob.clone, 'rebase', 'origin/main');
-  assert.deepEqual([w.read(bob, A), w.read(bob, R), w.read(bob, N)], [swap('m10()', 'limit(max(1000))')(MAIN), REWRITES(MAIN), 'n1()\n']);
+  assert.deepEqual([w.read(bob, A), w.read(bob, R), w.read(bob, N)], [swap('m10()', 'limit(max(1000))')(MAIN), REWRITES(MAIN), 'n1()\nn2()\n']);
 });
 
 test('work that another branch than main took in first: coop restack says to name that branch, and that works (#465)', async (t) => {
