@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
-import { checkedOutAt } from '../packages/daemon/src/git.ts';
+import { branchOnDisk, checkedOutAt } from '../packages/daemon/src/git.ts';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const fn = (name) => `export function ${name}() {\n  const a = 1;\n  const b = 2;\n  return 1;\n}\n\n`;
@@ -169,6 +169,27 @@ for (const share of [true, false]) {
     }
   });
 }
+
+test('in a repository in the reftable format an amend and the branch are seen as in any other (#461)', async (t) => {
+  process.env.GIT_DEFAULT_REF_FORMAT = 'reftable';
+  const { alice, bob } = await start(t, { share: false }).finally(() => delete process.env.GIT_DEFAULT_REF_FORMAT);
+  if ((await run('git', ['rev-parse', '--show-ref-format'], { cwd: alice.clone })).stdout.trim() !== 'reftable') return t.skip('this git cannot make one');
+  put(alice, A, LINE, HERS);
+  await commit(alice);
+  await push(alice);
+  await git(bob.clone, 'fetch', '-q');
+  await git(bob.clone, 'reset', '-q', '--hard', 'origin/feat/alice');
+  put(alice, A, 'a = 111', 'a = 112');
+  await git(alice.clone, 'commit', '-qa', '--amend', '--no-edit');
+  await settled(alice, bob);
+  assert.equal(await stopped(alice, A, 'a = 112', 'a = 113'), false);
+  const on = () => branchOnDisk(join(alice.clone, '.git'));
+  assert.equal(on(), 'feat/alice');
+  await git(alice.clone, 'switch', '-q', '-c', 'feat/next');
+  assert.equal(on(), 'feat/next');
+  await git(alice.clone, 'switch', '-q', '--detach');
+  assert.equal(on(), '');
+});
 
 test('the first edit after a switch of branch or a reset, before co-op looked again: what she committed before it is not on this branch (#461)', async (t) => {
   const { alice, bob } = await start(t);

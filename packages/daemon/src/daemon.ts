@@ -1099,6 +1099,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const index = statSync(join(repo.gitDir, 'index'), { throwIfNoEntry: false });
     return [index?.ino, index?.mtimeMs, index?.size].join();
   };
+  /**
+   * Whether git may be writing the files: those on disk can be of two branches then.
+   * shortcut: a lock older than a minute counts as left behind by a git that ended, raise it if a checkout that takes longer is met.
+   */
+  const gitWrites = (): boolean => Date.now() - (statSync(join(repo.gitDir, 'index.lock'), { throwIfNoEntry: false })?.mtimeMs ?? 0) < 60_000;
+  let lookAgain: NodeJS.Timeout | null = null;
   /** Asked at every scan: git's other signs that nothing changed are the same after `git sparse-checkout set`, which writes the index. */
   const findHidden = async (paths: string[]): Promise<void> => {
     const missing = [...new Set(paths)].filter((path) => !existsSync(join(repo.root, path))).sort();
@@ -1318,8 +1324,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       const filtered = await withFilter(repo.root, fresh.map(({ path }) => path));
       heldBack = new Set(lights.filter((light) => filtered?.includes(light.path) || heldBack.has(named(light))).map(named));
       for (const light of lights) if (heldBack.has(named(light))) delete light.symbols;
-      // Not known, or git wrote the index since this look began and may have answered for another branch: asked again at the next look.
-      if (!filtered || indexStamp() !== index) for (const light of fresh) delete light.symbols;
+      const unsettled = gitWrites() || indexStamp() !== index;
+      // Not known, or git wrote since this look began and may have answered for another branch: asked again at the next look.
+      if (!filtered || unsettled) for (const light of fresh) delete light.symbols;
+      if (fresh.length && unsettled) {
+        lookAgain ??= setTimeout(() => {
+          lookAgain = null;
+          void rescan();
+        }, 1_000);
+      }
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       scannedAt = started;
@@ -2451,7 +2464,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
    * for files this checkout has changed against main: never the rest of the
    * repository, never a file whose name says it holds secrets.
    */
-  const answerCode = async (from: string, user: string, request: CodeRequest): Promise<void> => {
+  const answerCode = async (from: string, user: string, request: CodeRequest, again = false): Promise<void> => {
     const blank: CodeReply = { id: request.id, ok: false, error: '', path: request.path, symbol: request.symbol, status: 'modified', base: '', text: '', lines: null, truncated: false };
     const send = (answer: Partial<CodeReply>): void => {
       relay?.send({ t: 'code-reply', to: from, ...blank, ...answer });
@@ -2463,7 +2476,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
     if (!own.lights.some((light) => light.kind === 'edit' && light.path === request.path)) return send({ error: `${me} has no unmerged change to ${request.path}` });
     if (secretFile(request.path)) return send({ error: `${request.path} looks like it holds secrets: coop never sends it` });
-    const onDisk = readOwn(request.path);
+    const [onDisk, index] = [readOwn(request.path), indexStamp()];
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
     const emptied = justEmptied(request.path, onDisk);
     // What is built on needs the base of this very moment. Of a file that is not on disk git has nothing to say but whether it is in conflict (#327).
@@ -2473,8 +2486,10 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const disk = ignored ? { text: null } : onDisk;
     // An older checkout knows by the last words that asking again is of no use: without the path, no limit cuts them off.
     if (disk.text !== null && filtered.length) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
-    // Another branch may be checked out since it was read, and git have answered for that one.
-    if (textOf(readOwn(request.path)) !== textOf(onDisk)) return send({ error: `${me}'s ${request.path} was being written: try again in a moment` });
+    // It was saved since it was read, or another branch checked out, and git may have answered for that one: read once more, as it is now.
+    if (gitWrites() || indexStamp() !== index || textOf(readOwn(request.path)) !== textOf(onDisk)) {
+      return again ? send({ error: `${me}'s ${request.path} was being written: try again in a moment` }) : rescan().then(() => answerCode(from, user, request, true));
+    }
     // On disk it holds conflict markers, or half of each side: nobody's version.
     if (unmerged) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
     const base = fork ?? '';

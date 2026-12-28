@@ -172,10 +172,19 @@ export function rebasedBranch(gitDir: string): string | null {
   return null;
 }
 
+/** What git said of HEAD in a repository in the reftable format, and the state of its references then. */
+let headAsked = { at: '', name: '' };
+
 /** The branch that .git says is checked out at this moment, or being rebased, without asking git; '' when there is none. */
 export function branchOnDisk(gitDir: string): string {
   try {
-    return rebasedBranch(gitDir) ?? /^ref: refs\/heads\/(.+)$/m.exec(readFileSync(join(gitDir, 'HEAD'), 'utf8'))?.[1] ?? '';
+    const name = rebasedBranch(gitDir) ?? /^ref: refs\/heads\/(.+)$/m.exec(readFileSync(join(gitDir, 'HEAD'), 'utf8'))?.[1] ?? '';
+    // What the file says in the reftable format, where only git can read the branch: asked once for each change of a reference.
+    if (name !== '.invalid') return name;
+    const { ino, mtimeMs } = statSync(join(gitDir, 'reftable', 'tables.list'));
+    const at = `${gitDir}|${ino}|${mtimeMs}`;
+    if (headAsked.at !== at) headAsked = { at, name: spawnSync(program, ['--git-dir', gitDir, 'symbolic-ref', '--quiet', 'HEAD'], { encoding: 'utf8', windowsHide: true, timeout: 5_000 }).stdout.trim().replace(/^refs\/heads\//, '') };
+    return headAsked.name;
   } catch {
     return '';
   }

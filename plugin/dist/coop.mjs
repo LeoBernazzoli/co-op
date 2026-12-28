@@ -373,9 +373,15 @@ function rebasedBranch(gitDir) {
   }
   return null;
 }
+var headAsked = { at: "", name: "" };
 function branchOnDisk(gitDir) {
   try {
-    return rebasedBranch(gitDir) ?? /^ref: refs\/heads\/(.+)$/m.exec(readFileSync2(join2(gitDir, "HEAD"), "utf8"))?.[1] ?? "";
+    const name = rebasedBranch(gitDir) ?? /^ref: refs\/heads\/(.+)$/m.exec(readFileSync2(join2(gitDir, "HEAD"), "utf8"))?.[1] ?? "";
+    if (name !== ".invalid") return name;
+    const { ino, mtimeMs } = statSync2(join2(gitDir, "reftable", "tables.list"));
+    const at = `${gitDir}|${ino}|${mtimeMs}`;
+    if (headAsked.at !== at) headAsked = { at, name: spawnSync(program, ["--git-dir", gitDir, "symbolic-ref", "--quiet", "HEAD"], { encoding: "utf8", windowsHide: true, timeout: 5e3 }).stdout.trim().replace(/^refs\/heads\//, "") };
+    return headAsked.name;
   } catch {
     return "";
   }
@@ -1295,7 +1301,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+1fa6b6eb4f" : "dev";
+var BUILD = true ? "2.0.2+c429f795a8" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5251,6 +5257,8 @@ async function runDaemon(repo, origin) {
     const index = statSync4(join9(repo.gitDir, "index"), { throwIfNoEntry: false });
     return [index?.ino, index?.mtimeMs, index?.size].join();
   };
+  const gitWrites = () => Date.now() - (statSync4(join9(repo.gitDir, "index.lock"), { throwIfNoEntry: false })?.mtimeMs ?? 0) < 6e4;
+  let lookAgain = null;
   const findHidden = async (paths) => {
     const missing = [...new Set(paths)].filter((path) => !existsSync4(join9(repo.root, path))).sort();
     const key3 = [head, missing.length ? indexStamp() : "", ...missing].join("\0");
@@ -5418,7 +5426,14 @@ ${state2}`;
       const filtered2 = await withFilter(repo.root, fresh.map(({ path }) => path));
       heldBack = new Set(lights.filter((light) => filtered2?.includes(light.path) || heldBack.has(named3(light))).map(named3));
       for (const light of lights) if (heldBack.has(named3(light))) delete light.symbols;
-      if (!filtered2 || indexStamp() !== index) for (const light of fresh) delete light.symbols;
+      const unsettled = gitWrites() || indexStamp() !== index;
+      if (!filtered2 || unsettled) for (const light of fresh) delete light.symbols;
+      if (fresh.length && unsettled) {
+        lookAgain ??= setTimeout(() => {
+          lookAgain = null;
+          void rescan();
+        }, 1e3);
+      }
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       scannedAt = started;
@@ -6299,7 +6314,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
   };
   const textOf = (file) => digest("error" in file ? file.error : file.text ?? "\0");
   const justEmptied = (path, file) => "text" in file && file.text === "" && Date.now() - (statSync4(join9(repo.root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0) < EMPTIED_MS;
-  const answerCode = async (from, user, request2) => {
+  const answerCode = async (from, user, request2, again = false) => {
     const blank = { id: request2.id, ok: false, error: "", path: request2.path, symbol: request2.symbol, status: "modified", base: "", text: "", lines: null, truncated: false };
     const send = (answer) => {
       relay?.send({ t: "code-reply", to: from, ...blank, ...answer });
@@ -6310,14 +6325,16 @@ If it changes what you are about to hand over, deal with it now or say so in you
     if (!config?.shareCode) return send({ error: `${me} has not switched on code sharing for their checkout` });
     if (!own.lights.some((light) => light.kind === "edit" && light.path === request2.path)) return send({ error: `${me} has no unmerged change to ${request2.path}` });
     if (secretFile(request2.path)) return send({ error: `${request2.path} looks like it holds secrets: coop never sends it` });
-    const onDisk = readOwn(request2.path);
+    const [onDisk, index] = [readOwn(request2.path), indexStamp()];
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
     const emptied = justEmptied(request2.path, onDisk);
     const [ignored, unmerged3, fork, filtered2] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits(), withFilter(repo.root, [request2.path])]);
     if (ignored === null || !filtered2) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored, or has a filter` });
     const disk = ignored ? { text: null } : onDisk;
     if (disk.text !== null && filtered2.length) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
-    if (textOf(readOwn(request2.path)) !== textOf(onDisk)) return send({ error: `${me}'s ${request2.path} was being written: try again in a moment` });
+    if (gitWrites() || indexStamp() !== index || textOf(readOwn(request2.path)) !== textOf(onDisk)) {
+      return again ? send({ error: `${me}'s ${request2.path} was being written: try again in a moment` }) : rescan().then(() => answerCode(from, user, request2, true));
+    }
     if (unmerged3) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = fork ?? "";
     const before = base && disk.text !== null ? await fileAt(repo.root, base, request2.path) : null;
