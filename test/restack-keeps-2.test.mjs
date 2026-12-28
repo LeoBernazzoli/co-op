@@ -114,6 +114,7 @@ test('in another worktree coop restack does not know what was taken, says where 
   const told = await tree.coop('restack');
   assert.equal(told.code, 1, told.stdout);
   assert.match(told.stderr, /a plain git merge is all it needs\. If coop adopt ran on it in another worktree, check it out there again and run coop restack there\.\n/);
+  assert.match((await tree.coop('stack')).stdout, /^coop: as far as this checkout knows, .* is not built on a teammate's unmerged work/);
   await assert.rejects(git(tree.clone, 'merge', 'origin/main'), 'git alone conflicts');
   await git(tree.clone, 'merge', '--abort');
   await git(tree.clone, 'switch', '-q', '--detach');

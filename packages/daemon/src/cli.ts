@@ -863,7 +863,7 @@ async function stackShow(args: string[]): Promise<void> {
   }
   if (lines.length === 0) {
     lines.push(
-      `coop: ${r.branch || 'this checkout'} is not built on a teammate's unmerged work, and nobody's branch is built on it.` +
+      `coop: as far as this checkout knows, ${r.branch || 'it'} is not built on a teammate's unmerged work, and nobody's branch is built on it.` +
         (r.adopt ? '' : " Building on a teammate's work is switched off for this checkout (COOP_ADOPT)."),
     );
   }

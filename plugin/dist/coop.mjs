@@ -1280,7 +1280,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+27aa6e4fca" : "dev";
+var BUILD = true ? "2.0.2+d650d1e5ca" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -9671,7 +9671,7 @@ async function stackShow(args) {
   }
   if (lines.length === 0) {
     lines.push(
-      `coop: ${r.branch || "this checkout"} is not built on a teammate's unmerged work, and nobody's branch is built on it.` + (r.adopt ? "" : " Building on a teammate's work is switched off for this checkout (COOP_ADOPT).")
+      `coop: as far as this checkout knows, ${r.branch || "it"} is not built on a teammate's unmerged work, and nobody's branch is built on it.` + (r.adopt ? "" : " Building on a teammate's work is switched off for this checkout (COOP_ADOPT).")
     );
   }
   console.log(lines.join("\n"));
