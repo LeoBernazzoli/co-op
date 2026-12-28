@@ -475,10 +475,13 @@ test('a file that a filter keeps in another form is not compared nor taken, and 
     const stop = await told(alice, path, 'five', 'fife', path);
     assert.match(stop, /Prefer another part of your task first/, path);
     assert.doesNotMatch(stop, /coop show/, path);
-    assert.equal(await told(alice, path, 'five', 'fife', path), '');
+    // Said once: before the edit when it is known by then, else after it.
+    const edit = { session: path, tool: 'Edit', file: path };
+    let heard = (await alice.hook('PreToolUse', { ...edit, toolInput: { old_string: 'five', new_string: 'fife' } })).stdout;
+    assert.doesNotMatch(heard, /"deny"/, path);
     put(alice, path, 'five', 'fife');
-    const { json } = await alice.hook('PostToolUse', { session: path, tool: 'Edit', file: path });
-    assert.match(json.hookSpecificOutput.additionalContext, new RegExp(`both changed ${path}, and the two versions were not compared: a git filter \\(encryption, LFS\\) applies to theirs, to coop it is a binary file\\.`));
+    const said = `both changed ${path}, and the two versions were not compared: a git filter (encryption, LFS) applies to theirs, to coop it is a binary file.`;
+    await waitFor(async () => (heard += (await alice.hook('PostToolUse', edit)).stdout).includes(said), { what: `the word on ${path}` });
   }
   const png = await alice.hook('PreToolUse', { session: 'png', tool: 'Write', file: 'logo.png', toolInput: { content: 'x' } });
   assert.equal(png.json.hookSpecificOutput.permissionDecision, 'deny');
