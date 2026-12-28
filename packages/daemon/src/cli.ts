@@ -883,8 +883,11 @@ async function restack(args: string[]): Promise<void> {
     const whose = file.role === 'taken' ? `taken from ${file.user}` : `given to ${file.user}`;
     return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? 'deleted ' : ''}on ${r.onto}${r.moved.includes(file.path) ? ' after it was taken' : ''}${r.missing.some((one) => one.path === file.path) ? ', but not all of it' : ''}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;
   });
-  const lacking = [...new Set(r.missing.map((file) => file.user))].map((user) => {
-    const paths = r.missing.filter((file) => file.user === user).map((file) => file.path);
+  // Counted as not there by the share of its lines on main: then what conflicts is their work with itself.
+  const unsure = (role: string) => r.files.filter((file) => file.role === role && !file.landed && r.conflicts.some((conflict) => conflict.path === file.path));
+  const missing = [...r.missing, ...unsure('taken')];
+  const lacking = [...new Set(missing.map((file) => file.user))].map((user) => {
+    const paths = [...new Set(missing.filter((file) => file.user === user).map((file) => file.path))];
     const named = (as: (path: string) => string, between: string) => paths.slice(0, MAX_FILES_SHOWN).map(as).join(between) + (paths.length > MAX_FILES_SHOWN ? ` (and ${paths.length - MAX_FILES_SHOWN} more, see above)` : '');
     if (!r.ok) return `${r.onto} does not have all that you took from ${personName(user)} in ${named(safeName, ', ')}. If the rest is still to come, wait for it and run this again then.`;
     return `${r.onto} does not have all that you took from ${personName(user)}: git diff HEAD^ -- ${named(shellPath, ' ')} shows what left. If it was taken out or rewritten before the merge, that is all. ` +
@@ -899,9 +902,10 @@ async function restack(args: string[]): Promise<void> {
     : [];
   if (r.ok) {
     const waiting = r.files.filter((file) => file.role === 'taken' && !file.landed && !file.absent).length;
+    const commit = (r.commit ?? '').slice(0, 10);
     console.log(
       [
-        `coop: merged ${r.onto} into your branch (${(r.commit ?? '').slice(0, 10)}), on top of the versions that were shared:`,
+        `coop: merged ${r.onto} into your branch (${commit}), on top of the versions that were shared:`,
         ...shared,
         `Your branch now merges into ${r.onto} as it is: a plain git merge or a pull request will not conflict on these files.` +
           (waiting ? ` ${count(waiting, 'file')} still wait${waiting === 1 ? 's' : ''} for the other branch.` : ''),
@@ -956,6 +960,7 @@ async function restack(args: string[]): Promise<void> {
               'Fix them on this branch, build and test, and commit before you push it.',
             ]
           : ['co-op compares names, not behavior: build and run the tests on this merge before you push it or go on.']),
+        `If you rebase (GitHub's "Rebase and merge" too), first make your branch one commit, or the shared files can conflict again: git reset --soft ${commit}^2 && git commit -m <message>.`,
       ].join('\n'),
     );
     return;
@@ -976,24 +981,22 @@ async function restack(args: string[]): Promise<void> {
   if (r.status === 'conflicts') {
     for (const conflict of r.conflicts) if (conflict.count) lines.push(`  ${conflict.path}: ${count(conflict.count, 'conflict')}`);
     lines.push('Nothing was changed.');
-    // Counted as not there by the share of its lines on main: then what conflicts is their work with itself.
-    const unsure = (role: string) => new Set(r.files.filter((file) => file.role === role && !file.landed && r.conflicts.some((conflict) => conflict.path === file.path)).map((file) => file.user));
-    for (const user of unsure('taken')) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try ${landed} ${shellName(user)}.`);
-    for (const user of unsure('given')) lines.push(`Only if ${personName(user)}'s branch, built on yours, is on ${r.onto} too: ${landed} ${shellName(user)} takes these places as they are there, without your lines.`);
+    for (const user of new Set(unsure('taken').map((file) => file.user))) lines.push(`If all of ${personName(user)}'s branch is on ${r.onto}, in another shape, first try ${landed} ${shellName(user)}.`);
+    for (const user of new Set(unsure('given').map((file) => file.user))) lines.push(`Only if ${personName(user)}'s branch, built on yours, is on ${r.onto} too: ${landed} ${shellName(user)} takes these places as they are there, without your lines.`);
     lines.push(...lacking);
     const deleted = (side: 'here' | 'there', as: (path: string) => string, between: string) => r.conflicts.filter((conflict) => conflict.deleted === side).map((conflict) => as(conflict.path)).join(between);
     const [here, there, files] = [deleted('here', safeName, ', '), deleted('there', safeName, ', '), deleted('here', shellPath, ' ')];
     if (here) {
       lines.push(
-        `Your branch deleted ${here}, and part of what ${r.onto} changed there is not in what your branch is built on: git diff ${(r.fork ?? '').slice(0, 12)} ${r.onto} -- ${files}. Make that change where the code lives now in your files. ` +
-          `Then git checkout ${r.onto} -- ${files}, commit, run this again, and delete ${here} once more.`,
+        `Your branch deleted ${here}, maybe under an older name, and part of what ${r.onto} changed there is not in what your branch is built on: git diff ${(r.fork ?? '').slice(0, 12)} ${r.onto} -- ${files}. Make that change where the code lives now in your files. ` +
+          `Then git checkout ${r.onto} -- ${files}, commit, run the same command again, and delete ${here} once more.`,
       );
     }
-    if (there) lines.push(`${r.onto} deleted ${there}, which you changed: make your change where that code lives now on ${r.onto}, delete ${there}, commit, and run this again.`);
+    if (there) lines.push(`${r.onto} deleted ${there}, which you changed or renamed: delete ${there}, commit, run the same command again, and then make your change again where that code lives now.`);
     if (r.conflicts.some((conflict) => conflict.count && !conflict.deleted)) {
       lines.push(
-        `${here || there ? 'In the others' : 'These are places where'} your own change and what is on ${r.onto} need the same lines: git diff HEAD...${r.onto} -- <file> shows their side. ` +
-          `Change your side so that it leaves those lines alone, commit, and run this again; a plain git merge would report these and the shared lines too.`,
+        `${here || there ? 'In the others' : 'These are places where'} your own change and what is on ${r.onto} need the same lines or file: git diff HEAD...${r.onto} -- <file> shows their side. ` +
+          `Change your side so that it leaves those lines alone (and, if the file has another name there, takes that name), commit, run the same command again, and then make your change again on the result. A plain git merge would report these and the shared lines too.`,
       );
     }
   }

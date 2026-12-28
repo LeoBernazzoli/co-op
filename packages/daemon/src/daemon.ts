@@ -4845,31 +4845,34 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (count > 0) await put(versions[count - 1] as string);
       }
     }
-    /** What did not merge, from what `git merge-tree` printed. */
-    const conflictsIn = async (stdout: string, tree: string): Promise<RestackResult['conflicts']> => {
-      // After the tree: one line per side of every file that did not merge, then a blank line.
+    /** Of every file that did not merge, by what `git merge-tree` printed after the tree and before a blank line: `<mode> <hash> <side>` for each side that has it. */
+    const sidesIn = (stdout: string): Map<string, string[]> => {
       const lines = stdout.split('\n').slice(1);
-      const conflicted = [...new Set(lines.slice(0, lines.indexOf('')).map((line) => line.split('\t')[1]).filter((path): path is string => Boolean(path)))];
+      const sides = new Map<string, string[]>();
+      for (const line of lines.slice(0, lines.indexOf(''))) {
+        const [side = '', path = ''] = line.split('\t');
+        sides.set(path, [...(sides.get(path) ?? []), side]);
+      }
+      return sides;
+    };
+    const conflictsIn = async (stdout: string, tree: string): Promise<RestackResult['conflicts']> => {
       const conflicts: RestackResult['conflicts'] = [];
-      for (const path of conflicted) {
+      for (const [path, sides] of sidesIn(stdout)) {
         const text = (await gitResult(repo.root, ['show', `${tree}:${path}`])).stdout;
-        const deleted = (await fileAt(repo.root, head, path)) === null ? 'here' : (await fileAt(repo.root, theirs, path)) === null ? 'there' : undefined;
+        // 1 is the base, 2 this branch, 3 the target. A renamed file has all three under its new name, and one that both renamed has one under each of its names.
+        const has = sides.map((side) => side.at(-1)).join('');
+        const deleted = has === '13' ? 'here' : has === '12' ? 'there' : undefined;
         conflicts.push({ path, count: Math.max(1, (text.match(/^<<<<<<< /gm) ?? []).length), ...(deleted ? { deleted } : {}) });
       }
       return conflicts;
     };
     /** The tree of a merge with conflicts, without them, when in every file the two changes only touch: see `joinTouching`. */
     const join3 = async (stdout: string, tree: string, base: string, ours: string, theirs: string): Promise<{ tree: string; joined: RestackResult['joined'] } | null> => {
-      const lines = stdout.split('\n').slice(1);
-      const sides = new Map<string, string[]>();
-      for (const line of lines.slice(0, lines.indexOf(''))) {
-        const [entry = '', path = ''] = line.split('\t');
-        sides.set(path, [...(sides.get(path) ?? []), entry.split(' ')[0] as string]);
-      }
       await graphLoad;
       const texts = new Map<string, string>();
       const joined: RestackResult['joined'] = [];
-      for (const [path, modes] of sides) {
+      for (const [path, sides] of sidesIn(stdout)) {
+        const modes = sides.map((side) => side.split(' ')[0]);
         // Only code, which a build and tests read: in a lock file, JSON or YAML an entry is several lines, and one put together wrong shows nowhere.
         if (modes.length !== 3 || new Set(modes).size > 1 || !code?.isSupported(path) || !/^(unspecified|text|set)?$/.test(await mergeAttribute(repo.root, path))) return null;
         const [mine, under, main] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, base, path), await fileAt(repo.root, theirs, path)];
@@ -4921,15 +4924,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Of a file that waits, git can put in once more what is on the target already, and calls it no conflict (#263).
       const waiting = waits.get(path);
       if (waiting && putTwice(atFork, main, now, (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '--histogram', '-U0', ours, tree, '--', path])).stdout)) twice.push({ path, user: waiting.user });
-      const lost = async (side: string, other: string): Promise<boolean> =>
+      const lost = async (side: string, other: string, own = false): Promise<boolean> =>
         from !== undefined &&
-        (await lostInMerge(atFork, from.previous, from.version, side, other, now, async () => (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '-U0', base, tree, '--', path])).stdout)).length > 0;
+        (await lostInMerge(atFork, from.previous, from.version, side, other, now, async () => (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '-U0', base, tree, '--', path])).stdout, own)).length > 0;
       // Taken out here and moved on main: git puts it back, though before the merge it may have seemed to be missing (#263).
       const [his, used] = [waiting ?? from, bases.has(path) ? (bases.get(path) as string | null) : atFork];
       const back = his && cameBack(used, his.version, mine, main, now);
       if (back && !lacks(atFork, main, now)) undone.splice(0, undone.length, ...undone.filter((file) => file.path !== path));
       if (back) noteUndone(path, his.user, true);
-      if (from?.given && (await lost(mine, main))) noteUndone(path, from.user, false, true);
+      if (from?.given && (await lost(mine, main, true))) noteUndone(path, from.user, false, true);
       // What this branch had taken out by the version it gave is its own change too.
       else if (from?.given && from.previous !== null && cameBack(used, from.previous, mine, main, now)) noteUndone(path, from.user, true);
       // Main's lines count whatever the record says: it may be wrong about what this branch was built on. Of the version it gave, what its own commits took out is its own change.

@@ -374,7 +374,7 @@ class Agent {
     if (restack?.status === 'conflicts' && !this.mendedAlone) {
       const gone = restack.conflicts.filter((conflict) => conflict.deleted === 'here' && this.w.sources.has(conflict.path)).map((conflict) => conflict.path);
       if (gone.length) {
-        // "Make that change where the code lives now. Then git checkout main's, commit, run this again, and delete it once more."
+        // "Make that change where the code lives now. Then git checkout main's, commit, run the same command again, and delete it once more."
         for (const file of gone) {
           const [was, now] = await Promise.all([restack.fork, 'origin/main-team'].map((ref) => git(this.clone, 'show', `${ref}:${file}`)));
           await this.carryText(file, was, now);
@@ -382,7 +382,7 @@ class Agent {
         await git(this.clone, 'checkout', '--quiet', 'origin/main-team', '--', ...gone);
         return (this.remake = await this.commit('put it back'));
       }
-      // "Change your side so that it leaves those lines alone, commit, and run this again": then the change is made again on top.
+      // "Change your side so that it leaves those lines alone, commit, run the same command again, and then make your change again on the result."
       this.mendedAlone = true;
       await this.undo(restack.conflicts.map((conflict) => conflict.path));
       if (await this.commit('leave their lines alone')) return (this.remake = true);

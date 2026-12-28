@@ -760,8 +760,9 @@ export const lacks = (fork: string | null, side: string, result: string): boolea
  * What one side of a merge loses without a trace of a decision: lines that `side` added to `fork`, that `result` lacks, though
  * `other`, which dropped them, has nothing of what `version`, the base of the merge, made of the one before it (`previous`).
  * `other` may never have been made from it. `diff`, asked for when it is needed, is git's from `version` to `result`: a line with another in its place was rewritten.
+ * `own`: they are this branch's, and count when they were rewritten too: a reviewer may have done it.
  */
-export async function lostInMerge(fork: string | null, previous: string | null, version: string, side: string, other: string, result: string, diff: () => Promise<string>): Promise<string[]> {
+export async function lostInMerge(fork: string | null, previous: string | null, version: string, side: string, other: string, result: string, diff: () => Promise<string>, own = false): Promise<string[]> {
   const lost = lostLines(fork, side, result);
   // What main brought to both versions is no sign of either.
   const fresh = [...more(lineCounts(previous), lineCounts(version))].filter(([line]) => more(lineCounts(fork), lineCounts(version)).has(line));
@@ -775,7 +776,7 @@ export async function lostInMerge(fork: string | null, previous: string | null, 
     const removed = of('-');
     const dropped = removed.filter((line) => lost.has(line));
     const rewritten = of('+').filter((line) => !before.has(line)).length - (removed.length - dropped.length);
-    return rewritten > 0 ? [] : dropped;
+    return rewritten > 0 && !own ? [] : dropped;
   });
 }
 
