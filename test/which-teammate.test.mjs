@@ -151,6 +151,8 @@ test("what is told of one person's checkouts names the one it is about, and a no
   // She goes on to another branch there: what he took is still of the first, and a note for that one still finds her.
   await git(maya1.clone, 'commit', '-qam', 'done');
   await git(maya1.clone, 'checkout', '-q', '-b', 'feat/next', 'origin/main');
+  // No agent did that: without this it is seen at the daemon's next look, up to 20 seconds later.
+  await maya1.who();
   await waitFor(async () => (await carol.who()).peers.some((peer) => peer.branch === 'feat/next'), { timeoutMs: 20_000, what: "maya's new branch" });
   assert.match((await carol.coop('stack')).stdout, /Their branch is merged first, after maya:feat\/maya1's\. /);
   assert.match((await carol.coop('adopt', 'src/more.ts', '--from', 'bob')).stdout, /bob's branch is itself built on maya:feat\/maya1's unmerged work/);

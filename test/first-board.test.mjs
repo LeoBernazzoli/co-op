@@ -157,3 +157,13 @@ test('a conflict that git found is told also when git never answers what more it
     for (const { json, stdout } of stops) assert.match(json?.hookSpecificOutput?.permissionDecisionReason ?? stdout, said, held);
   }
 });
+
+test('a conflict is told also when git takes a second to say which files have a filter', { skip: process.platform === 'win32' }, async (t) => {
+  const { alice, slowGit } = await start(t, undefined, 0, 0.01);
+  await alice.hook('SessionStart');
+  await waitFor(async () => { const { peers, graph } = await alice.who(); return peers[0]?.lights.length === 1 && graph.indexed === 1; }, { what: "bob's change and the code graph" });
+  // The trial of her change starts 400 ms after it is seen.
+  slowGit(1, ' check-attr ');
+  writeFileSync(join(alice.clone, FILE), TEXT.replace('const a = 1;', 'const a = 3;'));
+  await waitFor(async () => /would not merge with bob's/.test((await alice.hook('PostToolUse', { tool: 'Bash' })).json?.hookSpecificOutput?.additionalContext), { what: 'alice to hear of the conflict' });
+});

@@ -1288,7 +1288,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+85df3e8f8c" : "dev";
+var BUILD = true ? "2.0.2+956a3f5a26" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -5385,13 +5385,20 @@ ${state2}`;
           if (!committed) deletedAt.set(path, modified);
         }
         const secret2 = secretFile(path);
-        const all = secret2 ? [] : symbols.get(path) ?? [];
-        const named4 = all.filter((name) => !credentialShaped(name));
-        const names = named4.length && (named4.length === all.length || all.length < LIMITS.maxSymbols) ? named4 : void 0;
+        const all2 = secret2 ? [] : symbols.get(path) ?? [];
+        const named4 = all2.filter((name) => !credentialShaped(name));
+        const names = named4.length && (named4.length === all2.length || all2.length < LIMITS.maxSymbols) ? named4 : void 0;
         const areas = [];
         const commit = state2.includes(` ${path}\0`) ? void 0 : ownCommits.last.get(path)?.commit;
         return { nodeId: path, path, kind: "edit", areas, ...names ? { symbols: names } : {}, touchedAt: Math.round(modified + clockOffset), ...commit ? { commit } : {} };
       });
+      const planned = intentLights(new Set(files));
+      const all = [...lights, ...planned];
+      const named3 = ({ path, symbols: symbols2 }) => `${path}\0${symbols2}`;
+      const told = /* @__PURE__ */ new Set([...own.lights.map(named3), ...heldBack]);
+      const filtered2 = await withFilter(repo.root, all.filter((light) => light.symbols && !told.has(named3(light))).map(({ path }) => path));
+      heldBack = new Set(all.filter((light) => filtered2.includes(light.path) || heldBack.has(named3(light))).map(named3));
+      for (const light of all) if (heldBack.has(named3(light))) delete light.symbols;
       for (const path of deletedAt.keys()) if (!files.includes(path)) deletedAt.delete(path);
       for (const light of lights) {
         if (ownTouched.get(light.path) !== light.touchedAt) queueTrial(light.path);
@@ -5404,12 +5411,7 @@ ${state2}`;
         if (!rebasing) notices = notices.filter((n) => !n.id.startsWith(`overlap|${path}|`));
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
-      lights.push(...intentLights(new Set(files)));
-      const named3 = ({ path, symbols: symbols2 }) => `${path}\0${symbols2}`;
-      const told = /* @__PURE__ */ new Set([...own.lights.map(named3), ...heldBack]);
-      const filtered2 = await withFilter(repo.root, lights.filter((light) => light.symbols && !told.has(named3(light))).map(({ path }) => path));
-      heldBack = new Set(lights.filter((light) => filtered2.includes(light.path) || heldBack.has(named3(light))).map(named3));
-      for (const light of lights) if (heldBack.has(named3(light))) delete light.symbols;
+      lights.push(...planned);
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       scannedAt = started;
