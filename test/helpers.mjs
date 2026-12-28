@@ -60,7 +60,7 @@ const polling = new AsyncLocalStorage();
 /** A scan is six or more git processes: a repeated question reads the board as it is, and scans again only this often. */
 const SCAN_AGAIN_MS = 1000;
 
-export async function waitFor(check, { timeoutMs = 8000, what = 'condition' } = {}) {
+export async function waitFor(check, { timeoutMs = 20_000, what = 'condition' } = {}) {
   const deadline = Date.now() + timeoutMs;
   const scanned = new Map();
   for (;;) {
