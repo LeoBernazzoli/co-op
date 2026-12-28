@@ -443,7 +443,7 @@ export function merging(root: string): string[] {
 }
 
 /**
- * The main branch, or `develop` when this checkout forked from that. Which one is told by their first-parent
+ * The main branch, or `develop` or another with a main's name when this checkout forked from that. Which one is told by their first-parent
  * histories, where each one's own commits are: a branch forked from the one it has the later commit of. Work forked
  * from main and merged into develop to be tried there is not on that history, so it still counts against main.
  * Null when there is no commit at all. `knownHead`: HEAD, `knownRefs`: `branchRefs`, when these are being asked for already.
@@ -452,7 +452,7 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
   // A fork's own main is as old as its last sync: what counts is the project's.
   const remote = (await projectOf(root))?.remote ?? 'origin';
   const remoteHead = `refs/remotes/${remote}/HEAD`;
-  const [mainRefs, developRefs] = [refsOf(remote, ['main', 'master']), refsOf(remote, ['develop', 'dev'])];
+  const [mainRefs, developRefs] = [refsOf(remote, ['main', 'master', 'trunk']), refsOf(remote, ['develop', 'dev'])];
   const wanted = [remoteHead, ...mainRefs, ...developRefs];
   const [head, refs] = await Promise.all([
     knownHead ?? headCommit(root),
@@ -472,9 +472,9 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
     if (tip) tips.set(name === remoteHead ? defaultRef : name, tip);
   }
   const mergeBase = async (tip: string): Promise<string> => (await tryGit(root, ['merge-base', tip, ...heads]))?.trim() ?? '';
-  /** The newest commit of a branch's first-parent history that this checkout has. */
-  const leftAt = async (tip: string): Promise<string | undefined> => {
-    const missing = await tryGit(root, ['rev-list', '--first-parent', '--parents', tip, ...heads.map((commit) => `^${commit}`)]);
+  /** The newest commit of a branch's first-parent history that this checkout has: that history without `had`. */
+  const leftAt = async (tip: string, had: string[]): Promise<string | undefined> => {
+    const missing = await tryGit(root, ['rev-list', '--first-parent', '--parents', tip, ...had]);
     return missing === '' ? tip : missing?.trim().split('\n').pop()?.split(' ')[1];
   };
 
@@ -488,14 +488,16 @@ export async function trunkOf(root: string, knownHead?: Promise<string | null>, 
     break;
   }
   const main = trunk.base ? (tips.get(trunk.ref as string) as string) : null;
-  for (const ref of developRefs) {
+  for (const ref of [...developRefs, ...mainRefs]) {
     const tip = tips.get(ref);
     // A local develop beside a remote main was never pushed: what is on it is this developer's unmerged work.
     if (!tip || tip === main || (main && ref.startsWith('refs/heads/') && trunk.ref?.startsWith('refs/remotes/'))) continue;
-    const here = await leftAt(tip);
+    // Work from develop into which main was merged, as after a hotfix, is still develop's: of a main only what HEAD's own first-parent history has counts.
+    const had = mainRefs.includes(ref) ? ['--exclude-first-parent-only', `^${head}`] : heads.map((commit) => `^${commit}`);
+    const here = await leftAt(tip, had);
     if (!here) continue;
     if (main) {
-      const there = await leftAt(main);
+      const there = await leftAt(main, had);
       if (!there || (await gitResult(root, ['merge-base', '--is-ancestor', here, there])).code !== 1) continue;
     }
     trunk = { ref, tip, base: await mergeBase(tip) };
@@ -972,17 +974,20 @@ export async function commitsUpTo(root: string, fork: string): Promise<Set<strin
 }
 
 /**
- * The newest commits made on `branch` here, by its reflog, that it still has or that an amend or a rebase replaced: full names, by those `branchCommits` gives.
+ * The newest commits made on `branch` here, or on one it stands on in a stack, by their reflogs, that it still has or that an amend or a rebase replaced: full names, by those `branchCommits` gives.
  * The one that replaces another keeps its author's time. One moved to another branch leaves none here: it is a change there.
  * Not those that were only fetched: they are a teammate's work.
  * shortcut: of two made in the same second, one that was moved passes for replaced, compare what each changed if that is met.
+ * shortcut: a lower branch that got commits since the stack was last moved onto it is not looked at, find it by its older entries if that is met.
  */
-export async function commitsMade(root: string, branch: string): Promise<Map<string, string>> {
-  const log = async (...args: string[]) => (await tryGit(root, ['log', ...args, `refs/heads/${branch}`, '--'])) ?? '';
-  const [times, made] = await Promise.all([log('-n', '500', '--format=%at'), log('-g', '-n', '100', '--format=%H %at %gs')]);
+export async function commitsMade(root: string, branch: string, fork: string | null): Promise<Map<string, string>> {
+  const own = `refs/heads/${branch}`;
+  const log = async (...args: string[]) => (await tryGit(root, ['log', '-n', '500', ...args, '--'])) ?? '';
+  const stack = (await log('--format=%D', '--decorate=full', '--decorate-refs=refs/heads/', `${fork}..${own}`)).match(/refs\/heads\/\S+?(?=, |$)/gm) ?? [own];
+  const [times, made] = await Promise.all([log('--format=%at', own), log('-g', '--format=%H %at %gs', ...stack)]);
   const now = new Set(times.split('\n'));
   // A rebase that ends on the very commit it went onto had none to move.
-  const entries = made.matchAll(/^(\w+) (\d+) (?:commit|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm);
+  const entries = made.matchAll(/^(\w+) (\d+) (?:commit|rewritten during rebase$|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm);
   return new Map([...entries].filter((entry) => now.has(entry[2] as string)).map(([, commit = '']) => [commit.slice(0, 12), commit]));
 }
 

@@ -555,7 +555,7 @@ function merging(root) {
 async function trunkOf(root, knownHead, knownRefs) {
   const remote = (await projectOf(root))?.remote ?? "origin";
   const remoteHead = `refs/remotes/${remote}/HEAD`;
-  const [mainRefs, developRefs] = [refsOf(remote, ["main", "master"]), refsOf(remote, ["develop", "dev"])];
+  const [mainRefs, developRefs] = [refsOf(remote, ["main", "master", "trunk"]), refsOf(remote, ["develop", "dev"])];
   const wanted = [remoteHead, ...mainRefs, ...developRefs];
   const [head, refs] = await Promise.all([
     knownHead ?? headCommit(root),
@@ -575,8 +575,8 @@ ${listed}`;
     if (tip) tips.set(name === remoteHead ? defaultRef : name, tip);
   }
   const mergeBase = async (tip) => (await tryGit(root, ["merge-base", tip, ...heads]))?.trim() ?? "";
-  const leftAt = async (tip) => {
-    const missing = await tryGit(root, ["rev-list", "--first-parent", "--parents", tip, ...heads.map((commit) => `^${commit}`)]);
+  const leftAt = async (tip, had) => {
+    const missing = await tryGit(root, ["rev-list", "--first-parent", "--parents", tip, ...had]);
     return missing === "" ? tip : missing?.trim().split("\n").pop()?.split(" ")[1];
   };
   const mains = [defaultRef, ...mainRefs].filter((ref) => tips.has(ref));
@@ -588,13 +588,14 @@ ${listed}`;
     break;
   }
   const main2 = trunk.base ? tips.get(trunk.ref) : null;
-  for (const ref of developRefs) {
+  for (const ref of [...developRefs, ...mainRefs]) {
     const tip = tips.get(ref);
     if (!tip || tip === main2 || main2 && ref.startsWith("refs/heads/") && trunk.ref?.startsWith("refs/remotes/")) continue;
-    const here = await leftAt(tip);
+    const had = mainRefs.includes(ref) ? ["--exclude-first-parent-only", `^${head}`] : heads.map((commit) => `^${commit}`);
+    const here = await leftAt(tip, had);
     if (!here) continue;
     if (main2) {
-      const there = await leftAt(main2);
+      const there = await leftAt(main2, had);
       if (!there || (await gitResult(root, ["merge-base", "--is-ancestor", here, there])).code !== 1) continue;
     }
     trunk = { ref, tip, base: await mergeBase(tip) };
@@ -904,11 +905,13 @@ async function branchCommits(root, base, head) {
 async function commitsUpTo(root, fork) {
   return new Set((await tryGit(root, ["rev-list", "-n", "500", fork]))?.split("\n").map((commit) => commit.slice(0, 12)));
 }
-async function commitsMade(root, branch) {
-  const log = async (...args) => await tryGit(root, ["log", ...args, `refs/heads/${branch}`, "--"]) ?? "";
-  const [times, made] = await Promise.all([log("-n", "500", "--format=%at"), log("-g", "-n", "100", "--format=%H %at %gs")]);
+async function commitsMade(root, branch, fork) {
+  const own = `refs/heads/${branch}`;
+  const log = async (...args) => await tryGit(root, ["log", "-n", "500", ...args, "--"]) ?? "";
+  const stack = (await log("--format=%D", "--decorate=full", "--decorate-refs=refs/heads/", `${fork}..${own}`)).match(/refs\/heads\/\S+?(?=, |$)/gm) ?? [own];
+  const [times, made] = await Promise.all([log("--format=%at", own), log("-g", "--format=%H %at %gs", ...stack)]);
   const now = new Set(times.split("\n"));
-  const entries = made.matchAll(/^(\w+) (\d+) (?:commit|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm);
+  const entries = made.matchAll(/^(\w+) (\d+) (?:commit|rewritten during rebase$|(?:rebase|pull) .*\(finish\): .* onto (?!\1))/gm);
   return new Map([...entries].filter((entry) => now.has(entry[2])).map(([, commit = ""]) => [commit.slice(0, 12), commit]));
 }
 async function headCommit(root) {
@@ -1285,7 +1288,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+221b56b667" : "dev";
+var BUILD = true ? "2.0.2+64b038e5e6" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4673,7 +4676,7 @@ var version = null;
 async function pushedBranches(root, mainRef2, main2, refs) {
   const remote = /^refs\/remotes\/[^/]+\//.exec(mainRef2)?.[0] ?? "";
   const names = new Set(refs.split("\n").map((line) => line.split(" ")[0] ?? ""));
-  const counts = (ref) => ref.startsWith(remote) && ref !== mainRef2 && !/^(HEAD|main|master|develop|dev)$/.test(ref.slice(remote.length)) && !names.has(`refs/heads/${ref.slice(remote.length)}`);
+  const counts = (ref) => ref.startsWith(remote) && ref !== mainRef2 && !/^(HEAD|main|master|trunk|develop|dev)$|^gh-readonly-queue\//.test(ref.slice(remote.length)) && !names.has(`refs/heads/${ref.slice(remote.length)}`);
   if (!remote || ![...names].some(counts) || (await gitResult(root, ["config", "--get-regexp", "^remote\\..*\\.promisor$"])).stdout) return [];
   const me = /<.+>/.exec((await gitResult(root, ["var", "GIT_AUTHOR_IDENT"])).stdout.toLowerCase())?.[0];
   if (!me) return [];
@@ -5309,7 +5312,7 @@ async function runDaemon(repo, origin) {
       ownMain = trunk?.ref ?? null;
       await readCommits(fork, at);
       const tip = `${rebasing ?? branch}@${at}`;
-      if (made.at !== tip) made = { at: tip, commits: await commitsMade(repo.root, branch) };
+      if (made.at !== tip) made = { at: tip, commits: await commitsMade(repo.root, branch, fork) };
       const key3 = `${base}
 ${trunk?.tip}
 ${state2}`;
@@ -7353,7 +7356,8 @@ ${toLf(theirs.text)}
     if (theirs?.hash === here.hash) return null;
     return theirs ? `is here from ${here.user}, in another version than the one ${peer.user} built on: both of you take ${here.user}'s latest first (coop adopt ${shellPath(path)} --from ${shellName(fromName(peers.get(here.from) ?? here))})` : `is here as ${here.user}'s version, and one file is built on one teammate: once ${here.user}'s branch is on main and you ran coop restack, take it again`;
   };
-  const canAdoptFrom = (peer, path) => config?.adopt === true && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !unsafeToWrite(path);
+  const headOf = () => own.branch.startsWith("gitbutler/") ? "GitButler" : isDetached(own.branch) && existsSync4(join9(repo.root, ".jj")) ? "jj" : "";
+  const canAdoptFrom = (peer, path) => config?.adopt === true && !headOf() && peer.online && peer.code === true && !pathTo(peer.clientId, clientId) && !takenElsewhere(peer, path) && !unsafeToWrite(path);
   const settleLanded = async (branch, fork) => {
     const at = `${branch}|${head}`;
     for (const main2 of settledAt === at ? [] : stack.cameIn(branch).reverse()) {
@@ -7555,6 +7559,7 @@ ${toLf(theirs.text)}
     const branch = own.branch;
     if (own.rebasing) return fail(duringRebase(branch));
     if (merging(repo.root).length) return fail(duringMerge(branch));
+    if (headOf()) return fail(`${headOf()} keeps HEAD off your branch in this checkout, so co-op could not restack it later: go on with your change and say in your final answer where it conflicts, or run this in a git worktree on a plain branch`);
     if (!branch || branch === "no-commits" || isDetached(branch)) return fail("check out a branch first (git switch -c <name> keeps your changes), then run this again: what a branch is built on is remembered per branch");
     const peer = checkoutFrom(from, first);
     if (typeof peer === "string") return fail(peer);

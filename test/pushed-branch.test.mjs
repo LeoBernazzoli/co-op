@@ -13,7 +13,7 @@ import { FILES, FLOW, HELP, LIST, NOTE, setup } from './three.mjs';
 const TEXT = Array.from({ length: 12 }, (_, i) => `export const line${i + 1} = ${i + 1}\n`).join('');
 const change = (line, to, text = TEXT) => text.replace(new RegExp(`^export const line${line} = .*$`, 'm'), `export const line${line} = '${to}'`);
 const PUSHED = /a pushed branch that is not on/;
-const RULES = ['waiting', 'odd', 'moved-main', 'old', 'local', 'mine', 'pulled', 'landed', 'reviewed', 'dropped', 'refused', 'elsewhere', 'lower', 'many', 'updated', 'main-too', 'removed', 'coming-in'];
+const RULES = ['waiting', 'odd', 'moved-main', 'old', 'local', 'mine', 'pulled', 'landed', 'reviewed', 'dropped', 'refused', 'elsewhere', 'lower', 'many', 'updated', 'main-too', 'removed', 'coming-in', 'queued'];
 const fileOf = (rule) => `src/${rule}.ts`;
 
 /** What bob's agent is told after it made `file` read `text`. */
@@ -63,6 +63,8 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   await push('feat/refused', { refused: theirs, elsewhere: `${TEXT}export const theirs = 1\n` });
   await push('feat/main-too', { 'main-too': theirs });
   await push('feat/coming-in', { 'coming-in': theirs });
+  // bob's own work, under the address the host has of him.
+  await push('gh-readonly-queue/main/pr-7-1a2b3c', { queued: theirs });
   for (const days of [1, 2, 3, 4, 5]) await push(`feat/many-${days}`, { many: theirs }, { days });
   await push('feat/updated', { updated: theirs });
   await push('feat/lower', { lower: theirs }, { days: 3 });
@@ -126,7 +128,7 @@ test('an edit that conflicts with a pushed branch is told once, without code sha
   assert.equal(await edit(bob, fileOf('many'), change(6, 'mine', mine)), '', 'nor of the fifth later');
   // The conflict is with main, and there without that branch.
   assert.equal(await edit(bob, fileOf('main-too'), change(8, 'mine', mine)), '');
-  for (const [rule, text = mine] of [['old'], ['local'], ['mine'], ['pulled'], ['landed'], ['reviewed'], ['dropped', change(9, 'mine')], ['refused'], ['removed']]) {
+  for (const [rule, text = mine] of [['old'], ['local'], ['mine'], ['pulled'], ['landed'], ['reviewed'], ['dropped', change(9, 'mine')], ['refused'], ['removed'], ['queued']]) {
     assert.equal(await edit(bob, fileOf(rule), text), '', rule);
   }
 

@@ -82,6 +82,43 @@ test('a branch from develop is measured against develop, before and after develo
   await at(release, MAIN);
 });
 
+test('work from another main than the one origin/HEAD names is measured from that one, and a main may be called trunk (#481)', async (t) => {
+  const { world, seed, commit, land } = await gitflow(['alice']);
+  t.after(() => world.cleanup());
+  const { alice } = world.clones;
+  /** A new branch from `from`, where origin/HEAD names `named`. */
+  const at = async (named, from, base, ref = `refs/remotes/origin/${from}`) => {
+    await git(alice, 'remote', 'set-head', 'origin', named);
+    await git(alice, 'checkout', '-q', '--no-track', '-B', 'feat/x', `origin/${from}`);
+    await commit(alice, `${from.replace('/', '-')}.ts`);
+    assert.deepEqual([await baseCommit(alice), await mainRef(alice)], [base, ref], `${from}, with ${named} named`);
+  };
+  await git(seed, 'branch', 'release/1.2');
+  const tips = {};
+  for (const branch of ['main', 'develop', 'release/1.2']) tips[branch] = await land(branch, `${branch.replace('/', '-')}-only.ts`);
+  await git(alice, 'fetch', '-q', 'origin');
+  for (const named of ['release/1.2', 'develop']) for (const from of ['main', 'develop', named]) await at(named, from, tips[from]);
+  // Work from develop that takes a hotfix from main stays develop's, before that merge is committed too.
+  for (const step of [['merge', '-q', '--no-commit', 'origin/main'], ['commit', '-qm', 'the hotfix']]) {
+    await git(alice, ...step);
+    assert.deepEqual([await baseCommit(alice), await mainRef(alice)], [tips.develop, DEVELOP], step[0]);
+  }
+
+  // An older git does not set origin/HEAD in a repository that was not cloned.
+  const trunk = await commit(seed, 'settings.ts');
+  await git(seed, 'push', '-q', 'origin', 'HEAD:trunk');
+  await git(seed, 'push', '-q', 'origin', '--delete', 'develop', 'release/1.2');
+  await git(join(world.dir, 'origin.git'), 'symbolic-ref', 'HEAD', 'refs/heads/trunk');
+  await git(seed, 'push', '-q', 'origin', '--delete', 'main');
+  await git(alice, 'checkout', '-q', '--detach');
+  await git(alice, 'branch', '-qD', 'main');
+  await git(alice, 'fetch', '-q', '--prune', 'origin');
+  await git(alice, 'checkout', '-q', '--no-track', '-B', 'feat/x', 'origin/trunk');
+  await commit(alice, 'mine.ts');
+  await git(alice, 'remote', 'set-head', 'origin', '--delete');
+  assert.deepEqual([await baseCommit(alice), await mainRef(alice)], [trunk, 'refs/remotes/origin/trunk']);
+});
+
 test('work from main merged into develop as a staging branch still counts against main', async (t) => {
   const { world, seed, commit, land, merge } = await gitflow(['alice', 'bob']);
   t.after(() => world.cleanup());
@@ -213,6 +250,36 @@ test('a file with unresolved conflicts is not given, and not recommended to buil
   await waitFor(async () => /validate\(strict\)/.test((await alice.coop('merge-check')).stdout), { timeoutMs: 20_000, what: 'the trial merge to work again' });
   const adopted = await bob.coop('adopt', FILE, '--from', 'alice');
   assert.doesNotMatch(adopted.stderr, refused);
+});
+
+test('where GitButler or jj keeps HEAD off the branch an edit is stopped, and building on a teammate is neither offered nor done (#481)', async (t) => {
+  const world = await makeWorld({ [FILE]: ORIGINAL }, ['alice', 'bob']);
+  const [alice, bob] = await start(t, world, ['alice', 'bob']);
+  await write(bob, FILE, ORIGINAL.replace('validate()', 'validate(strict)'));
+  await sees(alice, FILE);
+  const stop = async (session) => (await alice.hook('PreToolUse', { session, tool: 'Edit', file: FILE, toolInput: { old_string: 'validate()', new_string: 'validate(all)' } })).json.hookSpecificOutput;
+  const adopt = () => alice.coop('adopt', '--all', '--from', 'bob');
+  const refused = async (tool) => {
+    const { permissionDecision, permissionDecisionReason } = await stop(tool);
+    assert.equal(permissionDecision, 'deny');
+    assert.doesNotMatch(permissionDecisionReason, /coop adopt/);
+    const { code, stderr } = await adopt();
+    assert.equal(code, 1);
+    assert.match(stderr, new RegExp(`^coop: ${tool} keeps HEAD off your branch in this checkout, .* go on with your change and say in your final answer where it conflicts`));
+    assert.equal(read(alice), ORIGINAL);
+  };
+  await git(alice.clone, 'checkout', '-q', '-b', 'gitbutler/workspace');
+  await alice.who();
+  await refused('GitButler');
+  await git(alice.clone, 'checkout', '-q', '--detach', 'feat/alice');
+  mkdirSync(join(alice.clone, '.jj'));
+  await alice.who();
+  await refused('jj');
+  // The folder alone says nothing: jj may have been tried once.
+  await git(alice.clone, 'checkout', '-q', 'feat/alice');
+  await alice.who();
+  assert.match((await stop('git')).permissionDecisionReason, /coop adopt --all --from bob/);
+  assert.equal((await adopt()).code, 0);
 });
 
 test('a file that was emptied a moment ago is not given: it may be about to be written (#322)', async (t) => {
