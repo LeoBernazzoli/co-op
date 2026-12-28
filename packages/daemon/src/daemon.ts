@@ -90,6 +90,7 @@ import {
   treeStatus,
   trunkOf,
   untrackedFiles,
+  withFilter,
   writtenSince,
   type FileHunks,
 } from './git.ts';
@@ -154,7 +155,7 @@ import {
 import { pushedBranches, pushedConflicts, type PushedBranch } from './pushed.ts';
 import { Relay } from './relay.ts';
 import { buildViewGraph, type ViewGraph, type ViewPerson } from './view.ts';
-import { clientIdPath, clientPlacePath, lockPath, logPath, makeStateDir, nameOnDisk, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
+import { clientIdPath, clientPlacePath, findRepo, lockPath, logPath, makeStateDir, nameOnDisk, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
 import type { ToolCall } from './translate.ts';
 
 const IDLE_EXIT_MS = 30 * 60_000;
@@ -246,6 +247,8 @@ const restackInstead = (doing: 'merge' | 'rebase'): string =>
 const MAX_TOGETHER = 100;
 /** Why a file is not sent, as long as it stays as it is. Their checkout's own words come in quotes. */
 const NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
+/** Why a file that `withFilter` names is not sent. */
+const FILTERED = 'a git filter (encryption, LFS) applies to ';
 /** How much text of teammates' versions is kept in all. */
 const MAX_THEIR_BYTES = 40 * 1024 * 1024;
 const MAX_FILE_STEPS = 40;
@@ -1038,6 +1041,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Files an agent here wrote: they keep their place on the board beside a big untracked folder. */
   const written = new Set<string>();
   let wasCut = false;
+  /** The names last held back from the board, each file's with its path: see `withFilter`. */
+  let heldBack = new Set<string>();
   /** The scan that is running, and the one that will start when it ends. */
   let scan: Promise<void> | null = null;
   let scanNext: Promise<void> | null = null;
@@ -1301,6 +1306,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
       lights.push(...intentLights(new Set(files)));
+      // Of a file with a git filter only the path is told. Asked only of names neither on the board nor held back already: a scan is to cost little.
+      const named = ({ path, symbols }: Light): string => `${path}\0${symbols}`;
+      const told = new Set([...own.lights.map(named), ...heldBack]);
+      const filtered = await withFilter(repo.root, lights.filter((light) => light.symbols && !told.has(named(light))).map(({ path }) => path));
+      heldBack = new Set(lights.filter((light) => filtered.includes(light.path) || heldBack.has(named(light))).map(named));
+      for (const light of lights) if (heldBack.has(named(light))) delete light.symbols;
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       scannedAt = started;
@@ -1329,7 +1340,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- this checkout's plan ------------------------------------------------------------------
 
-  const setPlanText = async ({ id: sessionId, isSubagent }: LocalSession, text: string): Promise<void> => {
+  /** `file`: where the agent wrote it. Of one with a git filter, nothing is told. */
+  const setPlanText = async ({ id: sessionId, isSubagent }: LocalSession, text: string, file: unknown): Promise<void> => {
+    const at = typeof file === 'string' ? findRepo(file) : null;
+    const name = at && repoRelative(at, file as string);
+    if (name && (await withFilter(at.root, [name])).length) return;
     const clean = text.slice(0, LIMITS.maxPlanText);
     // Files the plan names, plus the files of the declarations it names in code spans.
     const symbols = code?.namedIn(clean) ?? new Map<string, string[]>();
@@ -2070,9 +2085,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const unmerged = (): Presence[] => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
   /** What others are doing to a file. The session's own plan, made in another checkout, is not others'. */
   const hitsOf = (path: string, now: number, s: LocalSession): Hit[] => {
-    // Of a file this large `coop show` gives nothing: no message sends the agent there (#448).
-    const large = (statSync(join(repo.root, path), { throwIfNoEntry: false })?.size ?? 0) > LIMITS.maxCodeBytes;
-    return hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && hit.light.by !== planner(s.id)).map((hit) => (large ? { ...hit, peer: { ...hit.peer, code: false } } : hit));
+    // Of a large or a binary file, and of one their checkout never sends, `coop show` gives nothing: no message sends the agent there (#448, #479).
+    const hits = hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && hit.light.by !== planner(s.id));
+    const mine = hits.length ? readOwn(path) : { text: '' };
+    const unread = ({ peer }: Hit): boolean => 'error' in mine || Buffer.byteLength(mine.text ?? '') > LIMITS.maxCodeBytes || NEVER_SENT.test(theirVersions.get(`${peer.clientId}|${path}`)?.reply.error ?? '');
+    return hits.map((hit) => (unread(hit) ? { ...hit, peer: { ...hit.peer, code: false } } : hit));
   };
 
   /** Files this checkout's plan names that other checkouts are changing or plan to change. */
@@ -2270,7 +2287,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       case 'PreToolUse': {
         if (tool === 'ExitPlanMode') {
           // Some versions pass the plan in the call; others only write it to the plan file (captured below).
-          if (typeof input.tool_input?.plan === 'string' && input.tool_input.plan.trim()) await setPlanText(s, input.tool_input.plan);
+          if (typeof input.tool_input?.plan === 'string' && input.tool_input.plan.trim()) await setPlanText(s, input.tool_input.plan, input.tool_input.planFilePath);
           if (!ownPlan || !relay?.connected) return null;
           const now = serverNow();
           const decision = gatePlan(s, planOverlaps(now, s), now);
@@ -2307,7 +2324,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         let planNote: string | undefined;
         if (EDIT_TOOLS.has(tool) && typeof file === 'string' && isPlanFile(file)) {
           try {
-            if (statSync(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(s, readFileSync(file, 'utf8'));
+            if (statSync(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(s, readFileSync(file, 'utf8'), file);
           } catch (error) {
             log(`could not read plan file: ${String(error)}`);
           }
@@ -2439,10 +2456,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
     const emptied = justEmptied(request.path, onDisk);
     // What is built on needs the base of this very moment. Of a file that is not on disk git has nothing to say but whether it is in conflict (#327).
-    const [ignored, unmerged, fork] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits()]);
+    const [ignored, unmerged, fork, filtered] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits(), onDisk.text === null ? [] : withFilter(repo.root, [request.path])]);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored` });
     // Taken out of git and still on disk: to the branch it is deleted, and what is on disk stays here.
     const disk = ignored ? { text: null } : onDisk;
+    // An older checkout knows by the last words that asking again is of no use: without the path, no limit cuts them off.
+    if (disk.text !== null && filtered.length) return send({ error: `${FILTERED}${me}'s version: coop never sends it, to coop it is a binary file` });
     // On disk it holds conflict markers, or half of each side: nobody's version.
     if (unmerged) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
     const base = fork ?? '';
@@ -3062,7 +3081,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if ('error' in mine) return untried(peer, `your ${path} is ${mine.error}`);
       const theirs = await theirVersion(peer, light);
       // Not in their words: this reaches an agent that asked for nothing.
-      if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? 'theirs is a binary file' : theirs.error.includes('too large') ? 'theirs is too large' : '');
+      if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? (theirs.error.includes(FILTERED) ? `${FILTERED}theirs, to coop it is a binary file` : 'theirs is a binary file') : theirs.error.includes('too large') ? 'theirs is too large' : '');
       const shared = sharedSnapshot(path, peer);
       const text = textOf(mine);
       // Of one that git carries over, only a change to it where it is now is news.
@@ -4845,31 +4864,34 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         if (count > 0) await put(versions[count - 1] as string);
       }
     }
-    /** What did not merge, from what `git merge-tree` printed. */
-    const conflictsIn = async (stdout: string, tree: string): Promise<RestackResult['conflicts']> => {
-      // After the tree: one line per side of every file that did not merge, then a blank line.
+    /** Of every file that did not merge, by what `git merge-tree` printed after the tree and before a blank line: `<mode> <hash> <side>` for each side that has it. */
+    const sidesIn = (stdout: string): Map<string, string[]> => {
       const lines = stdout.split('\n').slice(1);
-      const conflicted = [...new Set(lines.slice(0, lines.indexOf('')).map((line) => line.split('\t')[1]).filter((path): path is string => Boolean(path)))];
+      const sides = new Map<string, string[]>();
+      for (const line of lines.slice(0, lines.indexOf(''))) {
+        const [side = '', path = ''] = line.split('\t');
+        sides.set(path, [...(sides.get(path) ?? []), side]);
+      }
+      return sides;
+    };
+    const conflictsIn = async (stdout: string, tree: string): Promise<RestackResult['conflicts']> => {
       const conflicts: RestackResult['conflicts'] = [];
-      for (const path of conflicted) {
+      for (const [path, sides] of sidesIn(stdout)) {
         const text = (await gitResult(repo.root, ['show', `${tree}:${path}`])).stdout;
-        const deleted = (await fileAt(repo.root, head, path)) === null ? 'here' : (await fileAt(repo.root, theirs, path)) === null ? 'there' : undefined;
+        // 1 is the base, 2 this branch, 3 the target. A renamed file has all three under its new name, and one that both renamed has one under each of its names.
+        const has = sides.map((side) => side.at(-1)).join('');
+        const deleted = has === '13' ? 'here' : has === '12' ? 'there' : undefined;
         conflicts.push({ path, count: Math.max(1, (text.match(/^<<<<<<< /gm) ?? []).length), ...(deleted ? { deleted } : {}) });
       }
       return conflicts;
     };
     /** The tree of a merge with conflicts, without them, when in every file the two changes only touch: see `joinTouching`. */
     const join3 = async (stdout: string, tree: string, base: string, ours: string, theirs: string): Promise<{ tree: string; joined: RestackResult['joined'] } | null> => {
-      const lines = stdout.split('\n').slice(1);
-      const sides = new Map<string, string[]>();
-      for (const line of lines.slice(0, lines.indexOf(''))) {
-        const [entry = '', path = ''] = line.split('\t');
-        sides.set(path, [...(sides.get(path) ?? []), entry.split(' ')[0] as string]);
-      }
       await graphLoad;
       const texts = new Map<string, string>();
       const joined: RestackResult['joined'] = [];
-      for (const [path, modes] of sides) {
+      for (const [path, sides] of sidesIn(stdout)) {
+        const modes = sides.map((side) => side.split(' ')[0]);
         // Only code, which a build and tests read: in a lock file, JSON or YAML an entry is several lines, and one put together wrong shows nowhere.
         if (modes.length !== 3 || new Set(modes).size > 1 || !code?.isSupported(path) || !/^(unspecified|text|set)?$/.test(await mergeAttribute(repo.root, path))) return null;
         const [mine, under, main] = [await fileAt(repo.root, ours, path), await fileAt(repo.root, base, path), await fileAt(repo.root, theirs, path)];
@@ -4921,15 +4943,15 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Of a file that waits, git can put in once more what is on the target already, and calls it no conflict (#263).
       const waiting = waits.get(path);
       if (waiting && putTwice(atFork, main, now, (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '--histogram', '-U0', ours, tree, '--', path])).stdout)) twice.push({ path, user: waiting.user });
-      const lost = async (side: string, other: string): Promise<boolean> =>
+      const lost = async (side: string, other: string, steps?: () => Promise<(string | null)[]>): Promise<boolean> =>
         from !== undefined &&
-        (await lostInMerge(atFork, from.previous, from.version, side, other, now, async () => (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '-U0', base, tree, '--', path])).stdout)).length > 0;
+        (await lostInMerge(atFork, from.previous, from.version, side, other, now, async () => (await gitResult(repo.root, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '-U0', base, tree, '--', path])).stdout, steps)).length > 0;
       // Taken out here and moved on main: git puts it back, though before the merge it may have seemed to be missing (#263).
       const [his, used] = [waiting ?? from, bases.has(path) ? (bases.get(path) as string | null) : atFork];
       const back = his && cameBack(used, his.version, mine, main, now);
       if (back && !lacks(atFork, main, now)) undone.splice(0, undone.length, ...undone.filter((file) => file.path !== path));
       if (back) noteUndone(path, his.user, true);
-      if (from?.given && (await lost(mine, main))) noteUndone(path, from.user, false, true);
+      if (from?.given && (await lost(mine, main, async () => (await fileSteps(repo.root, fork, theirs, path)).map((step) => step.after)))) noteUndone(path, from.user, false, true);
       // What this branch had taken out by the version it gave is its own change too.
       else if (from?.given && from.previous !== null && cameBack(used, from.previous, mine, main, now)) noteUndone(path, from.user, true);
       // Main's lines count whatever the record says: it may be wrong about what this branch was built on. Of the version it gave, what its own commits took out is its own change.

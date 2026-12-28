@@ -146,16 +146,18 @@ test('somebody rewrites on main the line that his second commit rewrites: nothin
   const before = w.read(bob, path('other-line'));
   const refused = await bob.coop('restack');
   assert.equal(refused.code, 1, refused.stdout);
-  assert.match(refused.stderr, /other-line\.ts: 1 conflict\nNothing was changed\.\nOnly if alice's branch, built on yours, is on origin\/main too: coop restack --landed alice takes these places as they are there, without your lines\.\n/);
+  assert.match(refused.stderr, /other-line\.ts: 1 conflict\nNothing was changed\.\nOnly if alice's branch, built on yours, is on origin\/main too: coop restack --landed alice takes these places as they are there, without your lines\.\n.* commit, run the same command again, and then make your change again on the result\./);
   assert.equal(w.read(bob, path('other-line')), before);
 });
 
 test('his first commit was changed in review: what then leaves his branch, or comes back to it, is named', async (t) => {
-  const w = await start(t, { files: ['same-line', 'other-line', 'takes-out'], review: () => swap('items.remove()\n', 'items.remove()\nitems.check()\n') });
+  // Of 'reviewed' the reviewer rewrote the very line that he rewrites too (#480).
+  const review = (name) => (name === 'reviewed' ? swap('audit(None)', 'audit(force)') : swap('items.remove()\n', 'items.remove()\nitems.check()\n'));
+  const w = await start(t, { files: ['same-line', 'other-line', 'takes-out', 'reviewed'], later: (name) => LATER[name] ?? LATER['same-line'], review });
   const { bob } = w;
   const said = await bob.coop('restack');
   assert.equal(said.code, 0, said.stderr);
-  for (const name of ['same-line', 'other-line']) assert.match(said.stdout, new RegExp(`\\nsrc/own/${name}\\.ts: lines of yours are not in the merge\\. .* or an earlier pull request of yours, changed on its way\\. .* git diff HEAD\\^ -- src/own/${name}\\.ts, and put back what should stay`));
+  for (const name of ['same-line', 'other-line', 'reviewed']) assert.match(said.stdout, new RegExp(`\\nsrc/own/${name}\\.ts: lines of yours are not in the merge\\. .* or an earlier pull request of yours, changed on its way\\. .* git diff HEAD\\^ -- src/own/${name}\\.ts, and put back what should stay`));
   assert.match(said.stdout, /\nsrc\/own\/takes-out\.ts: your branch had undone, .* If you had taken it out on purpose, take it out again and commit\./);
   assert.match(await git(bob.clone, 'diff', 'HEAD^', '--', path('other-line')), /^-b21\(\)/m, 'the command it names shows what left');
 });

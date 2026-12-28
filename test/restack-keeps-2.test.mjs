@@ -1,10 +1,11 @@
 // What `coop restack` keeps of each side when versions of a file were taken one after the other, undone by git, or taken
 // back on purpose (#200, #212). Where it cannot know, it names the file: nothing goes without a word.
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { lostInMerge, tookOut } from '../packages/daemon/src/stack.ts';
 import { join } from 'node:path';
-import { developer, git, waitFor } from './helpers.mjs';
+import { developer, git, run, waitFor } from './helpers.mjs';
 import { A, ADDS, all, BOB, LATER, MAIN, N, R, REWRITES, squash, swap, text, V1, world } from './restack-keeps.mjs';
 import { FLOW, TOKEN } from './three.mjs';
 
@@ -31,21 +32,29 @@ test('an earlier pull request of the same branch is on main: the commits after i
   assert.deepEqual(await w.own(bob), ['+// bob']);
 });
 
-test('built on the second of two commits, one line of it rewritten, and merged first: the rewritten line stays', async (t) => {
-  const w = await world(t);
-  const { alice, bob } = w;
-  await w.change(alice, A, V1);
-  await w.commit(alice);
-  await w.change(alice, A, REWRITES);
-  await w.commit(alice);
-  await w.adopt(bob, '--all', '--from', 'alice');
-  await w.change(bob, A, swap('a10w()', 'b10()'));
-  await w.lands(bob, alice);
-  const result = await w.restack(alice);
-  assert.equal(result.status, 'done', JSON.stringify(result));
-  assert.equal(w.read(alice, A), all(V1, REWRITES, swap('a10w()', 'b10()'))(MAIN));
-  assert.deepEqual(result.undone, [], 'an ordinary restack names nothing');
-});
+for (const first of ['bob', 'alice']) {
+  test(`built on the second of two commits, one line of it rewritten, and ${first}'s merged first: the rewritten line stays, and is named only if main never had it as it was (#480)`, async (t) => {
+    const w = await world(t);
+    const { alice, bob } = w;
+    await w.change(alice, A, V1);
+    await w.commit(alice);
+    await w.change(alice, A, REWRITES);
+    await w.commit(alice);
+    await w.adopt(bob, '--all', '--from', 'alice');
+    await w.change(bob, A, swap('a10w()', 'b10()'));
+    if (first === 'alice') {
+      await w.lands(alice, bob);
+      assert.equal((await w.restack(bob)).status, 'done');
+    }
+    await w.lands(bob, alice);
+    await w.change(alice, R, REWRITES);
+    await w.commit(alice);
+    const result = await w.restack(alice);
+    assert.equal(result.status, 'done', JSON.stringify(result));
+    assert.equal(w.read(alice, A), all(V1, REWRITES, swap('a10w()', 'b10()'))(MAIN));
+    assert.deepEqual(result.undone, first === 'bob' ? [{ path: A, user: 'bob', kept: false, yours: true }] : []);
+  });
+}
 
 test('a merge that drops lines says so only when nothing shows that they were rewritten or built on', async () => {
   const fork = text(['one()', 'two()', 'three()', 'four()']);
@@ -69,10 +78,75 @@ test('a conflict in a file that may be on main in another shape names the comman
   await w.lands(alice, bob);
   const refused = await bob.coop('restack');
   assert.equal(refused.code, 1, refused.stdout);
-  assert.match(refused.stderr, /src\/adds\.ts: 1 conflict\nNothing was changed\.\nIf all of alice's branch is on origin\/main, in another shape, first try coop restack --landed alice\.\nThese are places/);
+  assert.match(refused.stderr, /src\/adds\.ts: 1 conflict\nNothing was changed\.\nIf all of alice's branch is on origin\/main, in another shape, first try coop restack --landed alice\.\norigin\/main does not have all that you took from alice in src\/adds\.ts\. If the rest is still to come, wait for it and run this again then\.\nThese are places/);
   assert.match((await bob.coop('restack', '--onto', 'origin/main')).stderr, /first try coop restack --onto origin\/main --landed alice\.\n/);
   assert.equal((await w.restack(bob, '--landed', 'alice')).status, 'done');
   assert.equal(w.read(bob, A), all(swap('m10()', 'limit(2500)'), LATER)(MAIN));
+});
+
+test('a renamed file is not called deleted, and what coop restack says of it, done to the letter, keeps the changes of both sides (#480)', async (t) => {
+  const w = await world(t);
+  const { alice, bob, seed } = w;
+  const file = (name) => `src/${name}.ts`;
+  const put = (dir, name, how) => writeFileSync(join(dir, file(name)), how(readFileSync(join(dir, file(name)), 'utf8')));
+  const move = (dir, from, to) => git(dir, 'mv', file(from), file(to));
+  const save = async (dir) => { await git(dir, 'add', '-A'); await git(dir, 'commit', '-qm', 'change'); };
+  for (const name of ['here', 'there', 'both', 'gone', 'lost']) writeFileSync(join(seed, file(name)), MAIN.replaceAll('m', `${name}_`));
+  await save(seed);
+  await git(seed, 'push', '-q', 'origin', 'HEAD:main');
+  await git(bob.clone, 'pull', '-q', '--ff-only', 'origin', 'main');
+  await w.change(alice, A, V1);
+  await w.adopt(bob, A, '--from', 'alice');
+  for (const [from, to] of [['here', 'here2'], ['both', 'bobs'], ['lost', 'lost2']]) await move(bob.clone, from, to);
+  for (const name of ['here2', 'there', 'bobs', 'gone', 'lost2']) put(bob.clone, name, swap('_5()', '_5(bob)'));
+  await w.lands(alice, bob);
+  for (const [from, to] of [['there', 'there2'], ['both', 'mains']]) await move(seed, from, to);
+  for (const [name, line] of [['here', 5], ['there2', 5], ['mains', 20]]) put(seed, name, swap(`_${line}()`, `_${line}(main)`));
+  await git(seed, 'rm', '-q', file('gone'), file('lost'));
+  await save(seed);
+  await git(seed, 'push', '-q', 'origin', 'HEAD:main');
+  await git(bob.clone, 'fetch', '-q');
+  const { stderr } = await bob.coop('restack');
+  assert.doesNotMatch(stderr, /Your branch deleted/);
+  assert.match(stderr, /\norigin\/main deleted src\/gone\.ts, src\/lost2\.ts, which you changed or renamed: delete src\/gone\.ts, src\/lost2\.ts, commit, run the same command again, and then make your change again where that code lives now\.\nIn the others /);
+  assert.match(stderr, /: git diff HEAD\.\.\.origin\/main -- <file, under each of its names> shows their side\./);
+  assert.match(await git(bob.clone, 'diff', 'HEAD...origin/main', '--', file('here2'), file('here')), /^\+here_5\(main\)/m);
+  assert.match(stderr, /so that it leaves those lines alone \(and, if the file has another name there, takes that name\), commit, run the same command again, and then make your change again on the result\./);
+  await git(bob.clone, 'rm', '-q', file('gone'), file('lost2'));
+  for (const name of ['here2', 'there']) put(bob.clone, name, swap('_5(bob)', '_5()'));
+  await move(bob.clone, 'bobs', 'mains');
+  await save(bob.clone);
+  assert.equal((await w.restack(bob)).status, 'done');
+  for (const [name, change] of [['here2', /here_5\(main\)/], ['there2', /there_5\(main\)/], ['mains', /both_5\(bob\)[^]*both_20\(main\)/]]) assert.match(w.read(bob, file(name)), change);
+});
+
+test('a rebase after coop restack conflicts again, and not after the command that it gives for that (#480)', async (t) => {
+  const w = await world(t);
+  const { alice, bob } = w;
+  await w.change(alice, A, swap('m10()', 'limit(1000)'));
+  await w.adopt(bob, '--all', '--from', 'alice');
+  await w.change(bob, A, swap('limit(1000)', 'limit(max(1000))'));
+  await w.lands(alice, bob);
+  const { stdout } = await bob.coop('restack');
+  await w.write(bob, R, REWRITES(MAIN));
+  await git(bob.clone, 'commit', '-qam', 'found by the tests');
+  const goesOn = async (text) => {
+    writeFileSync(join(w.seed, N), text);
+    await git(w.seed, 'add', '-A');
+    await git(w.seed, 'commit', '-qm', 'main goes on');
+    await git(w.seed, 'push', '-q', 'origin', 'HEAD:main');
+    await git(bob.clone, 'fetch', '-q');
+  };
+  await goesOn('n1()\n');
+  await assert.rejects(git(bob.clone, 'rebase', 'origin/main'), 'the merge is dropped');
+  await git(bob.clone, 'rebase', '--abort');
+  // What main brought since is not to be in that commit.
+  await git(bob.clone, 'merge', '-q', '--no-edit', 'origin/main');
+  const [, command] = /\nIf you rebase .* first make your branch one commit, .*: (git reset --soft .* && git commit -m )<message>\.\n/.exec(stdout);
+  assert.equal((await run('sh', ['-c', `${command}one`], { cwd: bob.clone })).code, 0);
+  await goesOn('n1()\nn2()\n');
+  await git(bob.clone, 'rebase', 'origin/main');
+  assert.deepEqual([w.read(bob, A), w.read(bob, R), w.read(bob, N)], [swap('m10()', 'limit(max(1000))')(MAIN), REWRITES(MAIN), 'n1()\nn2()\n']);
 });
 
 test('work that another branch than main took in first: coop restack says to name that branch, and that works (#465)', async (t) => {

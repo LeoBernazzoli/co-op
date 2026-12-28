@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
+import { checkedOutAt } from '../packages/daemon/src/git.ts';
 import { developer, git, makeWorld, run, startRelay, waitFor } from './helpers.mjs';
 
 const fn = (name) => `export function ${name}() {\n  const a = 1;\n  const b = 2;\n  return 1;\n}\n\n`;
@@ -451,24 +453,43 @@ test('a committed file that a sparse checkout hides is not deleted', async (t) =
   assert.equal(await stopped(alice, A, last, last.replace('1;', '3;')), true);
 });
 
-test('a file git writes through a filter is compared as it is on disk; behind one that stores it whole, as git merges it', { skip: process.platform === 'win32' }, async (t) => {
+test('a file that a filter keeps in another form is not compared nor taken, and stands in the way of no other (#479)', { skip: process.platform === 'win32' }, async (t) => {
   const five = 'one\ntwo\nthree\nfour\nfive\n';
-  const files = { '.gitattributes': '*.up filter=up\n*.whole filter=whole\n', 'x.up': five.toUpperCase(), 'x.whole': `${Buffer.from(five).toString('base64')}\n` };
-  const { alice, bob } = await start(t, { files });
+  const names = ['x.up', 'x.packed'];
+  const { alice, bob } = await start(t, { files: { ...FILES, '.gitattributes': '*.up filter=up\n*.packed filter=packed\n', 'x.up': five.toUpperCase(), 'x.packed': gzipSync(five), 'logo.png': Buffer.from([137, 0, 1]) } });
   for (const { clone } of [alice, bob]) {
-    for (const [name, clean, smudge] of [['up', 'tr a-z A-Z', 'tr A-Z a-z'], ['whole', 'openssl base64 -A; echo', 'openssl base64 -d -A']]) {
+    for (const [name, clean, smudge] of [['up', 'tr a-z A-Z', 'tr A-Z a-z'], ['packed', 'gzip -nc', 'gzip -dc']]) {
       await git(clone, 'config', `filter.${name}.clean`, clean);
       await git(clone, 'config', `filter.${name}.smudge`, smudge);
     }
-    for (const path of ['x.up', 'x.whole']) writeFileSync(join(clone, path), five);
-    await git(clone, 'add', '-A');
-    assert.equal(await git(clone, 'status', '--short'), '');
+    for (const path of names) writeFileSync(join(clone, path), five);
   }
-  for (const path of ['x.up', 'x.whole']) put(bob, path, 'one', 'won');
+  // Teammates with a co-op from before this send them: compared as on disk, unless the filter does not keep the lines.
+  assert.deepEqual([await checkedOutAt(alice.clone, 'HEAD', 'x.up'), (await checkedOutAt(alice.clone, 'HEAD', 'x.packed')) === five], [five, false]);
+  for (const path of names) put(bob, path, 'one', 'won');
+  put(bob, A, LINE, HERS);
+  writeFileSync(join(bob.clone, 'logo.png'), Buffer.from([137, 0, 2]));
   await settled(alice, bob);
-  assert.equal(await stopped(alice, 'x.up', 'five', 'fife'), false, 'another line');
-  assert.equal(await stopped(alice, 'x.up', 'one', 'once'), true, 'the same line');
-  for (const path of ['x.up', 'x.whole']) put(alice, path, 'five', 'fife');
-  assert.match((await alice.coop('merge-check', 'x.up')).stdout, /merges cleanly/);
-  assert.match((await alice.coop('merge-check', 'x.whole')).stdout, /version: \d conflict/);
+  // Stopped once, with no command that is always refused.
+  for (const path of names) {
+    const stop = await told(alice, path, 'five', 'fife', path);
+    assert.match(stop, /Prefer another part of your task first/, path);
+    assert.doesNotMatch(stop, /coop show/, path);
+    assert.equal(await told(alice, path, 'five', 'fife', path), '');
+    put(alice, path, 'five', 'fife');
+    const { json } = await alice.hook('PostToolUse', { session: path, tool: 'Edit', file: path });
+    assert.match(json.hookSpecificOutput.additionalContext, new RegExp(`both changed ${path}, and the two versions were not compared: a git filter \\(encryption, LFS\\) applies to theirs, to coop it is a binary file\\.`));
+  }
+  const png = await alice.hook('PreToolUse', { session: 'png', tool: 'Write', file: 'logo.png', toolInput: { content: 'x' } });
+  assert.equal(png.json.hookSpecificOutput.permissionDecision, 'deny');
+  assert.doesNotMatch(png.stdout, /coop show/);
+  put(alice, A, LINE, LINE.replace('1;', '5;'));
+  const { stdout } = await alice.coop('merge-check');
+  for (const path of names) assert.ok(stdout.includes(`${path} with bob's unmerged version: not tried`), stdout);
+  assert.match(stdout, /src\/a\.ts with bob's unmerged version: 1 conflict/);
+  put(alice, A, LINE.replace('1;', '5;'), LINE);
+  const taken = await alice.coop('adopt', '--all', '--from', 'bob');
+  assert.equal(taken.code, 0, taken.stderr);
+  assert.match(taken.stdout, /not taken: x\.packed, x\.up \(/);
+  assert.deepEqual([read(alice, A), read(alice, 'x.up')], [read(bob, A), five.replace('five', 'fife')]);
 });
