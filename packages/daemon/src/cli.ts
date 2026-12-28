@@ -34,7 +34,7 @@ import {
 } from './daemon.ts';
 import { fetchMain, forkNote } from './git.ts';
 import { isPlanFile } from './plan.ts';
-import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, safeName, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
+import { MERGE_RULE, ago, buildsOn, codeLines, nameList, personName, quoted, restackLanded, safeName, sameName, seeName, shellName, shellPath, type MergeTurn } from './policy.ts';
 import { INVITE_NOT_WHOLE, isFinal } from './relay.ts';
 import { findRepo, logPath, realPath, repoRelative, type Repo } from './repo.ts';
 import { fromAmp, fromAntigravity, fromCline, fromCopilot, fromCursor, fromDevin, fromDroid, fromJunie, fromKiro, fromOpenCode, toAntigravity, toCopilot, toCursor, toDevin, toDroid, toJunie, toKiro, translate } from './translate.ts';
@@ -878,7 +878,7 @@ async function restack(args: string[]): Promise<void> {
     if (!r.ok) process.exitCode = 1;
     return;
   }
-  const landed = `coop restack ${flags.has('--onto') ? `--onto ${shellPath(flags.get('--onto') as string)} ` : ''}--landed`;
+  const landed = restackLanded(flags.get('--onto'));
   const shared = r.files.map((file) => {
     const whose = file.role === 'taken' ? `taken from ${file.user}` : `given to ${file.user}`;
     return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? 'deleted ' : ''}on ${r.onto}${r.moved.includes(file.path) ? ' after it was taken' : ''}${r.missing.some((one) => one.path === file.path) ? ', but not all of it' : ''}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;

@@ -157,6 +157,21 @@ test('that a file merges again is not told when the command, or the person befor
   }
 });
 
+test('of one who takes back what conflicted and has other changes in the file, it is said that they merge (#477)', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  await alice.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 7') });
+  await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+  await sees(alice, 'src/cart.ts');
+  await alice.heard(/would not merge with bob's unmerged version/);
+  await git(bob.clone, 'checkout', '-q', '--', 'src/cart.ts');
+  await bob.put({});
+  await sees(alice, 'src/cart.ts', false);
+  await bob.put({ 'src/cart.ts': CART.replace('return 2', 'return 3') });
+  await sees(alice, 'src/cart.ts');
+  assert.equal(await alice.said(), "coop: src/cart.ts now merges cleanly with bob's unmerged version.");
+  assert.equal(await alice.said(), '', 'once');
+});
+
 test('after a stash or a switch of branch by hand, the edit that follows a prompt is judged by the tree as it is (#464)', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
   await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });

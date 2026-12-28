@@ -1280,7 +1280,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+d650d1e5ca" : "dev";
+var BUILD = true ? "2.0.2+828255f993" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -3323,6 +3323,7 @@ function who(peer, light, now) {
   return `${peer.user} (branch ${peer.branch || "unknown"}${when}${peer.online ? "" : ", offline now"})`;
 }
 var shellPath = (path) => shellQuoted(path.replace(/^-/, "./-"), /^[A-Za-z0-9_./+-][A-Za-z0-9_./@+#-]*$/) ?? "<file>";
+var restackLanded = (onto) => `coop restack ${onto ? `--onto ${shellPath(onto)} ` : ""}--landed`;
 function seeTheirs(path, targets, hit) {
   if (!hit.peer.code || !hit.peer.online || hit.light.kind !== "edit" || secretFile(path)) return null;
   const theirs = hit.light.symbols ?? [];
@@ -5518,7 +5519,7 @@ ${state2}`;
         toldTrial.delete(key3);
         triedAt.delete(key3);
         if (told.count > 0 && told.branch === peer.branch && mine.has(path)) {
-          addNotice(`trial|${key3}|${++trialSeq}`, `coop: ${peer.user}'s checkout on ${peer.branch} no longer has unmerged changes to ${path}, which yours conflicted with. That conflict is gone, unless they went to main or are still committed on that branch: then your branch meets it at the merge.`, false, { tried: { of: `${told.on}|${key3}`, state: "" } });
+          addNotice(`trial|${key3}|${++trialSeq}`, `coop: ${peer.user}'s checkout on ${peer.branch} no longer has the changes to ${path} that yours conflicted with. That conflict is gone, unless they went to main or are still committed on that branch: then your branch meets it at the merge.`, false, { tried: { of: `${told.on}|${key3}`, state: "" } });
         }
       }
     }
@@ -6799,6 +6800,9 @@ If it changes what you are about to hand over, deal with it now or say so in you
       if (trial.at !== null) {
         for (const n of notices) if (n.id.startsWith(`trial|${key3}|`)) for (const said of n.again ? [n, n.again] : [n]) said.text = said.text.replace(UNLESS_CARRIED, "");
       }
+      if (count2 === 0) {
+        for (const n of notices) if (n.tried?.of === `${on}|${key3}` && !n.tried.state) n.text = noteTrial(report, 1) ?? n.text;
+      }
       if (note) {
         const prefix = `trial|${key3}|`;
         notices = notices.filter((n) => !n.id.startsWith(prefix));
@@ -8040,7 +8044,7 @@ ${toLf(theirs.text)}
     if (own.rebasing) return refuse(duringRebase(branch) + restackInstead("rebase"));
     if (merging(repo.root).length) return refuse(duringMerge(branch) + restackInstead("merge"));
     const users = [...new Set(known.map((item) => item.user))];
-    if (force && !whose2 && users.length > 1) return refuse(`say whose work landed in another shape: coop restack --landed ${users.map(shellName).join(" | ")}`);
+    if (force && !whose2 && users.length > 1) return refuse(`say whose work landed in another shape: ${restackLanded(onto)} ${users.map(shellName).join(" | ")}`);
     if (whose2 && !users.some((user) => user.toLowerCase() === whose2.toLowerCase())) return refuse(`this branch shares no unmerged work with ${whose2}: ${users.join(", ")}`);
     if (onto.startsWith("-")) return refuse(`${onto} is not a ref`);
     const target = onto || await mainRef(repo.root) || "";
@@ -9684,7 +9688,7 @@ async function restack(args) {
     if (!r.ok) process.exitCode = 1;
     return;
   }
-  const landed = `coop restack ${flags.has("--onto") ? `--onto ${shellPath(flags.get("--onto"))} ` : ""}--landed`;
+  const landed = restackLanded(flags.get("--onto"));
   const shared2 = r.files.map((file) => {
     const whose = file.role === "taken" ? `taken from ${file.user}` : `given to ${file.user}`;
     return `  ${file.path}  ${whose}: ${file.landed ? `${r.moved.includes(file.path) ? "deleted " : ""}on ${r.onto}${r.moved.includes(file.path) ? " after it was taken" : ""}${r.missing.some((one) => one.path === file.path) ? ", but not all of it" : ""}` : `not on ${r.onto} (${Math.round(file.share * 100)}% of it is there)`}`;

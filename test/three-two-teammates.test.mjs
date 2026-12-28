@@ -32,6 +32,7 @@ for (const order of [['bob', 'carol'], ['carol', 'bob']]) {
     await w.land(devs[order[0]]);
     // Said of everyone's work, `--landed` would take out what is not there: it needs a name.
     assert.match((await w.restack(alice, '--landed')).error, /say whose work landed in another shape: coop restack --landed bob \| carol/);
+    assert.match((await w.restack(alice, '--onto', 'origin/main', '--landed')).error, /: coop restack --onto origin\/main --landed bob \| carol$/);
     const half = await w.restack(alice);
     assert.equal(half.status, 'done', half.error);
     assert.deepEqual(Object.keys(await w.stack(alice)), [order[1]]);

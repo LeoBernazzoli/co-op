@@ -229,6 +229,9 @@ function who(peer: Presence, light: Light, now: number): string {
 /** A file path as a shell argument for the commands suggested to the agent; `./-x` for one that would read as an option, `<file>` for one that cannot be written so that every shell reads it. */
 export const shellPath = (path: string): string => shellQuoted(path.replace(/^-/, './-'), /^[A-Za-z0-9_./+-][A-Za-z0-9_./@+#-]*$/) ?? '<file>';
 
+/** To say that work is on `onto` (main when it was not given) in another shape: whose goes after it. */
+export const restackLanded = (onto?: string): string => `coop restack ${onto ? `--onto ${shellPath(onto)} ` : ''}--landed`;
+
 /** The command that shows what `hit`'s owner has there, when their checkout answers such requests: never for a file whose name says it holds secrets. */
 function seeTheirs(path: string, targets: string[] | null, hit: Hit): string | null {
   if (!hit.peer.code || !hit.peer.online || hit.light.kind !== 'edit' || secretFile(path)) return null;
