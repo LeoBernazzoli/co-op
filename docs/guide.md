@@ -1321,7 +1321,8 @@ It gives only files it has changed against `main`, as they are on disk at that m
 - a binary file or one that is not UTF-8;
 - a symbolic link or anything behind a linked folder;
 - a file with merge conflicts not resolved yet;
-- a file [whose name says it holds secrets](#files-whose-name-says-they-hold-secrets).
+- a file [whose name says it holds secrets](#files-whose-name-says-they-hold-secrets);
+- a file [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form).
 
 If you took a file out of git and ignore it, teammates get it as deleted, whatever is on your disk.
 
@@ -1337,6 +1338,15 @@ co-op never sends a file whose name, in capitals or not, is one of those below. 
 - any file with `secret` or `credential` in its own name, and any file in a folder with one of them in its name (`secrets/prod.yaml`, `config/credentials/prod.yml`).
 
 Source code (`.ts`, `.py`, `.go`, `.html`, `.css`, `.tf` and so on) is held back only when its own name has `secret`, `credential`, `.tfvars` or `.tfstate` in it, or starts with `.env`. `src/secrets.ts` is held back. `src/credentials/index.ts`, `src/passwords.ts` and `src/prod.env.ts` are not.
+
+#### Files that a git filter keeps in another form
+
+A `filter` in `.gitattributes` can make git store something else than what is on disk: encrypted (git-crypt), a pointer (Git LFS), or without the values it takes out. co-op never sends the text of such a file, nor the names of the declarations in it. A plan file kept so in a repository is not shared either. A teammate sees the path, and gets the change with `main`.
+
+- **It is judged by what the filter gives for the file at that moment.** One that changes nothing in the file does not count, and neither do line ends (`autocrlf`, `eol`) or an encoding.
+- **When the filter fails, takes over 3 seconds or is not set up in the clone,** the file is not sent.
+- **What an agent or a person types** is not such a file: a prompt, a task list, a note or a decision goes out as written, also when it quotes one.
+- **The checkout that has the file decides**, so each teammate needs a co-op that does this.
 
 #### Reading a teammate's version
 
@@ -1396,6 +1406,8 @@ Good news does not hold the agent, and waits for the next step. In all, a sessio
 **Files that cannot be compared, and lock files**
 
 - **A file over 200 KB, a binary one or one that is not UTF-8** is not compared. An agent that changed it too is told so, once.
+- **A file [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form)**, as with Git LFS or git-crypt, is neither compared nor taken by `coop adopt`: it comes with `main`. An agent that changed it too is told so, once.
+- **A submodule** is a repository of its own, with its own board. An edit inside it is compared there, and `coop` commands about it are run in its folder. In the outer repository, two branches that move it to different commits are not compared.
 - **A lock file over 200 KB** is compared, and taken by `coop adopt`, when it is at most 8 MB and what changed in it fits in 200 KB compressed. That is well over a thousand packages. An edit an agent makes in such a file by hand is tried after it is made, not before.
 - **Both checkouts and the relay need a co-op that compares large lock files.** With an older one such a file is said not to be compared.
 - **A binary lock file** (`bun.lockb`) that both sides changed is said to conflict. Whoever merges second takes `main`'s and installs again.
@@ -2081,7 +2093,7 @@ co-op never writes your secret to disk, never shows it, and never sends it to an
 
 - User and branch names, and file paths.
 - The addresses of the repositories people were invited to, without any user or password in them. Of the others, only a hash.
-- Names of the declarations (functions, classes and so on) that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files. They come from the [code graph](#the-code-graph), and never include a name shaped like a key or a token. For any other file, and for a file whose name says it holds secrets, only its path.
+- Names of the declarations (functions, classes and so on) that changed in TypeScript, JavaScript, Python, Go, Java, C# and Rust files. They come from the [code graph](#the-code-graph), and never include a name shaped like a key or a token. For any other file, for a file whose name says it holds secrets, and for one [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form), only its path.
 - The ids (hashes) of a branch's own newest commits, at most 50, and which of them last changed each file.
 - Whose work a branch is built on, or is taking at that moment, with the name of the branch it was taken from.
 - Plans, task lists and the current prompt, unless switched off. With a plan that names files, unless a subagent wrote it, goes a short hash of its session's id, by which co-op knows a session's own plan in another worktree. co-op never sends the id itself.
@@ -2092,7 +2104,7 @@ co-op never writes your secret to disk, never shows it, and never sends it to an
 
 Code sharing is off by default and narrow when on. A checkout that switches it on answers requests for the files it has changed against `main`, and nothing else. Give the relay a certificate ([TLS](#tls)) before code travels outside your network.
 
-- **Secrets:** never a file whose [name says it holds some](#files-whose-name-says-they-hold-secrets). This is a check of the path, not of what is in the file.
+- **Secrets:** never a file whose [name says it holds some](#files-whose-name-says-they-hold-secrets). This is a check of the path, not of what is in the file. And never a file [that a git filter keeps in another form](#files-that-a-git-filter-keeps-in-another-form), as git-crypt does.
 - **The refusal** is made by the checkout that owns the code, not by the relay. So a client that speaks the protocol directly gets no further than the command does.
 - **A file built on a teammate's version.** `coop adopt` also gets that version, whose lines the file and its diff already show. It is given only while the teammate's checkout shares code too.
 - **A file a teammate took from you.** The answer, to whoever asks, names by its hash the version that was taken, when the branch you are on now does not have it.
@@ -2135,7 +2147,7 @@ co-op runs one background process for each checkout you work in, and a short che
 co-op can stop an edit once; it can never approve one. It never returns `allow`, so your permission settings decide exactly as before. A relay that is down stops nothing: every tool call goes through, and hooks tell the agent nothing but news that had already come in, and of pushed branches that your clone has. You are told once per session, in co-op's own words, never the relay's.
 
 - **[Amp](#amp)** is the one exception, in words and not in effect. It wants an `allow` from every plugin that does not stop a call. That `allow` skips no question to you, because Amp asks none that it would skip.
-- **Another repository on your machine** is left alone until you work in it. The **daemon**, co-op's background process, starts for the checkout your session is in, and for another one when your agent edits a file there. Reading a file elsewhere starts nothing. If a daemon runs there already, the agent is told what it knows, except [notes](#notes-to-a-teammate): those wait for a session there, or for an edit.
+- **Another repository on your machine** is left alone until you work in it. The **daemon**, co-op's background process, starts for the checkout your session is in, and for another one when your agent edits a file there. Reading a file elsewhere starts nothing. If a daemon runs there already, the agent is told what it knows, except [notes](#notes-to-a-teammate): those wait for a session there, or for an edit. A message about it that names a `coop` command starts with the folder of that checkout, where the command is to be run.
 - **Programs that git settings name.** co-op's git never runs one named by `core.fsmonitor`; git's own monitor (`true`) stays on. Others, such as filters, run as they do with any git command in that repository.
 - **The daemon listens on loopback only**, on a random port, and wants a per-run secret. Requests that name another host are refused. Hooks and `coop` commands reach it directly, whatever proxy the environment names: only the link to the relay follows one. The live view gets a separate key that can only read.
 

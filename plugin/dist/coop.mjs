@@ -834,6 +834,19 @@ async function checkedOutAt(root, commit, path) {
   const written = await tryGit(root, ["cat-file", "--filters", `${commit}:${path}`]);
   return written?.split("\n").length === stored.split("\n").length ? written.replace(/\r\n/g, "\n") : stored;
 }
+async function keptOtherwise(root, paths, textOf) {
+  if (!paths.length) return [];
+  const said = (await gitResult(root, ["check-attr", "-z", "--stdin", "filter"], { input: paths.map((path) => `${path}\0`).join("") })).stdout.split("\0");
+  const filtered2 = paths.map((path, i) => ({ path, filter: said[3 * i + 2] ?? "" })).filter(({ filter }) => !/^(set|unset|unspecified)$/.test(filter)).map((file) => ({ ...file, text: textOf(file.path) }));
+  const asked2 = filtered2.filter(({ filter, text: text2 }) => text2 !== null && filter && !filter.includes("="));
+  if (!asked2.length) return filtered2.map(({ path }) => path);
+  const required = [...new Set(asked2.map(({ filter }) => filter))].flatMap((filter) => ["-c", `filter.${filter}.required=true`]);
+  const stored = (await gitResult(root, [...required, "hash-object", "--stdin-paths"], { input: asked2.map(({ path }) => `${path}
+`).join(""), timeoutMs: 3e3 })).stdout.split("\n");
+  const isStored = (text2, hash = "") => createHash(hash.length === 64 ? "sha256" : "sha1").update(`blob ${Buffer.byteLength(text2)}\0${text2}`).digest("hex") === hash;
+  const asItIs = new Set(asked2.filter(({ text: text2 }, i) => isStored(text2, stored[i]) || isStored(text2.replace(/\r\n/g, "\n"), stored[i])));
+  return filtered2.filter((file) => !asItIs.has(file)).map(({ path }) => path);
+}
 var mergeAttributes = /* @__PURE__ */ new Map();
 async function mergeAttribute(root, path) {
   const state = path.split("/").map((_, i, parts) => {
@@ -1280,7 +1293,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+472797faa5" : "dev";
+var BUILD = true ? "2.0.2+0624590c30" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4889,6 +4902,7 @@ var duringMerge = (branch) => `a merge into ${branch} is under way. Finish it fi
 var restackInstead = (doing) => `. If you began it yourself because a teammate's work you share is now on main, and nobody else has uncommitted changes in this folder, give it up instead (git ${doing} --abort) and run this again: coop restack brings main in without the conflicts over that work`;
 var MAX_TOGETHER = 100;
 var NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
+var KEPT = "a git filter (encryption, LFS) keeps ";
 var MAX_THEIR_BYTES = 40 * 1024 * 1024;
 var MAX_FILE_STEPS = 40;
 var MAX_TIMED = 1e4;
@@ -5390,6 +5404,12 @@ ${state2}`;
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
       lights.push(...intentLights(new Set(files)));
+      const told = new Map(own.lights.map((light) => [light.path, String(light.symbols)]));
+      const kept = await keptOtherwise(repo.root, lights.filter(({ path, symbols: symbols2 }) => symbols2 && told.get(path) !== String(symbols2)).map(({ path }) => path), (path) => {
+        const disk = readOwn(path);
+        return "text" in disk ? disk.text : null;
+      });
+      for (const light of lights) if (kept.includes(light.path)) delete light.symbols;
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       scannedAt = started;
@@ -5412,7 +5432,10 @@ ${state2}`;
       void rescan();
     }, RESCAN_DEBOUNCE_MS);
   };
-  const setPlanText = async ({ id: sessionId, isSubagent }, text2) => {
+  const setPlanText = async ({ id: sessionId, isSubagent }, text2, file) => {
+    const at = typeof file === "string" ? findRepo(file) : null;
+    const name = at && repoRelative(at, file);
+    if (name && (await keptOtherwise(at.root, [name], () => text2)).length) return;
     const clean = text2.slice(0, LIMITS.maxPlanText);
     const symbols = code?.namedIn(clean) ?? /* @__PURE__ */ new Map();
     const nodes = [.../* @__PURE__ */ new Set([...mentionedFiles(clean, await knownFiles(repo.root)), ...symbols.keys()])].sort().slice(0, LIMITS.maxPlanNodes);
@@ -5991,8 +6014,10 @@ ${state2}`;
   const isHere = (light) => light.commit !== void 0 && (ownCommits.commits.includes(light.commit) || made.commits.has(light.commit) || mainCommits.commits.has(light.commit));
   const unmerged2 = () => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
   const hitsOf = (path, now, s) => {
-    const large = (statSync4(join9(repo.root, path), { throwIfNoEntry: false })?.size ?? 0) > LIMITS.maxCodeBytes;
-    return hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && hit.light.by !== planner(s.id)).map((hit) => large ? { ...hit, peer: { ...hit.peer, code: false } } : hit);
+    const hits = hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && hit.light.by !== planner(s.id));
+    const mine = hits.length ? readOwn(path) : { text: "" };
+    const unread = ({ peer }) => "error" in mine || Buffer.byteLength(mine.text ?? "") > LIMITS.maxCodeBytes || NEVER_SENT.test(theirVersions.get(`${peer.clientId}|${path}`)?.reply.error ?? "");
+    return hits.map((hit) => unread(hit) ? { ...hit, peer: { ...hit.peer, code: false } } : hit);
   };
   const planOverlaps = (now, s) => (ownPlan?.nodes ?? []).map((node) => ({ path: node, hits: hitsOf(node, now, s) })).filter((o) => o.hits.length > 0);
   const nearHits = (path, targets) => {
@@ -6144,7 +6169,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       }
       case "PreToolUse": {
         if (tool === "ExitPlanMode") {
-          if (typeof input.tool_input?.plan === "string" && input.tool_input.plan.trim()) await setPlanText(s, input.tool_input.plan);
+          if (typeof input.tool_input?.plan === "string" && input.tool_input.plan.trim()) await setPlanText(s, input.tool_input.plan, input.tool_input.planFilePath);
           if (!ownPlan || !relay?.connected) return null;
           const now2 = serverNow();
           const decision = gatePlan(s, planOverlaps(now2, s), now2);
@@ -6178,7 +6203,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
         let planNote;
         if (EDIT_TOOLS.has(tool) && typeof file === "string" && isPlanFile(file)) {
           try {
-            if (statSync4(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(s, readFileSync8(file, "utf8"));
+            if (statSync4(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(s, readFileSync8(file, "utf8"), file);
           } catch (error) {
             log(`could not read plan file: ${String(error)}`);
           }
@@ -6277,9 +6302,10 @@ If it changes what you are about to hand over, deal with it now or say so in you
     const onDisk = readOwn(request2.path);
     if ("error" in onDisk) return send({ error: `${me}'s ${request2.path} is ${onDisk.error}` });
     const emptied = justEmptied(request2.path, onDisk);
-    const [ignored, unmerged3, fork] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits()]);
+    const [ignored, unmerged3, fork, kept] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request2.path), isUnmerged(repo.root, request2.path), request2.want === "adopt" ? baseCommit(repo.root) : freshCommits(), onDisk.text === null ? [] : keptOtherwise(repo.root, [request2.path], () => onDisk.text)]);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request2.path} is ignored` });
     const disk = ignored ? { text: null } : onDisk;
+    if (disk.text !== null && kept.length) return send({ error: `${KEPT}${me}'s version in another form: coop never sends it, to coop it is a binary file` });
     if (unmerged3) return send({ error: `${me} is resolving merge conflicts in ${request2.path}: there is no version of it to read or build on until that is done` });
     const base = fork ?? "";
     const before = base && disk.text !== null ? await fileAt(repo.root, base, request2.path) : null;
@@ -6750,7 +6776,7 @@ If it changes what you are about to hand over, deal with it now or say so in you
       const key3 = `${peer.clientId}|${path}`;
       if ("error" in mine) return untried(peer, `your ${path} is ${mine.error}`);
       const theirs = await theirVersion(peer, light);
-      if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? "theirs is a binary file" : theirs.error.includes("too large") ? "theirs is too large" : "");
+      if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? theirs.error.includes(KEPT) ? `${KEPT}theirs in another form, to coop it is a binary file` : "theirs is a binary file" : theirs.error.includes("too large") ? "theirs is too large" : "");
       const shared2 = sharedSnapshot(path, peer);
       const text2 = textOf(mine);
       const to = moving.get(key3);
@@ -9149,6 +9175,12 @@ async function hook(eventFromArgv) {
     const { prompt } = input;
     const told = typeof prompt === "string" && keepsPrompt() ? { ...input, prompt: isSystemPrompt(prompt) || /^\s*coop:/.test(prompt) ? void 0 : "" } : input;
     const { output: answer } = await request(daemon, "POST", "/hook", told, input.hook_event_name === "Stop" ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
+    const said = answer?.hookSpecificOutput;
+    if (said && repo.root !== home?.root && /\bcoop (adopt|decide|decisions|diff|graph|merge-check|msg|plan|restack|show|stack|status)\b/.test(`${said.permissionDecisionReason} ${said.additionalContext}`)) {
+      const first = said.permissionDecisionReason ? "permissionDecisionReason" : "additionalContext";
+      said[first] = `coop: this is about the checkout in ${repo.root}: file names start there, and coop commands are to be run there.
+${said[first]}`;
+    }
     if (antigravity) output = toAntigravity(sent, answer ?? {});
     else if (kiro) {
       const { stdout, stderr } = answer ? toKiro(answer) : {};

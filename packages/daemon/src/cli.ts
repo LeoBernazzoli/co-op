@@ -253,6 +253,12 @@ async function hook(eventFromArgv: string | undefined): Promise<void> {
     const { prompt } = input;
     const told = typeof prompt === 'string' && keepsPrompt() ? { ...input, prompt: isSystemPrompt(prompt) || /^\s*coop:/.test(prompt) ? undefined : '' } : input;
     const { output: answer } = await request<{ output: HookOutput | null }>(daemon, 'POST', '/hook', told, input.hook_event_name === 'Stop' ? STOP_REQUEST_MS : HOOK_REQUEST_MS);
+    const said = answer?.hookSpecificOutput;
+    // In a submodule or another worktree, the agent would look for the files, and run the commands, in the folder it is in.
+    if (said && repo.root !== home?.root && /\bcoop (adopt|decide|decisions|diff|graph|merge-check|msg|plan|restack|show|stack|status)\b/.test(`${said.permissionDecisionReason} ${said.additionalContext}`)) {
+      const first = said.permissionDecisionReason ? 'permissionDecisionReason' : 'additionalContext';
+      said[first] = `coop: this is about the checkout in ${repo.root}: file names start there, and coop commands are to be run there.\n${said[first]}`;
+    }
     if (antigravity) output = toAntigravity(sent, answer ?? {});
     else if (kiro) {
       const { stdout, stderr } = answer ? toKiro(answer) : {};

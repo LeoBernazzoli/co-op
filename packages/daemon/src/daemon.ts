@@ -76,6 +76,7 @@ import {
   knownAt,
   knownFiles,
   isUnmerged,
+  keptOtherwise,
   mainRef,
   MAX_GIT_AT_ONCE,
   mergeAttribute,
@@ -154,7 +155,7 @@ import {
 import { pushedBranches, pushedConflicts, type PushedBranch } from './pushed.ts';
 import { Relay } from './relay.ts';
 import { buildViewGraph, type ViewGraph, type ViewPerson } from './view.ts';
-import { clientIdPath, clientPlacePath, lockPath, logPath, makeStateDir, nameOnDisk, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
+import { clientIdPath, clientPlacePath, findRepo, lockPath, logPath, makeStateDir, nameOnDisk, placeOf, repoRelative, stateDir, statePath, type Repo } from './repo.ts';
 import type { ToolCall } from './translate.ts';
 
 const IDLE_EXIT_MS = 30 * 60_000;
@@ -246,6 +247,8 @@ const restackInstead = (doing: 'merge' | 'rebase'): string =>
 const MAX_TOGETHER = 100;
 /** Why a file is not sent, as long as it stays as it is. Their checkout's own words come in quotes. */
 const NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
+/** Of a file that `keptOtherwise` names. */
+const KEPT = 'a git filter (encryption, LFS) keeps ';
 /** How much text of teammates' versions is kept in all. */
 const MAX_THEIR_BYTES = 40 * 1024 * 1024;
 const MAX_FILE_STEPS = 40;
@@ -1301,6 +1304,13 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       }
       for (const path of turns.keys()) if (!files.includes(path)) turns.delete(path);
       lights.push(...intentLights(new Set(files)));
+      // Of a file that git keeps in another form only the path is told. Asked only when a name is not on the board yet: a scan is to cost little.
+      const told = new Map(own.lights.map((light) => [light.path, String(light.symbols)]));
+      const kept = await keptOtherwise(repo.root, lights.filter(({ path, symbols }) => symbols && told.get(path) !== String(symbols)).map(({ path }) => path), (path) => {
+        const disk = readOwn(path);
+        return 'text' in disk ? disk.text : null;
+      });
+      for (const light of lights) if (kept.includes(light.path)) delete light.symbols;
       const switched = branch !== own.branch;
       own = { branch, rebasing, lights: lights.slice(0, LIMITS.maxLights) };
       scannedAt = started;
@@ -1329,7 +1339,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
 
   // ---- this checkout's plan ------------------------------------------------------------------
 
-  const setPlanText = async ({ id: sessionId, isSubagent }: LocalSession, text: string): Promise<void> => {
+  /** `file`: where the agent wrote it. Of one that git keeps in another form, nothing is told. */
+  const setPlanText = async ({ id: sessionId, isSubagent }: LocalSession, text: string, file: unknown): Promise<void> => {
+    const at = typeof file === 'string' ? findRepo(file) : null;
+    const name = at && repoRelative(at, file as string);
+    if (name && (await keptOtherwise(at.root, [name], () => text)).length) return;
     const clean = text.slice(0, LIMITS.maxPlanText);
     // Files the plan names, plus the files of the declarations it names in code spans.
     const symbols = code?.namedIn(clean) ?? new Map<string, string[]>();
@@ -2070,9 +2084,11 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   const unmerged = (): Presence[] => [...peers.values()].map((peer) => ({ ...peer, lights: peer.lights.filter((light) => !light.commit || !mainCommits.commits.has(light.commit)) }));
   /** What others are doing to a file. The session's own plan, made in another checkout, is not others'. */
   const hitsOf = (path: string, now: number, s: LocalSession): Hit[] => {
-    // Of a file this large `coop show` gives nothing: no message sends the agent there (#448).
-    const large = (statSync(join(repo.root, path), { throwIfNoEntry: false })?.size ?? 0) > LIMITS.maxCodeBytes;
-    return hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && hit.light.by !== planner(s.id)).map((hit) => (large ? { ...hit, peer: { ...hit.peer, code: false } } : hit));
+    // Of a large or a binary file, and of one their checkout never sends, `coop show` gives nothing: no message sends the agent there (#448, #479).
+    const hits = hitsOn(path, peers.values(), now).filter((hit) => !isHere(hit.light) && hit.light.by !== planner(s.id));
+    const mine = hits.length ? readOwn(path) : { text: '' };
+    const unread = ({ peer }: Hit): boolean => 'error' in mine || Buffer.byteLength(mine.text ?? '') > LIMITS.maxCodeBytes || NEVER_SENT.test(theirVersions.get(`${peer.clientId}|${path}`)?.reply.error ?? '');
+    return hits.map((hit) => (unread(hit) ? { ...hit, peer: { ...hit.peer, code: false } } : hit));
   };
 
   /** Files this checkout's plan names that other checkouts are changing or plan to change. */
@@ -2270,7 +2286,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       case 'PreToolUse': {
         if (tool === 'ExitPlanMode') {
           // Some versions pass the plan in the call; others only write it to the plan file (captured below).
-          if (typeof input.tool_input?.plan === 'string' && input.tool_input.plan.trim()) await setPlanText(s, input.tool_input.plan);
+          if (typeof input.tool_input?.plan === 'string' && input.tool_input.plan.trim()) await setPlanText(s, input.tool_input.plan, input.tool_input.planFilePath);
           if (!ownPlan || !relay?.connected) return null;
           const now = serverNow();
           const decision = gatePlan(s, planOverlaps(now, s), now);
@@ -2307,7 +2323,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
         let planNote: string | undefined;
         if (EDIT_TOOLS.has(tool) && typeof file === 'string' && isPlanFile(file)) {
           try {
-            if (statSync(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(s, readFileSync(file, 'utf8'));
+            if (statSync(file).size <= MAX_PLAN_FILE_BYTES) await setPlanText(s, readFileSync(file, 'utf8'), file);
           } catch (error) {
             log(`could not read plan file: ${String(error)}`);
           }
@@ -2439,10 +2455,12 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if ('error' in onDisk) return send({ error: `${me}'s ${request.path} is ${onDisk.error}` });
     const emptied = justEmptied(request.path, onDisk);
     // What is built on needs the base of this very moment. Of a file that is not on disk git has nothing to say but whether it is in conflict (#327).
-    const [ignored, unmerged, fork] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits()]);
+    const [ignored, unmerged, fork, kept] = await Promise.all([onDisk.text !== null && isIgnored(repo.root, request.path), isUnmerged(repo.root, request.path), request.want === 'adopt' ? baseCommit(repo.root) : freshCommits(), onDisk.text === null ? [] : keptOtherwise(repo.root, [request.path], () => onDisk.text)]);
     if (ignored === null) return send({ error: `git cannot tell whether ${me}'s ${request.path} is ignored` });
     // Taken out of git and still on disk: to the branch it is deleted, and what is on disk stays here.
     const disk = ignored ? { text: null } : onDisk;
+    // An older checkout knows by the last words that asking again is of no use: without the path, no limit cuts them off.
+    if (disk.text !== null && kept.length) return send({ error: `${KEPT}${me}'s version in another form: coop never sends it, to coop it is a binary file` });
     // On disk it holds conflict markers, or half of each side: nobody's version.
     if (unmerged) return send({ error: `${me} is resolving merge conflicts in ${request.path}: there is no version of it to read or build on until that is done` });
     const base = fork ?? '';
@@ -3062,7 +3080,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       if ('error' in mine) return untried(peer, `your ${path} is ${mine.error}`);
       const theirs = await theirVersion(peer, light);
       // Not in their words: this reaches an agent that asked for nothing.
-      if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? 'theirs is a binary file' : theirs.error.includes('too large') ? 'theirs is too large' : '');
+      if (!theirs.ok) return untried(peer, isBinary(theirs.error) ? (theirs.error.includes(KEPT) ? `${KEPT}theirs in another form, to coop it is a binary file` : 'theirs is a binary file') : theirs.error.includes('too large') ? 'theirs is too large' : '');
       const shared = sharedSnapshot(path, peer);
       const text = textOf(mine);
       // Of one that git carries over, only a change to it where it is now is news.
