@@ -1270,7 +1270,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.2+fca7005c95" : "dev";
+var BUILD = true ? "2.0.2+ef1d190bd1" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4871,9 +4871,10 @@ var ADOPTED_CHECK_DEBOUNCE_MS = 600;
 var NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS?(\.local)?\.md|AGENTS\.override\.md|GEMINI\.md|REVIEW\.md|_agents?|opencode\.jsonc?)(\/|$)/i;
 var OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 var isDetached = (branch) => branch.startsWith("detached@");
-var NOT_YOURS = "If another session in this folder is doing it, leave it to that one, and run this once it is done.";
+var NOT_YOURS = "If another session in this folder is doing it, leave it to that one, and run this once it is done";
 var duringRebase = (branch) => `a rebase of ${branch} is under way. Finish it first (git rebase --continue), then run this command again. ${NOT_YOURS}`;
 var duringMerge = (branch) => `a merge into ${branch} is under way. Finish it first (git commit), then run this command again. ${NOT_YOURS}`;
+var restackInstead = (doing) => `. If you began it yourself because a teammate's work you share is now on main, and nobody else has uncommitted changes in this folder, give it up instead (git ${doing} --abort) and run this again: coop restack brings main in without the conflicts over that work`;
 var MAX_TOGETHER = 100;
 var NEVER_SENT = / is (a binary file|not a regular file|behind a linked folder|too large \(\d+ KB\))"?$/;
 var MAX_THEIR_BYTES = 40 * 1024 * 1024;
@@ -5854,8 +5855,8 @@ ${state2}`;
   };
   const scanBeforeNews = async (s, always = false) => {
     if (!always && !unheardBy(s).some((n) => /^(trial|overlap|taken)\|/.test(n.id))) return;
-    const conflicting = () => new Set(unheardBy(s).flatMap((n) => trialKey(n)?.replace(/^[^|]*\|/, "") ?? []));
-    await Promise.race([rescan().then(() => Promise.all([...conflicting()].map((path) => trialsFor(path)))), sleep2(TRIAL_WAIT_MS)]);
+    const tried = () => new Set(unheardBy(s).flatMap((n) => /^trial\|[^|]*\|(.*)\|/.exec(n.id)?.[1] ?? []));
+    await Promise.race([rescan().then(() => Promise.all([...tried()].map((path) => trialsFor(path)))), sleep2(TRIAL_WAIT_MS)]);
   };
   const takeMail = (s, edited = [], visiting = false) => {
     notices = notices.filter((n) => {
@@ -7980,8 +7981,6 @@ ${toLf(theirs.text)}
     const branch = own.branch;
     const version3 = await gitVersion(repo.root);
     if (!version3 || version3[0] < 2 || version3[0] === 2 && version3[1] < 40) return refuse("coop restack needs git 2.40 or later (git merge-tree --merge-base)");
-    if (own.rebasing) return refuse(duringRebase(branch));
-    if (merging(repo.root).length) return refuse(duringMerge(branch));
     if (!branch || branch === "no-commits" || isDetached(branch)) return refuse("check out the branch to restack first");
     const latest = (item) => stack.recorded(branch).find((entry) => entry.path === item.path && entry.from === item.from);
     const taken2 = stack.current(branch).map((item) => ({ ...last.has(item.path) && latest(item) || item, role: "taken" }));
@@ -7991,6 +7990,8 @@ ${toLf(theirs.text)}
     if (known.length === 0) {
       return refuse("this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge is all it needs", { status: "nothing" });
     }
+    if (own.rebasing) return refuse(duringRebase(branch) + restackInstead("rebase"));
+    if (merging(repo.root).length) return refuse(duringMerge(branch) + restackInstead("merge"));
     const users = [...new Set(known.map((item) => item.user))];
     if (force && !whose2 && users.length > 1) return refuse(`say whose work landed in another shape: coop restack --landed ${users.map(shellName).join(" | ")}`);
     if (whose2 && !users.some((user) => user.toLowerCase() === whose2.toLowerCase())) return refuse(`this branch shares no unmerged work with ${whose2}: ${users.join(", ")}`);

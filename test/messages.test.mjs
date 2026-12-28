@@ -135,6 +135,28 @@ test('a conflict that the command itself ended, or the person before a prompt, i
   }
 });
 
+test('that a file merges again is not told when the command, or the person before a prompt, put it in conflict (#464)', async (t) => {
+  const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
+  const conflict = /src\/cart\.ts as you have it now would not merge with bob's unmerged version/;
+  const merges = /src\/cart\.ts now merges cleanly/;
+  await alice.said();
+  for (const [value, hook] of [[3, ['PostToolUse', { session: 'command', tool: 'Bash' }]], [4, prompt('prompt')]]) {
+    const hers = CART.replace('sum = 0', 'sum = 7');
+    await alice.put({ 'src/cart.ts': hers });
+    await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });
+    await sees(alice, 'src/cart.ts');
+    const [{ session }, other] = [hook[1], { session: `beside-${hook[1].session}` }];
+    for (const input of [{ session }, other]) await alice.heard(conflict, input);
+    await bob.put({ 'src/cart.ts': CART.replace('return 2', `return ${value}`) });
+    await alice.heard(merges, other);
+    // Not with `put`, which looks at the tree.
+    writeFileSync(join(alice.clone, 'src/cart.ts'), hers.replace('return 2', 'return 5'));
+    const told = await alice.said(...hook);
+    assert.match(told, conflict, session);
+    assert.doesNotMatch(told, merges, session);
+  }
+});
+
 test('after a stash or a switch of branch by hand, the edit that follows a prompt is judged by the tree as it is (#464)', async (t) => {
   const { alice, bob, sees } = await team(t, { 'src/cart.ts': CART });
   await bob.put({ 'src/cart.ts': CART.replace('sum = 0', 'sum = 100') });

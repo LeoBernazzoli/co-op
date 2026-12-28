@@ -233,10 +233,13 @@ const NEVER_ADOPTED = /(^|\/)(\.[^/]+|CLAUDE(\.local)?\.md|AGENTS?(\.local)?\.md
 const OTHER_ON_WINDOWS = /:|~\d+(\.[^/.]{0,3})?(\/|$)|[. ](\/|$)/;
 /** A branch name that is a commit instead: see `treeStatus`. */
 const isDetached = (branch: string): boolean => branch.startsWith('detached@');
-/** Never to give it up: that throws away what another session in the folder has not committed (#464). */
-const NOT_YOURS = 'If another session in this folder is doing it, leave it to that one, and run this once it is done.';
+/** Not told to give it up: `git rebase --abort` throws away all that another session in the folder has not committed, `git merge --abort` what it has staged (#464). */
+const NOT_YOURS = 'If another session in this folder is doing it, leave it to that one, and run this once it is done';
 const duringRebase = (branch: string): string => `a rebase of ${branch} is under way. Finish it first (git rebase --continue), then run this command again. ${NOT_YOURS}`;
 const duringMerge = (branch: string): string => `a merge into ${branch} is under way. Finish it first (git commit), then run this command again. ${NOT_YOURS}`;
+/** But of main, once the shared work is on it, `coop restack` makes that merge without the conflicts git stopped at: solved by hand, they were solved for nothing. */
+const restackInstead = (doing: 'merge' | 'rebase'): string =>
+  `. If you began it yourself because a teammate's work you share is now on main, and nobody else has uncommitted changes in this folder, give it up instead (git ${doing} --abort) and run this again: coop restack brings main in without the conflicts over that work`;
 /** How many files of a teammate's are asked for when git is asked what a merge makes of all that both changed (#297). */
 const MAX_TOGETHER = 100;
 /** Why a file is not sent, as long as it stays as it is. Their checkout's own words come in quotes. */
@@ -1887,8 +1890,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
   /** Looks at the working tree again when there is word of a conflict or of a file taken to tell: a switch of branch, a reset or the command that just ran can have ended it. `always`: also when there is none, for what comes next. */
   const scanBeforeNews = async (s: LocalSession, always = false): Promise<void> => {
     if (!always && !unheardBy(s).some((n) => /^(trial|overlap|taken)\|/.test(n.id))) return;
-    const conflicting = () => new Set(unheardBy(s).flatMap((n) => trialKey(n)?.replace(/^[^|]*\|/, '') ?? []));
-    await Promise.race([rescan().then(() => Promise.all([...conflicting()].map((path) => trialsFor(path)))), sleep(TRIAL_WAIT_MS)]);
+    // That a file merges again is tried too: the same command can have ended that.
+    const tried = () => new Set(unheardBy(s).flatMap((n) => /^trial\|[^|]*\|(.*)\|/.exec(n.id)?.[1] ?? []));
+    await Promise.race([rescan().then(() => Promise.all([...tried()].map((path) => trialsFor(path)))), sleep(TRIAL_WAIT_MS)]);
   };
 
   /**
@@ -4577,8 +4581,6 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     const branch = own.branch;
     const version = await gitVersion(repo.root);
     if (!version || version[0] < 2 || (version[0] === 2 && version[1] < 40)) return refuse('coop restack needs git 2.40 or later (git merge-tree --merge-base)');
-    if (own.rebasing) return refuse(duringRebase(branch));
-    if (merging(repo.root).length) return refuse(duringMerge(branch));
     if (!branch || branch === 'no-commits' || isDetached(branch)) return refuse('check out the branch to restack first');
     const latest = (item: Adopted): Adopted | undefined => stack.recorded(branch).find((entry) => entry.path === item.path && entry.from === item.from);
     const taken = stack.current(branch).map((item) => ({ ...((last.has(item.path) && latest(item)) || item), role: 'taken' as const }));
@@ -4589,6 +4591,8 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (known.length === 0) {
       return refuse('this branch is not built on a teammate\'s unmerged work, and no teammate\'s branch is built on it: a plain git merge is all it needs', { status: 'nothing' });
     }
+    if (own.rebasing) return refuse(duringRebase(branch) + restackInstead('rebase'));
+    if (merging(repo.root).length) return refuse(duringMerge(branch) + restackInstead('merge'));
     const users = [...new Set(known.map((item) => item.user))];
     // Said of work that is not there, it would take that work out of this branch.
     if (force && !whose && users.length > 1) return refuse(`say whose work landed in another shape: coop restack --landed ${users.map(shellName).join(' | ')}`);
