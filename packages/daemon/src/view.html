@@ -71,7 +71,7 @@
   #banner.on { display: block; }
   #banner .mark { color: var(--critical); margin-right: 6px; }
 
-  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 264px minmax(0, 1fr) 312px; }
+  main { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / 264px minmax(0, 1fr) 312px; }
   aside { overflow: auto; padding: 14px; background: var(--surface); }
   #people { border-right: 1px solid var(--border); }
   #side { border-left: 1px solid var(--border); }
@@ -117,6 +117,7 @@
   /* Diagram */
   #center { position: relative; min-width: 0; display: flex; flex-direction: column; }
   #scroll { flex: 1; overflow: auto; position: relative; }
+  @media (prefers-reduced-motion: no-preference) { #scroll { scroll-behavior: smooth; } }
   #stage { position: relative; min-width: 100%; min-height: 100%; }
   #edges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
   #edges path { fill: none; stroke: var(--edge); stroke-width: 1.25; }
@@ -132,7 +133,7 @@
   .card-h bdi { direction: ltr; }
   .card-h .base { font-weight: 600; color: var(--text); }
   .card-h .dir { color: var(--text-2); }
-  .row { display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--border); background: none; padding: 4px 10px 5px; cursor: pointer; }
+  .row { display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--border); background: none; padding: 4px 10px 5px; cursor: pointer; scroll-margin: 44px 20px; }
   .card-h + .row { border-top: 0; }
   .row:hover, .row.hov { background: var(--wash); }
   .row.sel { box-shadow: inset 3px 0 0 var(--text); background: var(--wash); }
@@ -699,7 +700,8 @@ async function select(id) {
   selected = id;
   detail = null;
   pendingSelect = null;
-  if (id !== null && !state.nodes.some((n) => n.id === id)) {
+  const at = state.nodes.findIndex((n) => n.id === id);
+  if (id !== null && at < 0) {
     // Not in the picture: ask for it, with what is around it.
     focus = [...focus.filter((f) => f !== id), id].slice(-6);
     pendingSelect = id;
@@ -707,7 +709,11 @@ async function select(id) {
   }
   renderSide();
   paint();
-  if (id === null || !state.graph.available) return;
+  if (id === null) return;
+  // A click in the list or low in the picture: both places show what it chose.
+  $('side').scrollTop = 0;
+  rowEls[at]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (!state.graph.available) return;
   try {
     const report = await api(`/graph?q=${encodeURIComponent(id)}`);
     // A path the graph does not know can find another file that ends the same way.
@@ -778,7 +784,7 @@ async function poll() {
     if (pendingSelect && state.nodes.some((n) => n.id === pendingSelect)) {
       const row = rowEls[state.nodes.findIndex((n) => n.id === pendingSelect)];
       pendingSelect = null;
-      row?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+      row?.scrollIntoView({ block: 'center', inline: 'center' });
     }
   } catch (error) {
     banner(error.message === '403'
