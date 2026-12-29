@@ -73,6 +73,7 @@ import {
   hiddenFiles,
   outsideSparse,
   hunksBetween,
+  inTheWay,
   isClean,
   inTurn,
   isIgnored,
@@ -247,6 +248,7 @@ const isDetached = (branch: string): boolean => branch.startsWith('detached@');
 const NOT_YOURS = 'If another session in this folder is doing it, leave it to that one, and run this once it is done';
 const duringRebase = (branch: string): string => `a rebase of ${branch} is under way. Finish it first (git rebase --continue), then run this command again. ${NOT_YOURS}`;
 const duringMerge = (branch: string): string => `a merge into ${branch} is under way. Finish it first (git commit), then run this command again. ${NOT_YOURS}`;
+const commitFirst = (paths: string[]): string => `commit your work first: ${nameList(paths.map(safeName))} ${paths.length === 1 ? 'is' : 'are'} not committed (git add, git commit). Then run this command again`;
 const needsGit = (version: [number, number] | null): string => `coop restack, the last step for a branch built on a teammate's work, needs git 2.40 or newer, and co-op found ${version ? `git ${version.join('.')}` : 'none'}: install a newer one, then start a new session`;
 /** But of main, once the shared work is on it, `coop restack` makes that merge without the conflicts git stopped at: solved by hand, they were solved for nothing. */
 const restackInstead = (doing: 'merge' | 'rebase'): string =>
@@ -4764,6 +4766,9 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
       // Others can have changed the same lines since what this branch was built on came in (#495). Not HEAD: in a rebase that stopped, that is main's (#523).
       const plain = await gitResult(repo.root, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', `refs/heads/${branch}`, theirs], { timeoutMs: 60_000 });
       const [tree, ...names] = plain.stdout.split('\0').filter(Boolean);
+      // In a merge or a rebase that is under way, that one is to be finished first, and git says so.
+      const loose = tree && !own.rebasing && !merging(repo.root).length ? await inTheWay(repo.root, head, tree, fork !== head && fork !== theirs) : [];
+      if (loose.length) return refuse(commitFirst(loose), { onto: name });
       const finds = tree && plain.code === 1 ? `git finds conflicts${names.length ? ` in ${nameList(names.map(safeName))}` : ''}, to solve in that merge` : 'git could not say whether it conflicts';
       const needs = plain.code === 0 ? 'is all it needs' : `is what it needs, and ${finds}`;
       // What was taken is known to that worktree alone (#460).
@@ -4779,7 +4784,7 @@ export async function runDaemon(repo: Repo, origin: Origin): Promise<void> {
     if (fork === theirs) return refuse(`this branch already contains ${name} as this checkout knows it: ${await fetchMain(repo.root)} first if main has moved`, { onto: name, status: 'waiting' });
     const untracked = new Set(await untrackedFiles(repo.root));
     const loose = stack.adopted(branch).filter((item) => untracked.has(item.path)).map((item) => item.path);
-    if (loose.length > 0) return refuse(`commit your work first: ${loose.join(', ')} ${loose.length === 1 ? 'is' : 'are'} not committed (git add, git commit)`, { onto: name });
+    if (loose.length > 0) return refuse(commitFirst(loose), { onto: name });
     if (!(await isClean(repo.root))) return refuse('commit your work first: restack makes a merge commit on top of it', { onto: name });
 
     // Which of the versions taken or given are part of the target by now.

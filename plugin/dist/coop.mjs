@@ -1021,6 +1021,11 @@ async function isClean(root) {
   const status3 = await tryGit(root, ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"]);
   return status3 !== null && status3.trim() === "" && await tryGit(root, ["diff", "--cached", "--quiet", "--ignore-submodules=none"]) !== null;
 }
+async function inTheWay(root, head, tree, commits) {
+  const written = new Set(splitNul(await tryGit(root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", head, tree])));
+  const status3 = splitNul(await tryGit(root, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"]));
+  return status3.filter((line) => written.has(line.slice(3)) || commits && !/^[ ?]/.test(line)).map((line) => line.slice(3));
+}
 var COOP_IDENTITY = {
   GIT_AUTHOR_NAME: "coop",
   GIT_AUTHOR_EMAIL: "coop@localhost",
@@ -1343,7 +1348,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+332cb743a5" : "dev";
+var BUILD = true ? "2.0.3+6ba849c71b" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -4960,6 +4965,7 @@ var isDetached = (branch) => branch.startsWith("detached@");
 var NOT_YOURS = "If another session in this folder is doing it, leave it to that one, and run this once it is done";
 var duringRebase = (branch) => `a rebase of ${branch} is under way. Finish it first (git rebase --continue), then run this command again. ${NOT_YOURS}`;
 var duringMerge = (branch) => `a merge into ${branch} is under way. Finish it first (git commit), then run this command again. ${NOT_YOURS}`;
+var commitFirst = (paths) => `commit your work first: ${nameList(paths.map(safeName))} ${paths.length === 1 ? "is" : "are"} not committed (git add, git commit). Then run this command again`;
 var needsGit = (version2) => `coop restack, the last step for a branch built on a teammate's work, needs git 2.40 or newer, and co-op found ${version2 ? `git ${version2.join(".")}` : "none"}: install a newer one, then start a new session`;
 var restackInstead = (doing) => `. If you began it yourself because a teammate's work you share is now on main, and nobody else has uncommitted changes in this folder, give it up instead (git ${doing} --abort) and run this again: coop restack brings main in without the conflicts over that work`;
 var MAX_TOGETHER = 100;
@@ -8185,6 +8191,8 @@ ${toLf(theirs.text)}
     if (known.length === 0) {
       const plain2 = await gitResult(repo.root, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", `refs/heads/${branch}`, theirs], { timeoutMs: 6e4 });
       const [tree2, ...names] = plain2.stdout.split("\0").filter(Boolean);
+      const loose2 = tree2 && !own.rebasing && !merging(repo.root).length ? await inTheWay(repo.root, head2, tree2, fork !== head2 && fork !== theirs) : [];
+      if (loose2.length) return refuse(commitFirst(loose2), { onto: name });
       const finds = tree2 && plain2.code === 1 ? `git finds conflicts${names.length ? ` in ${nameList(names.map(safeName))}` : ""}, to solve in that merge` : "git could not say whether it conflicts";
       const needs = plain2.code === 0 ? "is all it needs" : `is what it needs, and ${finds}`;
       return refuse(`as far as this checkout knows, this branch is not built on a teammate's unmerged work, and no teammate's branch is built on it: a plain git merge ${needs}. If coop adopt ran on it in another worktree, check it out there again and run coop restack there`, { status: "nothing" });
@@ -8198,7 +8206,7 @@ ${toLf(theirs.text)}
     if (fork === theirs) return refuse(`this branch already contains ${name} as this checkout knows it: ${await fetchMain(repo.root)} first if main has moved`, { onto: name, status: "waiting" });
     const untracked = new Set(await untrackedFiles(repo.root));
     const loose = stack.adopted(branch).filter((item) => untracked.has(item.path)).map((item) => item.path);
-    if (loose.length > 0) return refuse(`commit your work first: ${loose.join(", ")} ${loose.length === 1 ? "is" : "are"} not committed (git add, git commit)`, { onto: name });
+    if (loose.length > 0) return refuse(commitFirst(loose), { onto: name });
     if (!await isClean(repo.root)) return refuse("commit your work first: restack makes a merge commit on top of it", { onto: name });
     const files = [];
     const bases = /* @__PURE__ */ new Map();

@@ -1139,6 +1139,17 @@ export async function isClean(root: string): Promise<boolean> {
   return status !== null && status.trim() === '' && (await tryGit(root, ['diff', '--cached', '--quiet', '--ignore-submodules=none'])) !== null;
 }
 
+/**
+ * The files whose uncommitted work keeps git from merging: those that a merge from `head` to `tree` writes, new ones that git does not track included.
+ * One that is only deleted on disk does not, but git would put it back without a word. With a commit to make (`commits`), anything staged does too, whatever the merge writes.
+ */
+export async function inTheWay(root: string, head: string, tree: string, commits: boolean): Promise<string[]> {
+  const written = new Set(splitNul(await tryGit(root, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', head, tree])));
+  // Each is two letters, for the index and for the disk, a space and the name. A submodule that is only behind is no work, see `isClean`.
+  const status = splitNul(await tryGit(root, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=all']));
+  return status.filter((line) => written.has(line.slice(3)) || (commits && !/^[ ?]/.test(line))).map((line) => line.slice(3));
+}
+
 /** Commits made by coop itself (bases, never work) carry a fixed identity: they must not depend on the developer's git setup. */
 const COOP_IDENTITY = {
   GIT_AUTHOR_NAME: 'coop',

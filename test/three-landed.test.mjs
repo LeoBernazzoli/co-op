@@ -145,6 +145,40 @@ test('coop restack promises a plain merge only when git made it from the branch 
   assert.match(await says(), conflicts);
 });
 
+test('coop restack says to commit first where git would refuse the plain merge for work that is not committed, and only there (#532)', async (t) => {
+  const { dir, clones, cleanup } = await makeWorld({ 'a.ts': 'one\n', 'b.ts': 'one\n' }, ['alice']);
+  t.after(cleanup);
+  const seed = join(dir, 'seed');
+  for (const path of ['a.ts', 'new.ts']) writeFileSync(join(seed, path), 'main\n');
+  await git(seed, 'add', '-A');
+  await git(seed, '-c', 'user.name=x', '-c', 'user.email=x@example.invalid', 'commit', '-qm', 'main');
+  await git(seed, 'push', '-q', 'origin', 'main');
+  await git(clones.alice, 'fetch', '-q');
+  await git(clones.alice, 'commit', '-q', '--allow-empty', '-m', 'hers');
+  const alice = developer('alice', clones.alice, { url: '' }, '');
+  t.after(() => alice.stop());
+  const write = (path, text) => writeFileSync(join(clones.alice, path), text);
+  const says = async () => (await alice.coop('restack')).stderr;
+  const first = (names) => `coop: commit your work first: ${names} not committed (git add, git commit). Then run this command again.\n`;
+  const refused = () => assert.rejects(git(clones.alice, 'merge', '-q', '--no-edit', 'origin/main'), /would be overwritten by merge/);
+  // On the line that main changed, and a new file that main has too.
+  write('a.ts', 'alice\n');
+  write('new.ts', 'alice\n');
+  assert.equal(await says(), first('`a.ts`, `new.ts` are'));
+  await refused();
+  // What the merge does not write is in its way only when it is staged.
+  await git(clones.alice, 'checkout', '-q', 'a.ts');
+  rmSync(join(clones.alice, 'new.ts'));
+  write('b.ts', 'alice\n');
+  write('hers.ts', 'alice\n');
+  assert.match(await says(), /a plain git merge is all it needs\./);
+  await git(clones.alice, 'add', 'b.ts');
+  assert.equal(await says(), first('`b.ts` is'));
+  await refused();
+  await git(clones.alice, 'reset', '-q');
+  await git(clones.alice, 'merge', '-q', '--no-edit', 'origin/main');
+});
+
 const FIRST = "coop: first run `git fetch`: a teammate's branch starts from a commit of main that this clone does not have, and your change may be on it already.\n";
 /** Whether an edit of FLOW is stopped, and what its agent is told of it. */
 const stopOf = async (dev, from, to) => (await dev.hook('PreToolUse', { tool: 'Edit', file: FLOW, toolInput: { old_string: from, new_string: to } })).json?.hookSpecificOutput?.permissionDecisionReason ?? '';

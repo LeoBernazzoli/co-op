@@ -333,7 +333,7 @@ test("restack: once their branch is on main, main merges into the branch built o
   await git(alice.clone, 'fetch', '--quiet', 'origin');
   const loose = await alice.coop('restack');
   assert.equal(loose.code, 1);
-  assert.match(loose.stderr, /commit your work first: src\/FilterMenu\.tsx is not committed \(git add, git commit\)/);
+  assert.match(loose.stderr, /commit your work first: `src\/FilterMenu\.tsx` is not committed \(git add, git commit\)\. Then run this command again/);
   await commitAll(alice, 'export button');
   await commitAll(bob, 'filters');
 
