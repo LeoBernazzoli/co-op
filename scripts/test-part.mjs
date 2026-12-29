@@ -4,22 +4,24 @@ import { readdirSync } from 'node:fs';
 import { run } from 'node:test';
 import { spec } from 'node:test/reporters';
 
-// Seconds in CI on 2026-12-28 on Windows, macOS and Linux, and of a file that is not here. An old list costs time, never a test.
-const OTHERS = [20, 20, 5];
+// Seconds in CI on Windows, macOS and Linux, and of a file that is not here: means of the runs of 27 to 29 December 2026, with the speed of
+// each machine taken out. An old list costs time, never a test.
+const OTHERS = [15, 10, 4];
 const SECONDS = {
-  'adopt-base': [381, 204, 68], 'false-stops': [361, 175, 51], messages: [269, 128, 57], 'three-landed': [269, 120, 46],
-  'restack-keeps-2': [253, 126, 46], 'adopt-undone': [253, 108, 37], 'restack-keeps-1': [253, 108, 43], 'restack-part-2': [246, 127, 45],
-  'many-people': [220, 173, 67], invite: [210, 155, 72], 'restack-own': [210, 101, 26], 'restack-keeps': [200, 90, 32],
-  'restack-keeps-3': [198, 90, 32], 'restack-keeps-4': [192, 89, 34], 'adopt-undone-2': [186, 98, 38], 'messages-taken': [185, 70, 35],
-  'restack-part': [182, 76, 32], imports: [179, 171, 63], 'deleted-by-a-teammate': [173, 117, 39], 'restack-keeps-5': [167, 92, 36],
-  'adopt-undone-3': [150, 89, 25], 'three-chain': [144, 65, 26], 'imports-languages': [143, 113, 45], 'restack-join': [141, 64, 20],
-  'five-more': [138, 65, 23], 'five-people-2': [133, 58, 24], 'adopt-restructure-fits': [121, 58, 23], 'lock-files': [99, 71, 17],
-  'added-by-a-teammate': [99, 41, 20], 'three-refused': [93, 54, 35], 'many-people-late': [87, 130, 76], 'three-two-teammates': [82, 47, 17],
-  'git-processes': [77, 56, 17], m9: [76, 36, 16], 'three-chain-order': [72, 36, 15], 'many-files': [69, 51, 12], 'devin-junie-kiro': [65, 24, 13],
-  'pushed-branch': [63, 33, 10], settings: [62, 51, 18], 'merge-order': [60, 41, 13], m2: [59, 47, 17], 'what-counts': [57, 37, 11],
-  forks: [55, 26, 7], 'large-lock-files': [55, 22, 10], 'restack-order': [45, 34, 10], 'adopt-restructure': [45, 20, 10], privacy: [44, 21, 12],
-  'first-board': [43, 154, 67], access: [43, 33, 24], cline: [38, 30, 14], 'daemon-ownership': [35, 42, 29], 'which-teammate': [31, 40, 14],
-  loopback: [19, 25, 22], 'relay-liveness': [14, 14, 14], 'five-people': [0, 130, 36], service: [0, 20, 14],
+  'adopt-base': [367, 185, 80], 'false-stops': [332, 169, 68], 'three-landed': [276, 145, 74], 'many-people': [260, 166, 90],
+  messages: [242, 157, 87], 'restack-part-2': [241, 118, 45], 'restack-keeps-1': [240, 114, 56], 'adopt-undone': [235, 103, 42],
+  invite: [232, 163, 68], 'restack-keeps-2': [232, 113, 49], 'adopt-undone-2': [223, 122, 55], imports: [222, 154, 88],
+  'adopt-undone-3': [207, 111, 34], 'restack-own': [207, 92, 35], 'restack-keeps': [205, 94, 50], 'restack-keeps-3': [200, 87, 39],
+  'restack-part': [194, 88, 33], 'imports-languages': [172, 100, 51], 'restack-keeps-4': [165, 82, 34], 'deleted-by-a-teammate': [163, 101, 56],
+  'messages-taken': [161, 83, 47], 'three-chain': [160, 77, 39], 'restack-keeps-5': [154, 84, 35], 'five-people-2': [138, 68, 27],
+  'five-more': [133, 76, 26], 'restack-join': [126, 61, 27], 'adopt-restructure-fits': [122, 60, 22], 'added-by-a-teammate': [104, 51, 22],
+  'many-people-late': [103, 119, 80], 'three-two-teammates': [95, 49, 20], 'git-processes': [93, 55, 22], 'three-refused': [91, 63, 43],
+  'what-counts': [90, 46, 18], 'lock-files': [88, 63, 23], 'three-chain-order': [85, 39, 15], 'many-files': [80, 55, 16], m9: [76, 43, 18],
+  'merge-order': [75, 41, 16], settings: [67, 44, 22], m2: [63, 50, 28], 'devin-junie-kiro': [62, 29, 13], 'pushed-branch': [59, 36, 17],
+  forks: [51, 26, 10], 'large-lock-files': [50, 29, 13], 'restack-order': [49, 34, 12], 'adopt-restructure': [46, 31, 12], privacy: [45, 32, 13],
+  'daemon-ownership': [42, 51, 35], access: [41, 42, 26], versions: [40, 26, 10], 'first-board': [38, 157, 88], 'which-teammate': [36, 40, 22],
+  copilot: [35, 16, 8], cursor: [33, 18, 8], codex: [32, 24, 9], 'ended-session': [30, 21, 10], board: [28, 29, 13], cline: [28, 27, 13],
+  loopback: [21, 27, 23], 'relay-liveness': [15, 15, 15], 'five-people': [0, 127, 64], service: [0, 21, 14],
 };
 const system = { win32: 0, darwin: 1 }[process.platform] ?? 2;
 const seconds = (file) => (SECONDS[file.replace('.test.mjs', '')] ?? OTHERS)[system];
@@ -33,7 +35,8 @@ for (const file of readdirSync('test').filter((name) => name.endsWith('.test.mjs
 const files = dealt[part - 1]?.files;
 
 if (!files?.length) throw new Error(`no tests for part ${process.argv[2]}`);
-// On Linux the tests mostly wait: three files at once took 1.1 times as long as one alone. On Windows 1.4 times as long as two.
+// Four files at once do 1.09 times the work of three on Linux, and each test takes 1.2 times as long: more would only bring tests nearer to
+// their time limits. On Windows three took 1.4 times as long as two.
 run({ files, concurrency: system === 2 ? 4 : 3 })
   .on('test:fail', () => { process.exitCode = 1; })
   .compose(spec)
