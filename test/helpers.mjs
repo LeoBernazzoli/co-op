@@ -80,7 +80,13 @@ export async function startRelay(dir, token, { tls } = {}) {
   let output = '';
   child.stdout.on('data', (chunk) => (output += chunk));
   child.stderr.on('data', (chunk) => (output += chunk));
-  const port = await waitFor(() => /listening on wss?:\/\/[^:]+:(\d+)/.exec(output)?.[1], { timeoutMs: 30_000, what: 'relay to start' }).catch((error) => {
+  let ended = false;
+  child.on('close', () => (ended = true));
+  const listening = () => {
+    if (ended) throw new Error('the relay ended as it started');
+    return /listening on wss?:\/\/[^:]+:(\d+)/.exec(output)?.[1];
+  };
+  const port = await waitFor(listening, { timeoutMs: 30_000, what: 'relay to start' }).catch((error) => {
     // Left running, it would keep the test file from ever ending.
     child.kill();
     throw new Error(`${error.message}: ${output}`);

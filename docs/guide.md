@@ -253,7 +253,9 @@ A team does not have to update on one day. **Update the relay first**, then peop
 
 ### Trying it alone
 
-To try co-op on one machine, run `node scripts/live-world.mjs` in a clone of this repository, once it is built ([the commands](../README.md#try-it-alone)). It creates a small repository with two clones (`alice` and `bob`) and a relay, and prints:
+`node scripts/demo.mjs`, in a clone of this repository after `npm install`, shows in one terminal what co-op does when two people change the same line. It needs no agent and no account. The two edits are scripted; git, the relay, the daemons, the hook and what they print are real. It works in a temporary folder, does not use your settings of git or co-op, and deletes the folder at the end, also after Ctrl-C.
+
+To play the two people yourself on one machine, run `node scripts/live-world.mjs` in a clone of this repository, once it is built ([the commands](../README.md#try-it-alone)). It creates a small repository with two clones (`alice` and `bob`) and a relay, and prints:
 
 - a command to start Claude Code in each
 - a prompt to paste into each
@@ -2113,7 +2115,7 @@ packages/daemon/     hook handlers, per-checkout daemon, CLI, the live view
 packages/graph/      the code graph: tree-sitter extraction, edges, lookups
 packages/server/     relay: WebSocket + SQLite, its commands and its service
 deploy/              the relay in a container, behind Caddy
-scripts/             build, a two-clone playground for live sessions, and how CI splits the tests
+scripts/             build, a demo in one terminal, a two-clone playground for live sessions, and how CI splits the tests
 test/                unit and end-to-end tests
 bench/               the benchmark: app, tasks, runner, results
 docs/                this guide, the project's page, and the images of the README

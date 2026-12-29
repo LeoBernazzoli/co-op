@@ -76,11 +76,19 @@ This was in December 2026, before version 1.5: 2.0 has not been measured. [Numbe
 
 ## Try it alone
 
-You need Claude Code, Node.js 22.13+ and git 2.40+.
+**Watch it first.** You need Node.js 22.13+ and git 2.40+, no agent and no account:
 
 ```bash
 git clone https://github.com/LeoBernazzoli/co-op.git && cd co-op
-npm install && npm run build && node scripts/live-world.mjs
+npm install && node scripts/demo.mjs
+```
+
+Two people change the same line, first with git alone, then with co-op: the stop, `coop adopt`, `coop restack` and the merge. The two edits are scripted, the rest is real. It takes about 15 seconds, in a temporary folder that it deletes.
+
+**Then play both people**, with Claude Code, in the same folder:
+
+```bash
+npm run build && node scripts/live-world.mjs
 ```
 
 It makes a tiny repository and prints what to paste into two more terminals (on Windows, Git Bash). You play both people, on your own Claude account. Nothing is installed in your Claude Code, and Ctrl-C deletes the playground.
