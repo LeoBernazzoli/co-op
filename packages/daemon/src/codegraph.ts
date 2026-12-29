@@ -376,12 +376,18 @@ export class LocalGraph {
       if (!result.has(source)) result.set(source, []);
       result.get(source)!.push(item);
     };
+    const objects = new Set<string>();
     for (const item of this.inspect(path, text, 'imports')?.imports ?? []) {
       if (item.imported === 'default' || item.imported === '*' || (!item.local && !passed)) continue;
-      // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
-      if (path.endsWith('.py') && this.graph.resolve(path, `${item.from}/${item.imported}`)) continue;
       const source = this.graph.resolveImport(path, item);
-      if (!source || source === path) continue;
+      // Python: `from pkg import sub` is the module pkg/sub.py when there is one, whatever pkg/__init__.py binds.
+      const module = `${item.from}/${item.imported}`;
+      if (path.endsWith('.py') && this.graph.resolve(path, module)) {
+        // With `from .sub import sub` there it is that object: what follows its dot is not of the file.
+        if (source && this.graph.origin(source, item.imported).symbol) objects.add(module);
+        continue;
+      }
+      if (!source || source === path || objects.has(item.from)) continue;
       add(source, item);
       // `from models import Loan`, where models/__init__.py has it from models/loan.py: its fields are declared there.
       const origin = this.graph.origin(source, item.imported);

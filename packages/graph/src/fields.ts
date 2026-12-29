@@ -405,7 +405,7 @@ const PYTHON_COLLECTIONS = /^(typing\.)?(list|set|frozenset|List|Set|FrozenSet|S
 /**
  * `importedFields` for Python: the fields read on a value whose class is an import, by its annotation or by
  * `x = Class(...)`, or given by keyword to the class, and what each call gives. A name bound twice in a
- * scope is followed no further. `module.name` becomes an import of its own, `indirect`.
+ * scope is followed no further. `module.name` becomes an import of its own.
  */
 export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
   if (imports.length === 0) return;
@@ -443,9 +443,9 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
     if (known) return known;
     const dot = text.lastIndexOf('.');
     const module = byName.get(text.slice(0, dot));
-    if (dot < 0 || !module || module.indirect) return null;
+    if (dot < 0 || !module) return null;
     const name = text.slice(dot + 1);
-    const item: ImportInfo = { local: text, imported: name, from: module.imported === '*' ? module.from : `${module.from}/${module.imported}`, indirect: true };
+    const item: ImportInfo = { local: text, imported: name, from: module.imported === '*' ? module.from : `${module.from}/${module.imported}` };
     imports.push(item);
     byName.set(text, item);
     return item;
@@ -508,6 +508,8 @@ export function importedPythonFields(root: Node, imports: ImportInfo[]): void {
         later.push(() => {
           const value = lookup(object.text, here);
           if (value?.is === 'one') (value.item.fields ??= []).push(field);
+          // `views.index`, where `views` may be a module: it is asked of the file only when there is one.
+          else if (value) imported(`${object.text}.${field}`, here);
         });
       }
     } else if (kind === 'call') {

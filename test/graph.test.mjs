@@ -1444,3 +1444,28 @@ test('Python: an import inside a function counts for that function, and is told 
     'def f():\n    from . import cart',
   ]) assert.deepEqual(await use(code), [], code);
 });
+
+test('Python: a name used through its module is told when a teammate removed it', async (t) => {
+  const files = {
+    'shop/__init__.py': 'from .app import app\nfrom . import views\n',
+    'shop/app.py': 'config = 1\n\nclass App:\n    pass\n\napp = App()\n',
+    'shop/views.py': 'def index():\n    return 1\n\ndef cart(id):\n    return id\n',
+    'shop/models/__init__.py': '',
+    'shop/models/loan.py': 'class Loan:\n    due: str\n\ndef find():\n    return 1\n',
+  };
+  const his = { 'shop/views.py': 'def home():\n    return 1\n\ndef cart(id):\n    return id\n', 'shop/app.py': files['shop/app.py'].replace('config', 'options'), 'shop/models/loan.py': files['shop/models/loan.py'].replaceAll('Loan', 'Rental') };
+  const use = (code) => told(t, files, his, 'shop/urls.py', `${code}\n`);
+  assert.deepEqual(await use('from . import views\nurls = [path("", views.index), path("cart", views.cart)]'), ['index']);
+  assert.deepEqual(await use('import shop.views as v\nv.index()'), ['index']);
+  assert.deepEqual(await use('import shop.views\nshop.views.index()'), ['index']);
+  assert.deepEqual(await use('from shop.models import loan\ndef f(one: loan.Loan):\n    return loan.find()'), ['Loan']);
+  for (const code of [
+    'from . import views\ndef f(views):\n    return views.index',
+    'from . import views\nviews = make()\nviews.index',
+    'from . import views\nif hasattr(views, "index"):\n    views.index()',
+    'from . import views\nviews.other()\nrow.views.index',
+    'from shop import app\napp.config.update({})\napp.config()',
+    'from shop.models.loan import find\nfind.Loan',
+    'from other import views\nviews.index',
+  ]) assert.deepEqual(await use(code), [], code);
+});
