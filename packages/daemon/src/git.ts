@@ -1118,9 +1118,9 @@ export async function resolveCommit(root: string, ref: string): Promise<string |
   return (await tryGit(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]))?.trim() || null;
 }
 
-/** `[major, minor]` of the git in use; null when it cannot be told. */
+/** `[major, minor]` of the git in use; null when it cannot be told in 3 seconds: a session that starts waits for it, and its hook has 8. */
 export async function gitVersion(root: string): Promise<[number, number] | null> {
-  const match = /(\d+)\.(\d+)/.exec((await tryGit(root, ['version'])) ?? '');
+  const match = /(\d+)\.(\d+)/.exec((await gitResult(root, ['version'], { timeoutMs: 3_000 })).stdout);
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
 

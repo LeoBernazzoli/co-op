@@ -117,6 +117,17 @@ test('#516: a git too old for coop restack is told at once, and a session with a
   await dev('dave', dave.clone, relay, TOKEN, env).hook('SessionStart', { session: 'old-git' });
   await dave.hook('SessionStart', { session: 'newer-git' });
   assert.equal(stateOf(dave.clone).pid, newer);
+
+  // Nor is the one with the old git kept because it was too busy to answer the first question (#526).
+  await dave.stop();
+  await dev('dave', dave.clone, relay, TOKEN, env).hook('SessionStart', { session: 'old-git-again' });
+  assert.match(await line(dave, 'git'), /found git 2\.39/);
+  const busy = stateOf(dave.clone).pid;
+  process.kill(busy, 'SIGSTOP');
+  setTimeout(() => process.kill(busy, 'SIGCONT'), 500);
+  await dave.hook('SessionStart', { session: 'newest' });
+  assert.notEqual(stateOf(dave.clone).pid, busy);
+  assert.equal(await line(dave, 'git'), '');
 });
 
 test('a repository with no origin and no commit joins once it has one', async () => {

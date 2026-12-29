@@ -164,13 +164,17 @@ export async function ensureDaemon(
     await sleep(40);
     running = await ping(repo, 200);
   }
+  /** This session's git, asked for once and only when a daemon has an old one. */
+  let version: ReturnType<typeof gitVersion> | undefined;
   // Never for an older git: two sessions open here with two gits would take the daemon from each other at every start.
-  const version = starting && running?.oldGit ? await gitVersion(repo.root) : null;
-  const newerGit = version !== null && !tooOldGit(version);
-  const fits = (found: Running) =>
-    (starting ? found.build === BUILD && found.settings === options.settings && !(newerGit && found.oldGit) : serves(found.build)) &&
+  const outdated = async (found: Running) => {
+    const mine = starting && found.oldGit ? await (version ??= gitVersion(repo.root)) : null;
+    return mine !== null && !tooOldGit(mine);
+  };
+  const fits = async (found: Running) =>
+    (starting ? found.build === BUILD && found.settings === options.settings && !(await outdated(found)) : serves(found.build)) &&
     (options.origin === 'command' || found.origin !== 'command');
-  if (running && fits(running)) return running.state;
+  if (running && (await fits(running))) return running.state;
   if (!options.start) return running?.state ?? null;
   const script = process.argv[1];
   if (!script) return null;
@@ -187,15 +191,15 @@ export async function ensureDaemon(
     const failed = Boolean(child.exitCode);
     let found = await ping(repo, 200);
     if (found && found.state.pid === running?.state.pid) found = null;
-    if (found && fits(found)) return found.state;
+    if (found && (await fits(found))) return found.state;
     if (failed && !found) return null;
     if (!starting) continue;
     // Between the stop above and the new daemon taking the checkout, a hook of another session open
     // here, or a `coop` command, can find no daemon and start one with its own settings. That one is
     // replaced too, a bounded number of times. One started by another session starting at the same
-    // moment is not: of two sessions that start together with different settings, one has to win.
+    // moment is not, unless its git is too old: of two sessions that start together with different settings, one has to win.
     // One that was here before, and was only slow to answer the first ping, did not start with us.
-    if (found?.origin === 'start' && found.build === BUILD && found.settings && found.state.pid !== before) return found.state;
+    if (found?.origin === 'start' && found.build === BUILD && found.settings && found.state.pid !== before && !(await outdated(found))) return found.state;
     const settled = found ? found.build !== BUILD || found.settings !== '' : Date.now() - spawnedAt > 1_000;
     if (!settled || respawns >= MAX_RESPAWNS) continue;
     if (found) await request(found.state, 'POST', '/stop', undefined, 300).catch(() => null);

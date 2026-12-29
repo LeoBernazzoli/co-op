@@ -1010,7 +1010,7 @@ async function resolveCommit(root, ref) {
   return (await tryGit(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))?.trim() || null;
 }
 async function gitVersion(root) {
-  const match = /(\d+)\.(\d+)/.exec(await tryGit(root, ["version"]) ?? "");
+  const match = /(\d+)\.(\d+)/.exec((await gitResult(root, ["version"], { timeoutMs: 3e3 })).stdout);
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
 var tooOldGit = ([major, minor]) => major < 2 || major === 2 && minor < 40;
@@ -1343,7 +1343,7 @@ var Relay = class {
 };
 
 // packages/daemon/src/config.ts
-var BUILD = true ? "2.0.3+033543b398" : "dev";
+var BUILD = true ? "2.0.3+3c91cd85d8" : "dev";
 function env(...names) {
   for (const name of names) {
     const value = process.env[name]?.trim();
@@ -1539,10 +1539,13 @@ async function ensureDaemon(repo, options) {
     await sleep(40);
     running2 = await ping(repo, 200);
   }
-  const version2 = starting && running2?.oldGit ? await gitVersion(repo.root) : null;
-  const newerGit = version2 !== null && !tooOldGit(version2);
-  const fits = (found) => (starting ? found.build === BUILD && found.settings === options.settings && !(newerGit && found.oldGit) : serves(found.build)) && (options.origin === "command" || found.origin !== "command");
-  if (running2 && fits(running2)) return running2.state;
+  let version2;
+  const outdated = async (found) => {
+    const mine = starting && found.oldGit ? await (version2 ??= gitVersion(repo.root)) : null;
+    return mine !== null && !tooOldGit(mine);
+  };
+  const fits = async (found) => (starting ? found.build === BUILD && found.settings === options.settings && !await outdated(found) : serves(found.build)) && (options.origin === "command" || found.origin !== "command");
+  if (running2 && await fits(running2)) return running2.state;
   if (!options.start) return running2?.state ?? null;
   const script = process.argv[1];
   if (!script) return null;
@@ -1556,10 +1559,10 @@ async function ensureDaemon(repo, options) {
     const failed = Boolean(child.exitCode);
     let found = await ping(repo, 200);
     if (found && found.state.pid === running2?.state.pid) found = null;
-    if (found && fits(found)) return found.state;
+    if (found && await fits(found)) return found.state;
     if (failed && !found) return null;
     if (!starting) continue;
-    if (found?.origin === "start" && found.build === BUILD && found.settings && found.state.pid !== before) return found.state;
+    if (found?.origin === "start" && found.build === BUILD && found.settings && found.state.pid !== before && !await outdated(found)) return found.state;
     const settled = found ? found.build !== BUILD || found.settings !== "" : Date.now() - spawnedAt > 1e3;
     if (!settled || respawns >= MAX_RESPAWNS) continue;
     if (found) await request(found.state, "POST", "/stop", void 0, 300).catch(() => null);
